@@ -52,6 +52,10 @@ labels on a canvas over the marks, the edges' after the nodes'.
 - A disc of radius `r` with a border centred on its edge, `bw` wide, of opacity `bo`. By default
   the border is a darker version of the fill, 1.5 wide at opacity 0.3. A border is at most half
   as wide as the radius, `min(bw, 0.5·r)` (`builder.rs`, `POINT_VS`).
+- The fill is the color `color_by=` gives. An attribute whose values are all CSS colors gives them
+  as they are, as hex with any alpha (`builder::stored_colors()`, `css::hex()`), the same in both
+  themes. A fill's alpha multiplies its coverage (`raster::draw_discs()`, `POINT_VS`); the border,
+  darkened from its red, green and blue, leaves the alpha out.
 - Coverage is `clamp(r + 0.5 − d, 0, 1)` at distance `d` from the centre, and the border's
   `clamp(bw/2 + 0.5 − |d − r|, 0, 1)` (`raster::draw_discs()`, `POINT_FS`).
 - A node smaller than a pixel (`r < 0.5`) is drawn at `r = 0.5` with its fill times `(r / 0.5)²`;
