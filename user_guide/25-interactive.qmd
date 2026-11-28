@@ -66,7 +66,7 @@ neighbors along, and the network springs back into balance when it is let go.
 
 The view takes its node colors from a `color` attribute stored on the nodes, which
 [`colorize_node_attrs()`](../reference/Graph.colorize_node_attrs.qmd) prepares from a categorical
-attribute (see [Aesthetics](aesthetics.qmd#visual-attributes-for-the-interactive-views)). For
+attribute (see [Aesthetics](aesthetics.qmd#stored-colors-and-sizes)). For
 the karate club, colored by faction:
 
 ```{python}
