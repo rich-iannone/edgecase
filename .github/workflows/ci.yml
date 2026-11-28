@@ -129,8 +129,8 @@ jobs:
         run: python -m pytest -q tests/benchmarks --benchmark-disable -p no:cacheprovider
 
   # The viewer, the PNG backend and the SVG drawing the same scenes alike (`tests/test_parity.py`),
-  # with the viewer in headless Chromium on its software GPU; the images and diffs of a failure are
-  # kept as an artifact
+  # with the viewer in headless Chromium on its software GPU; each comparison's numbers and the
+  # images and diffs of a failure are kept as an artifact
   parity:
     name: Parity of the viewer and the static backends
     runs-on: ubuntu-latest
@@ -162,13 +162,15 @@ jobs:
           EDGECASE_PARITY_REQUIRED: "1"
           EDGECASE_PARITY_OUT: parity-out
 
-      - name: Keep the images of a failure
-        if: failure()
+      # Each comparison's numbers, and the images of a failure
+      - name: Keep the results
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: parity-out
           path: parity-out
           if-no-files-found: ignore
+          retention-days: 14
 
   minimum-deps:
     name: Minimum dependency versions
