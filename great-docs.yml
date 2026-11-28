@@ -91,7 +91,6 @@ exclude:
   - Node
   - Edge
   - AdaStar
-  - GraphWidget
   - graph.Node
   - graph.Edge
   - graph.AdaStar
@@ -300,8 +299,6 @@ reference:
         - Graph.play
         - Graph.plot_traversal
         - Graph.record_traversal
-        - Graph.plot_vis
-        - Graph.plot_cosmo
         - name: StepPlayer
           members: true
         - runtime_tags
@@ -1275,6 +1272,4 @@ reference:
     - title: Utilities
       desc: Utility functions for visualization and palettes
       contents:
-        - graph_widget
         - list_palettes
-        - plot_graph
