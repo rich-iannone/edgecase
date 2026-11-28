@@ -37,23 +37,12 @@ pub fn at(color: Rgba, (hi, lo): (Rgba, Rgba), t: f64) -> Rgba {
     }
 }
 
-/// `color` as hex, with its alpha where it has one
-fn hex([r, g, b, a]: Rgba) -> String {
-    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let rgb = format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b));
-    if a < 1.0 {
-        format!("{rgb}{:02x}", byte(a))
-    } else {
-        rgb
-    }
-}
-
 /// The colors of the highlight and of the far side of a node of `color` shaded as a sphere, as
 /// hex: the stops of the SVG's gradient on either side of `color`'s own.
 #[pyfunction]
 pub fn shade_stops(color: &str) -> PyResult<(String, String)> {
     let (hi, lo) = stops(css::parse(color)?);
-    Ok((hex(hi), hex(lo)))
+    Ok((css::hex(hi), css::hex(lo)))
 }
 
 #[cfg(test)]
