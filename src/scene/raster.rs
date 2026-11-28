@@ -191,6 +191,40 @@ struct Seg {
     /// where pieces meet
     round_a: bool,
     round_b: bool,
+    /// The sides of the edge's arrowhead (see `sides()`) where the piece comes near it: the
+    /// stroke gives way where the head covers it, so that the two hide what's under them once,
+    /// as the SVG's group of the two and the viewer's `LINK_FS` draw them
+    head: Option<[Side; 3]>,
+}
+
+/// A triangle's side as a line, its normal pointing out: `(nx, ny, c)`, where a point's
+/// distance past it is `nx·x + ny·y − c`
+type Side = (f32, f32, f32);
+
+/// The sides of the triangle `p`, or None for one with no area
+fn sides(p: [[f32; 2]; 3]) -> Option<[Side; 3]> {
+    let [p0, p1, p2] = p;
+    let area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
+    if area.abs() < 1e-9 {
+        return None;
+    }
+    let sign = area.signum();
+    Some([(p0, p1), (p1, p2), (p2, p0)].map(|(a, b)| {
+        let e = sub(b, a);
+        let len = norm(e).max(1e-9);
+        let (nx, ny) = (sign * e[1] / len, -sign * e[0] / len);
+        (nx, ny, nx * a[0] + ny * a[1])
+    }))
+}
+
+/// How much of the pixel centered at `px`, `py` a triangle of `sides` covers: a pixel's
+/// distance outside it is the greatest of its distances past the sides
+fn tri_cover(sides: &[Side; 3], px: f32, py: f32) -> f32 {
+    let out = sides
+        .iter()
+        .map(|&(nx, ny, c)| nx * px + ny * py - c)
+        .fold(f32::NEG_INFINITY, f32::max);
+    (0.5 - out).clamp(0.0, 1.0)
 }
 
 /// An arrowhead, in pixels
@@ -314,21 +348,35 @@ fn push_edge(
     head_gain: f32,
     color: u32,
 ) {
+    let tri = head.map(|h| [(h.ex, h.ey), (h.p1x, h.p1y), (h.p2x, h.p2y)].map(|p| view.pt(p)));
+    // The head's box, and so the pieces that come within a pixel of it
+    let near = tri.map(|p| {
+        let (xs, ys) = (p.map(|q| q[0]), p.map(|q| q[1]));
+        let lo = [xs, ys].map(|v| v.into_iter().fold(f32::INFINITY, f32::min) - hw - 1.0);
+        let hi = [xs, ys].map(|v| v.into_iter().fold(f32::NEG_INFINITY, f32::max) + hw + 1.0);
+        (lo, hi)
+    });
+    let head_sides = tri.and_then(sides);
     let n = pts.len();
     for k in 1..n {
+        let (a, b) = (pts[k - 1], pts[k]);
+        let close = near.is_some_and(|(lo, hi)| {
+            (0..2).all(|d| a[d].max(b[d]) >= lo[d] && a[d].min(b[d]) <= hi[d])
+        });
         shapes.segs.push(Seg {
-            a: pts[k - 1],
-            b: pts[k],
+            a,
+            b,
             hw,
             gain,
             color,
             round_a: k == 1,
             round_b: k == n - 1,
+            head: head_sides.filter(|_| close),
         });
     }
-    if let Some(h) = head {
+    if let Some(p) = tri {
         shapes.tris.push(Tri {
-            p: [(h.ex, h.ey), (h.p1x, h.p1y), (h.p2x, h.p2y)].map(|p| view.pt(p)),
+            p,
             gain: head_gain,
             color,
         });
@@ -517,7 +565,10 @@ fn draw_segs(band: &mut [Ink], y0: usize, width: usize, segs: &[Seg], colors: &[
                 }
                 let t = t.clamp(0.0, 1.0);
                 let (ex, ey) = (px - ax - t * dx, py - ay - t * dy);
-                let c = (reach - (ex * ex + ey * ey).sqrt()).min(1.0);
+                let mut c = (reach - (ex * ex + ey * ey).sqrt()).min(1.0);
+                if let Some(head) = &seg.head {
+                    c *= 1.0 - tri_cover(head, px, py);
+                }
                 if c > 0.0 {
                     add_ink(ink, c * seg.gain, color);
                 }
@@ -536,19 +587,7 @@ fn draw_tris(band: &mut [Ink], y0: usize, width: usize, tris: &[Tri], colors: &[
         if bottom < y0 as f32 || top > (y0 + rows) as f32 {
             continue;
         }
-        // Each side as a line, its normal pointing out: a pixel's distance outside the
-        // triangle is the greatest of its distances past the sides
-        let area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
-        if area.abs() < 1e-9 {
-            continue;
-        }
-        let sign = area.signum();
-        let sides = [(p0, p1), (p1, p2), (p2, p0)].map(|(a, b)| {
-            let e = sub(b, a);
-            let len = norm(e).max(1e-9);
-            let (nx, ny) = (sign * e[1] / len, -sign * e[0] / len);
-            (nx, ny, nx * a[0] + ny * a[1])
-        });
+        let Some(sides) = sides(tri.p) else { continue };
         let left = p0[0].min(p1[0]).min(p2[0]) - 0.5;
         let right = p0[0].max(p1[0]).max(p2[0]) + 0.5;
         let j0 = ((top - 0.5).ceil() as isize).max(y0 as isize) as usize;
@@ -564,11 +603,7 @@ fn draw_tris(band: &mut [Ink], y0: usize, width: usize, tris: &[Tri], colors: &[
             let row = &mut band[(j - y0) * width..(j - y0 + 1) * width];
             for (i, ink) in row.iter_mut().enumerate().take(i1 as usize + 1).skip(i0) {
                 let px = i as f32 + 0.5;
-                let out = sides
-                    .iter()
-                    .map(|&(nx, ny, c)| nx * px + ny * py - c)
-                    .fold(f32::NEG_INFINITY, f32::max);
-                let c = (0.5 - out).min(1.0);
+                let c = tri_cover(&sides, px, py);
                 if c > 0.0 {
                     add_ink(ink, c * tri.gain, color);
                 }
@@ -838,6 +873,7 @@ mod tests {
             color: 0,
             round_a: true,
             round_b: true,
+            head: None,
         }
     }
 
@@ -901,6 +937,42 @@ mod tests {
         for (p, q) in one.iter().zip(&two) {
             assert!((p[0] - q[0]).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn a_stroke_gives_way_under_its_arrowhead() {
+        // A stroke into its head, then the head: inside the head, what the two hide is what the
+        // head hides alone, and by the head's side, what the stroke does
+        let colors = [[1.0, 0.0, 0.0]];
+        let p = [[40.0, 8.0], [28.0, 0.5], [28.0, 15.5]];
+        let mut s = seg([4.0, 8.0], [40.0, 8.0], 1.5, 0.5);
+        s.head = sides(p);
+        let tri = || Tri {
+            p,
+            gain: 0.5,
+            color: 0,
+        };
+        let mut both = band(64, 16);
+        draw_segs(&mut both, 0, 64, &[s], &colors);
+        draw_tris(&mut both, 0, 64, &[tri()], &colors);
+        let head = -(-0.5f32).ln_1p();
+        let at = |x: usize, y: usize| both[y * 64 + x][0];
+        // On the stroke's axis and by its side
+        assert!((at(34, 8) - head).abs() < 1e-5, "{}", at(34, 8));
+        assert!((at(32, 9) - head).abs() < 1e-5, "{}", at(32, 9));
+        // The stroke alone, at the head's opacity
+        assert!((at(15, 8) - head).abs() < 1e-5, "{}", at(15, 8));
+        // Without the head's sides, the stroke inks under the head too
+        let mut twice = band(64, 16);
+        draw_segs(
+            &mut twice,
+            0,
+            64,
+            &[seg([4.0, 8.0], [40.0, 8.0], 1.5, 0.5)],
+            &colors,
+        );
+        draw_tris(&mut twice, 0, 64, &[tri()], &colors);
+        assert!((twice[8 * 64 + 34][0] - 2.0 * head).abs() < 1e-5);
     }
 
     #[test]
