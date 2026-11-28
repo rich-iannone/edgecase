@@ -9,8 +9,9 @@ viewer chooses must be those of the SVG.
 
 The tests need playwright and its Chromium (`pip install edgecase[parity]`, then
 `playwright install chromium`) and are skipped without them, unless `EDGECASE_PARITY_REQUIRED`
-is set, as it is in CI. On a failure the images and a diff of each pair that failed (red where
-they differ) are written to `EDGECASE_PARITY_OUT`, or to the test's temporary directory.
+is set, as it is in CI. Each pair's numbers are written to `numbers.tsv` in
+`EDGECASE_PARITY_OUT`, or in the tests' temporary directory, and on a failure the images and a
+diff of each pair that failed (red where they differ) as well.
 """
 
 import base64
@@ -35,9 +36,11 @@ FLAGS = ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
 # A pixel is off where it differs by more than this, of 255
 OFF = 32
 # The most mean difference and share of pixels off: for the viewer against the PNG, which draw
-# by the model's coverage, against the SVG, which the browser antialiases its own way, and for
-# scenes with labels, whose glyphs come from different font engines
-TOLERANCE = {"raster": (1.0, 1e-4), "svg": (2.0, 1e-4), "labels": (8.0, 0.01)}
+# by the model's coverage, against the SVG, which the browser antialiases its own way (on Linux,
+# thin strokes most), and for scenes with labels, whose glyphs come from different font engines.
+# A label moved by a pixel or two fails, as do the changes of
+# `test_a_small_change_to_the_viewer_fails`
+TOLERANCE = {"raster": (1.0, 1e-4), "svg": (4.0, 1e-4), "labels": (6.0, 0.004)}
 
 # The viewer's page: without its toolbar and corner, so that only the canvases show
 PAGE = """<!doctype html><meta charset="utf-8">
@@ -182,11 +185,16 @@ def page():
 
 @pytest.fixture(scope="module")
 def out(tmp_path_factory):
+    """Where the images of a failure go, and `numbers.tsv`, each comparison's numbers, which CI
+    keeps, so that the tolerances can be set from each platform's"""
     where = os.environ.get("EDGECASE_PARITY_OUT")
     if where:
-        Path(where).mkdir(parents=True, exist_ok=True)
-        return Path(where)
-    return tmp_path_factory.mktemp("parity")
+        folder = Path(where)
+        folder.mkdir(parents=True, exist_ok=True)
+    else:
+        folder = tmp_path_factory.mktemp("parity")
+    (folder / "numbers.tsv").write_text("case\ta\tb\tmean\tshare\n", encoding="utf-8")
+    return folder
 
 
 def draw(page, graph, kw, folder, svg=True):
@@ -222,13 +230,17 @@ def tolerance(a, b, labels):
     return TOLERANCE["labels" if labels else "svg" if "svg" in (a, b) else "raster"]
 
 
-def failures(page, images, labels):
-    """The pairs of `images` that differ by more than their tolerance, as `(a, b, comparison)`."""
+def failures(page, images, labels, numbers=None):
+    """The pairs of `images` that differ by more than their tolerance, as `(a, b, comparison)`,
+    with each pair's numbers added to the file `numbers` as `(file, case)`."""
     names, failed = list(images), []
     for i, a in enumerate(names):
         for b in names[i + 1 :]:
             r = compare(page, images[a], images[b])
             assert r["sizes"] == [[WIDTH * SCALE, HEIGHT * SCALE]] * 2, f"{a}, {b}: {r['sizes']}"
+            if numbers:
+                with numbers[0].open("a", encoding="utf-8") as f:
+                    f.write(f"{numbers[1]}\t{a}\t{b}\t{r['mean']:.4f}\t{r['share']:.6f}\n")
             most_mean, most_share = tolerance(a, b, labels)
             if r["mean"] > most_mean or r["share"] > most_share:
                 failed.append((a, b, r))
@@ -240,7 +252,7 @@ def test_the_viewer_the_png_and_the_svg_draw_alike(name, page, out, tmp_path):
     graph_name, kw, svg = CASES[name]
     labels = kw.get("show_labels", True)
     images, drawn = draw(page, GRAPHS[graph_name](), kw, tmp_path, svg)
-    failed = failures(page, images, labels)
+    failed = failures(page, images, labels, (out / "numbers.tsv", name))
     if failed:
         for which, png in images.items():
             (out / f"{name}-{which}.png").write_bytes(png)
@@ -265,18 +277,21 @@ def test_the_viewer_the_png_and_the_svg_draw_alike(name, page, out, tmp_path):
         ("directed", "float head_len = 8.0 * grow", "float head_len = 9.0 * grow"),
         # Zoomed in, arrowheads up to a fifth of their node across, for a quarter
         ("directed_zoom", "rb / (4.0 * base)", "rb / (5.0 * base)"),
+        # Node labels 2 pixels lower
+        ("labels", ".grow+2;", ".grow+4;"),
     ],
 )
 def test_a_small_change_to_the_viewer_fails(name, old, new, page, tmp_path):
     graph_name, kw, _ = CASES[name]
+    labels = kw.get("show_labels", True)
     images, _ = draw(page, GRAPHS[graph_name](), kw, tmp_path, svg=False)
-    assert not failures(page, images, False)
+    assert not failures(page, images, labels)
     html = tmp_path / "page.html"
     text = html.read_text(encoding="utf-8")
     assert text.count(old) == 1
     html.write_text(text.replace(old, new), encoding="utf-8")
     page.goto(html.as_uri())
-    page.wait_for_function(DRAWN, arg=False, timeout=30_000)
+    page.wait_for_function(DRAWN, arg=labels, timeout=30_000)
     page.evaluate(SETTLE)
     images["viewer"] = page.locator("ec-graph").screenshot()
-    assert failures(page, images, False)
+    assert failures(page, images, labels)
