@@ -1,7 +1,7 @@
 """Static SVG graph renderer for publication-quality small graphs.
 
-Produces clean SVG with optional hover interactivity, visually consistent with Cosmograph's
-aesthetic: filled circles, thin semi-transparent edges, minimal chrome.
+Produces clean SVG with optional hover interactivity: filled circles, thin semi-transparent
+edges, minimal chrome.
 """
 
 from __future__ import annotations
