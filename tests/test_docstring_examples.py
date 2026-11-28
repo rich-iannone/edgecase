@@ -10,8 +10,6 @@ import webbrowser
 from pathlib import Path
 from typing import List, Tuple
 
-import edgecase.viz
-
 
 def extract_code_blocks_from_docstring(docstring: str) -> List[str]:
     """Extract Python code blocks from a docstring.
@@ -113,27 +111,21 @@ def _in_temp_dir():
 
 @contextlib.contextmanager
 def _no_browser():
-    """Stop examples from opening browser tabs, restoring both functions afterwards, and keep
-    the pages that `show()` writes for them in a temporary directory of their own.
+    """Stop examples from opening browser tabs, and keep the pages that `show()` writes for them
+    in a temporary directory of their own, restoring both afterwards.
 
-    (These patches used to be applied inside every namespace and never undone, so each docstring
-    group wrapped `plot_graph` once more and later tests in the same process saw the mocks.)
+    (These patches used to be applied inside every namespace and never undone, so later tests in
+    the same process saw the mocks.)
     """
-    real_plot_graph = edgecase.viz.plot_graph
     real_open = webbrowser.open
     real_tempdir = tempfile.tempdir
 
-    def _plot_graph_no_browser(*args, open_browser=True, **kwargs):
-        return real_plot_graph(*args, open_browser=False, **kwargs)
-
-    edgecase.viz.plot_graph = _plot_graph_no_browser
     webbrowser.open = lambda url, new=0, autoraise=True: True
     with tempfile.TemporaryDirectory() as pages:
         tempfile.tempdir = pages
         try:
             yield
         finally:
-            edgecase.viz.plot_graph = real_plot_graph
             webbrowser.open = real_open
             tempfile.tempdir = real_tempdir
 
@@ -174,7 +166,7 @@ def execute_code_example(
         exec(code, namespace)
         return True, ""
     except ImportError as e:
-        # Examples for optional extras (plot_cosmo() needs cosmograph) can't run without the
+        # Examples for optional extras (an app framework, say) can't run without the
         # package, so they count as skipped rather than failed
         missing = e.name or getattr(e.__cause__, "name", None)
         if missing and missing.split(".")[0] != "edgecase":
@@ -266,12 +258,12 @@ def test_all_docstring_examples():
 
 
 def test_docstring_harness_restores_patches():
-    """test_docstring_examples used to replace viz.plot_graph and webbrowser.open for the rest of
-    the session (wrapping plot_graph once more per docstring group)."""
-    before = (edgecase.viz.plot_graph, webbrowser.open)
+    """test_docstring_examples used to replace webbrowser.open for the rest of the session."""
+    before = (webbrowser.open, tempfile.tempdir)
     with _no_browser():
-        assert edgecase.viz.plot_graph is not before[0]
-    assert (edgecase.viz.plot_graph, webbrowser.open) == before
+        assert webbrowser.open is not before[0]
+        assert tempfile.tempdir != before[1]
+    assert (webbrowser.open, tempfile.tempdir) == before
 
 
 if __name__ == "__main__":
