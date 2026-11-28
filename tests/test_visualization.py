@@ -990,6 +990,85 @@ class TestLegend:
         assert stops and all(s.startswith("var(--ect-") for s in stops)
 
 
+class TestStoredColors:
+    """An attribute whose values are all colors is drawn in them, as they are."""
+
+    def _graph(self, colors):
+        g = _chain()
+        g.set_node_attrs("color", dict(zip(sorted(g.get_node_ids()), colors)))
+        return g
+
+    def test_colors_are_drawn_as_they_are_in_every_theme(self):
+        g = ec.karate_club().colorize_node_attrs("faction", palette=["red", "#00F"])
+        faction = g.get_node_attrs("faction")
+        for theme in ("light", "dark", None):
+            svg = g.plot(color_by="color", theme=theme, seed=1).svg
+            fills = _node_fills(svg)
+            assert {fills[nid] for nid in fills if faction[nid] == 1} == {"#ff0000"}
+            assert set(fills.values()) == {"#ff0000", "#0000ff"}
+            assert 'class="ec-legend"' not in svg
+
+    def test_alpha_and_css_functions(self):
+        g = self._graph(["#ff000080", "rgb(0 128 0 / 50%)", "hsl(240, 100%, 50%)", "navy"] * 2)
+        assert set(_node_fills(g.plot(color_by="color", seed=1).svg).values()) == {
+            "#ff000080",
+            "#00800080",
+            "#0000ff",
+            "#000080",
+        }
+
+    def test_nodes_without_a_color_are_gray(self):
+        from edgecase.svg_renderer import MISSING_COLOR
+
+        g = self._graph(["red", None, "red", "blue", "blue", "red"])
+        fills = _node_fills(g.plot(color_by="color", theme="light", seed=1).svg)
+        assert fills[sorted(g.get_node_ids())[1]] == MISSING_COLOR[0]
+
+    def test_values_not_all_colors_are_groups(self):
+        for colors in (["red", "left"] * 3, ["red", 1] * 3):
+            svg = self._graph(colors).plot(color_by="color", theme="light", seed=1).svg
+            assert "#ff0000" not in _node_fills(svg).values()
+            assert 'class="ec-legend"' in svg
+
+    def test_a_categorical_scale_gives_the_palette(self):
+        g = self._graph(["red", "blue"] * 3)
+        svg = g.plot(color_by="color", color_scale="categorical", theme="light", seed=1).svg
+        assert set(_node_fills(svg).values()) == {"#4e79a7", "#f28e2c"}
+        assert 'class="ec-legend"' in svg
+
+    def test_edges_within_a_color_take_it(self):
+        g = self._graph(["red", "red", "red", "blue", "blue", "red"])
+        strokes = {s for s, _ in _edge_strokes(g.plot(color_by="color", seed=1).svg).values()}
+        assert {"#ff0000", "#0000ff"} <= strokes
+
+    def test_edge_color_by_an_edge_attribute_of_colors(self):
+        g = _chain()
+        eids = sorted(g.get_edge_ids(limit=None))
+        g.set_edge_attrs("hue", {eid: ("teal" if eid % 2 else "#ABC") for eid in eids})
+        svg = g.plot(edge_color_by="hue", theme="light", seed=1).svg
+        strokes = _edge_strokes(svg)
+        assert {eid: s for eid, (s, _) in strokes.items()} == {
+            eid: ("#008080" if eid % 2 else "#aabbcc") for eid in eids
+        }
+        assert 'class="ec-legend"' not in svg
+
+    def test_edge_color_by_a_node_attribute_of_colors(self):
+        g = self._graph(["red", "red", "blue", "blue", "blue", "blue"])
+        strokes = [s for s, _ in _edge_strokes(g.plot(edge_color_by="color", seed=1).svg).values()]
+        assert "#ff0000" in strokes and "#0000ff" in strokes
+        assert sum(s.startswith("var(--ect-") for s in strokes) == 1  # b - c, between colors
+
+    def test_a_filter_of_values_has_no_swatches(self):
+        g = self._graph(["red", "blue"] * 3)
+        with pytest.raises(ValueError, match="drawn as they are, has none"):
+            g.plot(color_by="color", filters=[{"attr": "color", "values": ["red"]}])
+
+    def test_every_backend_draws_them(self):
+        g = self._graph(["#ff000080", "blue"] * 3)
+        for backend in ("png", "viewer"):
+            g.plot(color_by="color", backend=backend, seed=1)
+
+
 class TestEdgeAesthetics:
     def test_edge_color_by_edge_attribute(self):
         g = ec.pipeline()
