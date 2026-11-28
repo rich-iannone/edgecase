@@ -1768,10 +1768,11 @@ impl SceneBuilder {
                 None => darker(&mut pairs, &mut darkened, c)?,
             };
             border.push(table.index(&pairs, edge));
-            // The viewer's borders are at most half as wide as the nodes' radii, and grow with
-            // them
+            // Borders are at most half as wide as the nodes' radii, as the viewer's are, and grow
+            // with them
+            bw = py_min(bw, 0.5 * enc.radii[k]);
             if let Some((_, _, zoom)) = camera {
-                bw = py_min(bw, 0.5 * enc.radii[k]) * zoom.sqrt();
+                bw *= zoom.sqrt();
             }
             border_width.push(bw);
             border_opacity.push(bo);
