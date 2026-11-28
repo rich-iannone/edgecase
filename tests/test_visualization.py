@@ -1094,7 +1094,8 @@ class TestEdgeAesthetics:
 
 _NODE_LABEL = re.compile(
     r'<text x="([\d.-]+)" y="([\d.-]+)" text-anchor="middle" [^>]*?font-size="([\d.]+)" '
-    r'fill="[^"]*" pointer-events="none">([^<]*)</text>'
+    r'fill="[^"]*" stroke="[^"]*" stroke-width="3" stroke-linejoin="round" paint-order="stroke" '
+    r'pointer-events="none">([^<]*)</text>'
 )
 
 
