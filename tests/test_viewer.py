@@ -1477,3 +1477,42 @@ def test_explore_writes_nothing_for_an_empty_graph(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     html = ec.Graph().plot(explore=True)._repr_html_()
     assert "ec-explore" not in html and not list(tmp_path.iterdir())
+
+
+def _shown(monkeypatch, tmp_path, plot, opens=True):
+    """The page that `plot.show()` writes, which it asks the browser to open."""
+    monkeypatch.setattr(svg_renderer.tempfile, "tempdir", str(tmp_path))
+    urls = []
+    monkeypatch.setattr(svg_renderer.webbrowser, "open", lambda url: urls.append(url) or opens)
+    assert plot.show() is None
+    (url,) = urls
+    (file,) = tmp_path.glob("edgecase-*.html")
+    assert url == file.as_uri()
+    return file.read_text(encoding="utf-8")
+
+
+def test_show_opens_a_page_of_the_plots_own(tmp_path, monkeypatch):
+    g = ec.Graph.from_edges([("Café", "Zoë")])
+    page = _shown(monkeypatch, tmp_path, g.plot(seed=1, label_by="label", backend="svg"))
+    assert page.startswith("<!doctype html>") and '<meta charset="utf-8">' in page
+    # The plot as it shows on screen: in the automatic theme, which follows the browser's
+    assert 'content="light dark"' in page and 'class="ec-theme"' in page
+    assert ">Café</text>" in page and 'class="ec-plot"' in page
+
+
+def test_show_opens_the_viewer_with_its_runtime(tmp_path, monkeypatch):
+    page = _shown(monkeypatch, tmp_path, ec.karate_club().plot(backend="viewer", theme="dark"))
+    assert '<ec-graph id="ec-viewer-' in page and svg_renderer._runtime_js() in page
+    assert 'content="dark"' in page
+
+
+def test_show_links_the_explore_button_from_the_page(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "tmp").mkdir()
+    p = ec.karate_club().plot(seed=1, explore="figs/a b.html")
+    assert _explore_link(_shown(monkeypatch, tmp_path / "tmp", p)) == "../figs/a%20b.html"
+
+
+def test_show_without_a_browser_says_where_the_page_is(tmp_path, monkeypatch):
+    with pytest.warns(UserWarning, match=f"the plot is at {re.escape(str(tmp_path))}"):
+        _shown(monkeypatch, tmp_path, ec.karate_club().plot(seed=1), opens=False)
