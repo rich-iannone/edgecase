@@ -4,6 +4,7 @@
 // graph runs no Python for each node or edge. Each step follows what the Python renderer did, to
 // the order of the colors in the table
 use super::color::{darken, mix, Pair, Scale, Stop};
+use super::css;
 use super::geometry::{fit_viewbox, py_max, py_min};
 use super::labels;
 use super::tips::{Cell, Tips};
@@ -223,6 +224,22 @@ fn pick_scale(
         "categorical"
     }
     .into())
+}
+
+/// The colors that the values of `groups` are, as hex, should every one be a string that reads
+/// as a CSS color, as those `Graph.colorize_node_attrs()` stores are, or else None
+fn stored_colors(py: Python<'_>, groups: &Groups) -> Option<Vec<String>> {
+    if groups.firsts.is_empty() {
+        return None;
+    }
+    groups
+        .firsts
+        .iter()
+        .map(|v| {
+            let s = v.bind(py).downcast::<PyString>().ok()?.to_str().ok()?;
+            css::parse(s).ok().map(css::hex)
+        })
+        .collect()
 }
 
 /// Python's `float(v)`
@@ -1013,28 +1030,40 @@ impl SceneBuilder {
             if scale == "categorical" {
                 // Nodes without a value are gray, as on a numeric scale, rather than taking a hue
                 let groups = Groups::new(py, &self.color_values)?;
-                let ranks = groups.ranks(py)?;
-                let colors: Vec<usize> = ranks
-                    .iter()
-                    .map(|&r| pairs.same(&palette[r % palette.len()]))
-                    .collect();
-                let mut items = Vec::new();
-                for g in groups.sorted(&ranks) {
-                    items.push((
-                        "node",
-                        colors[g],
-                        text(&groups.firsts[g])?,
-                        Key::Nodes(Some(g)),
-                        groups.firsts[g].clone_ref(py),
-                    ));
-                }
-                if groups.of.iter().any(Option::is_none) {
-                    items.push(("node", missing, no_value(), Key::Nodes(None), py.None()));
-                }
-                blocks.push(Block::Swatches {
-                    title: title(&self.color_by),
-                    items,
-                });
+                // Values that are all colors are drawn as they are, in either theme and with no
+                // legend, unless color_scale="categorical" asks for the palette's
+                let stored = match color_scale {
+                    None => stored_colors(py, &groups),
+                    Some(_) => None,
+                };
+                let colors: Vec<usize> = match stored {
+                    Some(stored) => stored.iter().map(|c| pairs.same(c)).collect(),
+                    None => {
+                        let ranks = groups.ranks(py)?;
+                        let colors: Vec<usize> = ranks
+                            .iter()
+                            .map(|&r| pairs.same(&palette[r % palette.len()]))
+                            .collect();
+                        let mut items = Vec::new();
+                        for g in groups.sorted(&ranks) {
+                            items.push((
+                                "node",
+                                colors[g],
+                                text(&groups.firsts[g])?,
+                                Key::Nodes(Some(g)),
+                                groups.firsts[g].clone_ref(py),
+                            ));
+                        }
+                        if groups.of.iter().any(Option::is_none) {
+                            items.push(("node", missing, no_value(), Key::Nodes(None), py.None()));
+                        }
+                        blocks.push(Block::Swatches {
+                            title: title(&self.color_by),
+                            items,
+                        });
+                        colors
+                    }
+                };
                 let node_color = groups
                     .of
                     .iter()
@@ -1070,20 +1099,32 @@ impl SceneBuilder {
                 let scale = pick_scale(py, values, &nums, None, "edge_color_by")?;
                 if scale == "categorical" {
                     let groups = Groups::new(py, values)?;
-                    let ranks = groups.ranks(py)?;
-                    let colors: Vec<usize> = ranks
-                        .iter()
-                        .map(|&r| pairs.same(&palette[r % palette.len()]))
-                        .collect();
-                    let mut items = Vec::new();
-                    for g in groups.sorted(&ranks) {
-                        let (key, value) = (Key::EdgeColor(colors[g]), &groups.firsts[g]);
-                        items.push(("edge", colors[g], text(value)?, key, value.clone_ref(py)));
-                    }
-                    blocks.push(Block::Swatches {
-                        title: title(&self.edge_color_by),
-                        items,
-                    });
+                    let colors: Vec<usize> = match stored_colors(py, &groups) {
+                        Some(stored) => stored.iter().map(|c| pairs.same(c)).collect(),
+                        None => {
+                            let ranks = groups.ranks(py)?;
+                            let colors: Vec<usize> = ranks
+                                .iter()
+                                .map(|&r| pairs.same(&palette[r % palette.len()]))
+                                .collect();
+                            let mut items = Vec::new();
+                            for g in groups.sorted(&ranks) {
+                                let (key, value) = (Key::EdgeColor(colors[g]), &groups.firsts[g]);
+                                items.push((
+                                    "edge",
+                                    colors[g],
+                                    text(value)?,
+                                    key,
+                                    value.clone_ref(py),
+                                ));
+                            }
+                            blocks.push(Block::Swatches {
+                                title: title(&self.edge_color_by),
+                                items,
+                            });
+                            colors
+                        }
+                    };
                     EdgeColors::Each(groups.of.iter().map(|g| g.map(|g| colors[g])).collect())
                 } else {
                     let (colors, ends) =
@@ -1110,10 +1151,14 @@ impl SceneBuilder {
             EdgeColorBy::Nodes(values) => {
                 let groups = Groups::new(py, values)?;
                 let ranks = groups.ranks(py)?;
-                let colors: Vec<usize> = ranks
-                    .iter()
-                    .map(|&r| pairs.same(&palette[r % palette.len()]))
-                    .collect();
+                let stored = stored_colors(py, &groups);
+                let colors: Vec<usize> = match &stored {
+                    Some(stored) => stored.iter().map(|c| pairs.same(c)).collect(),
+                    None => ranks
+                        .iter()
+                        .map(|&r| pairs.same(&palette[r % palette.len()]))
+                        .collect(),
+                };
                 let cross = match cross_community_color.as_deref().filter(|c| !c.is_empty()) {
                     Some(c) => pairs.same(c),
                     None => pairs.id(self.colors.cross.clone()),
@@ -1132,6 +1177,7 @@ impl SceneBuilder {
                     _ => false,
                 };
                 match blocks.first_mut() {
+                    _ if stored.is_some() => {}
                     Some(Block::Swatches { items, .. }) if same_key => items.push(cross_item()),
                     _ => {
                         let mut items = Vec::new();
@@ -2060,5 +2106,35 @@ mod tests {
         let step = 1.0 / 6.0;
         let want: Vec<f64> = (0..7).map(|k| (k as f64 - 3.0) * step).collect();
         assert_eq!(bows, want);
+    }
+
+    #[test]
+    fn values_that_are_all_colors_are_stored_colors() {
+        Python::with_gil(|py| {
+            let values = |list: &[Option<PyObject>]| -> Values {
+                list.iter()
+                    .map(|v| v.as_ref().map(|v| v.clone_ref(py)))
+                    .collect()
+            };
+            let text = |s: &str| Some(PyString::new(py, s).into_any().unbind());
+            let colors = |list: &[Option<PyObject>]| {
+                stored_colors(py, &Groups::new(py, &values(list)).unwrap())
+            };
+            let all = [
+                text("#1F77B4"),
+                None,
+                text("red"),
+                text("rgb(0 128 0 / 50%)"),
+                text("#1F77B4"),
+                text("#0f08"),
+            ];
+            let want = ["#1f77b4", "#ff0000", "#00800080", "#00ff0088"];
+            assert_eq!(colors(&all), Some(want.map(String::from).to_vec()));
+            // Values that aren't all colors, or aren't strings, are categories
+            assert_eq!(colors(&[text("red"), text("left")]), None);
+            let one = Some(1i32.into_pyobject(py).unwrap().into_any().unbind());
+            assert_eq!(colors(&[text("red"), one]), None);
+            assert_eq!(colors(&[None, None]), None);
+        });
     }
 }
