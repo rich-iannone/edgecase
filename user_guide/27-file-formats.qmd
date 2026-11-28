@@ -139,15 +139,15 @@ ec.to_gexf(karate, "karate.gexf", description="Zachary's karate club", keywords=
 ```
 
 The two `colorize_node_attrs()` and `rescale_node_attrs()` methods are described in
-[Aesthetics](aesthetics.qmd#visual-attributes-for-the-interactive-views). `description=` and
+[Aesthetics](aesthetics.qmd#stored-colors-and-sizes). `description=` and
 `keywords=` fill in the file's metadata, which Gephi shows in its project overview. The work can
 also go the other way. [`from_gexf()`](../reference/from_gexf.qmd) reads Gephi's positions back into
-a `pos` attribute, and its colors and sizes into `color` and `size`, so a layout made by hand in
-Gephi can be drawn by `plot()`:
+a `pos` attribute, and its colors and sizes into `color` and `size`, so a layout and colors made
+by hand in Gephi can be drawn by `plot()`, with `color_by="color"` drawing the colors as they are:
 
 ```{python}
 from_gephi = ec.from_gexf("karate.gexf")
-from_gephi.plot(layout="pos", color_by="faction", show_labels=False, node_size=7)
+from_gephi.plot(layout="pos", color_by="color", show_labels=False, node_size=7)
 ```
 
 `return_meta=True` also returns the file's metadata, such as its creator and description, as a
