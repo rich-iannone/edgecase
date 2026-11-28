@@ -2751,7 +2751,8 @@ def _legend_off(entries: List[Tuple[Any, str, Any]], filters: List[Dict[str, Any
             what = "nodes or edges" if f["of"] is None else of
             raise ValueError(
                 f"filters: a filter of 'values' needs swatches in the legend for {attr!r} of the "
-                f"{what}; color the plot by it (color_by= or edge_color_by=), with legend=True"
+                f"{what}; color the plot by it (color_by= or edge_color_by=), with legend=True "
+                "(an attribute of colors, drawn as they are, has none)"
             )
         off.update(k for k in places if _json_scalar(entries[k][2]) not in f["values"])
     return sorted(off)
