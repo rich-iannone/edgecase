@@ -30,7 +30,7 @@ A view (`plot(view=...)`, the viewer's camera) is a centre `c` and a zoom.
 - Positions: `home + (p − c)·zoom`, where `home` is the viewBox's centre (`builder.rs`, the camera
   in `scene()`; the viewer's `view()`).
 - Node radii grow by `√zoom`; edge widths, fonts and label gaps stay in pixels.
-- Node borders are at most half the radius, `min(bw, 0.5·r)`, then grow by `√zoom`.
+- Node borders grow by `√zoom`, after they are held to half the radius.
 - Arrowheads grow with the node they point at, by
   `zoomed = clamp(min(√zoom, r_tgt / (4·base)), 1, 3)` with `base = max(w / 1.2, 0.6)`: the head
   is drawn as for an edge of width `1.2·base·zoomed` (`builder.rs` head widths; `LINK_VS`).
@@ -41,16 +41,17 @@ A view (`plot(view=...)`, the viewer's camera) is a centre `c` and a zoom.
 
 ## Painter's order
 
-The background, then the edges, the edge labels, the nodes, the node labels and the legend
+The background, then the edges, the nodes, the edge labels, the node labels and the legend
 (`svg::draw()`). Edges and nodes are each drawn in order of highlight level, muted first. The
 raster backend draws the edges and nodes as one image and the SVG the rest over it. The viewer
 draws the edges into a density buffer that `TONE_FS` turns into color, then the nodes, then the
-labels on a canvas over the marks.
+labels on a canvas over the marks, the edges' after the nodes'.
 
 ## Nodes
 
 - A disc of radius `r` with a border centred on its edge, `bw` wide, of opacity `bo`. By default
-  the border is a darker version of the fill, 1.5 wide at opacity 0.3.
+  the border is a darker version of the fill, 1.5 wide at opacity 0.3. A border is at most half
+  as wide as the radius, `min(bw, 0.5·r)` (`builder.rs`, `POINT_VS`).
 - Coverage is `clamp(r + 0.5 − d, 0, 1)` at distance `d` from the centre, and the border's
   `clamp(bw/2 + 0.5 − |d − r|, 0, 1)` (`raster::draw_discs()`, `POINT_FS`).
 - A node smaller than a pixel (`r < 0.5`) is drawn at `r = 0.5` with its fill times `(r / 0.5)²`;
@@ -79,8 +80,12 @@ labels on a canvas over the marks.
   `lr = 1.2·r·loop_size`, control height `cp = 1.6·lr`, the first and last controls leaning out by
   `0.3·cp` and the top `0.2·lr` above the arcs' meeting.
 - **Arrowheads** (`geometry::arrow()`; `LINK_VS`): `scale = max(width / 1.2, 0.6)`, a triangle
-  `8·scale` long and `5·scale` wide with its tip on the target's border.
-- **Stroke:** round caps and joins, `width` wide. A stroke thinner than a pixel is drawn a pixel
+  `8·scale` long and `5·scale` wide with its tip on the target's border. Where the head covers
+  the stroke, the stroke gives way, so that the two are inked once: the SVG draws them as one
+  group, the raster leaves the stroke out under the head (`raster::push_edge()`,
+  `raster::draw_segs()`) and the viewer takes the head's coverage out of the stroke's
+  (`LINK_FS`).
+- **Stroke:** round caps and joins (the viewer's are square), `width` wide. A stroke thinner than a pixel is drawn a pixel
   wide with its opacity times its width in pixels (`raster::shapes()`, `LINK_VS`, `loneAt()`).
   Coverage is `clamp(0.5 + distance inside, 0, 1)`.
 - **Routed** edges (Catmull-Rom cubics through the router's points, `geometry::catmull_rom()`)
@@ -118,7 +123,8 @@ With `highlight=`, each node and edge has a level: 0 (muted), 1 (soft) or 2 (acc
   otherwise up to `AUTO_MAX` (30), or `max_labels=`. Those are taken in order of level (accent
   first), radius, degree and index, each unless its box comes within `GAP` (2) of one taken
   before.
-- The viewer draws the first taken over the rest, with a halo of the background 3 wide.
+- The first taken is drawn over the rest, each ringed by a halo of the background 3 wide
+  (`svg::draw_labels()`, `labelLayer()`).
 
 ## Edge labels
 
@@ -136,23 +142,21 @@ With `highlight=`, each node and edge has a level: 0 (muted), 1 (soft) or 2 (acc
 - The viewer has hover, the controls and the simulation, and its arrowheads grow toward
   `HEAD_GAIN` (0.85) opacity as they grow with the zoom.
 - The raster's `Tone::EqHist` has no counterpart in the viewer (nor in `plot()`'s `edge_tone=`).
-
-## Known divergences
-
-The parity tests measure these.
-
-- The SVG has no halo under node labels; the viewer does.
-- Label widths: the Rust choice estimates `CHAR_W` (0.58) of the font per character, while the
-  viewer measures the text, so near a collision the two can take different labels. The glyphs
-  come from different font engines (Chrome; fontdb and resvg in `overlay.rs`).
-- Without a view, the static backends don't clamp a node's border to half its radius.
-- The raster's curved edges and self-loops run on under the arrowhead, which adds ink twice
-  there; the SVG draws line and head as one group, and the viewer's stroke gives way under the
-  head.
 - Where edges of different colors cross, the SVG shows the last drawn on top, and the raster and
   the viewer the density-weighted mean.
 - The viewer's `lone` is the median of up to 4096 edges, evenly spread.
-- The viewer draws edge labels over the nodes; the SVG under them.
+
+## Known divergences
+
+The parity tests measure these, and their tolerances allow for them.
+
+- Label widths: the Rust choice estimates `CHAR_W` (0.58) of the font per character, while the
+  viewer measures the text, so near a collision the two can take different labels. The glyphs
+  come from different font engines (Chrome; fontdb and resvg in `overlay.rs`).
+- The viewer's strokes end square where the others' are round. The round end is mostly under
+  the node, but a curved edge's shows past its arrowhead's tip.
+- The browser antialiases the SVG's strokes its own way, thin ones most (on Linux, by up to 3 of
+  255 over the pixels drawn).
 
 ## Shared constants
 
