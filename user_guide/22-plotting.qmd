@@ -56,8 +56,9 @@ of ten thousand edges to a megabyte or two.
 
 `plot()` returns a `StepPlayer` object, the same kind of object that the traversal and step
 replays return (see [Traversals](traversals.qmd) and [The step log](step-log.qmd)). Notebooks
-and Quarto documents display it automatically when it is the last expression of a cell. Elsewhere,
-its `svg` property holds the raw SVG markup as a string:
+and Quarto documents display it automatically when it is the last expression of a cell. From a
+script or the Python prompt, `show()` opens it in a tab of the web browser, with its tooltips and
+controls. Its `svg` property holds the raw SVG markup as a string:
 
 ```{python}
 player = karate.plot(seed=1)
