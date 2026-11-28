@@ -34,6 +34,17 @@ pub fn parse(color: &str) -> PyResult<Rgba> {
     })
 }
 
+/// `color` as hex, with its alpha where it has one
+pub fn hex([r, g, b, a]: Rgba) -> String {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let rgb = format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b));
+    if a < 1.0 {
+        format!("{rgb}{:02x}", byte(a))
+    } else {
+        rgb
+    }
+}
+
 /// The hex digits of `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`
 fn hex_color(hex: &str) -> Option<Rgba> {
     if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -306,6 +317,22 @@ mod tests {
             assert_eq!(bytes(color), want, "{color}");
         }
         assert!(NAMES.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    #[test]
+    fn colors_are_written_as_hex() {
+        for (color, want) in [
+            ("#3366CC", "#3366cc"),
+            ("#36c", "#3366cc"),
+            ("#3366ccff", "#3366cc"),
+            ("#3366cc80", "#3366cc80"),
+            ("steelblue", "#4682b4"),
+            ("rgba(255, 0, 128, 0.5)", "#ff008080"),
+            ("hsl(120, 100%, 25%)", "#008000"),
+            ("transparent", "#00000000"),
+        ] {
+            assert_eq!(hex(parse(color).unwrap()), want, "{color}");
+        }
     }
 
     #[test]
