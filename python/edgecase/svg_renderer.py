@@ -19,8 +19,10 @@ import random
 import re
 import struct
 import sys
+import tempfile
 import urllib.parse
 import warnings
+import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
@@ -221,8 +223,9 @@ class _Colors:
                 return self._own(drawn), self._for_file(drawn) if self.save_light else None
 
         own = self._own(svg_str)
+        scheme = "light dark" if self.auto else self.scheme()
         result = StepPlayer(
-            own, html_str, for_files, png, own_svg, viewer, graph, home, state, explore
+            own, html_str, for_files, png, own_svg, viewer, graph, home, state, explore, scheme
         )
         if output:
             result.save(output)
@@ -504,7 +507,8 @@ class StepPlayer:
 
     Returned by `Graph.play()`, `Graph.plot()`, and `Graph.plot_traversal()`. Renders inline in
     Jupyter via `_repr_html_`, with a PNG image of a plot (`_repr_png_`) for where HTML doesn't
-    show, and can be saved with `.save()`. `.as_raw_html()` gives the HTML for a page of one's own.
+    show, can be saved with `.save()`, and opens in a web browser with `.show()`.
+    `.as_raw_html()` gives the HTML for a page of one's own.
 
     A plot drawn with `backend="viewer"` shows as a widget in a notebook's kernel (JupyterLab,
     Jupyter Notebook, VS Code, Colab, and marimo), whose `.selection`, `.view` and `.filters`
@@ -524,6 +528,7 @@ class StepPlayer:
         home: Optional[Dict[str, float]] = None,
         state: Optional[Dict[str, Any]] = None,
         explore: Optional[Tuple[Path, str]] = None,
+        scheme: str = "light dark",
     ) -> None:
         self._svg = svg_str
         # Without the viewer's runtime, for a plot of the viewer's
@@ -553,6 +558,8 @@ class StepPlayer:
         self._callbacks: List[Callable[[str, Any], Any]] = []
         # For a figure with an Explore button: the viewer's file, and the link to it in the HTML
         self._explore = explore
+        # The `color-scheme` of a page of the rendering's own, as `show()` writes it
+        self._scheme = scheme
 
     @property
     def svg(self) -> str:
@@ -870,12 +877,7 @@ class StepPlayer:
             self._draw_svg()
         svg_str, html_str = self._for_files or (self._svg, self._html)
         if suffix in (".html", ".htm"):
-            if self._explore is not None:
-                # The Explore button's link, from where the file is
-                file, href = self._explore
-                old = f'class="ec-explore" href="{href}"'
-                html_str = html_str.replace(old, f'class="ec-explore" href="{_href(file, p)}"', 1)
-            p.write_text(self._with_runtime(html_str, "inline"), encoding="utf-8")
+            p.write_text(self._html_at(html_str, p), encoding="utf-8")
         elif suffix == ".svg":
             p.write_text(svg_str, encoding="utf-8")
         elif suffix == ".png":
@@ -889,6 +891,41 @@ class StepPlayer:
             raise ValueError(
                 f"Can't save to {str(path)!r}: the extension must be .html, .svg or .png"
             )
+
+    def _html_at(self, html_str: str, page: Path) -> str:
+        """`html_str` with the runtime, for a file at `page`: with the Explore button's link
+        from there."""
+        if self._explore is not None:
+            file, href = self._explore
+            old = f'class="ec-explore" href="{href}"'
+            html_str = html_str.replace(old, f'class="ec-explore" href="{_href(file, page)}"', 1)
+        return self._with_runtime(html_str, "inline")
+
+    def show(self) -> None:
+        """Open the rendering in a tab of the default web browser.
+
+        This is for a script or the Python prompt, where nothing displays a plot. The rendering
+        is written as a page of its own, with its tooltips and controls, to a temporary file,
+        which the browser opens. The page is as the plot shows on screen: in the automatic
+        theme, unless `theme=` set one, it follows the browser's color scheme, where a file
+        that `save()` writes is light. A plot of the viewer's starts as it was drawn, rather
+        than at a selection, view or filters set since. Where no browser can be opened, as on a
+        server without a display, a warning says where the file is.
+
+        Examples
+        --------
+        ```python
+        import edgecase as ec
+
+        ec.karate_club().plot(color_by="faction", backend="viewer").show()
+        ```
+        """
+        fd, name = tempfile.mkstemp(prefix="edgecase-", suffix=".html")
+        os.close(fd)
+        path = Path(name)
+        path.write_text(_page(self._html_at(self._html, path), self._scheme), encoding="utf-8")
+        if not webbrowser.open(path.as_uri()):
+            warnings.warn(f"No web browser could be opened; the plot is at {path}", stacklevel=2)
 
     def __repr__(self) -> str:
         return f"StepPlayer({len(self._svg)} chars)"
@@ -2384,6 +2421,11 @@ def _explore_page(html_str: str, colors: "_Colors") -> str:
     and the button, where it can, fetches it and puts what its `.ec-explored` holds in the
     figure's place, running the runtime if the page hasn't (see `_EXPLORE_JS`)."""
     scheme = "light dark" if colors.auto else colors.scheme()
+    return _page(f'<div class="ec-explored">\n{html_str}\n</div>\n{runtime_tags()}', scheme)
+
+
+def _page(body: str, scheme: str) -> str:
+    """A page of its own for `body`, in the `color-scheme` `scheme`."""
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -2393,10 +2435,7 @@ def _explore_page(html_str: str, colors: "_Colors") -> str:
 <title>Plot</title>
 </head>
 <body style="margin:0;padding:8px">
-<div class="ec-explored">
-{html_str}
-</div>
-{runtime_tags()}
+{body}
 </body>
 </html>
 """
