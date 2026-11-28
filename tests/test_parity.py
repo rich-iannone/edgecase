@@ -118,8 +118,16 @@ def _looped():
     return ec.Graph.from_edges(edges + [(3, 3), (8, 8), (8, 8)], directed=True)
 
 
+def _stored():
+    """The karate club with its factions' colors stored on the nodes, one of them translucent."""
+    graph = ec.karate_club().colorize_node_attrs("faction", palette=["#e15759", "#59a14f"])
+    graph.set_node_attrs("color", {1: "rgb(78 121 167 / 60%)", 34: "rgb(78 121 167 / 60%)"})
+    return graph
+
+
 GRAPHS = {
     "karate": ec.karate_club,
+    "stored": _stored,
     "les_miserables": ec.les_miserables,
     "looped": _looped,
     "jazz": ec.jazz,
@@ -132,6 +140,7 @@ CASES = {
     "shaded": ("karate", {**KARATE, "show_labels": False, "shade": True}, True),
     "curved": ("karate", {**KARATE, "show_labels": False, "curved_edges": True}, True),
     "dark": ("karate", {**KARATE, "show_labels": False, "theme": "dark"}, True),
+    "stored": ("stored", {"color_by": "color", "show_labels": False, "theme": "dark"}, True),
     "thin": (
         "karate",
         {"show_labels": False, "node_size": 1.5, "edge_width": 0.3, "view": {"zoom": 1}},
