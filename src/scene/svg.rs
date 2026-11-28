@@ -137,16 +137,19 @@ pub fn draw(scene: &Scene, style: &Style<'_>) -> String {
     if style.raster.is_none() {
         draw_gradients(scene, style, &mut out);
     }
-    // The painter's algorithm: edges first, nodes over them and labels over those
+    // The painter's algorithm: edges first, nodes over them and labels over those, as the
+    // viewer draws them
     match style.raster {
-        Some((edges, _)) => out.push(edges),
-        None => draw_edges(scene, style, &mut out),
+        Some((edges, nodes)) => {
+            out.push(edges);
+            out.push(nodes);
+        }
+        None => {
+            draw_edges(scene, style, &mut out);
+            draw_nodes(scene, style, &mut out);
+        }
     }
     draw_edge_labels(scene, style, &mut out);
-    match style.raster {
-        Some((_, nodes)) => out.push(nodes),
-        None => draw_nodes(scene, style, &mut out),
-    }
     draw_labels(scene, style, &mut out);
     if let Some(legend) = style.legend {
         out.push(legend);
@@ -674,7 +677,8 @@ fn draw_labels(scene: &Scene, style: &Style<'_>, out: &mut Parts) {
     };
     let nodes = &scene.nodes;
     let size = labels.font_size;
-    for (k, text) in labels.texts.iter().enumerate() {
+    // Ringed by the background, and the first in order of priority over the rest
+    for &k in labels.order.iter().rev() {
         if !labels.shown[k] {
             continue;
         }
@@ -683,13 +687,15 @@ fn draw_labels(scene: &Scene, style: &Style<'_>, out: &mut Parts) {
         let _ = write!(
             out.part(),
             "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-family=\"{}\" \
-             font-size=\"{}\" fill=\"{}\" pointer-events=\"none\">{}</text>",
+             font-size=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"3\" \
+             stroke-linejoin=\"round\" paint-order=\"stroke\" pointer-events=\"none\">{}</text>",
             F1(nodes.x[k]),
             F1(ly),
             style.font_family,
             F1(size),
             style.colors[labels.colors[k]],
-            Escaped(text)
+            style.bg,
+            Escaped(&labels.texts[k])
         );
     }
 }
