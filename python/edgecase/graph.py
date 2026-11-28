@@ -4585,7 +4585,10 @@ class Graph:
             community numbers, booleans) is taken as groups. Each group gets a color of `palette=`,
             in the sorted order of the values, and edges whose two endpoints share a group are
             drawn in that group's color. Nodes lacking a value are gray, with groups or on a color
-            scale. Default is `None` (all nodes share one color).
+            scale. An attribute whose values are all color strings (hex, CSS color names, `rgb()`
+            or `hsl()`), such as those `colorize_node_attrs()` writes, is drawn in those colors as
+            they are, the same in both themes and with no legend; `color_scale="categorical"`
+            gives it the palette's colors instead. Default is `None` (all nodes share one color).
         edge_color_by
             What to color edges by. The name of an edge attribute colors each edge by its value:
             fractional numbers get a sequential color scale (and edges are drawn more opaque,
@@ -4595,8 +4598,9 @@ class Graph:
             whose endpoints share a value gets that group's palette color, and an edge connecting
             two different groups (or a node with the attribute to one without it) gets
             `cross_community_color=`. When set, this takes precedence over the edge coloring done
-            by `color_by=`. Like `color_by=`, it also accepts `"label"`, `"degree"` and `"id"`,
-            and a name that no node or edge has raises `ValueError`. Default is `None`.
+            by `color_by=`. Values that are all color strings are drawn as they are, as with
+            `color_by=`. Like `color_by=`, it also accepts `"label"`, `"degree"` and `"id"`, and
+            a name that no node or edge has raises `ValueError`. Default is `None`.
         size_by
             Numeric node attribute to map to node radius, or `"degree"`. Values are min-max
             scaled so that radii range from half to twice the base `node_size=`. Nodes with a
@@ -35479,7 +35483,9 @@ class Graph:
         values than palette colors, the palette is recycled from the start, which means
         different values can end up with the same color.
 
-        This is the usual way to make groups visible in a plot, for example:
+        `plot(color_by="color")` then draws the nodes in the stored colors as they are, in every
+        backend and theme. This is a way to make groups visible in a plot with colors fixed ahead
+        of time, for example:
 
         - coloring nodes by detected community (`cmty_louvain()` and friends)
         - distinguishing node types or categories (e.g., person vs. organization)
@@ -35504,9 +35510,9 @@ class Graph:
             output of a `return_dict=True` computation. If given, it takes precedence over
             `node_attr_from=` and `nodes=`. Default is `None`.
         node_attr_to
-            Name of the node attribute to write the colors to. Default is `"color"`, which the
-            interactive graph widget uses to fill nodes. Any existing values in this attribute are
-            overwritten for the colored nodes.
+            Name of the node attribute to write the colors to. Default is `"color"`. `plot()`
+            fills nodes with the colors when `color_by=` names the attribute. Any existing values
+            in this attribute are overwritten for the colored nodes.
         palette
             Either the name of a built-in palette or a list of color strings (e.g.,
             `["#e41a1c", "#377eb8"]`). Built-in names include the ColorBrewer qualitative sets
@@ -35541,8 +35547,7 @@ class Graph:
         See Also
         --------
         rescale_node_attrs : Map numeric values onto a range, for node sizes.
-        plot_vis : The interactive view, which fills nodes with their `color`.
-        plot : Color a static plot by an attribute directly, with `color_by=`.
+        plot : Draw the stored colors with `color_by=`, or color by an attribute directly.
 
         Examples
         --------
@@ -35575,7 +35580,7 @@ class Graph:
         graph.get_node_df().select("label", "kind", "color", "fill")
         ```
 
-        ### Communities for the interactive view
+        ### Drawing the stored colors
 
         Zachary's karate club split in two after a dispute between its instructor (member 0) and
         its administrator (member 33). Louvain finds four communities in the club's ties, and
@@ -35590,16 +35595,16 @@ class Graph:
         counts.sort("community")
         ```
 
-        The `color` attribute is what `plot_vis()` fills nodes with. Three of the communities lie
-        within one faction, and the fourth adds member 9, who joined John A.'s side, to 11 members
-        of Mr. Hi's. Click a node to see its attributes:
+        `color_by="color"` draws the nodes in those colors, and edges within a community in its
+        color. Three of the communities lie within one faction, and the fourth adds member 9, who
+        joined John A.'s side, to 11 members of Mr. Hi's:
 
         ```{python}
-        karate.plot_vis(width=600, height=420, static=True)
+        karate.plot(color_by="color", width=600, height=420, seed=1)
         ```
 
-        [Aesthetics](../user-guide/aesthetics.qmd#visual-attributes-for-the-interactive-views)
-        explains why the interactive views need stored colors, and why `plot()` ignores them.
+        [Aesthetics](../user-guide/aesthetics.qmd#stored-colors-and-sizes) compares stored colors
+        with the mappings of `plot()`.
         """
         from edgecase.colors import get_palette
 
@@ -35798,8 +35803,8 @@ class Graph:
         )
         ```
 
-        [Aesthetics](../user-guide/aesthetics.qmd#visual-attributes-for-the-interactive-views)
-        explains why the interactive views need stored sizes, and why `plot()` ignores them.
+        [Aesthetics](../user-guide/aesthetics.qmd#stored-colors-and-sizes) compares stored sizes
+        with the mappings of `plot()`.
         """
         # Default range
         if range is None:
