@@ -491,7 +491,7 @@ routes = ec.from_pandas_edgelist(flights, source="from", target="to", edge_attr=
 | DAGs and trees            | `topological_generations()`, `dag_longest_path()`, `transitive_reduction()`, `immediate_dominators()`, `minimum_spanning_tree()`, `steiner_tree()`, `tree_decomposition()` |
 | Spectral                  | `laplacian_matrix()`, `adjacency_spectrum()`, `fiedler_vector()`, `algebraic_connectivity()`, `spectral_bisection()`, `magnetic_laplacian_matrix()` |
 | Building graphs           | 85 generators (`add_gnp_graph()`, `add_lfr_graph()`, `add_smallworld_graph()`, ...), 20 bundled datasets, set operations, products and `from_cypher()` |
-| Plotting                  | `plot()` (static SVG), `plot_vis()` (interactive), `plot_cosmo()` (GPU, for large graphs), `plot_traversal()`, `play()`, and 13 `layout_*()` methods |
+| Plotting                  | `plot()` (static SVG, or the WebGL viewer for interactive and large graphs), `plot_traversal()`, `play()`, and 13 `layout_*()` methods |
 
 </details>
 
