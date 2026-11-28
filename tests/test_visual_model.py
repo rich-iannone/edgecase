@@ -157,6 +157,7 @@ SITES = {
     ],
     "HALO": [
         (SVG, 'stroke-width=\\"#\\" stroke-linejoin=\\"round\\" paint-order=\\"stroke\\"'),
+        (SVG, 'fill=\\"{}\\" stroke=\\"{}\\" stroke-width=\\"#\\"'),
         (VIEWER, 'lineWidth: #, strokeStyle: v.bg, textAlign: "center"'),
     ],
 }
