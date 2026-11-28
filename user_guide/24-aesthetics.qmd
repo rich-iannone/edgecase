@@ -20,7 +20,7 @@ groups are linked. These *aesthetic mappings* translate node attributes into vis
 `edge_color_by=` for edge colors. Each takes the name of a node attribute, so anything stored on
 the nodes can drive the drawing, whether it came with the data, was set with `set_node_attrs()`, or
 was computed by an analysis method such as `pagerank()` or `cmty_louvain()`. This page shows how to
-use them, how to choose a palette, and how to prepare visual attributes for the interactive views.
+use them, how to choose a palette, and how to store colors and sizes on the graph.
 
 ## Coloring nodes by category
 
@@ -206,16 +206,16 @@ to the rest: Myriel, for example, is the only link between the fan of minor char
 and the rest of the cast. The drawing shows in
 one picture both how the cast divides into storylines and which characters hold them together.
 
-## Visual attributes for the interactive views
+## Stored colors and sizes
 
-`plot()` computes its colors and sizes from the mappings at drawing time. The interactive views of
-[Interactive widgets](interactive.qmd) work differently: they read visual properties stored on
-the nodes themselves, a `color` attribute holding a color string and a `size` attribute holding a
-number. Two methods prepare these attributes.
+`plot()` computes its colors and sizes from the mappings at drawing time. A graph can also carry
+them as node attributes: a `color` attribute holding a color string and a `size` attribute
+holding a number. Gephi's GEXF files hold them, and [`to_gexf()`](../reference/to_gexf.qmd)
+writes them (see [File formats](file-formats.qmd#gexf)). Two methods prepare these attributes.
 
 [`colorize_node_attrs()`](../reference/Graph.colorize_node_attrs.qmd) maps a categorical attribute
-to colors and writes them to the `color` attribute. Unlike `color_by=`, it sorts the distinct
-values before assigning colors, so the same values always get the same colors.
+to colors and writes them to the `color` attribute, so that the colors are fixed once for every
+drawing and file made from the graph.
 [`rescale_node_attrs()`](../reference/Graph.rescale_node_attrs.qmd) maps a numeric attribute
 linearly onto a range and writes the results to the `size` attribute:
 
@@ -229,9 +229,18 @@ Both methods modify the graph in place, and `node_attr_to=` writes to an attribu
 `color` or `size`. `colorize_node_attrs()` also accepts a list of colors instead of a palette name,
 and `alpha=` adds transparency. Both record the mapping on the graph, and
 [`describe()`](../reference/Graph.describe.qmd) lists the recorded mappings under "Node
-aesthetics", which documents how a figure was made. The stored colors are used by
-[`plot_vis()`](interactive.qmd) and the graph widget; `plot()` itself ignores them and uses its
-own mappings.
+aesthetics", which documents how a figure was made.
+
+`color_by=` draws an attribute whose values are all color strings (hex, CSS color names, `rgb()` or
+`hsl()`) in those colors as they are, rather than giving its values the palette's colors. The
+colors are the same in both themes, and the legend leaves them out, since they stand for no values
+of their own. `edge_color_by=` does the same, and `color_scale="categorical"` gives such an
+attribute the palette's colors after all. Stored sizes are numbers like any other, so `size_by=`
+scales them as it scales PageRank:
+
+```{python}
+karate.plot(color_by="color", size_by="size", label_by="label", seed=1)
+```
 
 ## Summary
 
@@ -242,5 +251,5 @@ own mappings.
 | `size_by=` | a numeric node attribute, or `"degree"`, to node size | half to twice `node_size=` |
 | `edge_color_by=` | a node attribute to edge colors, by endpoint group | cross-group edges get `cross_community_color=` |
 | `edge_opacity=` | edge transparency | default `0.4` |
-| `colorize_node_attrs()` | a categorical attribute to stored `color` values | for the interactive views |
-| `rescale_node_attrs()` | a numeric attribute to stored `size` values | for the interactive views |
+| `colorize_node_attrs()` | a categorical attribute to stored `color` values | drawn as they are by `color_by="color"` |
+| `rescale_node_attrs()` | a numeric attribute to stored `size` values | written to GEXF files by `to_gexf()` |
