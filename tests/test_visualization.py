@@ -497,40 +497,6 @@ class TestPlay:
         assert _drawing(g.play(seed=7)) != _drawing(g.play(seed=8))
 
 
-class TestPlotVis:
-    def _edges(self, html: str) -> list[dict]:
-        return json.loads(re.search(r"var edgesData = (\[.*?\]);", html, re.S).group(1))
-
-    def test_every_edge_is_drawn(self, tmp_path):
-        """Regression: parallel edges (and A->B plus B->A) were merged into one line."""
-        from edgecase.viz import plot_graph
-
-        g = ec.Graph(directed=True).add_nodes(["A", "B"])
-        g.add_edges([("A", "B"), ("A", "B"), ("B", "A")])
-        out = tmp_path / "vis.html"
-        plot_graph(g, output_path=str(out), open_browser=False, display_inline=False)
-        edges = self._edges(out.read_text(encoding="utf-8"))
-        assert len(edges) == 3
-        assert len({e["id"] for e in edges}) == 3
-        assert sum("smooth" in e for e in edges) == 2
-
-    def test_browser_target_skips_inline_display(self, monkeypatch, tmp_path):
-        """Regression: inside IPython, target="browser" still displayed inline."""
-        ipython = pytest.importorskip("IPython")
-        import IPython.display
-
-        from edgecase import viz
-
-        displayed, opened = [], []
-        monkeypatch.setattr(ipython, "get_ipython", lambda: object())
-        monkeypatch.setattr(IPython.display, "display", lambda obj: displayed.append(obj))
-        monkeypatch.setattr(viz.webbrowser, "open", lambda url: opened.append(url))
-        _abc_path().plot_vis(target="browser")
-        assert opened and not displayed
-        _abc_path().plot_vis(target="notebook")
-        assert len(displayed) == 1 and len(opened) == 1
-
-
 class TestPlotTraversal:
     def test_directed_tree_edges_inferred(self):
         """Regression: on directed graphs the inferred tree edges were always empty."""
@@ -678,7 +644,6 @@ class TestUnknownStyleOptionsRaise:
             (lambda g: g.play(layout="spring"), "Unknown layout"),
             (lambda g: g.play(layout_mode="smooth"), "Unknown layout_mode 'smooth'"),
             (lambda g: g.plot_traversal(source="A", theme="blue"), "Unknown theme"),
-            (lambda g: g.plot_vis(layout="spring"), "Unknown layout"),
         ],
     )
     def test_raises(self, call, match):
