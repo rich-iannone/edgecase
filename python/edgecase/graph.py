@@ -4444,7 +4444,10 @@ class Graph:
             (nothing is saved).
         seed
             Integer seed for the `"force"` and `"random"` layouts. The same seed on the same graph
-            gives the same positions. If `None` (default), positions differ between calls.
+            gives the same positions. If `None` (default), positions differ between calls. A
+            seeded `"force"` layout is kept on the graph until its nodes or edges change, so
+            another plot of it with the same seed, size and forces, as with other colors or
+            labels, draws on the same positions without laying them out again.
         forces
             The forces of the `"force"` layout, as a dict of any of `layout_force()`'s: `"gravity"`
             (by default `0.05`), `"repulsion"` (`1.0`), `"link_strength"` (`1.0`),
