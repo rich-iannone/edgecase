@@ -5844,6 +5844,364 @@ class Graph:
         )
         return self._layout_result("layout_shell", coords, attr_name, return_dict, params)
 
+    def layout_rings(
+        self,
+        ring_by: Union[str, dict],
+        order: Optional[list] = None,
+        bins: Optional[int] = None,
+        scale: float = 1.0,
+        center: tuple[float, float] = (0.0, 0.0),
+        seed: Optional[int] = None,
+        attr_name: Optional[str] = None,
+        return_dict: bool = False,
+    ) -> Union[dict[int, tuple[float, float]], "Graph"]:
+        """
+        Place the nodes on concentric rings by an attribute, in an order that keeps the edges
+        short.
+
+        ![Rings layout](../assets/graphs/layout-rings.light.svg){.lightbox fig-alt="On the left, a ten-node graph scattered at random, its nodes colored by their ring attribute: a hub in the accent color, its three neighbors in teal and six outer nodes in violet, two on each neighbor. On the right, layout_rings('ring', seed=1) puts the hub at the center and the others on two rings around it, in the order that keeps the edges short, so each pair of outer nodes sits on either side of its neighbor and no edges cross." width="100%"}
+
+        Each value of `ring_by=` is a ring, the first innermost: in sorted value order, in the
+        order of `order=`, or, with `bins=`, by numeric value in that many bins of equal width,
+        the lowest innermost. The rings are spaced evenly out to radius `scale=`, and a first
+        ring that holds a single node puts that node at the center. Unlike `layout_shell()`, which spreads each shell in ID order, the nodes
+        are spread evenly round each ring in an order that keeps the edges short. Each ring in
+        turn, out to the last and back in, is put in the order of the angles of the mean
+        positions of its nodes' neighbors and turned to match them, and the arrangement with the
+        shortest edges is kept. This runs from two starts and keeps the better: ID order round
+        each ring, and the order of the nodes' angles in `layout_force()`, which keeps each part
+        of the graph to one side through all the rings.
+
+        Rings show a ranking or a sequence and the structure across it at once: k-cores from the
+        dense center outward, distance from a source, or the year in which each node appeared.
+        They work at any size, since the radius says what each ring is, and the layout takes a
+        little longer than the `layout_force()` it starts from. Edge direction is ignored.
+
+        Positions are stored as `[x, y]` lists in the `attr_name=` node attribute; see
+        `layout_circular()`.
+
+        Parameters
+        ----------
+        ring_by
+            Rings to place the nodes on, as the name of a node attribute or a dict mapping node
+            IDs or labels to values. Every node must have one.
+        order
+            The values of `ring_by=`, innermost first. Every node's value must be in it, and
+            values that no node has still take up a ring. If `None` (default), the rings are in
+            sorted value order (in ID order of their first node if the values don't sort).
+        bins
+            Number of rings to cut numeric values into, of equal widths from the lowest value to
+            the highest, the lowest innermost. Rings that no node falls in still take up their
+            place. If `None` (default), each value is a ring. Can't be given with `order=`.
+        scale
+            Radius of the outermost ring. Default is `1.0`.
+        center
+            Center of the rings, as `(x, y)`. Default is the origin.
+        seed
+            Integer seed for the force layout that the order round the rings starts from. If
+            `None` (default), the layout can differ from call to call.
+        attr_name
+            Node attribute to store the positions in. If `None` (default), uses `"pos"`.
+        return_dict
+            If `True`, returns a dictionary instead of self. If `False` (default), stores the
+            positions on the nodes and returns self for chaining.
+
+        Returns
+        -------
+        Union[dict[int, tuple[float, float]], Graph]
+            If `return_dict=` is `True`: dictionary mapping node IDs to `(x, y)` tuples. If
+            `return_dict=` is `False` (default): returns self for method chaining.
+
+        Raises
+        ------
+        ValueError
+            If a node has no `ring_by=` value, a value isn't in `order=` or is listed twice,
+            `bins=` isn't a positive integer, is given with `order=` or meets a value that isn't
+            a finite number, or `scale=` or `center=` is invalid.
+        TypeError
+            If `ring_by=` is not an attribute name or a dict.
+
+        See Also
+        --------
+        layout_shell : Place nodes on concentric circles in a given order.
+        coreness : Compute each node's core number.
+        layout_group_in_a_box : Place each group of nodes in a box of its own.
+
+        Examples
+        --------
+        A binary tree, with each node on the ring of its distance from the root. Each branch keeps
+        to its own side of the rings, so no two edges cross:
+
+        ```{python}
+        import edgecase as ec
+
+        tree = ec.Graph().add_balanced_tree(2, 3)
+        tree.single_source_shortest_path_length(1, attr_name="depth")
+
+        tree.layout_rings("depth", seed=1).plot(layout="pos")
+        ```
+
+        `layout_shell(nlist="depth")` puts the nodes on the same rings in ID order, which sends
+        some of the edges far round the rings.
+
+        ### The core of a club
+
+        Zachary's karate club split in two after a dispute between its instructor (member 0) and
+        its administrator (member 33). With rings by core number and `order=` from the highest,
+        the ten members of the 4-core, both leaders among them, are on the inner ring, and member
+        11, whose one tie is to the instructor, is alone on the outer ring:
+
+        ```{python}
+        karate = ec.karate_club().coreness(attr_name="core")
+
+        karate.layout_rings("core", order=[4, 3, 2, 1], seed=1).plot(
+            layout="pos", color_by="faction", label_by="label"
+        )
+        ```
+
+        The order round the rings keeps the ties short, and so splits the club: the instructor's
+        faction is to the upper right on every ring, and the administrator's to the lower left.
+
+        [Layouts](../user-guide/layouts.qmd#rings-and-boxes) puts the dolphins on rings by their
+        distance from one of them.
+        """
+        scale, center = self._layout_frame(scale, center, allow_none=False)
+        if order is not None and bins is not None:
+            raise ValueError("Give order= or bins=, not both")
+        if bins is not None and (isinstance(bins, bool) or not isinstance(bins, int) or bins < 1):
+            raise ValueError(f"bins must be a positive integer, got {bins!r}")
+        values = self._layout_node_map(ring_by, "ring_by=")
+        if values is None:
+            raise TypeError("ring_by= must be a node attribute name or a dict, got NoneType")
+        ids = sorted(self.get_node_ids(limit=None))
+        missing = [nid for nid in ids if nid not in values]
+        if missing:
+            raise ValueError(
+                f"ring_by={self._layout_arg(ring_by)}: {len(missing)} node(s) have no value "
+                f"(e.g. node {missing[0]})"
+            )
+
+        def key(value: Any) -> Any:
+            try:
+                hash(value)
+            except TypeError:
+                return repr(value)
+            return value
+
+        ring: dict[int, int] = {}
+        if bins is not None:
+            numbers = {}
+            for nid in ids:
+                v = values[nid]
+                if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                    raise ValueError(f"bins= needs finite numbers, but node {nid}'s value is {v!r}")
+                numbers[nid] = float(v)
+            lo = min(numbers.values(), default=0.0)
+            hi = max(numbers.values(), default=0.0)
+            for nid, v in numbers.items():
+                ring[nid] = min(int((v - lo) / (hi - lo) * bins), bins - 1) if hi > lo else 0
+            count = bins
+        elif order is not None:
+            place: dict = {}
+            for i, value in enumerate(order):
+                if key(value) in place:
+                    raise ValueError(f"order= lists {value!r} twice")
+                place[key(value)] = i
+            for nid in ids:
+                k = key(values[nid])
+                if k not in place:
+                    raise ValueError(f"Node {nid}'s value, {values[nid]!r}, is not in order=")
+                ring[nid] = place[k]
+            count = len(order)
+        else:
+            first: dict = {}
+            for nid in ids:
+                first.setdefault(key(values[nid]), len(first))
+            try:
+                keys = sorted(first)
+            except TypeError:
+                keys = list(first)
+            place = {k: i for i, k in enumerate(keys)}
+            for nid in ids:
+                ring[nid] = place[key(values[nid])]
+            count = len(keys)
+
+        coords: dict = {}
+        if len(ids) == 1:
+            coords = {ids[0]: center}
+        elif ids:
+            # A first ring of one node is the center, and the others spread out to `scale=`
+            if sum(1 for r in ring.values() if r == 0) == 1:
+                radii = [k * scale / (count - 1) for k in range(count)]
+            else:
+                radii = [(k + 1) * scale / count for k in range(count)]
+            got, cols = rust.graph_rings(self._graph, ring, radii, seed=seed)
+            coords = {
+                nid: (x + center[0], y + center[1]) for nid, x, y in zip(got, cols[0], cols[1])
+            }
+        params = self._changed(
+            ring_by=(ring_by, None),
+            order=(order, None),
+            bins=(bins, None),
+            scale=(scale, 1.0),
+            center=(center, (0.0, 0.0)),
+            seed=(seed, None),
+        )
+        return self._layout_result("layout_rings", coords, attr_name, return_dict, params)
+
+    def layout_group_in_a_box(
+        self,
+        group_by: Union[str, dict],
+        aspect: float = 1.5,
+        scale: Optional[float] = 1.0,
+        center: tuple[float, float] = (0.0, 0.0),
+        seed: Optional[int] = None,
+        attr_name: Optional[str] = None,
+        return_dict: bool = False,
+    ) -> Union[dict[int, tuple[float, float]], "Graph"]:
+        """
+        Place each group of nodes in a box of its own, sized by the group.
+
+        ![Group-in-a-box layout](../assets/graphs/layout-group-in-a-box.light.svg){.lightbox fig-alt="On the left, a twelve-node graph scattered at random, in three groups: six nodes in the accent color, joined in a ring with one chord, and two triangles, in teal and violet, with one edge between each two groups. On the right, layout_group_in_a_box('group', seed=30) splits the frame into three boxes, shaded in the groups' colors, with areas in proportion to the groups: the group of six in the large box on the left and the triangles in two smaller boxes stacked on the right. Each group is laid out inside its own box, and the three edges between the groups run from box to box." width="100%"}
+
+        A squarified treemap (Bruls, Huizing and van Wijk, 2000) splits a frame `aspect=` times
+        as wide as it is high into one box for each value of `group_by=`, of an area in
+        proportion to the group's number of nodes, the largest at the top left. Nodes without a
+        value form a group of their own. Each group's own edges are then laid out by
+        `layout_force()`, turned to the angle at which they fill its box best, and fitted inside
+        the box, a margin from its sides. Edges between groups don't move the nodes, and are
+        drawn across the boxes. This is the group-in-a-box layout of Rodrigues et al. (2011).
+
+        Group-in-a-box suits graphs with many groups, such as communities, where a force layout
+        of the whole graph runs the groups into each other: every group gets a region of the
+        frame in proportion to its size, its inner structure is drawn clearly, and the edges
+        between the boxes show which groups are tied. The groups are laid out in parallel; a
+        million nodes in a thousand groups take about twice as long as `layout_force()` of the
+        whole graph, since a small graph takes more steps for each node to settle.
+
+        The frame spans `-scale` to `scale` across and `-scale / aspect` to `scale / aspect` up,
+        about `center=`. Positions are stored as `[x, y]` lists in the `attr_name=` node
+        attribute; see `layout_circular()`.
+
+        Parameters
+        ----------
+        group_by
+            Groups to put in boxes, as the name of a node attribute or a dict mapping node IDs
+            or labels to group values. Nodes without a value are put in a box together.
+        aspect
+            Width of the frame over its height. The default, `1.5`, about fills `plot()`'s
+            default canvas.
+        scale
+            Half the width of the frame. `None` keeps the treemap's own coordinates, from `0` to
+            `aspect=` across and `0` to `1` up (`center=` is then ignored). Default is `1.0`.
+        center
+            Center of the frame, as `(x, y)`. Default is the origin.
+        seed
+            Integer seed for the force layouts of the groups. If `None` (default), the layout
+            differs on every call.
+        attr_name
+            Node attribute to store the positions in. If `None` (default), uses `"pos"`.
+        return_dict
+            If `True`, returns a dictionary instead of self. If `False` (default), stores the
+            positions on the nodes and returns self for chaining.
+
+        Returns
+        -------
+        Union[dict[int, tuple[float, float]], Graph]
+            If `return_dict=` is `True`: dictionary mapping node IDs to `(x, y)` tuples. If
+            `return_dict=` is `False` (default): returns self for method chaining.
+
+        Raises
+        ------
+        ValueError
+            If `aspect=` isn't a positive number, `group_by=` names an attribute that no node
+            has, or `scale=` or `center=` is invalid.
+        TypeError
+            If `group_by=` is not an attribute name or a dict.
+
+        See Also
+        --------
+        cmty_louvain : Find communities to group the nodes by.
+        layout_force : Place the nodes with the force model of the viewer.
+        layout_rings : Place the nodes on concentric rings by an attribute.
+
+        Examples
+        --------
+        A graph of three groups, of 16, 8 and 4 nodes, with most edges inside the groups. The
+        group of 16 takes the left of the frame, more than half of it, and the others share the
+        right in proportion:
+
+        ```{python}
+        import edgecase as ec
+
+        graph = ec.Graph().add_random_partition_graph([16, 8, 4], 0.4, 0.03, seed=1)
+
+        graph.layout_group_in_a_box("community", seed=1).plot(
+            layout="pos", color_by="community", show_labels=False
+        )
+        ```
+
+        ### Communities of a novel
+
+        The characters of *Les Misérables* are joined when they appear in a chapter together.
+        `cmty_louvain()` finds six communities among them, and each gets a box:
+
+        ```{python}
+        miserables = ec.les_miserables().cmty_louvain()
+
+        miserables.layout_group_in_a_box("cmty_louvain", seed=1).plot(
+            layout="pos", color_by="cmty_louvain", show_labels=False
+        )
+        ```
+
+        The largest community, round Valjean, is at the top left, and the edges out of its box
+        to every other box are his ties across the whole story. Inside the boxes, the bishop's
+        circle at the top is a star round him, and the groups at the bottom right are close-knit.
+
+        [Layouts](../user-guide/layouts.qmd#rings-and-boxes) compares the boxes with a force
+        layout of the whole network.
+        """
+        scale, center = self._layout_frame(scale, center)
+        if (
+            isinstance(aspect, bool)
+            or not isinstance(aspect, (int, float))
+            or not (math.isfinite(aspect) and aspect > 0)
+        ):
+            raise ValueError(f"aspect must be a positive number, got {aspect!r}")
+        values = self._layout_node_map(group_by, "group_by=")
+        if values is None:
+            raise TypeError("group_by= must be a node attribute name or a dict, got NoneType")
+        # Each value of `group_by=` is a group, numbered from 1 in node-ID order
+        group: dict[int, int] = {}
+        groups: dict[Any, int] = {}
+        for nid in sorted(values):
+            value = values[nid]
+            if value is None:
+                continue
+            try:
+                hash(value)
+            except TypeError:
+                value = repr(value)
+            group[nid] = groups.setdefault(value, len(groups) + 1)
+        ids, cols, _ = rust.graph_group_in_a_box(
+            self._graph, group, len(groups), aspect=float(aspect), seed=seed
+        )
+        coords = dict(zip(ids, zip(cols[0], cols[1])))
+        if scale is not None:
+            f = 2 * scale / aspect
+            coords = {
+                nid: ((x - aspect / 2) * f + center[0], (y - 0.5) * f + center[1])
+                for nid, (x, y) in coords.items()
+            }
+        params = self._changed(
+            group_by=(group_by, None),
+            aspect=(aspect, 1.5),
+            scale=(scale, 1.0),
+            center=(center, (0.0, 0.0)),
+            seed=(seed, None),
+        )
+        return self._layout_result("layout_group_in_a_box", coords, attr_name, return_dict, params)
+
     def layout_random(
         self,
         scale: float = 1.0,
@@ -6686,6 +7044,211 @@ class Graph:
             weighted=(weighted, None), scale=(scale, 1.0), center=(center, (0.0, 0.0))
         )
         return self._layout_result("layout_spectral", coords, attr_name, return_dict, params)
+
+    def layout_embedding(
+        self,
+        embedding: Union[str, list[str], tuple[str, ...], dict],
+        dim: int = 2,
+        standardize: bool = False,
+        scale: Optional[float] = 1.0,
+        center: tuple[float, ...] = (0.0, 0.0),
+        attr_name: Optional[str] = None,
+        return_dict: bool = False,
+    ) -> Union[dict[int, tuple[float, ...]], "Graph"]:
+        """
+        Place the nodes by vectors of numbers, such as an embedding or a set of scores.
+
+        ![Embedding layout](../assets/graphs/layout-embedding.light.svg){.lightbox fig-alt="On the left, a ring of eight nodes scattered at random; each node's dist attribute lists its number of hops to each of the eight nodes. On the right, layout_embedding('dist') places the nodes by the first two principal components of those vectors, which puts the ring back together as a regular octagon." width="100%"}
+
+        Each node needs a vector of the same length: an embedding from a model, or a row of
+        measures such as centralities. With as many numbers as `dim=`, they are the positions.
+        With more, the positions are the first `dim=` principal components: the directions in
+        which the vectors spread the most, the first along x. Nodes with like vectors land
+        close together, whatever the graph's edges, so the layout shows how well the edges
+        follow the vectors. Each axis points the way in which the number that weighs most on it
+        grows, so the same vectors always give the same picture.
+
+        Principal components keep the broad shape of the vectors and are quick for millions of
+        nodes. Nonlinear projections such as UMAP and t-SNE keep closer neighbors closer, at
+        more cost; to use one, compute the positions with it and store them as the vectors,
+        with `dim=` numbers each.
+
+        Positions are stored as `[x, y]` lists (`[x, y, z]` for `dim=3`) in the `attr_name=`
+        node attribute; see `layout_circular()`.
+
+        Parameters
+        ----------
+        embedding
+            The vectors, as the name of a node attribute whose values are lists of numbers, a
+            list of names of node attributes with one number each, or a dict mapping node IDs
+            or labels to lists of numbers. Every node must have one, all of the same length.
+        dim
+            Number of coordinates, `2` (default) or `3`.
+        standardize
+            If `True`, scales each number in the vectors to the same spread before placing the
+            nodes, so that measures in different units weigh alike; a number that is the same
+            for every node is then left out. If `False` (default), the numbers are used as they
+            are.
+        scale
+            Largest coordinate of the positions, after centering them on their mean. `None`
+            keeps the coordinates as they come (`center=` is then ignored). Default is `1.0`.
+        center
+            Center of the layout, as `(x, y)`, or `(x, y, z)` with `dim=3` (where a pair puts
+            the center at `z = 0`). Default is the origin.
+        attr_name
+            Node attribute to store the positions in. If `None` (default), uses `"pos"`.
+        return_dict
+            If `True`, returns a dictionary instead of self. If `False` (default), stores the
+            positions on the nodes and returns self for chaining.
+
+        Returns
+        -------
+        Union[dict[int, tuple[float, ...]], Graph]
+            If `return_dict=` is `True`: dictionary mapping node IDs to `(x, y)` tuples
+            (`(x, y, z)` for `dim=3`). If `return_dict=` is `False` (default): returns self for
+            method chaining.
+
+        Raises
+        ------
+        ValueError
+            If a node has no vector, the vectors differ in length or are shorter than `dim=`,
+            a number isn't finite, `dim=` isn't `2` or `3`, or `scale=` or `center=` is
+            invalid.
+        TypeError
+            If `embedding=` is not an attribute name, a list of them, or a dict.
+
+        See Also
+        --------
+        layout_spectral : Place nodes by eigenvectors of the graph's Laplacian.
+        layout_force : Place the nodes with the force model of the viewer.
+
+        Examples
+        --------
+        Four centralities of each member of Zachary's karate club. Without `standardize=True`,
+        the measures with the largest spread would decide the picture alone:
+
+        ```{python}
+        import edgecase as ec
+
+        karate = (
+            ec.karate_club()
+            .degree_centrality()
+            .betweenness_centrality()
+            .closeness_centrality()
+            .pagerank()
+        )
+        measures = ["degree_centrality", "betweenness_centrality", "closeness_centrality", "pagerank"]
+
+        karate.layout_embedding(measures, standardize=True).plot(
+            layout="pos", color_by="faction", label_by="label"
+        )
+        ```
+
+        The first component, nearly all of the spread, is a member's standing in the club
+        overall: the two leaders, 0 and 33, are far out on the right, followed by 32 and 2. The
+        second sets closeness against the other three measures, so members near the top, such as
+        19 and 13, are closer to everyone than their few ties would suggest.
+
+        ### Distances as vectors
+
+        A node's distances to all the others make a vector too, and nodes that are close in the
+        graph have like ones. The first two components of the distances among the dolphins of
+        Doubtful Sound draw the network's two communities, to the left and to the right:
+
+        ```{python}
+        dolphins = ec.dolphins()
+        distances = dolphins.all_pairs_shortest_path_length()
+        vectors = {node: [row[other] for other in sorted(row)] for node, row in distances.items()}
+
+        dolphins.layout_embedding(vectors).plot(layout="pos", show_labels=False, node_size=6)
+        ```
+
+        This is close to classical multidimensional scaling, and like it bends a long chain of
+        nodes into an arc.
+
+        [Layouts](../user-guide/layouts.qmd#positions-from-vectors) draws the same dolphins with
+        vectors from a force layout in more dimensions.
+        """
+        if isinstance(dim, bool) or dim not in (2, 3):
+            raise ValueError(f"dim must be 2 or 3, got {dim!r}")
+        scale, _ = self._layout_frame(scale, (0.0, 0.0))
+        try:
+            center = self._layout_point(center, "center", dim)
+        except ValueError:
+            if dim == 2:
+                raise
+            center = (*self._layout_point(center, "center"), 0.0)
+        ids = sorted(self.get_node_ids(limit=None))
+        if isinstance(embedding, (list, tuple)):
+            names = list(embedding)
+            if not names or not all(isinstance(name, str) for name in names):
+                raise TypeError("embedding= as a list must hold node attribute names")
+            columns = [self._layout_node_map(name, "embedding=") for name in names]
+            vectors: dict = {}
+            for nid in ids:
+                for name, column in zip(names, columns):
+                    if nid not in column:
+                        raise ValueError(f"Node {nid} has no {name!r} value for embedding=")
+                vectors[nid] = [column[nid] for column in columns]
+        else:
+            vectors = self._layout_node_map(embedding, "embedding=")
+            if vectors is None:
+                raise TypeError(
+                    "embedding= must be a node attribute name, a list of them, or a dict"
+                )
+            missing = [nid for nid in ids if nid not in vectors]
+            if missing:
+                raise ValueError(
+                    f"embedding={self._layout_arg(embedding)}: {len(missing)} node(s) have no "
+                    f"vector (e.g. node {missing[0]})"
+                )
+        rows = []
+        for nid in ids:
+            v = vectors[nid]
+            if isinstance(v, (str, bytes)) or not hasattr(v, "__len__"):
+                raise ValueError(f"Node {nid}'s vector must be a list of numbers, got {v!r}")
+            row = []
+            for x in v:
+                if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+                    raise ValueError(f"Node {nid}'s vector must hold finite numbers, got {x!r}")
+                row.append(float(x))
+            if rows and len(row) != len(rows[0]):
+                raise ValueError(
+                    f"Node {nid}'s vector has {len(row)} numbers, but node {ids[0]}'s has "
+                    f"{len(rows[0])}"
+                )
+            rows.append(row)
+        if rows and len(rows[0]) < dim:
+            raise ValueError(f"The vectors have {len(rows[0])} numbers, fewer than dim={dim}")
+        if not rows:
+            coords: dict = {}
+        elif len(rows[0]) == dim and not standardize:
+            coords = {nid: tuple(row) for nid, row in zip(ids, rows)}
+        else:
+            # With `dim=` numbers and `standardize=True`, the components are the numbers
+            # themselves after scaling, up to a turn; scale them directly instead
+            if len(rows[0]) == dim:
+                cols = list(zip(*rows))
+                out = []
+                for col in cols:
+                    mean = sum(col) / len(col)
+                    sd = math.sqrt(sum((x - mean) ** 2 for x in col) / len(col))
+                    out.append([(x - mean) / sd if sd > 0 else 0.0 for x in col])
+            else:
+                out = rust.principal_components(rows, dim, standardize)
+            coords = {nid: tuple(c[i] for c in out) for i, nid in enumerate(ids)}
+        if scale is not None and len(coords) == 1:
+            coords = {nid: center for nid in coords}
+        else:
+            coords = self._rescale_positions(coords, scale, center)
+        params = self._changed(
+            embedding=(embedding, None),
+            dim=(dim, 2),
+            standardize=(standardize, False),
+            scale=(scale, 1.0),
+            center=(center, (0.0, 0.0) if dim == 2 else (0.0, 0.0, 0.0)),
+        )
+        return self._layout_result("layout_embedding", coords, attr_name, return_dict, params)
 
     def layout_planar(
         self,
