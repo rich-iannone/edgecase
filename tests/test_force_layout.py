@@ -1,5 +1,6 @@
 """The force layout shared with the viewer (W2 of the visualization plan): the Rust simulation
-against the viewer's `simulation()` in `viewer.js`, run side by side from the same start."""
+against the viewer's `simulation()` in `viewer.js`, run side by side from the same start, and the
+multilevel layout that runs it on ever coarser graphs."""
 
 import json
 import math
@@ -10,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from edgecase import svg_renderer
-from edgecase._core import ForceSimulation
+from edgecase._core import ForceSimulation, force_layout
 
 NODE = shutil.which("node")
 
@@ -256,3 +257,74 @@ def test_the_rust_simulation_checks_what_it_is_given():
         sim.pin(40, 1, 2)
     with pytest.raises(ValueError, match="a pin needs both x and y"):
         sim.pin(1, 2)
+
+
+def _stress(n, src, tgt, cols, pivots=40):
+    """The normalized stress of a layout given by axis, from a few nodes' shortest paths, at the
+    scale that suits best"""
+    nbrs = [[] for _ in range(n)]
+    for s, t in zip(src, tgt):
+        nbrs[s].append(t)
+        nbrs[t].append(s)
+    r = []
+    for p in random.Random(0).sample(range(n), pivots):
+        hops = {p: 0}
+        frontier = [p]
+        while frontier:
+            nxt = []
+            for u in frontier:
+                for v in nbrs[u]:
+                    if v not in hops:
+                        hops[v] = hops[u] + 1
+                        nxt.append(v)
+            frontier = nxt
+        for v, d in hops.items():
+            if d:
+                r.append(math.dist([c[v] for c in cols], [c[p] for c in cols]) / d)
+    scale = sum(r) / sum(x * x for x in r)
+    return sum((scale * x - 1) ** 2 for x in r) / len(r)
+
+
+def test_the_multilevel_layout_unfolds_a_grid_that_a_single_level_crumples():
+    # A lattice of 40 by 40
+    right = [i for i in range(1600) if i % 40 < 39]
+    down = list(range(1560))
+    src, tgt = right + down, [i + 1 for i in right] + [i + 40 for i in down]
+    ml, sizes = force_layout(1600, src, tgt, seed=1)
+    single, one = force_layout(1600, src, tgt, seed=1, levels=False)
+    # About halved at each level, down to a few dozen nodes
+    assert sizes[0] == 1600 and sizes[-1] <= 40 and len(sizes) > 5
+    assert all(b < a for a, b in zip(sizes, sizes[1:]))
+    assert one == [1600]
+    assert all(math.isfinite(v) for c in ml for v in c)
+    # About 0.02 against 0.25 for seeds 1 to 5
+    assert _stress(1600, src, tgt, ml) < 0.05 and _stress(1600, src, tgt, single) > 0.15
+
+
+def test_the_multilevel_layout_is_the_same_for_a_seed_in_two_or_three_dimensions():
+    _, _, src, tgt = _random(3000, 6000, 2)
+    for dim in (2, 3):
+        cols, sizes = force_layout(3000, src, tgt, dim=dim, seed=5)
+        assert (cols, sizes) == force_layout(3000, src, tgt, dim=dim, seed=5)
+        assert len(cols) == dim and all(len(c) == 3000 for c in cols)
+    assert force_layout(3000, src, tgt, seed=5) != force_layout(3000, src, tgt, seed=6)
+
+
+def test_the_multilevel_layout_checks_what_it_is_given():
+    _, _, src, tgt = _ring()
+    with pytest.raises(ValueError, match="src has 50 ends and tgt 49"):
+        force_layout(40, src + [1], tgt)
+    with pytest.raises(ValueError, match="an edge's end, 40, is not one of the 40 nodes"):
+        force_layout(40, src + [40], tgt + [0])
+    with pytest.raises(ValueError, match="cluster has 39 groups for 40 nodes"):
+        force_layout(40, src, tgt, cluster=[1] * 39, groups=1)
+    with pytest.raises(ValueError, match="a node's group, 3, is past the 2 groups"):
+        force_layout(40, src, tgt, cluster=[3] * 40, groups=2)
+    with pytest.raises(ValueError, match="radius has 2 radii for 40 nodes"):
+        force_layout(40, src, tgt, radius=[1, 2])
+    with pytest.raises(ValueError, match=r"warm must be in \(0, 1\], not 0"):
+        force_layout(40, src, tgt, warm=0)
+    with pytest.raises(ValueError, match="dim must be 2 or 3, not 4"):
+        force_layout(40, src, tgt, dim=4)
+    with pytest.raises(ValueError, match="unknown force 'spin'"):
+        force_layout(40, src, tgt, forces={"spin": 1})
