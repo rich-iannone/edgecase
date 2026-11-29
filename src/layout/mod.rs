@@ -2,6 +2,7 @@
 pub mod algorithms;
 pub mod force_directed;
 pub mod forces;
+pub mod multilevel;
 pub mod overlap;
 pub mod packing;
 pub mod routing;
