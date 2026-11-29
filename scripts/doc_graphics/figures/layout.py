@@ -42,6 +42,7 @@ SCATTER = {
     "layout_bfs": 82,
     "layout_spectral": 146,
     "layout_planar": 17,
+    "layout_force": 1905,
     "layout_spring": 101,
     "layout_kamada_kawai": 146,
     "layout_forceatlas2": 307,
@@ -258,6 +259,16 @@ def layout_planar(s: Scene) -> None:
 def layout_spring(s: Scene) -> None:
     g = _graph("add_prism_graph(4)")
     _before_after(s, "layout_spring", g, "layout_spring(seed=1)")
+
+
+@figure("layout_force", "layout", "Force layout",
+        "On the left, a ladder graph (two rails of five nodes, joined rung by rung) scattered "
+        "at random. On the right, layout_force(seed=5) holds each edge to about one length and "
+        "pushes the nodes apart, so the ladder lies flat, bent into an arch, with no edges "
+        "crossing.")
+def layout_force(s: Scene) -> None:
+    g = _graph("add_ladder_graph(5)")
+    _before_after(s, "layout_force", g, "layout_force(seed=5)")
 
 
 @figure("layout_kamada_kawai", "layout", "Kamada-Kawai layout",
