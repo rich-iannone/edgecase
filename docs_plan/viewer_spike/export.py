@@ -12,9 +12,8 @@ import random
 import time
 from pathlib import Path
 
-import numpy as np
-
 import edgecase as ec
+import numpy as np
 from edgecase.colors import get_palette
 from edgecase.svg_renderer import _force_directed_layout
 
