@@ -4254,7 +4254,7 @@ class Graph:
         edge_width: float = 1.2,
         edge_opacity: float = 0.4,
         cross_community_color: Optional[str] = None,
-        node_overlap: Union[str, float] = "remove",
+        node_overlap: Union[str, float] = "auto",
         edge_routing: Union[str, float] = "auto",
         show_labels: bool = True,
         max_labels: Optional[int] = None,
@@ -4415,13 +4415,18 @@ class Graph:
             so that it can't be mistaken for one of the groups' colors.
             Ignored unless `edge_color_by=` is set.
         node_overlap
-            Node overlap handling: `"remove"` (default) pushes overlapping nodes apart with a
-            padding of 2 pixels (every layout but `"circular"`), `"allow"` keeps raw layout
-            positions, or a number specifying the minimum padding (in px) between node circles.
+            Node overlap handling, for every layout but `"circular"`: `"auto"` (default) pushes
+            overlapping nodes apart with a padding of 2 pixels while the nodes, padded, cover at
+            most a fifth of the plot, and keeps the layout's positions in drawings more crowded
+            than that, which pushing apart would only spread out evenly, hiding their shape;
+            `"remove"` always pushes them apart, `"allow"` keeps raw layout positions, and a
+            number always pushes them apart with that minimum padding (in px) between node
+            circles. Any other string raises `ValueError`.
         edge_routing
             Edge routing for straight edges: `"auto"` (default) bends edges around intermediate
-            nodes with a 3 pixel clearance while the bends stay few (50,000 points in all), and
-            draws direct lines in drawings too crowded for that; `"around"` always bends them,
+            nodes with a 3 pixel clearance while the bends stay few (50,000 points in all) and
+            the nodes have room to be kept clear of (as with `node_overlap="auto"`), and draws
+            direct lines in drawings too crowded for that; `"around"` always bends them,
             `"straight"` draws direct lines, and a number always bends them with that clearance
             margin (in px). Routing only applies to graphs with at least 3 nodes and is skipped
             when `curved_edges=` is `True` or `backend=` is `"viewer"`. Any other string raises
