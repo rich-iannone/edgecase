@@ -1032,6 +1032,13 @@ class TestTSVDetails:
             ec.from_tsv_edge_list(tmp / "n.tsv", source_col="from", has_header=True)
 
 
+# The graph's settings and the JSON attributes go in the files' metadata, which Polars writes
+# and reads from 1.30 (the lowest Polars allowed is older)
+needs_metadata = pytest.mark.skipif(
+    not hasattr(pl, "read_parquet_metadata"), reason="needs Polars 1.30 for Parquet metadata"
+)
+
+
 class TestParquet:
     def write(self, g, tmp):
         ec.to_parquet(g, tmp / "nodes.parquet", tmp / "edges.parquet")
@@ -1044,6 +1051,7 @@ class TestParquet:
     def ids(g):
         return sorted(g.get_node_ids(limit=None)), sorted(e for e, _, _ in g._graph.edges())
 
+    @needs_metadata
     @pytest.mark.parametrize("directed", [False, True])
     def test_round_trip_keeps_everything(self, tmp, directed):
         g = rich_graph(directed)
@@ -1120,6 +1128,7 @@ class TestParquet:
         )
         assert duckdb.sql(query).fetchall() == [("A", 3), ("B", 1)]
 
+    @needs_metadata
     def test_attribute_types(self, tmp):
         g = ec.Graph()
         values = {
@@ -1155,6 +1164,7 @@ class TestParquet:
         ]
         assert h.get_node("a").attributes["mixed_numbers"] == 1.0
 
+    @needs_metadata
     def test_empty_graphs(self, tmp):
         for g in (ec.Graph(), ec.Graph(directed=True, weighted=True).add_node("a")):
             self.write(g, tmp)
@@ -1249,7 +1259,7 @@ class TestParquet:
 
     def test_polars_without_metadata(self, tmp, monkeypatch):
         g = rich_graph(directed=True)
-        monkeypatch.delattr(pl, "read_parquet_metadata")
+        monkeypatch.delattr(pl, "read_parquet_metadata", raising=False)
         with pytest.warns(UserWarning, match="can't write Parquet metadata"):
             self.write(g, tmp)
         h = self.read(tmp)
