@@ -1,5 +1,5 @@
 ---
-title: Interactive widgets
+title: Interactive plots
 guide-section: "Visualization"
 ---
 
@@ -12,252 +12,376 @@ gd.enable_tbl_preview(n_head=8, n_tail=3)
 ```
 
 A static drawing is the right choice for a report, but exploring a network is a different activity.
-It calls for dragging a crowded region apart, zooming in on a cluster, and clicking a node to see
-what it is. EdgeCase has several interactive views for this, each built on a different rendering
-technology and suited to a different size of graph:
+It calls for zooming in on a cluster, picking out a node to see what it is, hiding part of the graph,
+and letting the layout move. `plot(backend="viewer")` draws a plot with the *viewer*, which does all
+of this in the browser. The viewer draws the same plot as the SVG and the images of
+[Static plots](plotting.qmd), with the same layout, colors, sizes, labels and legend, from the same
+arguments, but draws it with WebGL, so that it stays quick with hundreds of thousands of edges. In a
+notebook, it is also a widget, which tells Python what is selected in it and where it looks.
 
-| View | Built on | Interaction | Suits |
-|---|---|---|---|
-| `plot()` | SVG, with images for large graphs | hover tooltips | reports, documents, any size up to a few thousand edges |
-| `plot_vis()` | vis-network | live physics, dragging, zooming, a click panel | hands-on exploration of small and medium graphs |
-| [`graph_widget()`](../reference/graph_widget.qmd) | HTML canvas | dragging, panning, zooming, hover tooltips | notebook exploration with colors and sizes from the data |
-| `plot_cosmo()` | Cosmograph (WebGL) | GPU layout, zooming, selection | graphs of many thousands of nodes and more |
-| step players | SVG and JavaScript | stepping through recorded operations | teaching and explaining algorithms |
+The SVG plots are interactive in a modest way too, with a tooltip for each node and edge, and the
+step players at the end of this page replay a process rather than showing a finished graph.
 
-All of them run in the browser, so they work in Jupyter notebooks, in VS Code, and in rendered
-documents, and most of them can also be saved as standalone HTML files to share. This page
-describes each view in turn.
+## A first view
 
-## Tooltips in static plots
-
-The drawings made by `plot()`, described in [Static plots](plotting.qmd), are already
-interactive in a modest way. When they are displayed in a notebook or a web page, hovering over a
-node shows a tooltip with its ID and attributes, and hovering over an edge shows the edge's
-attributes. Any attribute stored on the graph appears, including the results of analysis methods:
+The karate club, its nodes colored by faction and sized by PageRank:
 
 ```{python}
 import edgecase as ec
-import polars as pl
 
 karate = ec.karate_club()
 karate.pagerank()
-karate.plot(color_by="faction", size_by="pagerank", label_by="label", seed=1)
+karate.plot(color_by="faction", size_by="pagerank", label_by="label", seed=1, backend="viewer")
 ```
 
-Hovering over the large node `"33"` shows its node ID, 34, that it belongs to faction 2, that its
-role is Administrator, and that it has the highest PageRank of the club. The tooltips make it
-possible to leave most nodes unlabelled and still identify any node of interest. They need
-JavaScript, so they are kept when a plot is saved with a path ending in `.html` and lost when it is
-saved as plain SVG:
+Drag the plot to pan, and zoom with the buttons in its corner, the `+`, `-` and `0` keys, a double
+click (with Shift to zoom out), or the mouse wheel once the plot has been clicked; until then the
+wheel scrolls the page. The labels stay the same size as the view zooms, and the viewer chooses them
+again, by the same rule as the SVG, for the part of the graph in view: zooming in on a crowded region
+shows the labels that had no room in the whole view. An edge's label is written along it, where it
+is long enough on screen.
+
+The last button in the corner, or the `F` key, shows the plot full screen, where the wheel zooms
+without a click; `Esc` or `F` again leaves it. Where a page doesn't allow full screen, as in some
+notebooks, the plot fills the window instead.
+
+A column of text, such as this page's, is narrow for a large graph. With the viewer, `width=` can
+also be a CSS length, such as `"100%"`, for a plot as wide as its container, at the height of
+`height=`. In a Quarto document, a cell option such as `#| column: page` widens the container
+beyond the text column:
 
 ```{python}
 #| eval: false
-karate.plot(color_by="faction", size_by="pagerank", seed=1, output="karate.html")
+#| column: page
+karate.plot(color_by="faction", seed=1, backend="viewer", width="100%", height=600)
 ```
 
-## Live physics with plot_vis()
+The layout then keeps the default canvas's shape at that height, and the viewer fits it to the
+box. The legend keeps its size, laid across the bottom left, in a band of its own below the
+drawing, and where the plot is too small for it, it folds into a button that shows it.
 
-`plot_vis()` draws the graph with [vis-network](https://visjs.github.io/vis-network/), a
-JavaScript library for interactive network diagrams. The library is bundled with EdgeCase, so the
-view works without an internet connection. Unlike `plot()`, which computes its layout in Python
-and draws a finished picture, `plot_vis()` hands the graph to a physics simulation that runs in the
-browser. The nodes settle into place on screen and stay alive afterwards: dragging a node pulls its
-neighbors along, and the network springs back into balance when it is let go.
+Notebooks and Quarto documents display the plot when it is the last expression of a cell. From a
+script or the Python prompt, `show()` opens it in a tab of the web browser, and `save()` with a path
+ending in `.html` writes it as a page that works by itself, offline as well.
 
-The view takes its node colors from a `color` attribute stored on the nodes, which
-[`colorize_node_attrs()`](../reference/Graph.colorize_node_attrs.qmd) prepares from a categorical
-attribute (see [Aesthetics](aesthetics.qmd#stored-colors-and-sizes)). For
-the karate club, colored by faction:
+## Hover, selection and search
 
-```{python}
-karate.colorize_node_attrs("faction", palette="Set2")
-karate.plot_vis(width=640, height=480)
-```
+Hovering over a node or an edge outlines it and shows its tooltip, with its ID and its attributes,
+the same as in the SVG; on a touch screen, tap it. Dragging hides the tooltip until the drag ends.
 
-Each node is drawn as a circle holding its node ID, so the instructor is node 1 and the
-administrator node 34. The label text adapts to the node color, white on dark colors and dark gray
-on light ones. A few interactions are available:
-
-- **dragging** a node moves it, and the simulation rearranges its neighbors around the new position
-- **scrolling** zooms in and out around the pointer, and dragging the background pans the view
-- the **Zoom Out**, **Reset View**, and **Zoom In** buttons below the canvas do the same with a
-  smooth animation, and *Reset View* fits the whole graph into the canvas again
-- **clicking** a node or an edge opens a panel in the top left corner listing its attributes, and
-  clicking the background closes it
-
-The click panel lists the stored attributes other than the visual ones, such as `faction`, `role`,
-and `pagerank` here. Node labels are not part of it, so for graphs whose IDs mean little, it can
-help to copy the labels into an ordinary attribute, such as `name`, before calling `plot_vis()`.
-Edges are drawn as smooth curves, directed edges get arrowheads, and parallel edges between the same
-two nodes are bent apart so that each one stays visible. An edge `color` attribute sets the color of
-individual edges.
-
-### Choosing where the view appears
-
-`plot_vis()` writes the view to a self-contained HTML file in a temporary location, and then shows
-it. With the default `target="auto"`, the view is displayed inline below the cell when the code
-runs in a Jupyter or IPython session, and opened in the default web browser otherwise, such as from
-a script or a terminal. `target="browser"` always opens a browser tab, which gives the view more
-room than a notebook cell:
+Clicking a node or an edge selects it, and the viewer draws the selection as `highlight=` and
+`highlight_edges=` would: the selected nodes, and the ends of the selected edges, in the accent
+color (or their own, with `color_by=`), and the rest muted. Shift and a click adds a node or an
+edge to the selection, or takes it out; a loop drawn with Shift held, or with the lasso button
+below the zoom buttons, adds the nodes inside it. `Esc`, or a click on nothing, clears the
+selection and brings back the plot's own highlighting. "Copy as code", in the Settings panel
+described below, writes the selection as those two arguments, so the selection can be pasted back:
 
 ```{python}
 #| eval: false
-karate.plot_vis(target="browser", width=1200, height=800)
+ec.karate_club().plot(highlight={1, 34}, highlight_edges=[(1, 2)], seed=1, backend="viewer")
 ```
 
-The method returns `None`, since the view is shown as a side effect. To write the HTML file to a
-chosen path instead, for example to send it to a colleague or publish it on a website, use the
-top-level function [`plot_graph()`](../reference/plot_graph.qmd), which takes the same options
-together with `output_path=`, and returns the path of the file it wrote. With `open_browser=False`
-and `display_inline=False`, it only writes the file:
+The search, the small pill beside the zoom buttons (or the `/` key), finds a node by its ID or its
+label as it is typed; choosing one, with the arrow keys and Enter or with a click, flies to the
+node and selects it.
+
+## The controls
+
+The button below the full screen button, Settings, opens a panel of controls in the terms of
+`plot()`'s arguments: the node size and shading under Nodes, the edges' opacity, width and curve
+(and, under More, their tone) under Edges, whether the labels are shown and how many under Labels,
+and the theme and the camera (and, under More, the legend) under View. A changed control is marked,
+with a button that resets it. In a wide plot, or full screen, the panel docks at the side; in a
+smaller one it slides over the graph, and a click outside it or `Esc` closes it. "Copy as code"
+copies the `plot()` call that draws what the viewer shows, with the changed arguments, to paste back
+into the notebook. The plot is framed for its first settings, so a call with much larger nodes can
+frame the graph a little differently.
+
+The legend is a control too: clicking a swatch hides its nodes, or its edges, along with the edges
+of the hidden nodes, and clicking it again shows them. Alt (Option) and a click shows the swatch's
+group alone, and again shows them all. "Copy as code" writes the swatches turned off as a filter of
+the values still shown, `filters=[{"attr": "faction", "of": "nodes", "values": [2]}]`, which
+`plot()` takes, to draw the plot with them hidden and their swatches faint.
+
+The panel's Filter tab filters by numbers: the nodes' degree, the edges' weight, and any attribute
+of the nodes or the edges whose values are all numbers. Each filter is a histogram of an
+attribute's values, with a menu to choose the attribute; dragging across the histogram, or typing
+in its From and To boxes, keeps only the nodes or the edges within that range, and hides the rest,
+with the edges of the hidden nodes. Dragging the range moves it, dragging an end moves that end,
+and a click beside it shows everything again. The faint bars count all the values and the strong
+ones those still shown, so a filter on one attribute shows in the others' histograms. "Add a
+filter" adds another, and a node or an edge must be within all of them to be shown. A node without
+a value for the attribute is hidden while its filter narrows the range. "Copy as code" writes these
+filters too, each with its `"range"`:
 
 ```{python}
 #| eval: false
-ec.plot_graph(karate, output_path="karate-vis.html", open_browser=False, display_inline=False)
+g = ec.les_miserables()
+g.plot(label_by="label", seed=1, backend="viewer")  # try the Filter tab: weight from 3
 ```
 
-The file contains the vis-network library itself, about 700 KB, so it opens anywhere, offline as
-well.
+## Live layout
 
-### Layout and static mode
+The panel's Layout tab runs a force layout in the browser, from where `plot()` placed the nodes.
+Run starts it and Pause stops it, and beside them the tab says whether it is running, paused, or
+settled, as it is once the nodes keep still, when it stops by itself. While it runs, or once it has
+settled, dragging a node holds it under the pointer and the rest of the graph follows it, and when
+it is let go, it rejoins the layout. Restore positions puts the nodes back where `plot()` placed
+them and turns the layout off.
 
-With the default `layout="force"`, vis-network computes the positions itself. `layout="circular"`
-and `layout="random"` give the simulation starting positions on a circle or at random instead, but
-since the physics keeps running, the nodes then drift toward the same kind of balanced arrangement
-as before. `static=True` stops the simulation once the initial layout has settled, and turns off
-node dragging and hover effects, which keeps a chosen arrangement exactly as it is. A circle of
-fixed nodes, in which every edge can be followed:
+The tab's sliders are the forces. Gravity pulls each node toward the center, Repulsion pushes the
+nodes apart, and Link strength and Link distance set how hard each edge pulls its ends toward how
+far apart. Under More, Friction is how much of its speed each node keeps from one step to the next,
+and Collision pushes apart nodes that overlap. With a `color_by=` of groups, such as communities,
+Cluster by pulls each group toward a center of its own, as hard as Cluster strength says, so that
+the groups gather. A changed force sets the layout going again:
 
 ```{python}
 #| eval: false
-karate.plot_vis(layout="circular", static=True, edge_width=1)
+g = ec.les_miserables().cmty_louvain()
+g.plot(color_by="cmty_louvain", seed=1, backend="viewer")  # Layout tab: Run, then Cluster by
 ```
 
-`edge_width=` sets the width of every edge, and `width=` and `height=` the size of the canvas.
+The layout runs in a worker where the page allows one, so that the page stays responsive, and only
+while the plot is in view. The forces aren't part of "Copy as code", which writes `plot()`'s
+arguments; what the layout gives the code is where it has put the nodes, which "Capture view"
+writes, as the next section describes.
 
-Since the simulation runs continuously in the browser, `plot_vis()` is at its best with up to a few
-hundred nodes. For graphs of more than a thousand nodes, it settles the
-layout in fewer steps, hides the edges while the view is dragged or zoomed, and turns off hover
-effects to keep the view responsive, but `plot_cosmo()`, described below, is the better tool at that
-scale.
+## From the viewer to a figure
 
-## The graph widget
-
-[`graph_widget()`](../reference/graph_widget.qmd) creates a `GraphWidget`, a lighter interactive
-view drawn on an HTML canvas. It computes a force-directed layout in Python, and the browser then
-draws the nodes and edges and handles the interaction: dragging a node moves it, dragging the
-background pans, scrolling zooms around the pointer, and hovering over a node highlights it and
-shows a tooltip with its ID and attributes. Unlike `plot_vis()`, the nodes don't move by
-themselves once they are drawn.
-
-The widget reads both of the stored visual attributes: `color` for the node color and `size` for
-the node radius. Both can be prepared in advance with
-[`colorize_node_attrs()`](../reference/Graph.colorize_node_attrs.qmd) and
-[`rescale_node_attrs()`](../reference/Graph.rescale_node_attrs.qmd):
-
-```{python}
-karate.colorize_node_attrs("faction", palette="Set2")
-karate.rescale_node_attrs("pagerank")
-karate.get_node_df().select("id", "faction", "color", "pagerank", "size").head(4)
-```
-
-`rescale_node_attrs()` maps the PageRank scores onto its default range from 0.5 to 1. The widget
-treats sizes between 0 and 1 as relative, and turns them into a radius of `node_size=` times
-`0.5 + size × size_scale`, so with a `node_size=` of 8 the nodes here range from 8 to 12 pixels.
-Sizes greater than 1 are taken as radii in pixels. The widget itself is created and displayed with
-`show()`:
+`filters=` and `view=` (the camera, as a dict of `"x"`, `"y"` and `"zoom"`, which the plot's `view`
+property gives) take what the viewer shows to the other backends as well. The viewer opens there,
+and the SVG or the PNG image draws what it shows: the part in sight, with the nodes grown as they
+grow in the viewer, the edges and the labels at their size on screen, and the labels chosen again
+for the nodes in sight. With `view=`, the plot is framed as the viewer frames it, its legend along
+the bottom and its edges unrouted:
 
 ```{python}
 #| eval: false
-widget = ec.graph_widget(karate, width=600, height=450, node_size=8)
-widget.show()
+g = ec.karate_club()
+g.plot(
+    color_by="faction", seed=1, view={"x": 300, "y": 250, "zoom": 2.5},
+    filters=[{"attr": "degree", "range": (2, 10)}],
+)
 ```
 
-In a Jupyter notebook, `show()` displays the widget below the cell. It uses
-[anywidget](https://anywidget.dev), which is installed along with EdgeCase. Outside a notebook,
-or when anywidget is missing, `show()` falls back to `plot_vis()` in a browser
-tab, which draws the graph with that view's own defaults rather than the widget's settings.
+"Copy as code" leaves the camera out, as it moves all the time. "Capture view", the camera button
+below the zoom buttons (or the `C` key), copies the call with `view=` too, at the camera of the
+moment, so that a part of the graph found by exploring can be pasted back and drawn as a figure:
+the same call with `backend="svg"` or `backend="png"` draws that view. The panel's View tab shows
+the camera, as `view=` writes it, with a "Capture view" button of its own. The figure's box is the
+plot's `width=` and `height=`, so a view captured full screen, or beside the docked panel, shows a
+little more or less at the sides of the figure than it did on screen.
 
-For a widget that works everywhere, `to_html()` writes a standalone HTML page with the same
-interactive canvas, and returns its path:
+Once the live layout has moved the nodes, "Capture view" writes where they are too: `view=` gets
+`"positions"`, each node's `[x, y]` by its ID, and `"frame"`, the box that zoom 1 fits, and the
+plot draws the nodes there instead of laying them out, whatever `layout=` and `seed=` say. The code
+is long for a large graph, about 22 characters a node. In a notebook, the plot's `view` property
+has them too, from when the layout last paused or settled, so `g.plot(view=p.view, backend="png")`
+draws what the viewer shows without pasting anything.
+
+A figure can keep the viewer to hand. With `explore=True`, an SVG or PNG figure gets an Explore
+button at its top left, and the viewer of the same plot is written as a page of its own, with the
+viewer's code, next to the page the figure is on (in the working directory, which is the page's
+folder for a notebook or a Quarto page). On a page from a server, a click fetches it and puts the
+viewer in the figure's place, its nodes where the figure has them, so nothing jumps but the legend,
+which moves to the bottom; from the disk, or with a modifier key, the page opens in a tab. The
+file is named after what it holds, so a plot with a `seed=` writes the same file each time, and
+`explore="figs/karate.html"` names it instead. Its "Capture view" writes the nodes' positions, so
+the figure can be drawn again at a view found by exploring:
 
 ```{python}
 #| eval: false
-widget.to_html("karate-widget.html")
+g = ec.karate_club()
+g.plot(color_by="faction", seed=1, explore=True)  # writes ec-explore-<hash>.html
 ```
 
-### Mapping data in the widget
+Quarto copies the file to the site with the page. A page under `freeze:` keeps only its output,
+though, so the file has to stay in the source folder, with `_freeze`, for the button to work
+in a site that is rendered again without running the page.
 
-The widget can also derive colors and sizes from the data itself, much like `plot()`. `color_by=`
-names a categorical attribute, with colors from one of the palettes `"default"`, `"vibrant"`,
-`"pastel"`, `"dark"`, or `"tableau"`, chosen with `color_palette=`. `size_by=` names a numeric
-attribute, which is scaled from half the base `node_size=` upward, with `size_scale=` setting how
-far. Stored `color` and `size` attributes take precedence over both, so a graph that has been
-through `colorize_node_attrs()` keeps its colors:
+## The widget and its state
+
+In a notebook with a running kernel, as in JupyterLab, Jupyter Notebook, VS Code, Colab or marimo,
+the viewer is a widget, which tells Python what is done in it, and does what Python tells it. The
+plot's `selection` is what is selected in the viewer, as a dict of `"nodes"` (their IDs) and
+`"edges"` (the `(u, v)` ends of each edge), `view` is where it looks, as a dict of `"x"`, `"y"` and
+`"zoom"`, and `filters` is a list of the filters, each with its `"attr"`, its `"of"` (`"nodes"` or
+`"edges"`), and its `"range"` (the Filter tab's) or its `"values"` (the legend's), as `plot()` takes
+them. Each follows the viewer as it changes, the view and the filters once they keep still, and
+setting one changes the viewer: the nodes and edges selected, the view panned and zoomed (`None`
+fits the graph again), or the filters replaced. `on_change()` adds a function to call, with what
+changed and its new value:
 
 ```{python}
 #| eval: false
-dolphins = ec.dolphins()
-dolphins.cmty_louvain().degree_centrality()
-
-ec.graph_widget(
-    dolphins,
-    color_by="cmty_louvain",
-    color_palette="tableau",
-    size_by="degree_centrality",
-    size_scale=1.5,
-    node_size=6,
-).show()
+g = ec.karate_club()
+p = g.plot(seed=1, backend="viewer")
+p.on_change(lambda name, value: print(name, value))
+p
 ```
-
-The widget's palettes are its own, separate from the palettes of `plot()`, and the order in which
-colors are assigned to the values may change between sessions. When the same colors must appear in
-every view and every time, `colorize_node_attrs()` is the more reliable route, since it sorts the
-values before assigning colors and stores the result on the graph.
-
-The remaining options are `layout=`, which also accepts `"circular"` and `"random"`, `width=` and
-`height=` for the canvas, `edge_width=`, and `background=` for the canvas color. The widget draws
-every edge as a straight, undirected line, and draws a single line for a pair of nodes linked by
-several edges, so for directed graphs and multigraphs `plot()` and `plot_vis()` are the better
-choices.
-
-## Large graphs with plot_cosmo()
-
-`plot()`, `plot_vis()`, and the graph widget all slow down on graphs of a few thousand nodes.
-`plot_cosmo()` hands the graph to [Cosmograph](https://cosmograph.app), which computes the layout
-and draws the graph on the GPU with WebGL, and handles hundreds of thousands of nodes in the
-browser. It needs the `cosmograph` package (`pip install cosmograph`) and runs as a Jupyter widget,
-so it displays in a notebook rather than in a rendered document:
 
 ```{python}
 #| eval: false
-power_grid = ec.power_grid()
-power_grid.cmty_louvain()
-power_grid.plot_cosmo(point_color_by="cmty_louvain")
+p.selection = {"nodes": [1, 34]}
+p.view = {"x": p.view["x"], "y": p.view["y"], "zoom": 2}
 ```
 
-The layout of the 4,941 substations of the western United States power grid unfolds on screen as
-the simulation runs on the GPU, with each community in its own color. The method passes the node
-table and the edge table of the graph to Cosmograph, so its four mapping arguments name columns of
-those tables:
+The viewer's selection is the graph's too: each change of it replaces the graph's selection, so
+that `g.get_selected_node_ids()` gives the nodes selected in the viewer, and a plot with
+`highlight="selection"` (or `highlight_edges="selection"`) draws them. A graph selects either
+nodes or edges, so where the viewer has both, the graph has the nodes. Selecting in the graph
+doesn't change the viewer's selection; setting `p.selection` does.
 
-- `point_color_by=` and `point_size_by=` name node attributes, such as a community or a centrality
-  score
-- `link_color_by=` and `link_width_by=` name edge attributes, including `"weight"`, which is a
-  column of the edge table
+The widget is the plot's `widget` property, for a layout of widgets of one's own, and its code is
+the viewer's runtime, so it works offline. A notebook keeps the widget's output as well as the
+HTML and the image, but a widget shows again only with its kernel, or once the notebook has been
+saved with its widgets' state (in JupyterLab, Settings > Save Widget State Automatically). Outside
+a kernel, and in a page that Quarto renders, the plot is the HTML, as `save()` and `as_raw_html()`
+always give it.
 
-All node and edge attributes are included in the hover and selection information, and the node
-labels are used as point labels when the graph has them. Since the result is a `cosmograph`
-widget, it can be configured further with the options of the Cosmograph library.
+## The viewer in apps
 
-Even with GPU rendering, a drawing of a very large graph shows mostly its overall texture, such as
-dense cores, long chains, and loosely attached periphery. The strategies of
+In an app of Shiny, Streamlit, Panel or Solara, a plot of the viewer's has its `selection`, `view`
+and `filters` as the framework has its state, as inputs, parameters or reactive variables, in the
+forms that the plot has them. They are each session's, and start as the plot's, but the app
+doesn't change the plot's own, since its sessions may share the plot, and the graph's selection
+stays as it is. Each framework has a module, which needs the framework (`pip install
+edgecase[shiny]`, `[streamlit]`, `[panel]` or `[solara]`). Each takes a plot drawn with
+`backend="viewer"`, or a graph, which it plots so, with `seed=1`. A plot of the force layout drawn
+without a seed is placed anew each time the app draws it, so a plot of one's own is best drawn with
+a seed, or once.
+
+In Shiny, `output_graph()` places the plot in the UI and `render_graph` renders it. The plot's
+state is the inputs of its ID with `_selection`, `_view` and `_filters`, and `update_graph()` sets
+it, where what is left out stays as it is:
+
+```{python}
+#| eval: false
+from edgecase.shiny import output_graph, render_graph, update_graph
+from shiny import App, reactive, render, ui
+
+g = ec.karate_club()
+app_ui = ui.page_fluid(
+    ui.input_action_button("leaders", "Select the leaders"),
+    output_graph("club"),
+    ui.output_text("picked"),
+)
+
+def server(input, output, session):
+    @render_graph
+    def club():
+        return g.plot(seed=1, backend="viewer")
+
+    @render.text
+    def picked():
+        return f"Selected: {input.club_selection()['nodes']}"
+
+    @reactive.effect
+    @reactive.event(input.leaders)
+    def _():
+        update_graph("club", selection={"nodes": [1, 34]}, view={"zoom": 2})
+
+app = App(app_ui, server)
+```
+
+In Streamlit, `st_graph()` shows the plot and returns its state. A new selection or filters in the
+viewer run the script again, while a pan or a zoom doesn't, and comes back with the next selection
+or filters. The plot keeps its state as the script runs again, by its `key=`, and what
+`selection=`, `view=` or `filters=` gives is set when it is first given and when it changes:
+
+```{python}
+#| eval: false
+import streamlit as st
+from edgecase.streamlit import st_graph
+
+if st.button("Select the leaders"):
+    st.session_state.pick = {"nodes": [1, 34]}
+state = st_graph(ec.karate_club(), key="club", selection=st.session_state.get("pick"))
+st.write("Selected:", state["selection"]["nodes"])
+```
+
+In Panel, `GraphPane` is a pane whose `selection`, `view` and `filters` are parameters, to watch,
+bind or set, and in Solara, `GraphView` is a component that takes them as values or reactive
+variables, with `on_selection=`, `on_view=` and `on_filters=` to call as they change:
+
+```{python}
+#| eval: false
+import panel as pn
+from edgecase.panel import GraphPane
+
+pn.extension()
+pane = GraphPane(ec.karate_club(), selection={"nodes": [1, 34]})
+picked = pn.bind(lambda s: f"Selected: {s['nodes']}", pane.param.selection)
+pn.Column(pane, picked).servable()
+```
+
+```{python}
+#| eval: false
+import solara
+from edgecase.solara import GraphView
+
+selection = solara.reactive({"nodes": [1, 34], "edges": []})
+
+@solara.component
+def Page():
+    GraphView(ec.karate_club(), selection=selection)
+    solara.Text(f"Selected: {selection.value['nodes']}")
+```
+
+A plain web app, of Flask, Django or FastHTML, puts the plot's `as_raw_html()` in its page, or
+`as_raw_html(runtime="none")` with `ec.runtime_tags()` in the page's `<head>`, as the next section
+describes. The plot works there as in a saved file, without telling the server what is done in it.
+
+## Large graphs
+
+The viewer draws the edges as the images of a large static plot do, showing their density where
+many cross, in the tone that `backend="auto"` would draw them in unless `edge_tone=` says otherwise
+(see [Static plots](plotting.qmd#larger-graphs)), with the log tone opaque at the densest point in
+view, and the nodes can be as small as a pixel. Zooming in on the core of the wiki-vote network, of
+103,689 edges, pulls apart edges that the whole view runs together:
+
+```{python}
+ec.wiki_vote().plot(show_labels=False, seed=1, backend="viewer")
+```
+
+The viewer draws arrowheads and self-loops as the SVG does, but doesn't route edges around nodes,
+and zoomed in, its arrowheads grow with the nodes, up to three times their size, and darken, so
+that the edges' directions stand out. The legend is drawn over it as SVG. The HTML holds the
+drawing's data, the labels and the tooltips, compressed, about 2.8 MB for the wiki-vote network,
+and the viewer's code, and the viewer stays quick with hundreds of thousands of edges, in any
+browser with WebGL 2. The plot's `svg` property and `.svg` file hold the SVG elements, and its
+`.png` file is an image as for the other backends.
+
+Even so, a drawing of a very large graph shows mostly its overall texture, such as dense cores, long
+chains, and loosely attached periphery. The strategies of
 [Static plots](plotting.qmd#larger-graphs), such as drawing a k-core or a single community, are
 often the better way to see the detail.
 
+Each plot is an `<ec-graph>` element, and the viewer's code (about 100 kB) is its runtime, which a
+page needs only once. A plot carries it unless told otherwise, so that a saved file or a lone
+output works by itself. For a page or a notebook of several plots, `ec.runtime_tags()` gives the
+`<script>` to put in the page's `<head>`, with a `nonce=` for a Content Security Policy or a `src=`
+for a file that `ec.write_runtime()` writes, and `as_raw_html(runtime="none")` gives a plot
+without it. `ec.set_runtime("none")` leaves it out of every plot's HTML, the notebook's included,
+for a notebook or a Quarto page that shows `HTML(ec.runtime_tags())` (from `IPython.display`) once,
+at the top; `save()` always puts it in:
+
+```{python}
+#| eval: false
+ec.write_runtime("ec-graph.js")  # in the site's root
+head = ec.runtime_tags(src="/ec-graph.js")
+body = "".join(g.plot(seed=1, backend="viewer").as_raw_html(runtime="none") for g in graphs)
+```
+
+A browser keeps only about 16 WebGL contexts on a page, so a plot lets its context go while it is
+out of view, and the plots in view hold 12 at most. A plot without its context shows a still image
+of its last frame, and draws again as it comes back into view or the pointer moves over it.
+
 ## Step players
 
-The last kind of interactive view replays a process rather than showing a finished graph. A *step
+The last kind of interactive plot replays a process rather than showing a finished graph. A *step
 player* shows a sequence of frames with controls to step forward and back, play and pause, and
 jump to any frame with a slider. Two families of methods produce them.
 
@@ -281,10 +405,16 @@ saved with `save()` to an HTML file that keeps all the controls.
 
 ## Summary
 
-| Method | Displays | Colors and sizes from | Save with |
-|---|---|---|---|
-| `plot()` | inline, as SVG with tooltips | `color_by=`, `size_by=` | `output=` or `save()`, as `.svg`, `.html` or `.png` |
-| `plot_vis()` | inline in IPython, else in a browser | the stored `color` attribute | [`plot_graph(output_path=)`](../reference/plot_graph.qmd) |
-| [`graph_widget()`](../reference/graph_widget.qmd) | `show()`, in a notebook | the stored `color` and `size` attributes, or `color_by=`, `size_by=` | `to_html()` |
-| `plot_cosmo()` | as a Jupyter widget | `point_color_by=`, `point_size_by=`, `link_color_by=`, `link_width_by=` | the Cosmograph widget's own export |
-| `plot_traversal()`, `play()` | inline, as a step player | the traversal or step log | `save()`, as `.html` |
+| To | Use |
+|---|---|
+| draw a plot with the viewer | `plot(backend="viewer")`, with `width="100%"` for the container's width |
+| open it from a script | `show()`, or `save()` to a `.html` file |
+| select nodes and edges | a click, Shift and a click, the lasso, or the search (`/`) |
+| hide and show parts of the graph | the legend's swatches, the Filter tab, or `filters=` |
+| run the layout | the Layout tab, then "Capture view" for the positions |
+| draw what the viewer shows as a figure | "Copy as code", "Capture view", `view=` and `filters=`, with `backend="svg"` or `"png"` |
+| keep the viewer by a figure | `explore=True` |
+| read and set the viewer's state | the plot's `selection`, `view` and `filters`, `on_change()`, and `widget` |
+| put the viewer in an app | `edgecase.shiny`, `edgecase.streamlit`, `edgecase.panel` or `edgecase.solara` |
+| put several plots on a page | `runtime_tags()`, `write_runtime()`, `set_runtime()` and `as_raw_html(runtime="none")` |
+| replay a process | `plot_traversal()`, `record_traversal()` or `play()` |
