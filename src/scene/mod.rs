@@ -88,9 +88,10 @@ impl Edges {
 /// node size, edge width and edge opacity that the encodings started from (after their automatic
 /// values), with highlighting, each edge's level (0 muted, 1 soft, 2 accent) and its width
 /// before highlighting widened it, what the viewer's selection draws with, the numeric
-/// attributes that its Filter tab filters by, and with a categorical `color_by=`, the
-/// attribute's name and each node's group (its place among them sorted plus 1, 0 for none),
-/// which the Layout tab's cluster force pulls together
+/// attributes that its Filter tab filters by, and the groups that the Layout tab's cluster force
+/// pulls together: an attribute's name and each node's group (from 1, 0 for none), those of
+/// `plot(forces={"cluster_by": ...})`, or with a categorical `color_by=`, its values' (each
+/// one's place among them sorted plus 1)
 struct Controls {
     node_size: f64,
     edge_width: f64,
