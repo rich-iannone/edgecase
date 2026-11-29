@@ -252,6 +252,54 @@ form a shell, in sorted order of the values. [`layout_spiral()`](../reference/Gr
 places the nodes along a spiral in ID order, which packs long sequences, such as a chain of events
 in time, more compactly than a circle.
 
+## Rings and boxes
+
+Two layouts draw a grouping of the nodes and the links within it together.
+[`layout_rings()`](../reference/Graph.layout_rings.qmd) puts the nodes on concentric rings by the
+value of an attribute, as `layout_shell(nlist=)` does, but then moves each node round its ring
+toward its neighbors, so that the edges stay short. Among the dolphins, with a ring for each number
+of steps from SN100, the dolphin on the most shortest paths, and colors for the communities that
+`cmty_louvain()` finds:
+
+```{python}
+dolphins.cmty_louvain(attr_name="community")
+sn100 = dolphins.get_node_df().filter(pl.col("label") == "SN100")["id"].item()
+dolphins.single_source_shortest_path_length(sn100, attr_name="steps")
+dolphins.layout_rings("steps", seed=1, attr_name="rings")
+dolphins.plot(layout="rings", color_by="community", show_labels=False, node_size=6, height=450)
+```
+
+SN100 is at the center, since it is the only node on the first ring, and the last ring holds the
+one dolphin five steps away, at the far right. Each community takes a wedge of the rings, so the
+picture shows both how far each dolphin is from SN100 and which group it belongs to.
+`layout_shell(nlist="steps")` puts the nodes on the same rings in ID order, and the edges then run
+across the whole picture. `order=` gives the order of the rings, from the center outward, and
+`bins=` makes rings of equal ranges of a numeric attribute.
+
+[`layout_group_in_a_box()`](../reference/Graph.layout_group_in_a_box.qmd) gives each group a box of
+its own instead, with an area in proportion to its size, and lays out each group in its box with a
+force layout. A force layout of the whole network shows the same communities, but the three on the
+right press against each other, and the six dolphins of the red one are spread out between them:
+
+```{python}
+dolphins.layout_force(seed=1, attr_name="whole")
+dolphins.plot(layout="whole", color_by="community", show_labels=False, node_size=6)
+```
+
+In boxes, each community is drawn apart, and the edges that run between the boxes are the ties
+between the communities:
+
+```{python}
+dolphins.layout_group_in_a_box("community", seed=1, attr_name="boxes")
+dolphins.plot(layout="boxes", color_by="community", show_labels=False, node_size=6)
+```
+
+The two largest communities, of 18 dolphins each, are on the left, and the bundle of edges from the
+bottom left to the right shows that the green community has more ties to the others than the orange
+one does. Nodes whose group is `None` share a box of their own, and `aspect=` sets the ratio of the
+width to the height of the whole layout. Both layouts start from `layout_force()`, so they work on
+large graphs as well.
+
 ## Layouts from structure
 
 Two layouts derive the positions from a mathematical property of the graph.
@@ -345,6 +393,27 @@ rather than from random positions, which keeps a drawing stable when a few nodes
 added, and `initial=` combined with `fixed=` can pin a few landmark nodes, such as the leaders of
 two groups, to opposite sides of the drawing.
 
+### Positions from vectors
+
+Some data gives each node a vector of many numbers rather than a position: a set of measures, an
+embedding from a model, or a layout in more than two dimensions.
+[`layout_embedding()`](../reference/Graph.layout_embedding.qmd) draws such vectors on the plane in
+which they spread out the most, found by principal component analysis. A force layout of the
+dolphins in three dimensions has room to pull the communities further apart, and
+`layout_embedding()` finds the view of it that shows the most:
+
+```{python}
+dolphins.layout_force(dim=3, seed=1, attr_name="force3")
+dolphins.layout_embedding("force3", attr_name="flat")
+dolphins.plot(layout="flat", color_by="community", show_labels=False, node_size=6)
+```
+
+The orange community is on its own at the right, and the other four are spread out on the left,
+with the few dolphins of the red community between them. The vectors can be one attribute of lists,
+a list of names of numeric attributes, or a dictionary from node to vector, and
+`standardize=True` gives each number the same weight when they are measured on different scales.
+Vectors of two numbers are taken as they are, as positions.
+
 ## Choosing a layout
 
 | Method | Places nodes by | Suits |
@@ -359,8 +428,11 @@ two groups, to opposite sides of the drawing.
 | [`layout_circular()`](../reference/Graph.layout_circular.qmd) | depth-first or a given order around a circle | rings, chord diagrams |
 | [`layout_shell()`](../reference/Graph.layout_shell.qmd) | concentric circles, in a given order | neighborhoods, groups, custom orders |
 | [`layout_spiral()`](../reference/Graph.layout_spiral.qmd) | ID order along a spiral | long sequences |
+| [`layout_rings()`](../reference/Graph.layout_rings.qmd) | rings by an attribute, neighbors close round each | distances, levels, ranks |
+| [`layout_group_in_a_box()`](../reference/Graph.layout_group_in_a_box.qmd) | a box for each group | communities and the ties between them |
 | [`layout_spectral()`](../reference/Graph.layout_spectral.qmd) | Laplacian eigenvectors | meshes and grids |
 | [`layout_planar()`](../reference/Graph.layout_planar.qmd) | a crossing-free embedding | showing planarity |
+| [`layout_embedding()`](../reference/Graph.layout_embedding.qmd) | principal components of a vector per node | embeddings, measures, layouts in more dimensions |
 | [`layout_random()`](../reference/Graph.layout_random.qmd) | chance | a baseline |
 
 For a network that is new to you, a force-directed layout is the place to start. If the drawing is a
