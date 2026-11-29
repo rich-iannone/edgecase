@@ -5329,17 +5329,21 @@ class Graph:
     # Graph Layout
     # ====================================================================
 
-    def _layout_point(self, value: Any, what: str) -> tuple[float, float]:
-        """An `(x, y)` pair of finite floats from `value`, or `ValueError` naming `what`."""
+    def _layout_point(self, value: Any, what: str, dim: int = 2) -> tuple[float, ...]:
+        """An `(x, y)` pair (or `(x, y, z)` triple, for `dim=3`) of finite floats from `value`,
+        or `ValueError` naming `what`."""
         try:
             if isinstance(value, (str, bytes, dict)):
                 raise TypeError
-            x, y = (float(v) for v in value)
+            point = tuple(float(v) for v in value)
+            if len(point) != dim:
+                raise ValueError
         except (TypeError, ValueError):
-            raise ValueError(f"{what} must be an (x, y) pair of numbers, got {value!r}") from None
-        if not (math.isfinite(x) and math.isfinite(y)):
+            shape = "an (x, y) pair" if dim == 2 else "an (x, y, z) triple"
+            raise ValueError(f"{what} must be {shape} of numbers, got {value!r}") from None
+        if not all(math.isfinite(c) for c in point):
             raise ValueError(f"{what} must be finite, got {value!r}")
-        return x, y
+        return point
 
     def _layout_frame(
         self, scale: Optional[float], center: Any, allow_none: bool = True
@@ -5378,13 +5382,14 @@ class Graph:
             f"{what} must be a node attribute name or a dict, got {type(value).__name__}"
         )
 
-    def _layout_initial(self, initial: Any) -> Optional[dict[int, tuple[float, float]]]:
-        """Starting positions from an attribute name or a `{node: (x, y)}` dict."""
+    def _layout_initial(self, initial: Any, dim: int = 2) -> Optional[dict[int, tuple[float, ...]]]:
+        """Starting positions from an attribute name or a `{node: (x, y)}` dict (`(x, y, z)`
+        for `dim=3`)."""
         values = self._layout_node_map(initial, "initial=")
         if values is None:
             return None
         return {
-            nid: self._layout_point(v, f"Initial position of node {nid}")
+            nid: self._layout_point(v, f"Initial position of node {nid}", dim)
             for nid, v in values.items()
         }
 
@@ -5419,21 +5424,21 @@ class Graph:
     ) -> dict:
         """Center on the mean and scale so the largest coordinate is `scale` (NetworkX's
         `rescale_layout()`), optionally swap x and y, then shift to `center`. `scale=None`
-        returns the coordinates untouched."""
+        returns the coordinates untouched. The positions may have any number of coordinates,
+        as many as `center`."""
         if scale is None or not coords:
             return dict(coords)
         n = len(coords)
-        mx = sum(p[0] for p in coords.values()) / n
-        my = sum(p[1] for p in coords.values()) / n
-        lim = max(max(abs(x - mx), abs(y - my)) for x, y in coords.values())
+        dim = len(center)
+        mean = [sum(p[d] for p in coords.values()) / n for d in range(dim)]
+        lim = max(max(abs(p[d] - mean[d]) for d in range(dim)) for p in coords.values())
         f = scale / lim if lim > 0 else 1.0
-        cx, cy = center
         out = {}
-        for nid, (x, y) in coords.items():
-            x, y = (x - mx) * f, (y - my) * f
+        for nid, p in coords.items():
+            q = [(p[d] - mean[d]) * f for d in range(dim)]
             if swap:
-                x, y = y, x
-            out[nid] = (x + cx, y + cy)
+                q[0], q[1] = q[1], q[0]
+            out[nid] = tuple(c + o for c, o in zip(q, center))
         return out
 
     @staticmethod
@@ -5451,16 +5456,17 @@ class Graph:
         attr_name: Optional[str],
         return_dict: bool,
         params: dict,
-    ) -> Union[dict[int, tuple[float, float]], "Graph"]:
-        """Return `{node_id: (x, y)}`, or store `[x, y]` lists and record a mutation step."""
+    ) -> Union[dict[int, tuple[float, ...]], "Graph"]:
+        """Return `{node_id: (x, y)}` (or `(x, y, z)`), or store `[x, y]` (or `[x, y, z]`)
+        lists and record a mutation step."""
         # `+ 0.0` turns negative zeros into plain zeros
-        coords = {nid: (x + 0.0, y + 0.0) for nid, (x, y) in sorted(coords.items())}
+        coords = {nid: tuple(c + 0.0 for c in p) for nid, p in sorted(coords.items())}
         if return_dict:
             return coords
         if attr_name is None:
             attr_name = "pos"
-        for nid, (x, y) in coords.items():
-            self._graph.set_node_attr(nid, attr_name, [x, y])
+        for nid, p in coords.items():
+            self._graph.set_node_attr(nid, attr_name, list(p))
         self._computations.append((method, params, attr_name))
         if self._recording_depth == 0:
             args = ", ".join(
@@ -6788,6 +6794,293 @@ class Graph:
             refine=(refine, True), scale=(scale, 1.0), center=(center, (0.0, 0.0))
         )
         return self._layout_result("layout_planar", coords, attr_name, return_dict, params)
+
+    def layout_force(
+        self,
+        gravity: float = 0.25,
+        repulsion: float = 1.0,
+        link_strength: float = 1.0,
+        link_distance: float = 10.0,
+        friction: float = 0.85,
+        collision: float = 0.0,
+        cluster_by: Optional[Union[str, dict]] = None,
+        cluster_strength: float = 0.1,
+        node_size: Optional[Union[float, str, dict]] = None,
+        dim: int = 2,
+        initial: Optional[Union[str, dict]] = None,
+        fixed: Optional[list] = None,
+        scale: Optional[float] = 1.0,
+        center: tuple[float, ...] = (0.0, 0.0),
+        seed: Optional[int] = None,
+        attr_name: Optional[str] = None,
+        return_dict: bool = False,
+    ) -> Union[dict[int, tuple[float, ...]], "Graph"]:
+        """
+        Place the nodes with the force model of the interactive viewer, in 2D or 3D.
+
+        ![Force layout](../assets/graphs/layout-force.light.svg){.lightbox fig-alt="On the left, a ladder graph (two rails of five nodes, joined rung by rung) scattered at random. On the right, layout_force(seed=5) holds each edge to about one length and pushes the nodes apart, so the ladder lies flat, bent into an arch, with no edges crossing." width="100%"}
+
+        This is the force layout that the viewer's Layout tab runs live, with the same forces
+        under the same names. Every edge pulls or pushes its ends toward `link_distance=` apart
+        with `link_strength=` (weaker where an end has many edges, and moving the end with
+        fewer edges more, as d3's link force does); every node repels every other with
+        `repulsion=`, through a Barnes-Hut tree; `gravity=` draws every node toward the center,
+        so disconnected pieces don't fly off; and each tick every node keeps `friction=` of its
+        velocity. Two more forces are off unless asked for: `collision=` pushes apart nodes
+        whose `node_size=` radii overlap, and `cluster_by=` draws the nodes of each group toward
+        its center with `cluster_strength=`. The run cools from a full heat until the nodes
+        settle.
+
+        Unlike `layout_spring()`, the layout is multilevel, so it scales to large graphs: the
+        graph is coarsened by merging joined pairs of nodes, level after level, down to a few
+        dozen nodes; that core is laid out from scratch (from several starts, keeping the best),
+        and each finer level starts from the coarser one's layout and is refined. The coarse
+        levels set the overall shape, which a layout run on the full graph from random positions
+        tends to fold, and the finer ones only have to settle it. A graph of a million nodes
+        and five million edges takes about 20 seconds on 12 threads (about 35 in 3D). Edge
+        direction is ignored, and parallel edges each pull. The same `seed=` always gives the
+        same layout, whatever the number of threads.
+
+        With `dim=3` the nodes are placed in space, under the same forces (an octree takes the
+        place of the quadtree). The result is centered and scaled so the largest coordinate is
+        `scale=`.
+
+        Positions are stored as `[x, y]` lists (`[x, y, z]` with `dim=3`) in the `attr_name=`
+        node attribute; see `layout_circular()`.
+
+        Parameters
+        ----------
+        gravity
+            Strength of the pull toward the center. Default is `0.25`.
+        repulsion
+            Strength with which the nodes push one another apart. Default is `1.0`.
+        link_strength
+            Strength with which each edge holds its ends `link_distance=` apart. Default is
+            `1.0`.
+        link_distance
+            Length that the edges pull and push toward, in the layout's own units: the nodes
+            start out this far apart on average. Larger values against `repulsion=` give longer
+            edges. Default is `10.0`.
+        friction
+            Share of its velocity that each node keeps from one tick to the next, from `0` to
+            `1`. Default is `0.85`.
+        collision
+            Strength with which overlapping nodes are pushed apart, from `0` (off) up; `1`
+            undoes an overlap in one tick. Nodes are as large as `node_size=` makes them.
+            Default is `0.0`.
+        cluster_by
+            Groups to draw together, as the name of a node attribute or a dict mapping node IDs
+            or labels to group values. Nodes of the same value are pulled toward their group's
+            center, and nodes without one are left alone. If `None` (default), there is no
+            cluster force.
+        cluster_strength
+            Strength of the pull of `cluster_by=` toward each group's center. Default is `0.1`.
+        node_size
+            Node radii for `collision=`, as one number for all nodes, the name of a numeric node
+            attribute or a dict mapping node IDs or labels to numbers; nodes without one have
+            radius `0`. The radii are in the units of `initial=` when it is given, and otherwise
+            in the layout's own, where an edge is about `link_distance=` long. If `None`
+            (default), every radius is `0` and collision has no effect.
+        dim
+            Number of dimensions, `2` or `3`. Default is `2`.
+        initial
+            Starting positions, as the name of a node attribute holding `(x, y)` pairs (`(x, y,
+            z)` triples with `dim=3`) or a dict mapping node IDs or labels to them. Nodes
+            without one start at random. The positions are taken in proportion to their mean
+            spacing, as the viewer takes the positions it starts from, and the result comes
+            back in their units. A layout from starting positions runs on the full graph alone,
+            without the coarse levels, since they would set its shape. If `None` (default), the
+            multilevel layout makes its own start.
+        fixed
+            Node IDs or labels that keep their `initial=` positions. When given, the result is
+            not rescaled, so the fixed nodes stay where they are.
+        scale
+            Largest coordinate after rescaling. `None` keeps the raw coordinates: those of
+            `initial=` when it is given, and otherwise the layout's own, where an edge is about
+            `link_distance=` long (`center=` is then ignored). Default is `1.0`.
+        center
+            Center of the layout, as `(x, y)`, or `(x, y, z)` with `dim=3` (where a pair puts
+            the center at `z = 0`). Default is the origin.
+        seed
+            Integer seed for the coarsening and the random starting positions. If `None`
+            (default), the layout differs on every call.
+        attr_name
+            Node attribute to store the positions in. If `None` (default), uses `"pos"`.
+        return_dict
+            If `True`, returns a dictionary instead of self. If `False` (default), stores the
+            positions on the nodes and returns self for chaining.
+
+        Returns
+        -------
+        Union[dict[int, tuple[float, ...]], Graph]
+            If `return_dict=` is `True`: dictionary mapping node IDs to `(x, y)` tuples, or
+            `(x, y, z)` tuples with `dim=3`. If `return_dict=` is `False` (default): returns
+            self for method chaining.
+
+        Raises
+        ------
+        ValueError
+            If a force is negative or not a number, `link_distance=` is not positive,
+            `friction=` is above `1`, a radius is negative, `dim=` is not `2` or `3`, a
+            `fixed=` node has no `initial=` position, an initial position is not a pair (or
+            triple) of finite numbers, or `scale=` or `center=` is invalid.
+
+        See Also
+        --------
+        layout_spring : Place nodes with a force-directed spring model.
+        layout_forceatlas2 : Place nodes with the ForceAtlas2 model.
+        plot : Draw the graph, with an interactive view whose Layout tab runs these forces.
+
+        Examples
+        --------
+        The force layout pulls joined nodes together and pushes all nodes apart. Zachary's karate
+        club split in two after a dispute between its instructor (member 0) and its administrator
+        (member 33), and the two factions pull apart:
+
+        ```{python}
+        import edgecase as ec
+
+        karate = ec.karate_club().layout_force(seed=1)
+
+        karate.plot(layout="pos", color_by="faction", label_by="label")
+        ```
+
+        ### Groups held together
+
+        `cluster_by=` adds a pull toward each group's center. With the members' factions as the
+        groups, and a strong pull, each faction gathers into its own clump:
+
+        ```{python}
+        karate.layout_force(cluster_by="faction", cluster_strength=0.5, seed=1).plot(
+            layout="pos", color_by="faction", label_by="label"
+        )
+        ```
+
+        ### Large graphs
+
+        A layout run on the whole graph from random positions tends to fold a large graph over
+        itself, as the spring layout does to this grid of 900 nodes on the left. The force
+        layout's coarse levels set the shape first, and the grid comes out flat on the right:
+
+        ::: {layout-ncol="2"}
+
+        ```{python}
+        grid = ec.Graph().add_grid_graph([30, 30])
+
+        grid.layout_spring(seed=1).plot(
+            layout="pos", node_size=2, width=360, height=360, legend=False
+        )
+        ```
+
+        ```{python}
+        grid.layout_force(seed=1).plot(
+            layout="pos", node_size=2, width=360, height=360, legend=False
+        )
+        ```
+
+        :::
+
+        ### Three dimensions
+
+        With `dim=3` every node gets three coordinates. A cube's corners settle at the corners
+        of a cube, each at the same distance from the center:
+
+        ```{python}
+        pos = ec.Graph().add_hypercube_graph(3).layout_force(dim=3, seed=4, return_dict=True)
+
+        sorted({round(sum(c * c for c in p) ** 0.5, 2) for p in pos.values()})
+        ```
+
+        [Layouts](../user-guide/layouts.qmd#force-directed-layouts) compares the force-directed
+        layouts on the dolphin network.
+        """
+        if isinstance(dim, bool) or dim not in (2, 3):
+            raise ValueError(f"dim must be 2 or 3, got {dim!r}")
+        scale, _ = self._layout_frame(scale, (0.0, 0.0))
+        try:
+            center = self._layout_point(center, "center", dim)
+        except ValueError:
+            if dim == 2:
+                raise
+            center = (*self._layout_point(center, "center"), 0.0)
+        forces = {
+            "gravity": gravity,
+            "repulsion": repulsion,
+            "link_strength": link_strength,
+            "link_distance": link_distance,
+            "friction": friction,
+            "collision": collision,
+            "cluster_strength": cluster_strength,
+        }
+        for name, value in forces.items():
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not (math.isfinite(value) and value >= 0)
+            ):
+                raise ValueError(f"{name} must be a non-negative number, got {value!r}")
+            forces[name] = float(value)
+        if link_distance <= 0:
+            raise ValueError(f"link_distance must be a positive number, got {link_distance!r}")
+        if friction > 1:
+            raise ValueError(f"friction must be between 0 and 1, got {friction!r}")
+
+        # Each value of `cluster_by=` is a group, numbered from 1 in node-ID order
+        cluster = None
+        groups: dict[Any, int] = {}
+        values = self._layout_node_map(cluster_by, "cluster_by=")
+        if values is not None:
+            cluster = {}
+            for nid in sorted(values):
+                value = values[nid]
+                if value is None:
+                    continue
+                try:
+                    hash(value)
+                except TypeError:
+                    value = repr(value)
+                cluster[nid] = groups.setdefault(value, len(groups) + 1)
+            forces["cluster"] = True
+        if isinstance(node_size, (int, float)) and not isinstance(node_size, bool):
+            radius = float(node_size)
+        else:
+            radius = self._layout_numbers(node_size, "node_size=")
+        for r in [radius] if isinstance(radius, float) else (radius or {}).values():
+            if not (math.isfinite(r) and r >= 0):
+                raise ValueError(f"node_size= must be a non-negative number, got {r!r}")
+        fixed_ids = None if fixed is None else [self._resolve_node_id(v) for v in fixed]
+        ids, cols = rust.graph_force_layout(
+            self._graph,
+            dim=dim,
+            seed=seed,
+            forces=forces,
+            cluster=cluster,
+            groups=len(groups),
+            radius=radius,
+            initial=self._layout_initial(initial, dim),
+            fixed=fixed_ids,
+        )
+        coords = dict(zip(ids, zip(*cols)))
+        if fixed is None:
+            coords = self._rescale_positions(coords, scale, center)
+        params = self._changed(
+            gravity=(gravity, 0.25),
+            repulsion=(repulsion, 1.0),
+            link_strength=(link_strength, 1.0),
+            link_distance=(link_distance, 10.0),
+            friction=(friction, 0.85),
+            collision=(collision, 0.0),
+            cluster_by=(cluster_by, None),
+            cluster_strength=(cluster_strength, 0.1),
+            node_size=(node_size, None),
+            dim=(dim, 2),
+            initial=(initial, None),
+            fixed=(fixed, None),
+            scale=(scale, 1.0),
+            center=(center, (0.0, 0.0) if dim == 2 else (0.0, 0.0, 0.0)),
+            seed=(seed, None),
+        )
+        return self._layout_result("layout_force", coords, attr_name, return_dict, params)
 
     def layout_spring(
         self,
