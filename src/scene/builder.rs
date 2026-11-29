@@ -1375,7 +1375,9 @@ impl SceneBuilder {
     /// `labels::AUTO_MAX`. More than `lean_min` nodes or edges make it lean, and `viewer` keeps
     /// what the viewer needs: the tooltips as tables, and what its controls change. A `frame`,
     /// (min x, min y, width, height), legend included, is the viewbox, in place of the one
-    /// fitted to the nodes
+    /// fitted to the nodes. `cluster`, an attribute's name and each node's group (from 1, 0
+    /// for none), is what the viewer's cluster force pulls together, in place of the groups of a
+    /// categorical `color_by=`
     #[pyo3(signature = (
         positions,
         width,
@@ -1393,6 +1395,7 @@ impl SceneBuilder {
         filters=Vec::new(),
         off=Vec::new(),
         frame=None,
+        cluster=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn scene(
@@ -1414,6 +1417,7 @@ impl SceneBuilder {
         filters: Vec<(String, Option<bool>, f64, f64)>,
         off: Vec<usize>,
         frame: Option<(f64, f64, f64, f64)>,
+        cluster: Option<(String, Vec<u32>)>,
     ) -> PyResult<Scene> {
         let Some(enc) = &self.enc else {
             return Err(PyValueError::new_err("encode() comes before scene()"));
@@ -2001,9 +2005,12 @@ impl SceneBuilder {
         } else {
             None
         };
-        // For the viewer's cluster force, the groups of a categorical `color_by=`
+        // For the viewer's cluster force, the groups given, or those of a categorical
+        // `color_by=`
         let cluster = match (&enc.node_groups, &self.color_by) {
-            (Some(groups), Some(name)) if viewer => {
+            _ if !viewer => None,
+            _ if cluster.is_some() => cluster,
+            (Some(groups), Some(name)) => {
                 let ranks = groups.ranks(py)?;
                 let of = groups
                     .of
