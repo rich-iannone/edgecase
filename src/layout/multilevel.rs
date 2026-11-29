@@ -28,6 +28,7 @@
 //! A run is the same for a seed whatever the number of threads.
 
 use super::forces::{forces_from, Forces, Simulation, ALPHA_MIN};
+use crate::graph::Graph;
 use crate::utils::Seed;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -36,6 +37,8 @@ use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
+use std::collections::HashMap;
 
 /// Coarsening stops at this many nodes
 const COARSEST: usize = 40;
@@ -412,7 +415,8 @@ fn settle<const D: usize>(sim: &mut Simulation<D>) {
 
 /// The layout of the `n` nodes joined by the edges from `src` to `tgt`, of radii `radius` (in
 /// the simulation's units), in the groups of `cluster`, with the nodes of `pins` fixed where
-/// they are pinned
+/// they are pinned. The nodes of `start` start where it has them; with any, the graph is laid
+/// out at the finest level alone, from alpha 1, the others starting at random
 #[allow(clippy::too_many_arguments)]
 pub fn layout<const D: usize>(
     n: usize,
@@ -421,6 +425,7 @@ pub fn layout<const D: usize>(
     radius: &[f64],
     cluster: Option<(Vec<u32>, usize)>,
     pins: &[(usize, [f64; D])],
+    start: &[(usize, [f64; D])],
     forces: Forces,
     seed: Option<u64>,
     options: Options,
@@ -451,7 +456,8 @@ pub fn layout<const D: usize>(
         ladder[0].fixed[i] = true;
     }
     let mut parents: Vec<Vec<u32>> = Vec::new();
-    if options.levels && n > COARSEST {
+    let levels = options.levels && start.is_empty();
+    if levels {
         let finest = &mut ladder[0];
         (finest.src, finest.tgt, finest.weight) =
             merged(src.par_iter().zip(tgt).map(|(&s, &t)| (s, t, 1)));
@@ -515,15 +521,25 @@ pub fn layout<const D: usize>(
             sim.gather(true);
             sim
         };
-    let at = fixed_at(top);
+    // Without coarsening, the top is the finest level, which `start` is of
+    let mut at = vec![None; ladder[top].len()];
+    if top == 0 {
+        for &(i, p) in start {
+            at[i] = Some(p);
+        }
+    }
+    for (at, pin) in at.iter_mut().zip(fixed_at(top)) {
+        *at = pin.or(*at);
+    }
     let start = |rng: &mut ChaCha8Rng| -> Vec<[f64; D]> {
         at.iter()
             .map(|p| p.unwrap_or_else(|| in_ball(rng, n as f64, spacing)))
             .collect()
     };
-    // A coarse level small enough for its stress to be worked out is laid out from several
-    // starts, the best kept, since a fold there would last through the finer levels
-    let starts = if top > 0 && ladder[top].len() <= STARTS_UP_TO {
+    // A coarsest level small enough for its stress to be worked out (the graph itself, if it
+    // is that small) is laid out from several starts, the best kept, since a fold there would
+    // last through the finer levels
+    let starts = if levels && ladder[top].len() <= STARTS_UP_TO {
         STARTS
     } else {
         1
@@ -654,17 +670,275 @@ pub fn force_layout(
     }
     py.allow_threads(|| match dim {
         2 => {
-            let out = layout::<2>(n, &src, &tgt, &radius, cluster, &[], forces, seed, options);
+            let out = layout::<2>(
+                n,
+                &src,
+                &tgt,
+                &radius,
+                cluster,
+                &[],
+                &[],
+                forces,
+                seed,
+                options,
+            );
             Ok((columns(&out.pos), out.sizes))
         }
         3 => {
-            let out = layout::<3>(n, &src, &tgt, &radius, cluster, &[], forces, seed, options);
+            let out = layout::<3>(
+                n,
+                &src,
+                &tgt,
+                &radius,
+                cluster,
+                &[],
+                &[],
+                forces,
+                seed,
+                options,
+            );
             Ok((columns(&out.pos), out.sizes))
         }
         _ => Err(PyValueError::new_err(format!(
             "dim must be 2 or 3, not {dim}"
         ))),
     })
+}
+
+/// One radius for every node, or each node's
+#[derive(FromPyObject)]
+pub enum Radii {
+    One(f64),
+    Each(HashMap<u64, f64>),
+}
+
+/// Positions in their own units taken into the simulation's, as the viewer takes the scene's:
+/// about the center of their box, by 10 over their mean spacing (the box's size, over the
+/// axes it spans, shared among them)
+struct Units<const D: usize> {
+    origin: [f64; D],
+    scale: f64,
+}
+
+impl<const D: usize> Units<D> {
+    fn of(points: &[[f64; D]]) -> Self {
+        if points.is_empty() {
+            return Self {
+                origin: [0.0; D],
+                scale: 1.0,
+            };
+        }
+        let mut lo = [f64::INFINITY; D];
+        let mut hi = [f64::NEG_INFINITY; D];
+        for p in points {
+            for d in 0..D {
+                lo[d] = lo[d].min(p[d]);
+                hi[d] = hi[d].max(p[d]);
+            }
+        }
+        let mut origin = [0.0; D];
+        let (mut size, mut axes) = (1.0, 0);
+        for d in 0..D {
+            origin[d] = (lo[d] + hi[d]) / 2.0;
+            if hi[d] > lo[d] {
+                size *= hi[d] - lo[d];
+                axes += 1;
+            }
+        }
+        let spacing = if axes > 0 {
+            (size / points.len() as f64).powf(1.0 / f64::from(axes))
+        } else {
+            0.0
+        };
+        let scale = if spacing > 0.0 && spacing.is_finite() {
+            10.0 / spacing
+        } else {
+            1.0
+        };
+        Self { origin, scale }
+    }
+
+    fn to_sim(&self, p: [f64; D]) -> [f64; D] {
+        let mut q = p;
+        for d in 0..D {
+            q[d] = (p[d] - self.origin[d]) * self.scale;
+        }
+        q
+    }
+
+    fn to_own(&self, p: [f64; D]) -> [f64; D] {
+        let mut q = p;
+        for d in 0..D {
+            q[d] = p[d] / self.scale + self.origin[d];
+        }
+        q
+    }
+}
+
+/// `layout` of the nodes `initial` starts (`None` for at random) and `fixed` pins, these in
+/// their own units, and the radii in them too. The coordinates by axis, in the same units
+#[allow(clippy::too_many_arguments)]
+fn layout_in_units<const D: usize>(
+    src: &[u32],
+    tgt: &[u32],
+    radius: &[f64],
+    cluster: Option<(Vec<u32>, usize)>,
+    initial: &[Option<Vec<f64>>],
+    fixed: &[bool],
+    forces: Forces,
+    seed: Option<u64>,
+) -> Vec<Vec<f64>> {
+    let given: Vec<(usize, [f64; D])> = initial
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            p.as_ref().map(|p| {
+                let mut q = [0.0; D];
+                q.copy_from_slice(p);
+                (i, q)
+            })
+        })
+        .collect();
+    let points: Vec<[f64; D]> = given.iter().map(|&(_, p)| p).collect();
+    let units = Units::of(&points);
+    let start: Vec<(usize, [f64; D])> = given.iter().map(|&(i, p)| (i, units.to_sim(p))).collect();
+    let pins: Vec<(usize, [f64; D])> = start.iter().copied().filter(|&(i, _)| fixed[i]).collect();
+    let radius: Vec<f64> = radius.iter().map(|r| r * units.scale).collect();
+    let out = layout::<D>(
+        initial.len(),
+        src,
+        tgt,
+        &radius,
+        cluster,
+        &pins,
+        &start,
+        forces,
+        seed,
+        Options::default(),
+    );
+    let pos: Vec<[f64; D]> = out.pos.into_iter().map(|p| units.to_own(p)).collect();
+    // A pinned node is where it was given, not where the units' round trip puts it
+    let mut cols: Vec<Vec<f64>> = (0..D).map(|d| pos.iter().map(|p| p[d]).collect()).collect();
+    for &(i, p) in &given {
+        if fixed[i] {
+            for d in 0..D {
+                cols[d][i] = p[d];
+            }
+        }
+    }
+    cols
+}
+
+/// The multilevel force layout of `graph` (`Graph.layout_force()`), in `dim` dimensions, with
+/// the viewer's `forces`, in the groups of `cluster` (a node's of 1 to `groups`; those left out
+/// are of none), the nodes of radii `radius` (0 where not given). The nodes of `initial` start
+/// where it has them and the nodes of `fixed` stay there; with any, the layout runs at the
+/// finest level alone (see `layout`). The positions and radii are then in `initial`'s units,
+/// taken into the simulation's as the viewer takes the scene's (see `Units`), and the result is
+/// given back in them; without, all is in the simulation's units. Edge direction is ignored.
+/// The node IDs in order, and their coordinates by axis
+#[pyfunction]
+#[pyo3(signature = (
+    graph, dim=2, seed=None, forces=None, cluster=None, groups=0, radius=None, initial=None,
+    fixed=None,
+))]
+#[allow(clippy::too_many_arguments)]
+pub fn graph_force_layout(
+    py: Python<'_>,
+    graph: &Graph,
+    dim: usize,
+    seed: Option<Seed>,
+    forces: Option<&Bound<'_, PyDict>>,
+    cluster: Option<HashMap<u64, u32>>,
+    groups: usize,
+    radius: Option<Radii>,
+    initial: Option<HashMap<u64, Vec<f64>>>,
+    fixed: Option<Vec<u64>>,
+) -> PyResult<(Vec<u64>, Vec<Vec<f64>>)> {
+    let err = |msg: String| PyValueError::new_err(msg);
+    if dim != 2 && dim != 3 {
+        return Err(err(format!("dim must be 2 or 3, not {dim}")));
+    }
+    let forces = forces_from(Forces::default(), forces)?;
+    let mut ids = graph.get_node_ids();
+    ids.sort_unstable();
+    let n = ids.len();
+    if n >= NONE as usize {
+        return Err(err(format!("{n} nodes is too many")));
+    }
+    let idx: FxHashMap<u64, usize> = ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    let index = |id: u64, what: &str| {
+        idx.get(&id)
+            .copied()
+            .ok_or_else(|| err(format!("{what} node {id} not found")))
+    };
+    let (src, tgt): (Vec<u32>, Vec<u32>) = graph
+        .get_edges_internal()
+        .iter()
+        .map(|e| (idx[&e.source] as u32, idx[&e.target] as u32))
+        .unzip();
+
+    let cluster = match cluster {
+        None => None,
+        Some(m) => {
+            let mut c = vec![0; n];
+            for (id, g) in m {
+                if g as usize > groups {
+                    return Err(err(format!(
+                        "node {id}'s group, {g}, is past the {groups} groups"
+                    )));
+                }
+                c[index(id, "Cluster")?] = g;
+            }
+            Some((c, groups))
+        }
+    };
+    let radius = match radius {
+        None => vec![0.0; n],
+        Some(Radii::One(r)) => vec![r; n],
+        Some(Radii::Each(m)) => {
+            let mut r = vec![0.0; n];
+            for (id, x) in m {
+                r[index(id, "Radius")?] = x;
+            }
+            r
+        }
+    };
+    if let Some(r) = radius.iter().find(|r| !(r.is_finite() && **r >= 0.0)) {
+        return Err(err(format!(
+            "radii must be finite, non-negative numbers, not {r}"
+        )));
+    }
+    let mut start: Vec<Option<Vec<f64>>> = vec![None; n];
+    for (id, p) in initial.into_iter().flatten() {
+        if p.len() != dim || p.iter().any(|x| !x.is_finite()) {
+            return Err(err(format!(
+                "node {id}'s initial position must be {dim} finite numbers, not {p:?}"
+            )));
+        }
+        start[index(id, "Initial")?] = Some(p);
+    }
+    let mut pinned = vec![false; n];
+    for id in fixed.into_iter().flatten() {
+        let i = index(id, "Fixed")?;
+        if start[i].is_none() {
+            return Err(err(format!("Fixed node {id} has no initial position")));
+        }
+        pinned[i] = true;
+    }
+
+    if n == 0 {
+        return Ok((ids, vec![Vec::new(); dim]));
+    }
+    let seed = seed.map(u64::from);
+    let cols = py.allow_threads(|| {
+        if dim == 2 {
+            layout_in_units::<2>(&src, &tgt, &radius, cluster, &start, &pinned, forces, seed)
+        } else {
+            layout_in_units::<3>(&src, &tgt, &radius, cluster, &start, &pinned, forces, seed)
+        }
+    });
+    Ok((ids, cols))
 }
 
 #[cfg(test)]
@@ -789,6 +1063,7 @@ mod tests {
                 &vec![0.0; n],
                 None,
                 &[],
+                &[],
                 Forces::default(),
                 Some(9),
                 {
@@ -837,6 +1112,7 @@ mod tests {
             &radius,
             Some((cluster.clone(), 2)),
             &pins,
+            &[],
             forces,
             Some(1),
             options,
@@ -845,5 +1121,101 @@ mod tests {
         assert_eq!(out.pos[0], pins[0].1);
         assert_eq!(out.pos[1999], pins[1].1);
         assert!(out.pos.iter().flatten().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn a_start_runs_the_finest_level_alone_and_a_settled_one_stays_put() {
+        // A 40 by 40 grid
+        let n = 1600;
+        let (src, tgt): (Vec<u32>, Vec<u32>) = (0..n as u32)
+            .flat_map(|i| {
+                [
+                    (i % 40 < 39).then_some((i, i + 1)),
+                    (i < 1560).then_some((i, i + 40)),
+                ]
+            })
+            .flatten()
+            .unzip();
+        let run = |start: &[(usize, [f64; 2])], seed| {
+            let radius = vec![0.0; n];
+            let forces = Forces::default();
+            layout::<2>(
+                n,
+                &src,
+                &tgt,
+                &radius,
+                None,
+                &[],
+                start,
+                forces,
+                Some(seed),
+                Options::default(),
+            )
+        };
+        let settled = run(&[], 1);
+        assert!(settled.sizes.len() > 4);
+        let start: Vec<(usize, [f64; 2])> = settled.pos.iter().copied().enumerate().collect();
+        let again = run(&start, 2);
+        assert_eq!(again.sizes, vec![n]);
+        // A start for every node leaves nothing to the seed
+        assert_eq!(again.pos, run(&start, 3).pos);
+        let length = |pos: &[[f64; 2]]| {
+            let d = |s: u32, t: u32| {
+                let (a, b) = (pos[s as usize], pos[t as usize]);
+                (a[0] - b[0]).hypot(a[1] - b[1])
+            };
+            src.iter().zip(&tgt).map(|(&s, &t)| d(s, t)).sum::<f64>() / src.len() as f64
+        };
+        let moved = (0..n)
+            .map(|i| {
+                let (a, b) = (settled.pos[i], again.pos[i]);
+                (a[0] - b[0]).hypot(a[1] - b[1])
+            })
+            .sum::<f64>()
+            / n as f64;
+        // About 3, where an edge is about 11 long and another start ends about 200 away
+        assert!(moved < 0.5 * length(&settled.pos), "{moved}");
+        // Nodes without a start are placed at random among those with one
+        let half: Vec<(usize, [f64; 2])> = start.iter().copied().step_by(2).collect();
+        let partial = run(&half, 2);
+        assert_eq!(partial.sizes, vec![n]);
+        assert!(partial.pos.iter().flatten().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn a_small_graph_gets_the_best_of_several_starts() {
+        // Without the restarts, some seeds fold a cube's corners into a plane
+        let edges: Vec<(u32, u32)> = (0..8u32)
+            .flat_map(|i| (0..3).map(move |b| (i, i ^ (1 << b))))
+            .filter(|(i, j)| i < j)
+            .collect();
+        let (src, tgt): (Vec<u32>, Vec<u32>) = edges.into_iter().unzip();
+        for seed in 1..=20 {
+            let out = layout::<3>(
+                8,
+                &src,
+                &tgt,
+                &[0.0; 8],
+                None,
+                &[],
+                &[],
+                Forces::default(),
+                Some(seed),
+                Options::default(),
+            );
+            assert_eq!(out.sizes, vec![8]);
+            let mid: Vec<f64> = (0..3)
+                .map(|d| out.pos.iter().map(|p| p[d]).sum::<f64>() / 8.0)
+                .collect();
+            let radii: Vec<f64> = out
+                .pos
+                .iter()
+                .map(|p| (0..3).map(|d| (p[d] - mid[d]).powi(2)).sum::<f64>().sqrt())
+                .collect();
+            let (lo, hi) = radii.iter().fold((f64::INFINITY, 0.0f64), |(lo, hi), &r| {
+                (lo.min(r), hi.max(r))
+            });
+            assert!(hi < 1.05 * lo, "seed {seed}: {radii:?}");
+        }
     }
 }
