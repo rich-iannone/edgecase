@@ -214,7 +214,8 @@ weights or other numbers, copy them to an attribute first, as the road network e
 
 The `layout=` argument chooses how the nodes are placed:
 
-- `"force"`, the default, is a force-directed layout that places linked nodes near each other
+- `"force"`, the default, is a force-directed layout that places linked nodes near each other,
+  that of [`layout_force()`](../reference/Graph.layout_force.qmd), whose forces `forces=` sets
 - `"circular"` places the nodes evenly around a circle
 - `"random"` scatters the nodes uniformly over the canvas
 - any other string names a node attribute that holds `(x, y)` coordinates
@@ -371,6 +372,7 @@ For graphs the size of the jazz network and larger, several strategies help:
 |---|---|---|
 | `layout=` | node placement: `"force"`, `"circular"`, `"random"`, or a position attribute | `"force"` |
 | `seed=` | the random start of the force and random layouts | `None` |
+| `forces=` | the force layout's forces, as a dict such as `{"gravity": 0.2}` | `None` |
 | `width=`, `height=` | canvas size in pixels, or for the viewer a CSS width such as `"100%"` | `700`, `500` |
 | `node_size=`, `edge_width=` | node radius and edge width, automatic at their defaults | `16`, `1.2` |
 | `edge_opacity=` | edge transparency, from 0 to 1 | `0.4` |
