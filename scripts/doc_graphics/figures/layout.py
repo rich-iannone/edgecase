@@ -32,6 +32,9 @@ GROUP_STYLES = ("accent", "g2", "g3", "g4")
 # Seed of the output in the `layout_random()` figure, picked for a lint-clean drawing
 RANDOM_SEED = 71
 
+# Seed of the output in the `layout_group_in_a_box()` figure, picked for a lint-clean drawing
+GROUP_SEED = 30
+
 # Seed of the input scatter in each figure, picked for a lint-clean drawing
 SCATTER = {
     "layout_circular": 32,
@@ -47,6 +50,9 @@ SCATTER = {
     "layout_kamada_kawai": 146,
     "layout_forceatlas2": 307,
     "layout_arf": 107,
+    "layout_rings": 296,
+    "layout_group_in_a_box": 7828,
+    "layout_embedding": 32,
 }
 
 
@@ -296,6 +302,77 @@ def layout_forceatlas2(s: Scene) -> None:
 def layout_arf(s: Scene) -> None:
     g = _graph("add_barbell_graph(3, 1)")
     _before_after(s, "layout_arf", g, "layout_arf(seed=19)")
+
+
+@figure("layout_rings", "layout", "Rings layout",
+        "On the left, a ten-node graph scattered at random, its nodes colored by their ring "
+        "attribute: a hub in the accent color, its three neighbors in teal and six outer nodes "
+        "in violet, two on each neighbor. On the right, layout_rings('ring', seed=1) puts the "
+        "hub at the center and the others on two rings around it, in the order that keeps the "
+        "edges short, so each pair of outer nodes sits on either side of its neighbor and no "
+        "edges cross.")
+def layout_rings(s: Scene) -> None:
+    g = _graph("add_star_graph(4).add_nodes(['5', '6', '7', '8', '9', '10'])")
+    g.add_edges([("2", "6"), ("2", "9"), ("3", "5"), ("3", "10"), ("4", "7"), ("4", "8")])
+    g.set_node_attrs("ring", {n: 0 if n == 1 else 1 if n <= 4 else 2 for n in range(1, 11)})
+    _before_after(s, "layout_rings", g, 'layout_rings("ring", seed=1)',
+                  styles=_group_styles(g, "ring"))
+
+
+@figure("layout_group_in_a_box", "layout", "Group-in-a-box layout",
+        "On the left, a twelve-node graph scattered at random, in three groups: six nodes in "
+        "the accent color, joined in a ring with one chord, and two triangles, in teal and "
+        "violet, with one edge between each two groups. On the right, "
+        f"layout_group_in_a_box('group', seed={GROUP_SEED}) splits the frame into three boxes, "
+        "shaded in the groups' colors, with areas in proportion to the groups: the group of six "
+        "in the large box on the left and the triangles in two smaller boxes stacked on the "
+        "right. Each group is laid out inside its own box, and the three edges between the "
+        "groups run from box to box.")
+def layout_group_in_a_box(s: Scene) -> None:
+    from edgecase import _core
+
+    g = _graph("add_cycle_graph(6).add_edges([(1, 4)])")
+    g.add_nodes([str(n) for n in range(7, 13)])
+    g.add_edges([("7", "8"), ("8", "9"), ("9", "7"), ("10", "11"), ("11", "12"), ("12", "10"),
+                 ("2", "7"), ("5", "10"), ("8", "11")])
+    g.set_node_attrs("group", {n: "a" if n <= 6 else "b" if n <= 9 else "c" for n in range(1, 13)})
+    call = f'layout_group_in_a_box("group", seed={GROUP_SEED})'
+    left, right = transform(s, "g", f"g.{call}")
+    styles = _group_styles(g, "group")
+    drawn = _colored(_edges(g), styles)
+    scatter = _positions(g, f"layout_random(seed={SCATTER['layout_group_in_a_box']})")
+    start = {k: (2 * x, y) for k, (x, y) in scatter.items()}
+    s.graph(place(start, left, unit=UNIT, r=R_SMALL), drawn, prefix="a.", r=R_SMALL, styles=styles)
+    end = _positions(g, call)
+    # The boxes, from the same call: corners in the 1.5 x 1 frame (y up), rescaled as
+    # `layout_group_in_a_box()` does (x spans -1 to 1) and flipped for the canvas
+    group = {n: "abc".index(v) + 1 for n, v in g.get_node_attrs("group").items()}
+    _, _, boxes = _core.graph_group_in_a_box(g._graph, group, 3, seed=GROUP_SEED)
+    corners = {}
+    for i, box in enumerate(boxes):
+        if box is not None:
+            x, y, w, h = box
+            for j, (cx, cy) in enumerate(((x, y), (x + w, y + h))):
+                corners[f"~{i}.{j}"] = ((cx - 0.75) / 0.75, -(cy - 0.5) / 0.75)
+    pos = place({**end, **corners}, right, unit=UNIT, r=R_SMALL)
+    for i in sorted({int(k[1:].split(".")[0]) for k in corners}):
+        (x0, y0), (x1, y1) = pos.pop(f"~{i}.0"), pos.pop(f"~{i}.1")
+        # each box in its group's color, a little apart from the next
+        tint = dict(stroke=None, fill="tint", fill_color=GROUP_STYLES[i - 1], role="region")
+        s.rect(x0 + 2, y1 + 2, x1 - x0 - 4, y0 - y1 - 4, rx=4, **tint)
+    s.graph(pos, drawn, prefix="b.", r=R_SMALL, styles=styles)
+
+
+@figure("layout_embedding", "layout", "Embedding layout",
+        "On the left, a ring of eight nodes scattered at random; each node's dist attribute "
+        "lists its number of hops to each of the eight nodes. On the right, "
+        "layout_embedding('dist') places the nodes by the first two principal components of "
+        "those vectors, which puts the ring back together as a regular octagon.")
+def layout_embedding(s: Scene) -> None:
+    g = _graph("add_cycle_graph(8)")
+    hops = g.all_pairs_shortest_path_length()
+    g.set_node_attrs("dist", {n: [row[m] for m in sorted(row)] for n, row in hops.items()})
+    _before_after(s, "layout_embedding", g, 'layout_embedding("dist")')
 
 
 # rescale_layout: hand-placed positions, drawn at their own coordinates (one
