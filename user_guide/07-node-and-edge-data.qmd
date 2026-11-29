@@ -243,8 +243,8 @@ roles.get_node_df().filter(pl.col("type").list.contains("author"))
 
 ## Visual attributes
 
-Two methods turn attribute values into visual properties and store them as new attributes, for use
-by the interactive [graph widget](interactive.qmd) or any other renderer.
+Two methods turn attribute values into visual properties and store them as new attributes, for
+`plot()` to draw as they are, for a file such as GEXF to hold, or for any other renderer.
 [`rescale_node_attrs()`](../reference/Graph.rescale_node_attrs.qmd) maps a numeric attribute onto a
 range of sizes, and [`colorize_node_attrs()`](../reference/Graph.colorize_node_attrs.qmd) maps a
 categorical attribute onto a color palette:
@@ -261,8 +261,9 @@ categorical attribute onto a color palette:
 )
 ```
 
-The static [`plot()`](plotting.qmd) method doesn't need these, since its `color_by=` and
-`size_by=` arguments read the attributes directly; see [Aesthetics](aesthetics.qmd).
+[`plot()`](plotting.qmd) doesn't need these, since its `color_by=` and `size_by=` arguments read
+the attributes directly, but `color_by="color"` draws the stored colors as they are; see
+[Aesthetics](aesthetics.qmd#stored-colors-and-sizes).
 
 ## Things to know
 
