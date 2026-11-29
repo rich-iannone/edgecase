@@ -1,0 +1,258 @@
+"""The force layout shared with the viewer (W2 of the visualization plan): the Rust simulation
+against the viewer's `simulation()` in `viewer.js`, run side by side from the same start."""
+
+import json
+import math
+import random
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from edgecase import svg_renderer
+from edgecase._core import ForceSimulation
+
+NODE = shutil.which("node")
+
+# The viewer's simulation, told what a script of operations says, giving each step's positions
+_RUN = """
+const scripts = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8"));
+const out = scripts.map(({ init, ops }) => {
+  const sim = simulation({ ...init, n: init.x.length, m: init.src.length });
+  const seen = [];
+  for (const [op, ...args] of ops) {
+    if (op === "step") {
+      const r = sim.step(...args);
+      seen.push([Array.from(r.x), Array.from(r.y), r.alpha, r.settled]);
+    } else sim[op](...args);
+  }
+  return seen;
+});
+console.log(JSON.stringify(out));
+"""
+
+
+def _viewer(scripts, tmp_path):
+    """Each script's steps, as the viewer's simulation gives them, in 64-bit floats"""
+    js = (Path(svg_renderer.__file__).parent / "static" / "viewer.js").read_text()
+    start = js.index("function simulation(init) {")
+    body = js[start : js.index("\n}\n", start) + 2]
+    # The viewer hands its positions on in 32 bits; the comparison is of all 64
+    single = "const x = new Float32Array(n), y = new Float32Array(n);"
+    assert body.count(single) == 1
+    body = body.replace(single, single.replace("Float32", "Float64"))
+    (tmp_path / "sim.cjs").write_text(body + _RUN)
+    (tmp_path / "scripts.json").write_text(json.dumps(scripts))
+    run = subprocess.run(
+        [NODE, tmp_path / "sim.cjs", tmp_path / "scripts.json"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(run.stdout)
+
+
+def _rust(script):
+    """The script's steps, as the Rust simulation gives them"""
+    init = script["init"]
+    sim = ForceSimulation(
+        init["x"],
+        init["y"],
+        init["r"] if isinstance(init["r"], list) else [init["r"]],
+        init["src"],
+        init["tgt"],
+        tuple(init["frame"]),
+        cluster=init["cluster"],
+        groups=init["groups"],
+        forces=init["forces"],
+        alpha=init["alpha"],
+    )
+    seen = []
+    for op, *args in script["ops"]:
+        if op == "step":
+            x, y, alpha, settled = sim.step(*args)
+            seen.append([x, y, alpha, settled])
+        elif op == "pin" and args[1] is None:
+            sim.pin(args[0])
+        elif op == "size":
+            sim.size(args[0] if isinstance(args[0], list) else [args[0]])
+        else:
+            getattr(sim, op)(*args)
+    return seen
+
+
+def _init(x, y, src, tgt, *, r=6, cluster=None, groups=0, forces=None, alpha=0.1):
+    return {
+        "x": x,
+        "y": y,
+        "r": r,
+        "src": src,
+        "tgt": tgt,
+        "frame": [0, 0, 600, 400],
+        "cluster": cluster,
+        "groups": groups,
+        "forces": forces or {},
+        "alpha": alpha,
+    }
+
+
+def _ring():
+    """test_viewer.py's ring of 40 with chords and a self-loop, from a circle, two nodes on one
+    point"""
+    n, src, tgt = 40, [], []
+    for i in range(n):
+        src.append(i)
+        tgt.append((i + 1) % n)
+        if i % 5 == 0:
+            src.append(i)
+            tgt.append((i + 13) % n)
+    src.append(3)
+    tgt.append(3)
+    x = [300 + 200 * math.cos(i / 6) for i in range(n)]
+    y = [200 + 150 * math.sin(i / 6) for i in range(n)]
+    x[7], y[7] = x[8], y[8]
+    return x, y, src, tgt
+
+
+def _random(n, m, seed):
+    """A sparse random graph of `n` nodes and `m` edges, at random in the frame"""
+    rng = random.Random(seed)
+    x = [rng.uniform(0, 600) for _ in range(n)]
+    y = [rng.uniform(0, 400) for _ in range(n)]
+    src = [rng.randrange(n) for _ in range(m)]
+    tgt = [rng.randrange(n) for _ in range(m)]
+    return x, y, src, tgt
+
+
+def _grid(side):
+    """A grid of `side` by `side`, each node level with others on both axes, so that repulsion
+    needs the jiggle, joined row by row"""
+    n = side * side
+    x = [float(20 * (i % side)) for i in range(n)]
+    y = [float(20 * (i // side)) for i in range(n)]
+    src = list(range(n - 1))
+    tgt = list(range(1, n))
+    return x, y, src, tgt
+
+
+def _scripts():
+    x, y, src, tgt = _ring()
+    halves = [1 + i % 2 for i in range(40)]
+    settle = [["step", 1000]]
+    scripts = {
+        # From the warm start, each tick seen
+        "ring": {"init": _init(x, y, src, tgt), "ops": [["step", 1]] * 250},
+        "from scratch": {"init": _init(x, y, src, tgt, alpha=1), "ops": settle},
+        "every force": {
+            "init": _init(
+                x,
+                y,
+                src,
+                tgt,
+                r=[2 + i % 7 for i in range(40)],
+                cluster=halves,
+                groups=2,
+                forces={
+                    "collision": 1,
+                    "cluster": True,
+                    "cluster_strength": 0.5,
+                    "gravity": 0.6,
+                    "repulsion": 2,
+                    "link_strength": 0.5,
+                    "link_distance": 14,
+                    "friction": 0.7,
+                },
+            ),
+            "ops": [["step", 1]] * 40 + settle,
+        },
+        "pinned and held": {
+            "init": _init(x, y, src, tgt),
+            "ops": [["pin", 0, 100, 50], ["hold", True], ["step", 400], ["pin", 5, 500, 300]]
+            + [["step", 30], ["hold", False], ["pin", 0, None], ["step", 1000]],
+        },
+        "forces changed and placed again": {
+            "init": _init(x, y, src, tgt, cluster=halves, groups=2),
+            "ops": [["step", 50], ["set", {"gravity": 1, "link_distance": 20, "cluster": True}]]
+            + [["heat", 0.3], ["step", 60], ["size", 12], ["set", {"collision": 0.7}]]
+            + [["place", y, x], ["heat", 0.2], ["step", 1000]],
+        },
+    }
+    # Large enough for the threads, with nodes on one point and some edges' ends too
+    x, y, src, tgt = _random(3000, 9000, seed=7)
+    for i in range(0, 300, 3):
+        x[i + 1], y[i + 1] = x[i], y[i]
+    scripts["random 3000"] = {
+        "init": _init(x, y, src + [0], tgt + [1], alpha=1, r=3, forces={"collision": 0.5}),
+        "ops": [["step", 1]] * 5 + [["step", 60]],
+    }
+    x, y, src, tgt = _grid(30)
+    scripts["grid of 900"] = {"init": _init(x, y, src, tgt, alpha=1), "ops": [["step", 1]] * 30}
+    return scripts
+
+
+@pytest.mark.skipif(NODE is None, reason="needs node")
+def test_the_rust_simulation_gives_the_viewers_positions_to_the_bit(tmp_path):
+    scripts = _scripts()
+    viewer = _viewer(list(scripts.values()), tmp_path)
+    for (name, script), theirs in zip(scripts.items(), viewer):
+        ours = _rust(script)
+        assert len(ours) == len(theirs), name
+        for k, (a, b) in enumerate(zip(ours, theirs)):
+            # The positions, the heat and whether it has settled, all exactly
+            assert a == b, f"{name}, step {k}"
+    # The runs went where they were meant to: settled, or held running
+    by_name = dict(zip(scripts, viewer))
+    assert by_name["from scratch"][-1][3] and by_name["every force"][-1][3]
+    assert not by_name["pinned and held"][0][3] and by_name["pinned and held"][-1][3]
+
+
+def test_the_rust_simulation_settles_alike_each_time():
+    x, y, src, tgt = _ring()
+
+    def run():
+        sim = ForceSimulation(x, y, [6], src, tgt, (0, 0, 600, 400))
+        ticks = 0
+        while True:
+            out = sim.step(1)
+            ticks += 1
+            if out[3]:
+                return ticks, out
+
+    first, second = run(), run()
+    # About 200 ticks from the warm start of 0.1, the same each time
+    assert first == second and first[0] == 200
+    assert all(math.isfinite(v) for v in first[1][0] + first[1][1])
+
+
+def test_a_pinned_node_stays_put_in_the_scenes_units():
+    x, y, src, tgt = _ring()
+    sim = ForceSimulation(x, y, [6], src, tgt, (0, 0, 600, 400))
+    sim.pin(0, 100, 50)
+    sim.hold(True)
+    xs, ys, alpha, settled = sim.step(400)
+    assert (xs[0], ys[0]) == (pytest.approx(100), pytest.approx(50))
+    assert not settled and alpha == pytest.approx(0.3, abs=1e-3)
+    sim.hold(False)
+    sim.pin(0)
+    assert sim.step(1000)[3]
+
+
+def test_the_rust_simulation_checks_what_it_is_given():
+    x, y, src, tgt = _ring()
+    with pytest.raises(ValueError, match="unknown force 'spin'"):
+        ForceSimulation(x, y, [6], src, tgt, (0, 0, 600, 400), forces={"spin": 1})
+    with pytest.raises(ValueError, match="must be finite"):
+        ForceSimulation(x, y, [6], src, tgt, (0, 0, 600, 400), forces={"gravity": math.nan})
+    with pytest.raises(ValueError, match="an edge's end, 40, is not one of the 40 nodes"):
+        ForceSimulation(x, y, [6], src + [40], tgt + [0], (0, 0, 600, 400))
+    with pytest.raises(ValueError, match="src has 50 ends and tgt 49"):
+        ForceSimulation(x, y, [6], src + [1], tgt, (0, 0, 600, 400))
+    with pytest.raises(ValueError, match="r has 2 radii for 40 nodes"):
+        ForceSimulation(x, y, [6, 7], src, tgt, (0, 0, 600, 400))
+    with pytest.raises(ValueError, match="a node's group, 3, is past the 2 groups"):
+        ForceSimulation(x, y, [6], src, tgt, (0, 0, 600, 400), cluster=[3] * 40, groups=2)
+    sim = ForceSimulation(x, y, [6], src, tgt, (0, 0, 600, 400))
+    with pytest.raises(ValueError, match="node 40 is not one of the 40"):
+        sim.pin(40, 1, 2)
+    with pytest.raises(ValueError, match="a pin needs both x and y"):
+        sim.pin(1, 2)
