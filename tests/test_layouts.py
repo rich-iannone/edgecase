@@ -1422,11 +1422,11 @@ class TestLayoutCache:
     def test_a_new_node_size_keeps_the_layout_but_not_the_spread(self, calls):
         g = ec.karate_club()
         g.plot(seed=1)
-        drawn = g.plot(seed=1, node_size=30).svg
+        drawn = g.plot(seed=1, node_size=20).svg
         assert calls == {"layout": 1, "spread": 2}
         g.plot(seed=1, node_overlap=6)
         assert calls == {"layout": 1, "spread": 3}
-        assert drawn == ec.karate_club().plot(seed=1, node_size=30).svg
+        assert drawn == ec.karate_club().plot(seed=1, node_size=20).svg
 
     @pytest.mark.parametrize(
         "kw",
@@ -1535,6 +1535,91 @@ class TestLayoutCache:
         flipped = ec.Graph(directed=True)
         flipped.add_node(label="a").add_node(label="b").add_edge("b", "a")
         assert key(directed) != key(flipped)
+
+
+class TestOverlapBudget:
+    """`node_overlap="auto"` pushes the nodes apart, and `edge_routing="auto"` routes the edges
+    around them, only while the nodes cover at most `OVERLAP_COVER_MAX` of the plot."""
+
+    @pytest.fixture
+    def spreads(self, monkeypatch):
+        # How many times the overlap removal runs
+        from edgecase import svg_renderer
+
+        count = []
+        run = svg_renderer._remove_overlaps
+
+        def counted(*args, **kwargs):
+            count.append(1)
+            return run(*args, **kwargs)
+
+        monkeypatch.setattr(svg_renderer, "_remove_overlaps", counted)
+        return count
+
+    @staticmethod
+    def _spread(g, **kw):
+        from edgecase.svg_renderer import build_scene
+
+        keep = {}
+        build_scene(g, keep=keep, seed=1, **kw)
+        return keep["spread"]
+
+    def test_the_cover_is_the_padded_circles_share_of_the_plot(self):
+        from edgecase.svg_renderer import _overlap_cover
+
+        assert _overlap_cover([1.0, 1.0], 2.0, 10, 10) == pytest.approx(8 * math.pi / 100)
+        assert _overlap_cover([3.0], 0.0, 10, 10) == pytest.approx(9 * math.pi / 100)
+        assert _overlap_cover([], 2.0, 10, 10) == 0.0
+
+    def test_a_small_graph_is_pushed_apart(self, spreads):
+        g = ec.karate_club()
+        assert self._spread(g) and len(spreads) == 1
+        assert g.plot(seed=1).svg == ec.karate_club().plot(seed=1, node_overlap="remove").svg
+
+    def test_a_crowded_drawing_keeps_the_layouts_positions(self, spreads):
+        g = ec.karate_club()
+        assert not self._spread(g, node_size=40) and not spreads
+        drawn = g.plot(seed=1, node_size=40).svg
+        plain = g.plot(seed=1, node_size=40, node_overlap="allow", edge_routing="straight").svg
+        assert drawn == plain and not spreads
+
+    def test_a_crowded_drawing_is_still_pushed_apart_when_asked(self, spreads):
+        g = ec.karate_club()
+        assert self._spread(g, node_size=40, node_overlap="remove")
+        assert self._spread(g, node_size=40, node_overlap=6)
+        assert len(spreads) == 2
+        assert not self._spread(g, node_overlap="allow")
+
+    def test_its_edges_are_still_routed_when_asked(self):
+        g = ec.karate_club()
+        opts = {"seed": 1, "node_size": 40, "node_overlap": "allow"}
+        straight = g.plot(**opts, edge_routing="straight").svg
+        assert g.plot(**opts).svg == straight
+        assert g.plot(**opts, edge_routing="around").svg != straight
+
+    def test_the_rule_is_the_cover_against_its_most(self, monkeypatch):
+        from edgecase import svg_renderer
+
+        g = ec.karate_club()
+        monkeypatch.setattr(svg_renderer, "OVERLAP_COVER_MAX", 0.0)
+        assert not self._spread(g)
+        monkeypatch.setattr(svg_renderer, "OVERLAP_COVER_MAX", math.inf)
+        assert self._spread(g, node_size=40)
+
+    def test_a_large_sparse_graph_keeps_its_shape(self):
+        # The power grid's nodes cover most of the plot, so they're left where the layout put them
+        assert not self._spread(ec.power_grid(), show_labels=False)
+
+    def test_positions_given_and_the_circle_are_kept(self, spreads):
+        g = ec.karate_club()
+        assert not self._spread(g, layout="circular")
+        pos = {i: (float(i), float(i % 5)) for i in g.get_node_ids(limit=None)}
+        assert not self._spread(g, view={"positions": pos})
+        assert not spreads
+
+    def test_an_unknown_string_raises(self):
+        with pytest.raises(ValueError, match="Unknown node_overlap 'none'"):
+            ec.karate_club().plot(node_overlap="none")
 
 
 def _crossings(g, pos):
