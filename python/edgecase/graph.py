@@ -4724,7 +4724,8 @@ class Graph:
         ```
 
         [Static plots](../user-guide/plotting.qmd#a-first-plot) draws the karate club, and then
-        covers saving, labels, layouts, curved edges, themes and larger graphs.
+        covers saving, labels, layouts, curved edges, themes and larger graphs, and
+        [Interactive plots](../user-guide/interactive.qmd) covers the viewer.
         """
         from edgecase.svg_renderer import plot_call, render_plot
 
@@ -35465,14 +35466,12 @@ class Graph:
             and `nodes=`. Default is `None`.
         node_attr_to
             Name of the node attribute that receives the rescaled values. Default is `"size"`,
-            which the interactive graph widget uses for node size. Existing values in this
-            attribute are overwritten for the rescaled nodes. Writing back to the same name as
-            `node_attr_from=` replaces the original values.
+            which GEXF files hold as each node's size and `plot(size_by="size")` draws. Existing
+            values in this attribute are overwritten for the rescaled nodes. Writing back to the
+            same name as `node_attr_from=` replaces the original values.
         range
             A two-element list `[low, high]` giving the output interval. Default is `None`,
-            which means `[0.5, 1.0]`. Sizes within `[0, 1]` are treated by the graph widget as
-            relative values and scaled to pixels, while larger numbers are used as given. If
-            `low` is greater than `high`, the scale is inverted.
+            which means `[0.5, 1.0]`. If `low` is greater than `high`, the scale is inverted.
         nodes
             A list of node IDs or labels restricting which nodes are read from
             `node_attr_from=`. The minimum and maximum are then computed over these nodes only.
