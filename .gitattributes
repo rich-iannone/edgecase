@@ -1,0 +1,4 @@
+# The viewer's runtime: the first line of viewer.min.js has the sha256 of viewer.js, and the
+# package uses the minified file only while the two agree, so both keep LF endings on every
+# checkout (Windows', which would otherwise make them CRLF, included)
+python/edgecase/static/*.js text eol=lf
