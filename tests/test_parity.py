@@ -304,3 +304,33 @@ def test_a_small_change_to_the_viewer_fails(name, old, new, page, tmp_path):
     page.evaluate(SETTLE)
     images["viewer"] = page.locator("ec-graph").screenshot()
     assert failures(page, images, labels)
+
+
+# The viewer's controls, and its "Copy as code"
+CONTROLS = "() => document.querySelector('ec-graph').viewer.controls.values()"
+CODE = "() => document.querySelector('ec-graph').viewer.controls.code()"
+SET = "([name, value]) => document.querySelector('ec-graph').viewer.controls.set(name, value)"
+
+
+def test_the_layout_tab_starts_with_the_forces_and_writes_them(page, tmp_path):
+    # Not a drawing, but the viewer's in the browser: its Layout tab starts with the forces of
+    # plot(forces=), and "Copy as code" writes those that differ from plot()'s as forces=
+    graph = ec.karate_club()
+    kw = {"seed": 1, "color_by": "faction", "show_labels": False}
+    forces = {"gravity": 0.1, "cluster_by": "faction"}
+    for given, start in [({}, {"gravity": 0.05, "cluster_by": ""}), (forces, forces)]:
+        graph.plot(backend="viewer", forces=given or None, **kw).save(str(tmp_path / "v.html"))
+        page.goto((tmp_path / "v.html").as_uri())
+        page.wait_for_function(DRAWN, arg=False, timeout=30_000)
+        values = page.evaluate(CONTROLS)
+        assert {k: values[k] for k in start} == start
+        assert values["repulsion"] == 1 and values["link_distance"] == 10
+        code = page.evaluate(CODE)
+        assert ('forces={"gravity": 0.1, "cluster_by": "faction"}' in code) == bool(given)
+    # Changed, in the order of the forces, and none once they are plot()'s again
+    page.evaluate(SET, ["link_distance", 20])
+    page.evaluate(SET, ["cluster_by", ""])
+    assert 'forces={"gravity": 0.1, "link_distance": 20.0}' in page.evaluate(CODE)
+    page.evaluate(SET, ["gravity", 0.05])
+    page.evaluate(SET, ["link_distance", 10])
+    assert "forces=" not in page.evaluate(CODE)
