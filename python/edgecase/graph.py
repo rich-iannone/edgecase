@@ -4273,6 +4273,7 @@ class Graph:
         shade: bool = False,
         backend: str = "auto",
         explore: Union[bool, str] = False,
+        reduce: Union[str, dict, None] = None,
     ):
         """
         Render the graph as a static SVG image.
@@ -4317,7 +4318,9 @@ class Graph:
         `seed=` for a reproducible picture. An output of more than 10 MB comes with a warning,
         which with the images can still happen when there are many labels, and plotting a part of
         the graph, such as what `k_core()` or `ego_graph()` returns, makes it smaller. Much larger
-        graphs are best drawn by the viewer, with `backend="viewer"`.
+        graphs are best drawn by the viewer, with `backend="viewer"`, or summed up with
+        `reduce=`, which draws the graph's communities as nodes and the edges between them as
+        edges.
 
         Parameters
         ----------
@@ -4609,6 +4612,29 @@ class Graph:
             that isn't an `.html` file, it raises `ValueError`, and anything but `True`, `False`
             or a path `TypeError`.
             Default is `False`, for no button.
+        reduce
+            Draw a summary of the graph instead of the graph itself, for a graph too large to read
+            whole. `"communities"` draws a node for each of the communities that `cmty_louvain()`
+            finds (with its fixed seed), its area in proportion to its number of nodes, and an
+            edge between two communities that edges run between, its width in proportion to their
+            number. A directed graph is
+            taken as undirected to find them, and its summary keeps the edges' directions. For
+            options, pass a dict with the kind under `"to"`: `"by"`, a node attribute whose
+            values group the nodes instead (nodes without a value are left out, with their
+            edges); `"resolution"`, for `cmty_louvain()` (by default `1.0`); and `"max"`, the most
+            groups to draw, the largest (by default `500`). The summary's nodes are labeled with
+            their value of `"by"`, or with the label of the community's hub, its node with the
+            most edges, and have the attributes `nodes`, `edges` (the edges inside),
+            `hub` and the value of `"by"` (or the community's number, from 0 for the largest, as
+            `community`), and its edges have `links`. The other arguments apply to the summary,
+            and by default it is drawn with `size_by="nodes"`, `edge_width_by="links"` and
+            `label_by="label"`. The sizes and widths of `size_by=` and `edge_width_by=` are then
+            in proportion to their values, from half the base size for the smallest (or less) to
+            twice it for the largest, and from half the base width to two and a half times it,
+            rather than spread over the values' range, and the automatic base size is cut where
+            the nodes would cover more than an eighth of the plot. An unknown kind or option, or one out of range, raises
+            `ValueError`, and anything but a string or a dict `TypeError`. Default is `None`,
+            for the whole graph.
 
         Returns
         -------
@@ -4639,12 +4665,13 @@ class Graph:
             `width=` is a string other than a CSS length or without `backend="viewer"`,
             `output=` has an extension other than `.html`, `.svg` or `.png`, `explore=` is given
             with `backend="viewer"` or names a file other than an `.html` one, `forces=` has an
-            unknown key or a value out of range (see `forces=`), or the graph is so
+            unknown key or a value out of range (see `forces=`), `reduce=` is of an unknown
+            kind or has an unknown option or one out of range, or the graph is so
             large that its SVG would pass 200 MB (with `backend="svg"`, or for the `.svg` of a
             plot that `backend="auto"` drew as images or that the viewer draws).
         TypeError
-            If `explore=` is other than `True`, `False` or a path, or `forces=` is not a dict,
-            or its `"cluster_by"` not a string.
+            If `explore=` is other than `True`, `False` or a path, `forces=` is not a dict,
+            or its `"cluster_by"` not a string, or `reduce=` is neither a string nor a dict.
 
         Warns
         -----
@@ -4748,6 +4775,14 @@ class Graph:
         )
         ```
 
+        `reduce="communities"` sums a graph up as its communities, each drawn as one node sized
+        by its number of nodes and labeled with its hub, and the edges between them as one edge
+        as wide as their number:
+
+        ```{python}
+        ec.les_miserables().plot(reduce="communities", seed=1)
+        ```
+
         Curved edges and the dark theme give a different look:
 
         ```{python}
@@ -4762,14 +4797,26 @@ class Graph:
 
         # The call, for the viewer to write out as code with what its controls change
         call = plot_call(self.plot, locals()) if backend == "viewer" or explore else None
+        graph = self
+        if reduce is not None:
+            from edgecase.reduction import PLOT_DEFAULTS, reduced
+
+            # The summary, drawn by the kind's defaults for the arguments the call leaves out
+            # (the edges' only where it has edges, which have the attribute)
+            graph, note = reduced(self, reduce)
+            defaults = PLOT_DEFAULTS[note["to"]]
+            size_by = size_by or defaults.get("size_by")
+            if graph.count_edges():
+                edge_width_by = edge_width_by or defaults.get("edge_width_by")
+            label_by = label_by or defaults.get("label_by")
         return render_plot(
-            self,
+            graph,
             call=call,
             layout=layout,
             color_by=color_by,
             edge_color_by=edge_color_by,
             size_by=size_by,
-            label_by=label_by or getattr(self, "_display_attr", None) or "id",
+            label_by=label_by or getattr(graph, "_display_attr", None) or "id",
             edge_label_by=edge_label_by,
             curved_edges=curved_edges,
             theme=theme,
@@ -4799,6 +4846,7 @@ class Graph:
             shade=shade,
             backend=backend,
             explore=explore,
+            proportional=reduce is not None,
         )
 
     def play(
