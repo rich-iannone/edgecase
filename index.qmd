@@ -486,10 +486,10 @@ control over the aesthetics.
 
 [Interactive views]{.ec-card-title}
 
-Drag, zoom and click through a graph, with a GPU renderer for networks of hundreds of thousands
-of nodes.
+Pan, zoom, select and filter, and run the layout live, in a WebGL viewer that stays quick with
+hundreds of thousands of edges.
 
-[Interactive widgets →](user_guide/25-interactive.qmd)
+[Interactive plots →](user_guide/25-interactive.qmd)
 :::
 
 ::: {.ec-card}
