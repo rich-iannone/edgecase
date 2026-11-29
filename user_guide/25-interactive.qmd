@@ -127,12 +127,13 @@ settled, dragging a node holds it under the pointer and the rest of the graph fo
 it is let go, it rejoins the layout. Restore positions puts the nodes back where `plot()` placed
 them and turns the layout off.
 
-The tab's sliders are the forces. Gravity pulls each node toward the center, Repulsion pushes the
-nodes apart, and Link strength and Link distance set how hard each edge pulls its ends toward how
-far apart. Under More, Friction is how much of its speed each node keeps from one step to the next,
-and Collision pushes apart nodes that overlap. With a `color_by=` of groups, such as communities,
-Cluster by pulls each group toward a center of its own, as hard as Cluster strength says, so that
-the groups gather. A changed force sets the layout going again:
+The tab's sliders are the forces, those of `plot()`'s force layout, which start where its
+`forces=` set them. Gravity pulls each node toward the center, Repulsion pushes the nodes apart,
+and Link strength and Link distance set how hard each edge pulls its ends toward how far apart.
+Under More, Friction is how much of its speed each node keeps from one step to the next, and
+Collision pushes apart nodes that overlap. With a `color_by=` of groups, such as communities, or a
+`"cluster_by"` in `forces=`, Cluster by pulls each group toward a center of its own, as hard as
+Cluster strength says, so that the groups gather. A changed force sets the layout going again:
 
 ```{python}
 g = ec.les_miserables().cmty_louvain()
@@ -140,8 +141,9 @@ g.plot(color_by="cmty_louvain", seed=1, backend="viewer")  # Layout tab: Run, th
 ```
 
 The layout runs in a worker where the page allows one, so that the page stays responsive, and only
-while the plot is in view. The forces aren't part of "Copy as code", which writes `plot()`'s
-arguments; what the layout gives the code is where it has put the nodes, which "Capture view"
+while the plot is in view. "Copy as code" writes the forces that differ from `plot()`'s as
+`forces=`, so that `plot()` lays the graph out under them: for the plot above with Cluster by on,
+`forces={"cluster_by": "cmty_louvain"}`. Where the layout has put the nodes is what "Capture view"
 writes, as the next section describes.
 
 ## From the viewer to a figure
