@@ -16,7 +16,9 @@ use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 /// An attribute's value for each node or edge, None where it has none (or holds None)
 type Values = Vec<Option<PyObject>>;
@@ -942,6 +944,18 @@ impl SceneBuilder {
             .zip(&self.tgt)
             .map(|(&a, &b)| (self.names[a].clone(), self.names[b].clone()))
             .collect()
+    }
+
+    /// A hash of the nodes' IDs and the edges' ends, in their order here, which is all that the
+    /// force layout and overlap removal read of the graph: the same until the graph changes, for
+    /// `plot()` to keep its layout by
+    #[getter]
+    fn layout_key(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.ids.hash(&mut hasher);
+        self.src.hash(&mut hasher);
+        self.tgt.hash(&mut hasher);
+        hasher.finish()
     }
 
     /// The nodes' radii, once encoded
