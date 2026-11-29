@@ -64,12 +64,13 @@ ALL_LAYOUTS = [
     "layout_random",
     "layout_spiral",
     "layout_spectral",
+    "layout_force",
     "layout_spring",
     "layout_kamada_kawai",
     "layout_forceatlas2",
     "layout_arf",
 ]
-SEEDED = {"layout_random", "layout_spring", "layout_forceatlas2", "layout_arf"}
+SEEDED = {"layout_random", "layout_force", "layout_spring", "layout_forceatlas2", "layout_arf"}
 
 
 def call(g, method, **kwargs):
@@ -453,13 +454,22 @@ class TestSimpleLayouts:
 
 class TestIterativeLayouts:
     @pytest.mark.parametrize(
-        "method", ["layout_spring", "layout_forceatlas2", "layout_arf", "layout_kamada_kawai"]
+        "method",
+        [
+            "layout_force",
+            "layout_spring",
+            "layout_forceatlas2",
+            "layout_arf",
+            "layout_kamada_kawai",
+        ],
     )
     def test_reproducible(self, method):
         g = ec.karate_club()
         assert call(g, method, return_dict=True) == call(g, method, return_dict=True)
 
-    @pytest.mark.parametrize("method", ["layout_spring", "layout_forceatlas2", "layout_arf"])
+    @pytest.mark.parametrize(
+        "method", ["layout_force", "layout_spring", "layout_forceatlas2", "layout_arf"]
+    )
     def test_seed_changes_layout(self, method):
         g = ec.karate_club()
         assert call(g, method, seed=1, return_dict=True) != call(
@@ -469,6 +479,7 @@ class TestIterativeLayouts:
     @pytest.mark.parametrize(
         "method, limit",
         [
+            ("layout_force", 0.5),
             ("layout_spring", 0.5),
             ("layout_kamada_kawai", 0.5),
             ("layout_forceatlas2", 0.5),
@@ -526,7 +537,14 @@ class TestIterativeLayouts:
         assert a == b
 
     @pytest.mark.parametrize(
-        "method", ["layout_spring", "layout_kamada_kawai", "layout_forceatlas2", "layout_arf"]
+        "method",
+        [
+            "layout_force",
+            "layout_spring",
+            "layout_kamada_kawai",
+            "layout_forceatlas2",
+            "layout_arf",
+        ],
     )
     def test_bad_initial(self, method):
         g = ec.Graph().add_path_graph(3)
@@ -609,10 +627,137 @@ class TestIterativeLayouts:
 
     def test_large_graph_runs_in_parallel_path(self):
         g = ec.Graph().add_newman_watts_strogatz_graph(400, 4, 0.1, seed=1)
-        for method in ("layout_spring", "layout_forceatlas2", "layout_arf"):
+        for method in ("layout_force", "layout_spring", "layout_forceatlas2", "layout_arf"):
             pos = call(g, method, return_dict=True)
             assert len(pos) == 400
             assert extent(pos) == pytest.approx(1.0)
+
+
+class TestForceLayout:
+    def test_three_dimensions_store_triples(self):
+        g = ec.Graph().add_hypercube_graph(3).layout_force(dim=3, seed=4)
+        stored = g.get_node_attrs("pos")
+        assert len(stored) == 8
+        assert all(isinstance(p, list) and len(p) == 3 for p in stored.values())
+        pos = g.layout_force(dim=3, seed=4, return_dict=True)
+        assert pos == {nid: tuple(p) for nid, p in stored.items()}
+        assert max(abs(c) for p in pos.values() for c in p) == pytest.approx(1.0)
+        # A cube's corners settle at the corners of a cube
+        radii = [math.hypot(*p) for p in pos.values()]
+        assert max(radii) == pytest.approx(min(radii), rel=1e-2)
+
+    def test_center_in_three_dimensions(self):
+        g = ec.Graph().add_hypercube_graph(3)
+        for center, mean in (((1.0, 2.0), (1.0, 2.0, 0.0)), ((1.0, 2.0, 3.0), (1.0, 2.0, 3.0))):
+            pos = g.layout_force(dim=3, center=center, seed=1, return_dict=True)
+            got = [sum(p[d] for p in pos.values()) / 8 for d in range(3)]
+            assert got == pytest.approx(mean)
+        with pytest.raises(ValueError, match="center"):
+            g.layout_force(center=(1.0, 2.0, 3.0))
+
+    def test_same_layout_for_a_seed(self):
+        g = ec.Graph().add_grid_graph([20, 20])
+        for dim in (2, 3):
+            a = g.layout_force(dim=dim, seed=7, return_dict=True)
+            assert a == g.layout_force(dim=dim, seed=7, return_dict=True)
+            assert a != g.layout_force(dim=dim, seed=8, return_dict=True)
+
+    def test_fixed_nodes_stay_put(self):
+        g = ec.Graph().add_lollipop_graph(6, 4).layout_circular(attr_name="start")
+        start = g.get_node_attrs("start")
+        pos = g.layout_force(initial="start", fixed=[1, 3], seed=2, return_dict=True)
+        for nid in (1, 3):
+            assert pos[nid] == tuple(start[nid])
+        assert pos[5] != pytest.approx(tuple(start[5]))
+
+    def test_fixed_needs_initial(self):
+        g = ec.Graph().add_path_graph(4)
+        with pytest.raises(ValueError, match="Fixed node 1 has no initial position"):
+            g.layout_force(fixed=[1])
+        with pytest.raises(ValueError, match="Fixed node 1 has no initial position"):
+            g.layout_force(initial={2: (0.0, 0.0)}, fixed=[1])
+
+    def test_initial_positions_set_the_units(self):
+        g = ec.Graph().add_lollipop_graph(6, 4).layout_circular(attr_name="start")
+        start = g.get_node_attrs("start")
+        small = g.layout_force(initial="start", scale=None, seed=1, return_dict=True)
+        big = {nid: (1000 * x, 1000 * y) for nid, (x, y) in start.items()}
+        large = g.layout_force(initial=big, scale=None, seed=1, return_dict=True)
+        for nid in small:
+            assert large[nid] == pytest.approx(tuple(1000 * c for c in small[nid]))
+        # Fully specified starting positions leave nothing to the seed
+        assert small == g.layout_force(initial="start", scale=None, seed=9, return_dict=True)
+
+    def test_initial_positions_in_three_dimensions(self):
+        g = ec.Graph().add_path_graph(3)
+        init = {1: (0.0, 0.0, 0.0), 2: (1.0, 0.0, 0.0), 3: (2.0, 1.0, 0.0)}
+        pos = g.layout_force(dim=3, initial=init, fixed=[1], return_dict=True)
+        assert pos[1] == (0.0, 0.0, 0.0) and len(pos[3]) == 3
+        with pytest.raises(ValueError, match=r"\(x, y, z\) triple"):
+            g.layout_force(dim=3, initial={1: (0.0, 0.0)})
+
+    def test_cluster_by_gathers_the_groups(self):
+        g = ec.karate_club()
+        faction = g.get_node_attrs("faction")
+
+        def spread(pos):
+            """Mean distance within a faction over the mean distance across factions"""
+            pairs = list(itertools.combinations(pos, 2))
+            same = [math.dist(pos[u], pos[v]) for u, v in pairs if faction[u] == faction[v]]
+            other = [math.dist(pos[u], pos[v]) for u, v in pairs if faction[u] != faction[v]]
+            return (sum(same) / len(same)) / (sum(other) / len(other))
+
+        # About 0.55 without the pull and 0.28 with it, for seeds 1 to 5
+        plain = g.layout_force(seed=1, return_dict=True)
+        pulled = g.layout_force(
+            cluster_by="faction", cluster_strength=0.5, seed=1, return_dict=True
+        )
+        assert spread(plain) > 0.45 and spread(pulled) < 0.35
+        as_dict = g.layout_force(cluster_by=faction, cluster_strength=0.5, seed=1, return_dict=True)
+        assert as_dict == pulled
+        # Nodes without a group are left alone, and any value can be a group
+        some = {nid: [value] for nid, value in faction.items() if nid % 3}
+        pos = g.layout_force(cluster_by=some, seed=1, return_dict=True)
+        assert len(pos) == 34 and all(math.isfinite(c) for p in pos.values() for c in p)
+
+    def test_collision_keeps_nodes_apart(self):
+        g = ec.karate_club()
+
+        def closest(pos):
+            return min(math.dist(pos[u], pos[v]) for u, v in itertools.combinations(pos, 2))
+
+        # About 3 apart at closest without collision, in units where an edge is about 10 long
+        assert closest(g.layout_force(scale=None, seed=1, return_dict=True)) < 6
+        g.set_node_attrs("size", 4.0)
+        for node_size in (4, 4.0, "size", g.get_node_attrs("size")):
+            pos = g.layout_force(
+                node_size=node_size, collision=1, scale=None, seed=1, return_dict=True
+            )
+            assert closest(pos) > 7.9
+        # Without collision, the sizes do nothing
+        assert g.layout_force(node_size=4, scale=None, seed=1, return_dict=True) == g.layout_force(
+            scale=None, seed=1, return_dict=True
+        )
+
+    @pytest.mark.parametrize(
+        "kwargs, match",
+        [
+            (dict(gravity=-1), "gravity must be a non-negative number"),
+            (dict(repulsion=float("nan")), "repulsion must be a non-negative number"),
+            (dict(link_strength=True), "link_strength must be a non-negative number"),
+            (dict(collision="hard"), "collision must be a non-negative number"),
+            (dict(link_distance=0), "link_distance must be a positive number"),
+            (dict(friction=1.5), "friction must be between 0 and 1"),
+            (dict(dim=4), "dim must be 2 or 3"),
+            (dict(dim=True), "dim must be 2 or 3"),
+            (dict(node_size=-1), "node_size= must be a non-negative number"),
+            (dict(node_size={1: float("inf")}), "node_size= must be a non-negative number"),
+            (dict(node_size={1: "big"}), "must be a number"),
+        ],
+    )
+    def test_validation(self, kwargs, match):
+        with pytest.raises(ValueError, match=match):
+            ec.Graph().add_path_graph(3).layout_force(**kwargs)
 
 
 # =============================================================================
