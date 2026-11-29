@@ -1122,7 +1122,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(algorithms::planarity::planar_faces, m)?)?;
 
     // Layout functions
-    m.add_function(wrap_pyfunction!(layout::force_directed_layout_rust, m)?)?;
     m.add_class::<layout::forces::ForceSimulation>()?;
     m.add_function(wrap_pyfunction!(layout::multilevel::force_layout, m)?)?;
     m.add_function(wrap_pyfunction!(layout::multilevel::graph_force_layout, m)?)?;
