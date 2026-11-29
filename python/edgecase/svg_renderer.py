@@ -67,6 +67,55 @@ THEMES = {"light": LIGHT, "dark": DARK}
 THEME_NAMES = ("auto", "light", "dark")
 LAYOUTS = ("force", "circular", "random")
 LAYOUT_MODES = ("progressive", "stable")
+# The forces of the force layout that `plot()` draws, by the names of the viewer's and of
+# `Graph.layout_force()`, whose defaults they are but for a fifth of the gravity. There, gravity
+# holds a graph's pieces together, which `plot()` lays out apart and packs, and at the viewer's
+# strength it curls long paths and cycles up
+PLOT_FORCES: Dict[str, Any] = {
+    "gravity": 0.05,
+    "repulsion": 1.0,
+    "link_strength": 1.0,
+    "link_distance": 10.0,
+    "friction": 0.85,
+    "collision": 0.0,
+    "cluster_by": None,
+    "cluster_strength": 0.1,
+}
+
+
+def _check_forces(forces: Any) -> Dict[str, Any]:
+    """`plot(forces=)` checked, and with those it leaves out from `PLOT_FORCES`: each one a
+    non-negative number (`link_distance` above 0, `friction` up to 1), and `cluster_by` None or
+    the name of a node attribute."""
+    if forces is None:
+        return dict(PLOT_FORCES)
+    if not isinstance(forces, dict):
+        raise TypeError(f"forces= is a dict of forces by name, not {type(forces).__name__}")
+    for name in forces:
+        if name not in PLOT_FORCES:
+            raise ValueError(
+                f"Unknown force {name!r} in forces=; use {', '.join(map(repr, PLOT_FORCES))}"
+            )
+    out = {**PLOT_FORCES, **forces}
+    for name, value in out.items():
+        if name == "cluster_by":
+            if value is not None and not isinstance(value, str):
+                raise TypeError(
+                    f"forces['cluster_by'] is the name of a node attribute, not {value!r}"
+                )
+        elif (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not (math.isfinite(value) and value >= 0)
+        ):
+            raise ValueError(f"forces[{name!r}] must be a non-negative number, not {value!r}")
+        else:
+            out[name] = float(value)
+    if out["link_distance"] == 0:
+        raise ValueError("forces['link_distance'] must be above 0")
+    if out["friction"] > 1:
+        raise ValueError(f"forces['friction'] must be from 0 to 1, not {out['friction']!r}")
+    return out
 
 
 def _check_style(
@@ -1073,128 +1122,6 @@ def _stored_layout(
     }
 
 
-def _fruchterman_reingold_python(
-    n: int,
-    edges: List[Tuple[int, int]],
-    iterations: int = 300,
-    seed: Optional[int] = None,
-) -> Dict[int, Tuple[float, float]]:
-    """Pure-Python Fruchterman-Reingold force-directed layout."""
-    if n == 0:
-        return {}
-    if n == 1:
-        return {0: (0.0, 0.0)}
-
-    # Scale area and ideal distance with graph size for better cluster separation
-    area = float(n) * 400.0
-    k = math.sqrt(area / n)
-    # Boost repulsion for larger graphs to push communities apart
-    repulsion_k2 = k * k * (1.0 + max(0, n - 30) / 50.0)
-
-    spread = area * 0.4
-    rng = random.Random(seed)
-    pos_x = [rng.uniform(-spread, spread) for _ in range(n)]
-    pos_y = [rng.uniform(-spread, spread) for _ in range(n)]
-
-    adj: Dict[int, List[int]] = {i: [] for i in range(n)}
-    for u, v in edges:
-        adj[u].append(v)
-        adj[v].append(u)
-
-    temp = area * 0.15
-    cool = temp / (iterations + 1)
-    # Weak gravity pulls toward center, preventing drift while allowing separation
-    gravity = 0.6
-
-    for it in range(iterations):
-        disp_x = [0.0] * n
-        disp_y = [0.0] * n
-
-        # Repulsive forces (all pairs — use grid optimization for large n)
-        if n <= 500:
-            for i in range(n):
-                for j in range(i + 1, n):
-                    dx = pos_x[i] - pos_x[j]
-                    dy = pos_y[i] - pos_y[j]
-                    dist = math.sqrt(dx * dx + dy * dy)
-                    if dist < 0.01:
-                        dist = 0.01
-                    force = repulsion_k2 / dist
-                    fx = (dx / dist) * force
-                    fy = (dy / dist) * force
-                    disp_x[i] += fx
-                    disp_y[i] += fy
-                    disp_x[j] -= fx
-                    disp_y[j] -= fy
-        else:
-            # Grid-based approximation for larger graphs
-            cell_size = k * 2.5
-            grid: Dict[Tuple[int, int], List[int]] = {}
-            for i in range(n):
-                cx = int(pos_x[i] / cell_size)
-                cy = int(pos_y[i] / cell_size)
-                key = (cx, cy)
-                if key not in grid:
-                    grid[key] = []
-                grid[key].append(i)
-
-            for i in range(n):
-                cx = int(pos_x[i] / cell_size)
-                cy = int(pos_y[i] / cell_size)
-                for dcx in range(-2, 3):
-                    for dcy in range(-2, 3):
-                        nkey = (cx + dcx, cy + dcy)
-                        if nkey not in grid:
-                            continue
-                        for j in grid[nkey]:
-                            if j <= i:
-                                continue
-                            dx = pos_x[i] - pos_x[j]
-                            dy = pos_y[i] - pos_y[j]
-                            dist = math.sqrt(dx * dx + dy * dy)
-                            if dist < 0.01:
-                                dist = 0.01
-                            force = repulsion_k2 / dist
-                            fx = (dx / dist) * force
-                            fy = (dy / dist) * force
-                            disp_x[i] += fx
-                            disp_y[i] += fy
-                            disp_x[j] -= fx
-                            disp_y[j] -= fy
-
-        # Attractive forces (edges only)
-        for u, v in edges:
-            dx = pos_x[u] - pos_x[v]
-            dy = pos_y[u] - pos_y[v]
-            dist = math.sqrt(dx * dx + dy * dy)
-            if dist < 0.01:
-                dist = 0.01
-            force = (dist * dist) / k
-            fx = (dx / dist) * force
-            fy = (dy / dist) * force
-            disp_x[u] -= fx
-            disp_y[u] -= fy
-            disp_x[v] += fx
-            disp_y[v] += fy
-
-        # Gravity: gently pull toward origin to keep layout centered
-        for i in range(n):
-            disp_x[i] -= pos_x[i] * gravity
-            disp_y[i] -= pos_y[i] * gravity
-
-        # Apply displacements with temperature limit
-        for i in range(n):
-            d = math.sqrt(disp_x[i] ** 2 + disp_y[i] ** 2)
-            if d > 0.01:
-                scale_f = min(d, temp) / d
-                pos_x[i] += disp_x[i] * scale_f
-                pos_y[i] += disp_y[i] * scale_f
-
-        temp -= cool
-
-    return {i: (pos_x[i], pos_y[i]) for i in range(n)}
-
-
 def _remove_overlaps(
     positions: Dict[str, Tuple[float, float]],
     radii: Dict[str, float],
@@ -1264,20 +1191,31 @@ def _turn_to_fill(
 def _force_layout_raw(
     n: int,
     edges: List[Tuple[int, int]],
-    iterations: int,
     seed: Optional[int],
+    forces: Dict[str, Any],
+    groups: Optional[List[int]] = None,
+    radius: Optional[List[float]] = None,
 ) -> Dict[int, Tuple[float, float]]:
-    """Force-directed positions keyed by node index, from the Rust engine or the Python one."""
-    raw = None
-    try:
-        from edgecase._core import force_directed_layout_rust
+    """The multilevel force layout (`edgecase._core.force_layout()`) of the nodes `0..n` under
+    `forces` (as `_check_forces()` gives them), keyed by node index, in the layout's own units.
+    With `groups`, each node's group (0 for none), the cluster force pulls them together, and
+    `radius` has the nodes' radii for the collision force, in the layout's units."""
+    from edgecase._core import force_layout
 
-        raw = force_directed_layout_rust(n, edges, min(iterations, 500), seed=seed)
-    except Exception:
-        pass
-    if not raw:
-        raw = _fruchterman_reingold_python(n, edges, iterations, seed=seed)
-    return raw
+    count = max(groups, default=0) if groups is not None else 0
+    model = {k: v for k, v in forces.items() if k != "cluster_by"}
+    model["cluster"] = count > 0
+    cols, _ = force_layout(
+        n,
+        [s for s, _ in edges],
+        [t for _, t in edges],
+        seed=seed,
+        forces=model,
+        cluster=groups if count else None,
+        groups=count,
+        radius=radius,
+    )
+    return dict(enumerate(zip(cols[0], cols[1])))
 
 
 def _index_components(n: int, edges: List[Tuple[int, int]]) -> List[List[int]]:
@@ -1305,14 +1243,17 @@ def _pack_components(
     edges: List[Tuple[int, int]],
     width: float,
     height: float,
-    iterations: int,
-    seed: Optional[int],
-) -> Dict[int, Tuple[float, float]]:
+    lay: Callable[[List[int], List[Tuple[int, int]]], Dict[int, Tuple[float, float]]],
+) -> Tuple[Dict[int, Tuple[float, float]], List[float]]:
     """Lay out each component alone and pack them in rows to fill a `width` by `height` frame.
 
-    Each piece is sized by the square root of its node count, so nodes are spaced alike in
-    all of them. The pieces go into rows, largest first, and the row width that lets the
-    whole be drawn largest in the frame is kept.
+    `lay(nodes, edges)` lays out a piece, of the nodes `nodes` and the edges between their
+    places among them, by place. Each piece is sized by the square root of its node count, so
+    nodes are spaced alike in all of them. The pieces go into rows, largest first, and the row
+    width that lets the whole be drawn largest in the frame is kept.
+
+    Returns the positions, by node, and for each node the length in them of a unit of its
+    piece's layout (1 for a node alone).
     """
     which = {}
     for ci, comp in enumerate(components):
@@ -1325,18 +1266,20 @@ def _pack_components(
 
     gap = 1.2
     pieces = []  # (positions relative to the piece's corner, piece width, piece height)
+    unit = [1.0] * len(which)
     for comp, cedges in zip(components, comp_edges):
         if len(comp) == 1:
             pieces.append(({comp[0]: (0.0, 0.0)}, 0.0, 0.0))
             continue
-        raw = _force_layout_raw(len(comp), cedges, iterations, seed)
-        raw = _turn_to_fill(raw, width, height)
+        raw = _turn_to_fill(lay(comp, cedges), width, height)
         xs = [p[0] for p in raw.values()]
         ys = [p[1] for p in raw.values()]
         min_x, min_y = min(xs), min(ys)
         extent = max(max(xs) - min_x, max(ys) - min_y) or 1.0
         size = 1.2 * math.sqrt(len(comp))
         f = size / extent
+        for i in comp:
+            unit[i] = f
         rel = {comp[j]: ((x - min_x) * f, (y - min_y) * f) for j, (x, y) in raw.items()}
         pieces.append((rel, (max(xs) - min_x) * f, (max(ys) - min_y) * f))
 
@@ -1370,7 +1313,7 @@ def _pack_components(
                 out[i] = (x0 + x, dy + y)
             x0 += w + gap
         y0 += row_h + gap
-    return out
+    return out, unit
 
 
 def _force_directed_layout(
@@ -1378,12 +1321,29 @@ def _force_directed_layout(
     edges: List[Tuple[str, str]],
     width: float,
     height: float,
-    iterations: int = 300,
     seed: Optional[int] = None,
+    forces: Optional[Dict[str, Any]] = None,
+    groups: Optional[List[int]] = None,
+    radii: Optional[List[float]] = None,
+    keep: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Tuple[float, float]]:
-    """Compute force-directed layout, using Rust engine with Python fallback."""
+    """The force layout that `plot()` draws, fitted to a `width` by `height` frame: the
+    multilevel force layout under `forces` (as `_check_forces()` gives them, `PLOT_FORCES` by
+    default), of each component alone, turned to be drawn largest in the frame (see
+    `_turn_to_fill()`), and with more than one, packed (see `_pack_components()`).
+
+    `groups` has each node's group for the cluster force (0 for none), in the order of
+    `node_ids`. With the collision force, `radii` has the nodes' radii in the frame, in that
+    order, and the layout runs twice: once for the scale that each piece is drawn at, and then
+    with the radii in the units of its layout. The fit afterwards moves them a little, so nodes
+    can still touch or overlap slightly; overlap removal settles that.
+
+    `keep`, a dict, is given the `"unit"`, the length in the frame of a unit of the layout (the
+    median over the nodes, as the packed pieces' differ a little), for the viewer's simulation
+    to take up the layout in its own units."""
     if len(node_ids) == 0:
         return {}
+    forces = PLOT_FORCES if forces is None else forces
 
     id_to_idx = {nid: i for i, nid in enumerate(node_ids)}
     indexed_edges = []
@@ -1391,45 +1351,56 @@ def _force_directed_layout(
         if s in id_to_idx and t in id_to_idx:
             indexed_edges.append((id_to_idx[s], id_to_idx[t]))
 
+    n = len(node_ids)
     pad = 60.0
     usable_w = width - 2 * pad
     usable_h = height - 2 * pad
+    components = _index_components(n, indexed_edges)
 
-    components = _index_components(len(node_ids), indexed_edges)
-    if len(components) > 1:
-        # Laid out together, the pieces push each other to the corners of the frame and each
-        # is drawn small, so each piece is laid out alone and the pieces are packed
-        raw = _pack_components(components, indexed_edges, usable_w, usable_h, iterations, seed)
-    else:
-        raw = _force_layout_raw(len(node_ids), indexed_edges, iterations, seed)
-        if raw:
-            raw = _turn_to_fill(raw, usable_w, usable_h)
+    def place(
+        radius: Optional[List[float]],
+    ) -> Tuple[Dict[int, Tuple[float, float]], List[float]]:
+        # The positions in the frame, by node index, and the length in them of a unit of each
+        # node's piece's layout
+        def lay(nodes: List[int], piece: List[Tuple[int, int]]) -> Dict[int, Tuple[float, float]]:
+            return _force_layout_raw(
+                len(nodes),
+                piece,
+                seed,
+                forces,
+                None if groups is None else [groups[i] for i in nodes],
+                None if radius is None else [radius[i] for i in nodes],
+            )
 
-    if not raw:
-        return _circular_layout(node_ids, width, height)
+        if len(components) > 1:
+            # Laid out together, the pieces push each other to the corners of the frame and
+            # each is drawn small, so each piece is laid out alone and the pieces are packed
+            raw, unit = _pack_components(components, indexed_edges, usable_w, usable_h, lay)
+        else:
+            raw = _turn_to_fill(lay(list(range(n)), indexed_edges), usable_w, usable_h)
+            unit = [1.0] * n
+        xs = [pos[0] for pos in raw.values()]
+        ys = [pos[1] for pos in raw.values()]
+        min_x, max_x = min(xs), max(xs)
+        min_y, max_y = min(ys), max(ys)
+        range_x = max_x - min_x if max_x != min_x else 1.0
+        range_y = max_y - min_y if max_y != min_y else 1.0
+        scale = min(usable_w / range_x, usable_h / range_y)
+        cx, cy = (min_x + max_x) / 2, (min_y + max_y) / 2
+        out = {
+            i: (width / 2 + (x - cx) * scale, height / 2 + (y - cy) * scale)
+            for i, (x, y) in raw.items()
+        }
+        return out, [u * scale for u in unit]
 
-    xs = [pos[0] for pos in raw.values()]
-    ys = [pos[1] for pos in raw.values()]
-    min_x, max_x = min(xs), max(xs)
-    min_y, max_y = min(ys), max(ys)
-    range_x = max_x - min_x if max_x != min_x else 1.0
-    range_y = max_y - min_y if max_y != min_y else 1.0
-
-    scale = min(usable_w / range_x, usable_h / range_y)
-
-    cx_raw = (min_x + max_x) / 2
-    cy_raw = (min_y + max_y) / 2
-    cx_svg = width / 2
-    cy_svg = height / 2
-
-    # Key order follows node_ids (the Rust result is a hash map in arbitrary order), so later
-    # order-dependent steps like overlap removal are reproducible
-    positions = {}
-    for idx, pos in sorted(raw.items()):
-        x = cx_svg + (pos[0] - cx_raw) * scale
-        y = cy_svg + (pos[1] - cy_raw) * scale
-        positions[node_ids[idx]] = (x, y)
-    return positions
+    at, unit = place(None)
+    if forces["collision"] > 0 and radii is not None and n >= 2:
+        at, unit = place([r / u for r, u in zip(radii, unit)])
+    if keep is not None:
+        keep["unit"] = sorted(unit)[n // 2]
+    # Keyed in the order of node_ids, so that later steps that depend on the order, like
+    # overlap removal, are reproducible
+    return {node_ids[i]: at[i] for i in range(n)}
 
 
 # ---------------------------------------------------------------------------
@@ -2208,9 +2179,9 @@ def render_plot(
         return True
 
     # The log of the density needs the edges as images. An Explore button's viewer keeps the
-    # figure's layout
+    # figure's layout, and the viewer's simulation the force layout's unit
     built = "png" if backend == "auto" and edge_tone == "log" else backend
-    kept: Optional[Dict[str, Any]] = {} if explore else None
+    kept: Dict[str, Any] = {}
     scene = build_scene(graph, backend=built, fits=fits, keep=kept, **options)
 
     def vector() -> str:
@@ -2235,7 +2206,7 @@ def render_plot(
         auto_tone = "log" if _draws_images(scene, colors) else "over"
         tone = auto_tone if edge_tone == "auto" else edge_tone
         html_str, home, state = _viewer_html(
-            scene, colors, options, css_width, call, edge_tone, auto_tone, shade
+            scene, colors, options, css_width, call, edge_tone, auto_tone, shade, unit=kept["unit"]
         )
         # With the runtime, as a notebook has it
         total = len(html_str) + len(_runtime_js())
@@ -2284,7 +2255,7 @@ def render_plot(
             stacklevel=3,
         )
     file = None
-    if kept is not None and scene.node_count:
+    if explore and scene.node_count:
         # The viewer of the figure, at the figure's positions and frame and in its tone
         file = _explore_file(
             graph, scene, kept, explore, theme, options, call, edge_tone, tone, shade
@@ -2310,12 +2281,14 @@ def _viewer_html(
     auto_tone: str,
     shade: bool,
     stable: bool = False,
+    unit: Optional[float] = None,
 ) -> Tuple[str, Dict[str, float], Dict[str, Any]]:
     """The viewer's HTML for `scene`, built from the `plot()` arguments `options` (see
     `emit_viewer()`), with `auto_tone` the tone that `edge_tone="auto"` is; the view that fits
     the graph; and the state that it starts with, as `StepPlayer` keeps it, the view (with the
     positions that `plot()` was given, and their frame) and the filters. `stable` gives it an
-    ID that is the same on each run."""
+    ID that is the same on each run, and `unit` is the force layout's (see
+    `_force_directed_layout()`), for the simulation."""
     # Overlap removal lays the nodes out for their size, but not those the view places
     view = options.get("view")
     placed = view is not None and view.get("positions") is not None
@@ -2337,7 +2310,8 @@ def _viewer_html(
         state["view"]["frame"] = list(vb)
     camera = state["view"] and {k: state["view"][k] for k in ("x", "y", "zoom")}
     shown = {**state, "view": camera, "placed": placed}
-    html_str = emit_viewer(scene, colors, css_width, call, moves, look, shown, stable)
+    forces = _check_forces(options.get("forces"))
+    html_str = emit_viewer(scene, colors, css_width, call, moves, look, shown, stable, forces, unit)
     return html_str, home, state
 
 
@@ -2389,7 +2363,9 @@ def _explore_file(
     given["node_size"] = kept["node_size"]
     viewer = build_scene(graph, backend="viewer", **given)
     colors = _Colors(theme)
-    html_str = _viewer_html(viewer, colors, given, None, call, edge_tone, tone, shade, True)[0]
+    html_str = _viewer_html(
+        viewer, colors, given, None, call, edge_tone, tone, shade, True, kept["unit"]
+    )[0]
     page = _explore_page(colors._themed(html_str), colors).encode("utf-8")
     if explore is True:
         explore = Path(f"ec-explore-{hashlib.sha1(page).hexdigest()[:12]}.html")
@@ -2559,6 +2535,7 @@ def build_scene(
     show_labels: bool = True,
     max_labels: Optional[int] = None,
     seed: Optional[int] = None,
+    forces: Optional[Dict[str, Any]] = None,
     edge_width_by: Optional[str] = None,
     color_scale: Optional[str] = None,
     color_midpoint: Optional[float] = None,
@@ -2587,9 +2564,13 @@ def build_scene(
     they hide, as the viewer does, and the legend draws the swatches that they turn off faint;
     the viewer starts with them.
 
+    `forces` (as `plot(forces=)` takes them) are those of the force layout, and with a
+    `"cluster_by"`, the scene has its groups, for the viewer's cluster force.
+
     `keep`, a dict, is given the scene's `"positions"`, the nodes' `(x, y)` by their IDs, after
     the overlap removal, and its `"node_size"`, the base radius, for the viewer of a figure to
-    draw the nodes where and as the figure does.
+    draw the nodes where and as the figure does, and the `"unit"` of the force layout (see
+    `_force_directed_layout()`), or None for another layout, for the viewer's simulation.
 
     `edgecase._core.SceneBuilder` reads the graph and works these out, and makes the scene
     (`edgecase._core.Scene`), which holds them as columns, an entry for each node (in the order
@@ -2597,6 +2578,7 @@ def build_scene(
     from edgecase._core import Scene, SceneBuilder
 
     _check_style(layout, None, stored_ok=True)
+    forces = _check_forces(forces)
     if isinstance(edge_routing, str) and edge_routing not in ("auto", "around", "straight"):
         raise ValueError(
             f"Unknown edge_routing {edge_routing!r}; use 'auto', 'around', 'straight' or a "
@@ -2634,6 +2616,24 @@ def build_scene(
 
     n = len(node_ids)
     n_edges = graph.count_edges()
+    # The groups of the nodes that the cluster force pulls together, an attribute's values
+    # numbered from 1 in node order (0 for none), as `Graph.layout_force()` numbers them
+    cluster = None
+    if forces["cluster_by"] is not None:
+        values = graph._layout_node_map(forces["cluster_by"], "forces['cluster_by']")
+        numbers: Dict[Any, int] = {}
+        groups = []
+        for nid in node_ids:
+            value = values.get(nid)
+            if value is None:
+                groups.append(0)
+                continue
+            try:
+                hash(value)
+            except TypeError:
+                value = repr(value)
+            groups.append(numbers.setdefault(value, len(numbers) + 1))
+        cluster = (forces["cluster_by"], groups)
     if backend == "svg":
         _check_svg_size(n, n_edges)
     elif backend == "auto" and (
@@ -2659,39 +2659,11 @@ def build_scene(
     str_ids = builder.node_names
     edges = builder.edge_names
 
-    # --- Layout ---
-    # The view's positions where it has them, as the viewer's simulation leaves them, as they are
-    given = None if view is None else view.get("positions")
-    if given is not None:
-        missing = [i for i in node_ids if i not in given]
-        if missing:
-            raise ValueError(
-                f"view['positions'] has no (x, y) for {len(missing):,} of the graph's nodes, "
-                f"as for node {missing[0]!r}"
-            )
-        positions = {name: tuple(given[i]) for i, name in zip(node_ids, str_ids)}
-    elif layout == "circular":
-        positions = _circular_layout(str_ids, float(width), float(height), edges=edges)
-    elif layout == "random":
-        positions = _random_layout(str_ids, float(width), float(height), seed=seed)
-    elif layout not in LAYOUTS:
-        positions = _stored_layout(graph, node_ids, layout, float(width), float(height))
-    else:
-        n = len(str_ids)
-        fr_iters = 800 if n > 300 else (600 if n > 150 else 400)
-        positions = _force_directed_layout(
-            str_ids,
-            edges,
-            float(width),
-            float(height),
-            iterations=fr_iters,
-            seed=seed,
-        )
-
-    # --- Aesthetic mappings, overlap removal and routing, which depend on the node size ---
     from edgecase.colors import get_palette
 
-    def scene_for(backend: str) -> Scene:
+    def encode(backend: str) -> Tuple[float, Any]:
+        # The base node size and the legend's blocks, with the colors, sizes and widths
+        # encoded for `backend`
         size = node_size
         # Adaptive node size: radius ≈ 15% of avg node spacing so nodes don't overlap
         if node_size == 16.0:
@@ -2712,6 +2684,54 @@ def build_scene(
             edge_opacity,
             LEGEND_MAX_ITEMS if legend else None,
         )
+        return size, legend_blocks
+
+    # The space that overlap removal keeps between nodes
+    overlap_pad = 0.0
+    if node_overlap != "allow":
+        overlap_pad = float(node_overlap) if isinstance(node_overlap, (int, float)) else 2.0
+
+    # --- Layout ---
+    # The view's positions where it has them, as the viewer's simulation leaves them, as they are.
+    # The force layout's unit is kept for the viewer
+    given = None if view is None else view.get("positions")
+    laid: Dict[str, Any] = {}
+    if given is not None:
+        missing = [i for i in node_ids if i not in given]
+        if missing:
+            raise ValueError(
+                f"view['positions'] has no (x, y) for {len(missing):,} of the graph's nodes, "
+                f"as for node {missing[0]!r}"
+            )
+        positions = {name: tuple(given[i]) for i, name in zip(node_ids, str_ids)}
+    elif layout == "circular":
+        positions = _circular_layout(str_ids, float(width), float(height), edges=edges)
+    elif layout == "random":
+        positions = _random_layout(str_ids, float(width), float(height), seed=seed)
+    elif layout not in LAYOUTS:
+        positions = _stored_layout(graph, node_ids, layout, float(width), float(height))
+    else:
+        # With the collision force, the layout keeps the nodes apart by their radii, as the
+        # SVG's (the first drawn with "auto") has them, and the space that overlap removal keeps
+        radii = None
+        if forces["collision"] > 0:
+            encode("svg" if backend == "auto" else backend)
+            radii = [r + overlap_pad / 2 for r in builder.radii]
+        positions = _force_directed_layout(
+            str_ids,
+            edges,
+            float(width),
+            float(height),
+            seed=seed,
+            forces=forces,
+            groups=None if cluster is None else cluster[1],
+            radii=radii,
+            keep=laid,
+        )
+
+    # --- Aesthetic mappings, overlap removal and routing, which depend on the node size ---
+    def scene_for(backend: str) -> Scene:
+        size, legend_blocks = encode(backend)
 
         # The legend's swatches that the filters of values turn off
         off = _legend_off(builder.legend_entries, filters)
@@ -2723,12 +2743,12 @@ def build_scene(
         # --- Overlap removal (force layout only), but for positions given ---
         placed = positions
         if node_overlap != "allow" and layout not in ("circular",) and n >= 2 and given is None:
-            overlap_pad = float(node_overlap) if isinstance(node_overlap, (int, float)) else 2.0
             radii = dict(zip(str_ids, builder.radii))
             placed = _remove_overlaps(positions, radii, padding=overlap_pad, seed=seed)
         if keep is not None:
             keep["positions"] = {i: placed[name] for i, name in zip(node_ids, str_ids)}
             keep["node_size"] = size
+            keep["unit"] = laid.get("unit")
 
         # The legend gets a column of its own at the right, so that it never covers the drawing,
         # or in the viewer, a band along the bottom
@@ -2764,6 +2784,7 @@ def build_scene(
             filters=ranges,
             off=off,
             frame=None if view is None or "frame" not in view else tuple(view["frame"]),
+            cluster=cluster,
         )
 
     if backend != "auto":
@@ -3043,6 +3064,8 @@ def emit_viewer(
     look: Optional[Dict[str, Any]] = None,
     state: Optional[Dict[str, Any]] = None,
     stable: bool = False,
+    forces: Optional[Dict[str, Any]] = None,
+    unit: Optional[float] = None,
 ) -> str:
     """The HTML that shows `scene` in the viewer (`static/viewer.js`), in the colors of
     `colors`'s theme: an `<ec-graph>` element, in which WebGL draws its edges and nodes, from
@@ -3064,7 +3087,11 @@ def emit_viewer(
     `StepPlayer.filters` have them, but for the view's positions, and `"placed"`, true where
     the scene's nodes are at those of the view that `plot()` was given, for its code to keep
     them; the legend's swatches are in its options as filters of values name them, to turn them
-    off and to write them out. With `stable`, its ID is made from the payload alone, so that a
+    off and to write them out. Its Layout tab starts with `forces`, as `_check_forces()` gives
+    them (`PLOT_FORCES` by default), the force layout's, and writes those that differ from
+    `PLOT_FORCES` as `plot(forces=)`, and its simulation takes up the nodes' positions in the
+    units of the force layout, a `unit` of them to a unit of the layout, or where there is none,
+    at a mean spacing of the default `link_distance`. With `stable`, its ID is made from the payload alone, so that a
     file of it is the same on each run, and whatever puts it on a page makes it unique there.
 
     In the automatic theme, the viewer reads its theme from a variable of `colors` (one that
@@ -3135,6 +3162,7 @@ def emit_viewer(
             **(look or {"tone": {"value": "auto", "auto": "over"}, "shade": False}),
             "keys": keys,
             "state": state or {"view": None, "filters": []},
+            "forces": {"start": forces or PLOT_FORCES, "default": PLOT_FORCES, "unit": unit},
         }
     ).replace("<", "\\u003c")
     return f"""<ec-graph id="{root_id}" style="{box}">
@@ -3539,16 +3567,7 @@ def render_traversal(
     elif layout not in LAYOUTS:
         positions = _stored_layout(graph, node_ids, layout, float(width), float(height))
     else:
-        n = len(str_ids)
-        fr_iters = 800 if n > 300 else (600 if n > 150 else 400)
-        positions = _force_directed_layout(
-            str_ids,
-            edges,
-            float(width),
-            float(height),
-            iterations=fr_iters,
-            seed=seed,
-        )
+        positions = _force_directed_layout(str_ids, edges, float(width), float(height), seed=seed)
 
     # --- Color map (for visited state) ---
     color_map: Dict[str, str] = {}
@@ -4506,15 +4525,7 @@ def render_traversal_chain(
     elif layout not in LAYOUTS:
         positions = _stored_layout(graph, node_ids, layout, float(width), float(height))
     else:
-        fr_iters = 800 if n > 300 else (600 if n > 150 else 400)
-        positions = _force_directed_layout(
-            str_ids,
-            edges,
-            float(width),
-            float(height),
-            iterations=fr_iters,
-            seed=seed,
-        )
+        positions = _force_directed_layout(str_ids, edges, float(width), float(height), seed=seed)
 
     radii = {nid: node_size for nid in str_ids}
 
@@ -5587,14 +5598,8 @@ def render_steps(
         gone = [nid for nid in all_label_ids if nid not in positions]
         positions.update(_random_layout(gone, float(width), float(height), seed=seed))
     else:
-        fr_iters = 800 if n > 300 else (600 if n > 150 else 400)
         positions = _force_directed_layout(
-            all_label_ids,
-            all_edge_ids,
-            float(width),
-            float(height),
-            iterations=fr_iters,
-            seed=seed,
+            all_label_ids, all_edge_ids, float(width), float(height), seed=seed
         )
 
     # Overlap removal (force and random layouts only)
