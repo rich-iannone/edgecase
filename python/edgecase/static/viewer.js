@@ -2090,7 +2090,7 @@ export function mount(root, buffer, options = {}) {
       sim.engine = engine({
         n, m: header.edges, frame: header.viewbox, x: own(data.x), y: own(data.y), r: cloned(data.r),
         src: cloned(data.src), tgt: cloned(data.tgt), cluster: cloned(data.cluster), groups: header.cluster?.count ?? 0,
-        forces: forces(), alpha: alpha ?? WARM,
+        forces: forces(), alpha: alpha ?? WARM, unit: options.forces?.unit ?? null,
       }, took);
     } else if (alpha !== undefined || sim.status === "settled") {
       sim.engine.send("heat", alpha ?? WARM);
@@ -2316,23 +2316,27 @@ export function mount(root, buffer, options = {}) {
       list.push({ name: "max_labels", tab: "Labels", label: "At most", kind: "steps", start: most, steps: [null, ...steps],
         text: (v) => (v === null ? `Auto (${info.auto === null ? "all" : info.auto})` : String(v)), code: (v) => (v === null ? null : String(v)) });
     }
-    // The simulation's forces, by the names that the Rust layout is to take, which are the view's
-    // and not in the copied code (`view`)
-    const force = (name, label, start, min, max, step = 0.01, more = false) =>
-      ({ name, tab: "Layout", label, kind: "linear", start, min, max, step, more, view: true });
+    // The simulation's forces, by the names of `plot(forces=)`, starting from those of the plot's
+    // layout, and in the copied code as that argument (`force`)
+    const forcesAt = { ...FORCES, ...options.forces?.start };
+    const force = (name, label, min, max, step = 0.01, more = false) => {
+      const start = forcesAt[name];
+      return { name, tab: "Layout", label, kind: "linear", start, min: Math.min(min, start), max: Math.max(max, start),
+        step, more, force: true };
+    };
     list.push(
-      force("gravity", "Gravity", 0.25, 0, 1),
-      force("repulsion", "Repulsion", 1, 0, 2),
-      force("link_strength", "Link strength", 1, 0, 2),
-      force("link_distance", "Link distance", 10, 1, 50, 1),
-      force("friction", "Friction", 0.85, 0.5, 0.99, 0.01, true),
-      force("collision", "Collision", 0, 0, 1, 0.01, true),
+      force("gravity", "Gravity", 0, 1),
+      force("repulsion", "Repulsion", 0, 2),
+      force("link_strength", "Link strength", 0, 2),
+      force("link_distance", "Link distance", 1, 50, 1),
+      force("friction", "Friction", 0.5, 0.99, 0.01, true),
+      force("collision", "Collision", 0, 1, 0.01, true),
     );
     if (header.cluster) {
       list.push(
-        { name: "cluster_by", tab: "Layout", more: true, label: "Cluster by", kind: "choice", start: "", view: true,
-          choices: [["", "None"], [header.cluster.name, header.cluster.name]] },
-        force("cluster_strength", "Cluster strength", 0.1, 0, 1, 0.01, true),
+        { name: "cluster_by", tab: "Layout", more: true, label: "Cluster by", kind: "choice",
+          start: forcesAt.cluster_by ?? "", force: true, choices: [["", "None"], [header.cluster.name, header.cluster.name]] },
+        force("cluster_strength", "Cluster strength", 0, 1, 0.01, true),
       );
     }
     list.push({ name: "theme", tab: "View", label: "Theme", kind: "choice", start: startTheme,
@@ -2411,7 +2415,7 @@ export function mount(root, buffer, options = {}) {
         const most = byName.max_labels.value;
         Object.assign(words.state, { show: byName.show_labels.value, limit: most === null ? info.auto : most });
         redraw();
-      } else if (c.view) {
+      } else if (c.force) {
         forcesChanged();
       } else {
         restyle();
@@ -2945,11 +2949,11 @@ export function mount(root, buffer, options = {}) {
       return { sync, controls };
     }
 
-    // "Copy as code": the call, with the changed controls' arguments, the selection and the
-    // filters (the Filter tab's and the legend's), in the parameters' order, on one line where it
-    // fits in 88 characters. The camera is left out, as it moves all the time, but for "Capture
-    // view" (`withView`), and with it where the simulation moved the nodes, whose forces no
-    // argument of `plot()` has
+    // "Copy as code": the call, with the changed controls' arguments, the forces that differ from
+    // `plot()`'s, the selection and the filters (the Filter tab's and the legend's), in the
+    // parameters' order, on one line where it fits in 88 characters. The camera is left out, as it
+    // moves all the time, but for "Capture view" (`withView`), and with it where the simulation
+    // moved the nodes
     function code(withView = false) {
       const args = new Map(given);
       args.delete("view");
@@ -2960,8 +2964,17 @@ export function mount(root, buffer, options = {}) {
       ];
       if (fs.length) args.set("filters", `[${fs.join(", ")}]`);
       else args.delete("filters");
+      // Those without a control, as with no groups to cluster by, as they started
+      const usual = { ...FORCES, ...options.forces?.default };
+      const forced = Object.keys(usual).flatMap((name) => {
+        const v = byName[name]?.value ?? forcesAt[name] ?? usual[name];
+        if (v === usual[name] || (name === "cluster_by" && (v ?? "") === "")) return [];
+        return [`"${name}": ${name === "cluster_by" ? JSON.stringify(v) : pyNumber(v)}`];
+      });
+      if (forced.length) args.set("forces", `{${forced.join(", ")}}`);
+      else args.delete("forces");
       for (const c of list) {
-        if (c.value === c.start || c.view) continue;
+        if (c.value === c.start || c.force) continue;
         const source = c.code ? c.code(c.value) : pyNumber(c.value);
         if (source === null) args.delete(c.name);
         else args.set(c.name, source);
@@ -3209,6 +3222,10 @@ export function mount(root, buffer, options = {}) {
 
 // Whether two values of the legend's groups are one, as Python's groups take them, 1 and true alike
 const sameValue = (a, b) => a === b || (a !== null && b !== null && typeof a !== "string" && typeof b !== "string" && Number(a) === Number(b));
+// The forces of `plot()`'s force layout (`PLOT_FORCES` in `svg_renderer.py`), where the options
+// don't have them
+const FORCES = { gravity: 0.05, repulsion: 1, link_strength: 1, link_distance: 10, friction: 0.85, collision: 0,
+  cluster_by: null, cluster_strength: 0.1 };
 // A value as it reads in Python
 const show = (v) => String(Math.round(v * 100) / 100);
 const pyNumber = (v) => (/[.e]/.test(String(v)) ? String(v) : `${v}.0`);
@@ -3490,9 +3507,10 @@ function picker(data, segments, frame = data.header.viewbox) {
   return pick;
 }
 
-// The Layout tab's force layout, by the model that the Rust layout is to share (see W2): d3's
-// forces, under Cosmograph's names, in units where the nodes' mean spacing starts at the default
-// `link_distance`, 10, about the frame's center. Each tick, with the heat `alpha`:
+// The Layout tab's force layout, by the model that the Rust layout shares (see `multilevel.rs`):
+// d3's forces, under Cosmograph's names, in the units of the force layout that placed the nodes,
+// or where none did, units where their mean spacing starts at the default `link_distance`, 10,
+// about the frame's center. Each tick, with the heat `alpha`:
 //
 // - links pull or push each edge's ends toward `link_distance` apart, by `link_strength` over the
 //   lesser of their degrees, the one of more degree moving less (self-loops have no part)
@@ -3510,10 +3528,11 @@ function picker(data, segments, frame = data.header.viewbox) {
 // worker or here. It refers to nothing outside itself, as a worker runs it from its source.
 //
 // `init` has the counts, the frame, the nodes' positions and radii (in the scene's units), the
-// edges' ends, the nodes' groups (0 for none) and their count, the forces and the starting heat.
-// It gives `set(forces)`, `heat(alpha)` (up to it), `hold(on)` (the drag's heat as the target),
-// `pin(i, x, y)` (or `pin(i, null)`, to let go), `place(x, y)` and `size(r)`, and `step(ticks)`,
-// which gives the positions as `{ x, y, alpha, settled }`, x and y in the scene's units
+// edges' ends, the nodes' groups (0 for none) and their count, the forces, the starting heat and
+// the layout's `unit` (null for none). It gives `set(forces)`, `heat(alpha)` (up to it),
+// `hold(on)` (the drag's heat as the target), `pin(i, x, y)` (or `pin(i, null)`, to let go),
+// `place(x, y)` and `size(r)`, and `step(ticks)`, which gives the positions as
+// `{ x, y, alpha, settled }`, x and y in the scene's units
 function simulation(init) {
   const GRAVITY = 0.1, THETA2 = 0.81, DIST_MIN2 = 1, DEPTH = 40;
   const DECAY = 1 - Math.pow(0.001, 1 / 300), ALPHA_MIN = 0.001, DRAG_HEAT = 0.3;
@@ -3525,8 +3544,9 @@ function simulation(init) {
   let seed = 1;
   const jiggle = () => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296 - 0.5) * 1e-6;
 
-  // The scale: 10 over the nodes' mean spacing, the square root of the area of their box (or
-  // else the frame's) over their count, about the frame's center
+  // The scale, about the frame's center: that of the force layout that placed the nodes, `unit`
+  // of the scene's to one of its own, or else 10 over the nodes' mean spacing, the square root
+  // of the area of their box (or else the frame's) over their count
   const [fx0, fy0, fw, fh] = init.frame;
   const ox = fx0 + fw / 2, oy = fy0 + fh / 2;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -3537,7 +3557,7 @@ function simulation(init) {
     y1 = Math.max(y1, init.y[i]);
   }
   const area = (x1 - x0) * (y1 - y0) > 0 ? (x1 - x0) * (y1 - y0) : fw * fh;
-  const scale = 10 / (Math.sqrt(area / Math.max(n, 1)) || 1);
+  const scale = init.unit > 0 ? 1 / init.unit : 10 / (Math.sqrt(area / Math.max(n, 1)) || 1);
   // The edges but self-loops
   const ls = [], lt = [];
   for (let j = 0; j < m; j++) {
