@@ -129,6 +129,7 @@ _SEED_NO_ARGS = [
     "kernighan_lin_bisection",
     "lattice_reference",
     "layout_arf",
+    "layout_force",
     "layout_forceatlas2",
     "layout_random",
     "layout_spring",
