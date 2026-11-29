@@ -1157,6 +1157,20 @@ def _remove_overlaps(
     return {nid: (x, y) for nid, x, y in zip(ids, xs, ys)}
 
 
+# The most of a plot's area that its nodes, each with half the padding around it, can cover for
+# `node_overlap="auto"` to push them apart. Past it, there's no room to: overlap removal only
+# spreads the nodes out into an even carpet that hides the graph's shape, and takes the longer
+# the more crowded they are
+OVERLAP_COVER_MAX = 0.2
+
+
+def _overlap_cover(radii: Sequence[float], padding: float, width: float, height: float) -> float:
+    """The share of a `width` by `height` plot that circles of `radii`, each grown by half of
+    `padding`, cover, with their overlaps counted as many times as they're covered."""
+    covered = sum((r + padding / 2) ** 2 for r in radii)
+    return math.pi * covered / max(float(width) * float(height), 1.0)
+
+
 def _turn_to_fill(
     raw: Dict[int, Tuple[float, float]], width: float, height: float
 ) -> Dict[int, Tuple[float, float]]:
@@ -2567,7 +2581,7 @@ def build_scene(
     edge_width: float = 1.2,
     edge_opacity: float = 0.4,
     cross_community_color: Optional[str] = None,
-    node_overlap: Union[str, float] = "remove",
+    node_overlap: Union[str, float] = "auto",
     edge_routing: Union[str, float] = "auto",
     show_labels: bool = True,
     max_labels: Optional[int] = None,
@@ -2620,6 +2634,11 @@ def build_scene(
         raise ValueError(
             f"Unknown edge_routing {edge_routing!r}; use 'auto', 'around', 'straight' or a "
             "clearance in pixels"
+        )
+    if isinstance(node_overlap, str) and node_overlap not in ("auto", "remove", "allow"):
+        raise ValueError(
+            f"Unknown node_overlap {node_overlap!r}; use 'auto', 'remove', 'allow' or a padding "
+            "in pixels"
         )
     if max_labels is not None and (
         isinstance(max_labels, bool) or not isinstance(max_labels, int) or max_labels < 0
@@ -2799,10 +2818,18 @@ def build_scene(
         if highlight is not None or highlight_edges is not None:
             builder.highlight(_resolve_highlight(graph, highlight, highlight_edges))
 
-        # --- Overlap removal (force layout only), but for positions given ---
+        # Whether the nodes cover too much of the plot to be pushed apart, or the edges routed
+        # around them, by "auto"
+        radii = builder.radii
+        crowded = _overlap_cover(radii, overlap_pad, width, height) > OVERLAP_COVER_MAX
+
+        # --- Overlap removal (every layout but the circular), but for positions given, and with
+        # "auto", only while the nodes have room to be pushed apart ---
         placed = positions
-        if node_overlap != "allow" and layout not in ("circular",) and n >= 2 and given is None:
-            radii = builder.radii
+        spreads = node_overlap != "allow" and layout != "circular" and n >= 2 and given is None
+        if node_overlap == "auto" and crowded:
+            spreads = False
+        if spreads:
 
             def spread() -> Tuple[Dict[str, Tuple[float, float]], Any]:
                 at = dict(zip(str_ids, radii))
@@ -2817,6 +2844,7 @@ def build_scene(
             keep["positions"] = {i: placed[name] for i, name in zip(node_ids, str_ids)}
             keep["node_size"] = size
             keep["unit"] = laid.get("unit")
+            keep["spread"] = spreads
 
         # The legend gets a column of its own at the right, so that it never covers the drawing,
         # or in the viewer, a band along the bottom
@@ -2828,9 +2856,12 @@ def build_scene(
             legend_marks, legend_w, _ = _legend_layout(legend_blocks)
 
         # Non-curved edges are routed around the nodes in their way, except in the viewer, which
-        # draws them straight
+        # draws them straight, and with "auto", among nodes too crowded to be kept clear of
         route = None
-        if edge_routing != "straight" and not curved_edges and n >= 3 and not framed:
+        routes = edge_routing != "straight" and not curved_edges and n >= 3 and not framed
+        if edge_routing == "auto" and crowded:
+            routes = False
+        if routes:
             route = (
                 float(edge_routing) if isinstance(edge_routing, (int, float)) else 3.0,
                 ROUTE_WAYPOINTS_MAX if edge_routing == "auto" else None,
