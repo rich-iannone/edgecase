@@ -4260,6 +4260,7 @@ class Graph:
         max_labels: Optional[int] = None,
         output: Optional[str] = None,
         seed: Optional[int] = None,
+        forces: Optional[dict] = None,
         edge_width_by: Optional[str] = None,
         color_scale: Optional[str] = None,
         color_midpoint: Optional[float] = None,
@@ -4321,8 +4322,12 @@ class Graph:
         Parameters
         ----------
         layout
-            Layout algorithm. `"force"` (default) uses a Fruchterman-Reingold force-directed
-            layout, which places connected nodes near each other. `"circular"` places nodes evenly
+            Layout algorithm. `"force"` (default) is the multilevel force layout of
+            `layout_force()`, under the forces of `forces=`: edges pull their ends together and
+            nodes push each other apart, settled from a coarsened graph's layout up, so that
+            joined nodes sit near each other and the graph's overall shape shows. Each connected
+            piece is laid out alone, and the pieces are packed to fill the canvas, largest
+            first. `"circular"` places nodes evenly
             on a circle in depth-first order (see `layout_circular()`), and `"random"` scatters
             them uniformly over the canvas. Any other string names a node attribute holding
             `(x, y)` positions, such as the `"pos"` attribute the `layout_*()` methods set; the
@@ -4440,6 +4445,22 @@ class Graph:
         seed
             Integer seed for the `"force"` and `"random"` layouts. The same seed on the same graph
             gives the same positions. If `None` (default), positions differ between calls.
+        forces
+            The forces of the `"force"` layout, as a dict of any of `layout_force()`'s: `"gravity"`
+            (by default `0.05`), `"repulsion"` (`1.0`), `"link_strength"` (`1.0`),
+            `"link_distance"` (`10.0`), `"friction"` (`0.85`), `"collision"` (`0.0`),
+            `"cluster_by"` (`None`) and `"cluster_strength"` (`0.1`); those left out keep their
+            defaults. The gravity is a fifth of `layout_force()`'s, as the pieces of the graph
+            are laid out apart, and more of it curls long paths and cycles up. `"cluster_by"`
+            names a node attribute whose values group the nodes, which `"cluster_strength"` pulls
+            together. `"collision"` keeps the nodes apart by their radii as drawn (and the
+            padding of `node_overlap=`), from a first run that sets the scale; the overlap
+            removal afterwards settles what is left. The viewer's Layout tab starts with these
+            forces, and its "Copy as code" writes those it changes as `forces=`. A key other
+            than these, a force that is negative or not a number, a `"link_distance"` of `0` or
+            a `"friction"` above `1` raises `ValueError`, as does a `"cluster_by"` that no node
+            has, and anything but a dict, or a `"cluster_by"` other than a string, `TypeError`.
+            Default is `None`, for the defaults.
         edge_width_by
             Numeric edge attribute to map to edge width, or `"weight"` for the edge weights (e.g.,
             `"capacity"` or `"edge_betweenness"`). Values are min-max scaled so that widths range
@@ -4609,11 +4630,13 @@ class Graph:
             unknown, `edge_tone="log"` is given with `backend="svg"`,
             `width=` is a string other than a CSS length or without `backend="viewer"`,
             `output=` has an extension other than `.html`, `.svg` or `.png`, `explore=` is given
-            with `backend="viewer"` or names a file other than an `.html` one, or the graph is so
+            with `backend="viewer"` or names a file other than an `.html` one, `forces=` has an
+            unknown key or a value out of range (see `forces=`), or the graph is so
             large that its SVG would pass 200 MB (with `backend="svg"`, or for the `.svg` of a
             plot that `backend="auto"` drew as images or that the viewer draws).
         TypeError
-            If `explore=` is other than `True`, `False` or a path.
+            If `explore=` is other than `True`, `False` or a path, or `forces=` is not a dict,
+            or its `"cluster_by"` not a string.
 
         Warns
         -----
@@ -4755,6 +4778,7 @@ class Graph:
             max_labels=max_labels,
             output=output,
             seed=seed,
+            forces=forces,
             edge_width_by=edge_width_by,
             color_scale=color_scale,
             color_midpoint=color_midpoint,
@@ -6821,7 +6845,8 @@ class Graph:
         ![Force layout](../assets/graphs/layout-force.light.svg){.lightbox fig-alt="On the left, a ladder graph (two rails of five nodes, joined rung by rung) scattered at random. On the right, layout_force(seed=5) holds each edge to about one length and pushes the nodes apart, so the ladder lies flat, bent into an arch, with no edges crossing." width="100%"}
 
         This is the force layout that the viewer's Layout tab runs live, with the same forces
-        under the same names. Every edge pulls or pushes its ends toward `link_distance=` apart
+        under the same names, and that `plot()` draws, with a fifth of the gravity (see its
+        `forces=`). Every edge pulls or pushes its ends toward `link_distance=` apart
         with `link_strength=` (weaker where an end has many edges, and moving the end with
         fewer edges more, as d3's link force does); every node repels every other with
         `repulsion=`, through a Barnes-Hut tree; `gravity=` draws every node toward the center,
@@ -6929,7 +6954,7 @@ class Graph:
         --------
         layout_spring : Place nodes with a force-directed spring model.
         layout_forceatlas2 : Place nodes with the ForceAtlas2 model.
-        plot : Draw the graph, with an interactive view whose Layout tab runs these forces.
+        plot : Draw the graph in this layout, with its `forces=`.
 
         Examples
         --------
