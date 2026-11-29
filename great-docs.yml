@@ -286,6 +286,7 @@ reference:
         - Graph.layout_bfs
         - Graph.layout_spectral
         - Graph.layout_planar
+        - Graph.layout_force
         - Graph.layout_spring
         - Graph.layout_kamada_kawai
         - Graph.layout_forceatlas2
