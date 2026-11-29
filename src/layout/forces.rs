@@ -17,8 +17,9 @@
 //! octree in three. In two, a run here and one in the viewer from the same start give the same
 //! positions to the bit: the arithmetic is the viewer's, step for step, in 64-bit floats. The
 //! links and collisions move one node after another, each move seen by the next, so they run in
-//! order; repulsion, gravity and the moves are worked out for each node alone, across threads
-//! from `PARALLEL_FROM` nodes. The one thing that ties a node's repulsion to the others' is the
+//! order (a multilevel layout runs the links across threads instead, see `Simulation::gather`);
+//! repulsion, gravity and the moves are worked out for each node alone, across threads from
+//! `PARALLEL_FROM` nodes. The one thing that ties a node's repulsion to the others' is the
 //! seeded jiggle, drawn in order for nodes level on an axis; when a node needs it, the tick's
 //! repulsion is worked out again in order from that node on. The tree is built across threads
 //! too, the viewer's to the bit (see `Tree`).
@@ -110,12 +111,13 @@ struct Item {
 }
 
 /// A subtree, made on a thread of its own: its cells and nodes as in `Tree`, numbered from its
-/// root, and its nodes' count, the sum of their positions and the least of their ranks
+/// root, and its nodes' mass, the sum of their positions (by mass) and the least of their ranks
 struct Subtree<const D: usize> {
     f: Vec<Packed<D>>,
     i: Vec<i32>,
     order: Vec<u32>,
     sorted: Vec<[f64; D]>,
+    masses: Vec<f64>,
     sum: [f64; D],
     mass: f64,
     least: u32,
@@ -134,13 +136,18 @@ enum Top {
 /// from the last in. Each cell's sum is of its chain, or of its children's sums, the child
 /// whose first node came last first. The tree's shape is the same in any order of putting in,
 /// so here it is made from the nodes sorted by their paths down it, and by their ranks in the
-/// last tick's order, which give the chains and the sums' order: across threads, to the bit
+/// last tick's order, which give the chains and the sums' order: across threads, to the bit.
+///
+/// The nodes of a multilevel layout's coarser levels have masses, the numbers of nodes they stand
+/// for; a cell's count is then their sum, and its center their center of mass. A mass of 1 is
+/// the viewer's, to the bit too
 struct Tree<const D: usize> {
     /// The nodes in the tree's order, depth first, the children by quadrant, which makes the
     /// next tick's ranks, and the cells near one another near in memory too
     order: Vec<u32>,
-    /// The nodes' positions in `order`
+    /// The nodes' positions in `order`, and their masses (none where all are 1)
     sorted: Vec<[f64; D]>,
+    masses: Vec<f64>,
     /// The cells packed for the walk: each one's `Packed`, and in `pack_i`, `1 + K` a cell, -2
     /// and its children (0 for none, the root being cell 0), or for a leaf the run of its nodes
     /// in `order`
@@ -161,6 +168,7 @@ impl<const D: usize> Tree<D> {
         Self {
             order: (0..n as u32).collect(),
             sorted: vec![[0.0; D]; n],
+            masses: Vec::new(),
             pack_f: Vec::new(),
             pack_i: Vec::new(),
             items: Vec::new(),
@@ -214,16 +222,18 @@ impl<const D: usize> Tree<D> {
         })
     }
 
-    /// The sum of `parts` (sums with their least ranks), the one of the greatest rank first
-    fn sum_of(mut parts: Vec<(u32, [f64; D])>) -> [f64; D] {
+    /// The sums and masses of `parts` (each with its least rank), the one of the greatest rank
+    /// first
+    fn sum_of(mut parts: Vec<(u32, [f64; D], f64)>) -> ([f64; D], f64) {
         parts.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-        let mut sum = [0.0; D];
-        for (_, s) in parts {
+        let (mut sum, mut mass) = ([0.0; D], 0.0);
+        for (_, s, m) in parts {
             for d in 0..D {
                 sum[d] += s[d];
             }
+            mass += m;
         }
-        sum
+        (sum, mass)
     }
 
     fn packed(count: f64, sum: [f64; D], side: f64) -> Packed<D> {
@@ -239,47 +249,54 @@ impl<const D: usize> Tree<D> {
     }
 
     /// The cell of `items` at `depth`, of side `side`, and its cells below, into `out`: its
-    /// index there, the sum of its nodes' positions and the least of their ranks
+    /// index there, the sum of its nodes' positions, their mass and the least of their ranks
     fn grow(
         items: &[Item],
         depth: usize,
         side: f64,
         pos: &[[f64; D]],
+        mass: Option<&[f64]>,
         out: &mut Subtree<D>,
-    ) -> (usize, [f64; D], u32) {
+    ) -> (usize, [f64; D], f64, u32) {
         let stride = 1 + Self::K;
         let c = out.f.len();
         out.f.push(Self::packed(1.0, [0.0; D], side));
         out.i.extend(std::iter::repeat_n(0, stride));
-        let (sum, least) = if Self::leaf(items, depth, pos) {
+        let (sum, count, least) = if Self::leaf(items, depth, pos) {
             // The chain: the first in, then the rest from the last in, its nodes sharing a key
             out.i[stride * c] = out.order.len() as i32;
-            let mut sum = [0.0; D];
+            let (mut sum, mut count) = ([0.0; D], 0.0);
             let chain = std::iter::once(&items[0]).chain(items[1..].iter().rev());
             for it in chain {
                 let at = pos[it.node as usize];
+                let m = mass.map_or(1.0, |mass| mass[it.node as usize]);
                 for d in 0..D {
-                    sum[d] += at[d];
+                    sum[d] += at[d] * m;
                 }
+                count += m;
                 out.order.push(it.node);
                 out.sorted.push(at);
+                if mass.is_some() {
+                    out.masses.push(m);
+                }
             }
             out.i[stride * c + 1] = out.order.len() as i32;
-            (sum, items[0].rank)
+            (sum, count, items[0].rank)
         } else {
             out.i[stride * c] = -2;
             let mut parts = Vec::with_capacity(Self::K);
             for (q, start, end) in Self::children(items, depth) {
-                let (kid, sum, least) =
-                    Self::grow(&items[start..end], depth + 1, side / 2.0, pos, out);
+                let (kid, sum, count, least) =
+                    Self::grow(&items[start..end], depth + 1, side / 2.0, pos, mass, out);
                 out.i[stride * c + 1 + q] = kid as i32;
-                parts.push((least, sum));
+                parts.push((least, sum, count));
             }
-            let least = parts.iter().map(|&(least, _)| least).min().unwrap();
-            (Self::sum_of(parts), least)
+            let least = parts.iter().map(|&(least, _, _)| least).min().unwrap();
+            let (sum, count) = Self::sum_of(parts);
+            (sum, count, least)
         };
-        out.f[c] = Self::packed(items.len() as f64, sum, side);
-        (c, sum, least)
+        out.f[c] = Self::packed(count, sum, side);
+        (c, sum, count, least)
     }
 
     /// The top of the tree down to runs of at most `grain` nodes, each a subtree in `runs`
@@ -309,7 +326,7 @@ impl<const D: usize> Tree<D> {
     }
 
     /// The top's cells into `pack_f` and `pack_i`, numbered from `next` depth first, over the
-    /// subtrees that start at `offsets`: the index, sum and least rank of `top`
+    /// subtrees that start at `offsets`: the index, sum, mass and least rank of `top`
     fn place(
         &mut self,
         top: &Top,
@@ -329,23 +346,22 @@ impl<const D: usize> Tree<D> {
                 *next += 1;
                 let at = (1 + Self::K) * c;
                 self.pack_i[at] = -2;
-                let (mut parts, mut mass) = (Vec::with_capacity(Self::K), 0.0);
+                let mut parts = Vec::with_capacity(Self::K);
                 let mut least = u32::MAX;
                 for (q, kid) in kids {
                     let (k, sum, m, l) = self.place(kid, next, subtrees, offsets);
                     self.pack_i[at + 1 + q] = k as i32;
-                    parts.push((l, sum));
-                    mass += m;
+                    parts.push((l, sum, m));
                     least = least.min(l);
                 }
-                let sum = Self::sum_of(parts);
+                let (sum, mass) = Self::sum_of(parts);
                 self.pack_f[c] = Self::packed(mass, sum, *side);
                 (c, sum, mass, least)
             }
         }
     }
 
-    fn build(&mut self, pos: &[[f64; D]], parallel: bool) {
+    fn build(&mut self, pos: &[[f64; D]], mass: Option<&[f64]>, parallel: bool) {
         let n = pos.len();
         let (mut lo, mut hi) = ([f64::INFINITY; D], [f64::NEG_INFINITY; D]);
         for p in pos {
@@ -391,12 +407,15 @@ impl<const D: usize> Tree<D> {
                 i: Vec::new(),
                 order: Vec::with_capacity(end - start),
                 sorted: Vec::with_capacity(end - start),
+                masses: Vec::new(),
                 sum: [0.0; D],
-                mass: (end - start) as f64,
+                mass: 0.0,
                 least: 0,
             };
-            let (_, sum, least) = Self::grow(&items[start..end], depth, side, pos, &mut out);
+            let (_, sum, m, least) =
+                Self::grow(&items[start..end], depth, side, pos, mass, &mut out);
             out.sum = sum;
+            out.mass = m;
             out.least = least;
             out
         };
@@ -428,10 +447,15 @@ impl<const D: usize> Tree<D> {
         self.pack_i.clear();
         self.pack_i.resize(cells * stride, 0);
         self.place(&top, &mut 0, &subtrees, &offsets);
+        self.masses.clear();
+        if mass.is_some() {
+            self.masses.resize(n, 0.0);
+        }
 
         let (_, mut rest_f) = self.pack_f.split_at_mut(tops);
         let (_, mut rest_i) = self.pack_i.split_at_mut(tops * stride);
         let (mut rest_o, mut rest_s) = (&mut self.order[..], &mut self.sorted[..]);
+        let mut rest_m = &mut self.masses[..];
         let mut parts = Vec::with_capacity(subtrees.len());
         let mut first_node = 0;
         for (s, &offset) in subtrees.iter().zip(&offsets) {
@@ -439,22 +463,24 @@ impl<const D: usize> Tree<D> {
             let (i, more_i) = rest_i.split_at_mut(s.i.len());
             let (o, more_o) = rest_o.split_at_mut(s.order.len());
             let (p, more_s) = rest_s.split_at_mut(s.sorted.len());
-            parts.push((s, f, i, o, p, offset as i32, first_node as i32));
+            let (m, more_m) = rest_m.split_at_mut(s.masses.len());
+            parts.push((s, f, i, o, p, m, [offset as i32, first_node as i32]));
             first_node += s.order.len();
-            (rest_f, rest_i, rest_o, rest_s) = (more_f, more_i, more_o, more_s);
+            (rest_f, rest_i, rest_o, rest_s, rest_m) = (more_f, more_i, more_o, more_s, more_m);
         }
-        let copy = |(s, f, i, o, p, offset, first): (
+        let copy = |(s, f, i, o, p, m, [offset, first]): (
             &Subtree<D>,
             &mut [Packed<D>],
             &mut [i32],
             &mut [u32],
             &mut [[f64; D]],
-            i32,
-            i32,
+            &mut [f64],
+            [i32; 2],
         )| {
             f.copy_from_slice(&s.f);
             o.copy_from_slice(&s.order);
             p.copy_from_slice(&s.sorted);
+            m.copy_from_slice(&s.masses);
             for (to, from) in i.chunks_exact_mut(stride).zip(s.i.chunks_exact(stride)) {
                 if from[0] == -2 {
                     to[0] = -2;
@@ -536,8 +562,13 @@ impl<const D: usize> Tree<D> {
                 if l < DIST_MIN2 {
                     l = (DIST_MIN2 * l).sqrt();
                 }
+                let s = if self.masses.is_empty() {
+                    strength
+                } else {
+                    strength * self.masses[p]
+                };
                 for d in 0..D {
-                    a[d] += (e[d] * strength) / l;
+                    a[d] += (e[d] * s) / l;
                 }
             }
         }
@@ -550,18 +581,51 @@ fn int32(v: f64) -> i32 {
     v as i64 as i32
 }
 
-/// A force layout of `D` dimensions, a tick at a time
+/// An edge as one of its ends sees it, where links run across threads: the other end, the edge's
+/// index twice over (plus 1 at its target), its strength times this end's share of the move
+/// (negative at the target), and its span
+#[derive(Clone, Copy)]
+struct End {
+    other: u32,
+    edge: u32,
+    pull: f64,
+    span: f64,
+}
+
+/// The jiggle of edge `j` on axis `d` where its links run across threads: a millionth wide
+/// about 0, as the viewer's, from SplitMix64 of the two
+fn hashed_jiggle(j: usize, d: usize) -> f64 {
+    let mut z = (j as u64 * 3 + d as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    ((z >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 1e-6
+}
+
+/// A force layout of `D` dimensions, a tick at a time.
+///
+/// A multilevel layout's coarser levels (see `multilevel`) give their nodes masses and their
+/// edges weights and spans: a coarse node pushes as the nodes it stands for would, and is drawn
+/// to the centers of groups by its mass; an edge's weight counts toward its ends' degrees and
+/// its strength, and its span is its length as a multiple of `link_distance`. Without them, as
+/// in the viewer, each is 1
 pub struct Simulation<const D: usize> {
     forces: Forces,
     alpha: f64,
     target: f64,
+    decay: f64,
     jiggle: Jiggle,
     /// The edges but self-loops, and each one's share of the move that its target takes and its
-    /// strength, one over the lesser of its ends' degrees
+    /// strength, its weight over the lesser of its ends' degrees
     ls: Vec<u32>,
     lt: Vec<u32>,
     bias: Vec<f64>,
     weight: Vec<f64>,
+    span: Option<Vec<f64>>,
+    mass: Option<Vec<f64>>,
+    /// With links run across threads (see `gather`): each node's edges, by node, and the nodes'
+    /// moves
+    gather: Option<(Vec<usize>, Vec<End>, Vec<[f64; D]>)>,
     pos: Vec<[f64; D]>,
     vel: Vec<[f64; D]>,
     pin: Vec<Option<[f64; D]>>,
@@ -588,27 +652,46 @@ impl<const D: usize> Simulation<D> {
         forces: Forces,
         alpha: f64,
     ) -> Self {
+        let edges = edges.into_iter().map(|(s, t)| (s, t, 1.0, 1.0));
+        Self::weighted(pos, radius, edges, None, cluster, forces, alpha)
+    }
+
+    /// As `new`, the edges with their weights and spans (`(source, target, weight, span)`), and
+    /// the nodes with their masses
+    pub fn weighted(
+        pos: Vec<[f64; D]>,
+        radius: Vec<f64>,
+        edges: impl IntoIterator<Item = (usize, usize, f64, f64)>,
+        mass: Option<Vec<f64>>,
+        cluster: Option<(Vec<u32>, usize)>,
+        forces: Forces,
+        alpha: f64,
+    ) -> Self {
         let n = pos.len();
-        let (mut ls, mut lt) = (Vec::new(), Vec::new());
-        for (s, t) in edges {
+        let (mut ls, mut lt, mut w, mut span) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (s, t, weight, length) in edges {
             if s != t {
                 ls.push(s as u32);
                 lt.push(t as u32);
+                w.push(weight);
+                span.push(length);
             }
         }
         let mut degree = vec![0.0_f64; n];
-        for (&s, &t) in ls.iter().zip(&lt) {
-            degree[s as usize] += 1.0;
-            degree[t as usize] += 1.0;
+        for ((&s, &t), &w) in ls.iter().zip(&lt).zip(&w) {
+            degree[s as usize] += w;
+            degree[t as usize] += w;
         }
         let (bias, weight) = ls
             .iter()
             .zip(&lt)
-            .map(|(&s, &t)| {
+            .zip(&w)
+            .map(|((&s, &t), &w)| {
                 let (a, b) = (degree[s as usize], degree[t as usize]);
-                (a / (a + b), 1.0 / a.min(b))
+                (a / (a + b), w / a.min(b))
             })
             .unzip();
+        let span = span.iter().any(|&l| l != 1.0).then_some(span);
         let (cluster, groups) = match cluster {
             Some((c, g)) => (Some(c), g),
             None => (None, 0),
@@ -617,11 +700,15 @@ impl<const D: usize> Simulation<D> {
             forces,
             alpha,
             target: 0.0,
+            decay: DECAY,
             jiggle: Jiggle(1),
             ls,
             lt,
             bias,
             weight,
+            span,
+            mass,
+            gather: None,
             vel: vec![[0.0; D]; n],
             pin: vec![None; n],
             radius,
@@ -677,6 +764,55 @@ impl<const D: usize> Simulation<D> {
         self.radius = radius;
     }
 
+    /// The heat's step toward its target each tick, the viewer's `DECAY` unless set: a layout's
+    /// finer levels cool faster
+    pub fn set_decay(&mut self, decay: f64) {
+        self.decay = decay;
+    }
+
+    /// The links force run across threads, or not. Across threads, each node takes the pull of
+    /// each of its edges from where the nodes were before any of them moved, rather than the
+    /// viewer's each after the last; the layout settles to the same balance of forces, by a
+    /// different path. A link of no length on an axis is jiggled by a hash of the edge and the
+    /// axis, not by the viewer's sequence
+    pub fn gather(&mut self, on: bool) {
+        if !on {
+            self.gather = None;
+            return;
+        }
+        let n = self.pos.len();
+        let mut offsets = vec![0; n + 1];
+        for (&s, &t) in self.ls.iter().zip(&self.lt) {
+            offsets[s as usize + 1] += 1;
+            offsets[t as usize + 1] += 1;
+        }
+        for i in 0..n {
+            offsets[i + 1] += offsets[i];
+        }
+        let mut at = offsets.clone();
+        let none = End {
+            other: 0,
+            edge: 0,
+            pull: 0.0,
+            span: 0.0,
+        };
+        let mut ends = vec![none; offsets[n]];
+        for (j, (&s, &t)) in self.ls.iter().zip(&self.lt).enumerate() {
+            let span = self.span.as_ref().map_or(1.0, |span| span[j]);
+            let (w, b) = (self.weight[j], self.bias[j]);
+            for (node, other, side, share) in [(s, t, 0, 1.0 - b), (t, s, 1, -b)] {
+                ends[at[node as usize]] = End {
+                    other,
+                    edge: 2 * j as u32 + side,
+                    pull: w * share,
+                    span,
+                };
+                at[node as usize] += 1;
+            }
+        }
+        self.gather = Some((offsets, ends, vec![[0.0; D]; n]));
+    }
+
     pub fn settled(&self) -> bool {
         self.alpha < ALPHA_MIN && self.target == 0.0
     }
@@ -697,7 +833,7 @@ impl<const D: usize> Simulation<D> {
     }
 
     pub fn tick(&mut self) {
-        self.alpha += (self.target - self.alpha) * DECAY;
+        self.alpha += (self.target - self.alpha) * self.decay;
         self.links();
         self.repel();
         self.pull();
@@ -735,8 +871,15 @@ impl<const D: usize> Simulation<D> {
         if strength == 0.0 {
             return;
         }
+        if self.gather.is_some() {
+            return self.gathered_links(strength, distance);
+        }
         for j in 0..self.ls.len() {
             let (s, t) = (self.ls[j] as usize, self.lt[j] as usize);
+            let distance = match &self.span {
+                Some(span) => distance * span[j],
+                None => distance,
+            };
             let mut x = [0.0; D];
             let mut l = 0.0;
             for d in 0..D {
@@ -757,13 +900,56 @@ impl<const D: usize> Simulation<D> {
         }
     }
 
+    /// The links force, each node's pulls worked out apart, across threads
+    fn gathered_links(&mut self, strength: f64, distance: f64) {
+        let Some((offsets, ends, moves)) = self.gather.as_mut() else {
+            return;
+        };
+        let (pos, vel, alpha) = (&self.pos, &self.vel, self.alpha);
+        let pull = |(i, out): (usize, &mut [f64; D])| {
+            *out = [0.0; D];
+            for end in &ends[offsets[i]..offsets[i + 1]] {
+                let (s, t) = if end.edge & 1 == 0 {
+                    (i, end.other as usize)
+                } else {
+                    (end.other as usize, i)
+                };
+                let mut x = [0.0; D];
+                let mut l = 0.0;
+                for d in 0..D {
+                    x[d] = pos[t][d] + vel[t][d] - pos[s][d] - vel[s][d];
+                    if x[d] == 0.0 {
+                        x[d] = hashed_jiggle((end.edge >> 1) as usize, d);
+                    }
+                    l += x[d] * x[d];
+                }
+                let l = l.sqrt();
+                let l = ((l - distance * end.span) / l) * alpha * strength * end.pull;
+                for d in 0..D {
+                    out[d] += x[d] * l;
+                }
+            }
+        };
+        if self.pos.len() >= self.parallel_from {
+            moves.par_iter_mut().enumerate().for_each(pull);
+        } else {
+            moves.iter_mut().enumerate().for_each(pull);
+        }
+        for (v, m) in self.vel.iter_mut().zip(moves.iter()) {
+            for d in 0..D {
+                v[d] += m[d];
+            }
+        }
+    }
+
     fn repel(&mut self) {
         let n = self.pos.len();
         if self.forces.repulsion == 0.0 || n < 2 {
             return;
         }
         let strength = -self.forces.repulsion * self.alpha;
-        self.tree.build(&self.pos, self.parallel());
+        self.tree
+            .build(&self.pos, self.mass.as_deref(), self.parallel());
         let tree = &self.tree;
         // Across threads, up to the first node that needs a jiggle, and from there in order
         let mut pushes: Vec<Option<[f64; D]>> = if self.parallel() {
@@ -822,11 +1008,12 @@ impl<const D: usize> Simulation<D> {
         }
         let mut sum = vec![[0.0; D]; self.groups + 1];
         let mut count = vec![0.0; self.groups + 1];
-        for (p, &at) in self.pos.iter().zip(cluster) {
+        for (i, (p, &at)) in self.pos.iter().zip(cluster).enumerate() {
+            let m = self.mass.as_ref().map_or(1.0, |mass| mass[i]);
             for d in 0..D {
-                sum[at as usize][d] += p[d];
+                sum[at as usize][d] += p[d] * m;
             }
-            count[at as usize] += 1.0;
+            count[at as usize] += m;
         }
         for ((v, p), &at) in self.vel.iter_mut().zip(&self.pos).zip(cluster) {
             if at == 0 {
@@ -930,7 +1117,7 @@ impl<const D: usize> Simulation<D> {
 }
 
 /// The forces of `forces` (a dict of the viewer's names) over `base`
-fn forces_from(base: Forces, forces: Option<&Bound<'_, PyDict>>) -> PyResult<Forces> {
+pub(crate) fn forces_from(base: Forces, forces: Option<&Bound<'_, PyDict>>) -> PyResult<Forces> {
     let mut f = base;
     let Some(forces) = forces else {
         return Ok(f);
@@ -1269,6 +1456,43 @@ mod tests {
             (sim.pos, sim.jiggle.0)
         };
         assert_eq!(go(usize::MAX), go(0));
+    }
+
+    #[test]
+    fn gathered_links_change_no_bit_across_threads_and_hold_edges_about_as_long() {
+        let n = 2000;
+        let (pos, edges) = ring::<2>(n);
+        let go = |gather: &[bool], parallel_from| {
+            let mut sim = Simulation::new(
+                pos.clone(),
+                vec![1.0; n],
+                edges.clone(),
+                None,
+                Forces::default(),
+                1.0,
+            );
+            for &on in gather {
+                sim.gather(on);
+            }
+            sim.parallel_from = parallel_from;
+            assert!(sim.step(1000));
+            sim.pos
+        };
+        let gathered = go(&[true], 0);
+        assert_eq!(gathered, go(&[true], usize::MAX));
+        // Off again, the links are the viewer's
+        assert_eq!(go(&[true, false], 0), go(&[], 0));
+        let length = |pos: &[[f64; 2]]| {
+            let l: f64 = edges
+                .iter()
+                .map(|&(s, t)| {
+                    ((pos[s][0] - pos[t][0]).powi(2) + (pos[s][1] - pos[t][1]).powi(2)).sqrt()
+                })
+                .sum();
+            l / edges.len() as f64
+        };
+        let (a, b) = (length(&gathered), length(&go(&[], 0)));
+        assert!((a / b - 1.0).abs() < 0.1, "{a} {b}");
     }
 
     #[test]
