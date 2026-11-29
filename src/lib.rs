@@ -1123,6 +1123,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Layout functions
     m.add_function(wrap_pyfunction!(layout::force_directed_layout_rust, m)?)?;
+    m.add_class::<layout::forces::ForceSimulation>()?;
     m.add_function(wrap_pyfunction!(layout::algorithms::spring_layout, m)?)?;
     m.add_function(wrap_pyfunction!(
         layout::algorithms::kamada_kawai_layout,
