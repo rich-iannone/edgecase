@@ -19,7 +19,7 @@ h = ec.Graph().add_nodes(list("ABCDE")).add_edges([("B", "A"), ("B", "D"), ("C",
 a, b, d, e = (g.get_id_from_label(x) for x in "ABDE")
 m = ec.Graph(directed=True).add_nodes(list("ABC"))
 m.add_edges([("C", "C"), ("A", "A"), ("B", "B"), ("C", "B"), ("C", "B"), ("A", "B"), ("A", "B")])
-from edgecase._core import force_directed_layout_rust
+from edgecase._core import force_layout
 print(g.edge_overlap(h))
 print(g.differential_edges(h))
 print(g.graph_edit_distance(h))
@@ -27,7 +27,7 @@ for method in ["closest", "shortest", "kernel", "separation"]:
     print(g.network_proximity([a, b], [d, e], method=method))
 print(m.count_loops(), m.count_multiple())
 print(g.label_propagation({e: 2, a: 1}, return_dict=True))
-print(list(force_directed_layout_rust(20, [(i, i + 1) for i in range(19)], seed=1)))
+print(force_layout(20, list(range(19)), list(range(1, 20)), seed=1))
 """
 
 _PLAYERS = """
