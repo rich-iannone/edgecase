@@ -5,3 +5,4 @@ pub mod multilevel;
 pub mod overlap;
 pub mod packing;
 pub mod routing;
+pub mod structured;
