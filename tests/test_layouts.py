@@ -7,8 +7,10 @@ recording and `return_dict=`.
 """
 
 import itertools
+import json
 import math
 import random
+import re
 
 import edgecase as ec
 import networkx as nx
@@ -957,6 +959,94 @@ class TestComponentPacking:
             shelve_pieces([-1.0], [1.0], 1.2, 600.0, 400.0, compensated=True)
         with pytest.raises(ValueError, match="finite"):
             shelve_pieces([math.nan], [1.0], 1.2, 600.0, 400.0, compensated=True)
+
+
+class TestPlotForces:
+    """`plot(forces=)`: the forces of the default layout."""
+
+    @staticmethod
+    def _laid(g, **kw):
+        from edgecase.svg_renderer import build_scene
+
+        keep = {}
+        build_scene(g, keep=keep, show_labels=False, **kw)
+        return keep
+
+    @pytest.mark.parametrize(
+        ("forces", "error", "match"),
+        [
+            ([("gravity", 1)], TypeError, "is a dict of forces"),
+            ({"spring": 1}, ValueError, "Unknown force 'spring'"),
+            ({"gravity": -1}, ValueError, "non-negative number"),
+            ({"repulsion": True}, ValueError, "non-negative number"),
+            ({"friction": float("nan")}, ValueError, "non-negative number"),
+            ({"link_distance": 0}, ValueError, "above 0"),
+            ({"friction": 1.5}, ValueError, "from 0 to 1"),
+            ({"cluster_by": 3}, TypeError, "name of a node attribute"),
+            ({"cluster_by": "nope"}, ValueError, "which no node has"),
+        ],
+    )
+    def test_the_forces_are_checked(self, forces, error, match):
+        with pytest.raises(error, match=match):
+            ec.karate_club().plot(forces=forces)
+
+    def test_those_left_out_are_plots(self):
+        from edgecase.svg_renderer import PLOT_FORCES, _check_forces
+
+        assert _check_forces(None) == PLOT_FORCES and PLOT_FORCES["gravity"] == 0.05
+        assert _check_forces({"gravity": 1}) == {**PLOT_FORCES, "gravity": 1.0}
+
+    def test_the_forces_change_the_layout(self):
+        g = ec.karate_club()
+        a = self._laid(g, seed=1)
+        assert a == self._laid(g, seed=1, forces={"gravity": 0.05})
+        assert a["positions"] != self._laid(g, seed=1, forces={"gravity": 0.5})["positions"]
+        # The unit of the layout, for the viewer: about an edge
+        assert 5 < a["unit"] < 20
+        assert self._laid(g, layout="circular")["unit"] is None
+
+    def test_cluster_by_pulls_the_groups_together(self):
+        g = ec.karate_club()
+        faction = g.get_node_attrs("faction")
+
+        def ratio(forces):
+            pos = self._laid(g, seed=1, forces=forces)["positions"]
+            pairs = [(a, b) for a in pos for b in pos if a < b]
+            within = [math.dist(pos[a], pos[b]) for a, b in pairs if faction[a] == faction[b]]
+            between = [math.dist(pos[a], pos[b]) for a, b in pairs if faction[a] != faction[b]]
+            return (sum(within) / len(within)) / (sum(between) / len(between))
+
+        assert ratio({"cluster_by": "faction", "cluster_strength": 1}) < 0.7 * ratio({})
+
+    def test_collision_keeps_the_nodes_apart_by_their_radii(self):
+        from edgecase.svg_renderer import PLOT_FORCES, _force_directed_layout
+
+        g = ec.les_miserables()
+        ids = [str(i) for i in g.get_node_ids(limit=None)]
+        edges = [(str(s), str(t)) for _, s, t in g.get_edges_as_tuples()]
+
+        def overlap(collision):
+            forces = {**PLOT_FORCES, "collision": collision}
+            pos = _force_directed_layout(
+                ids, edges, 700.0, 500.0, seed=1, forces=forces, radii=[9.0] * len(ids)
+            )
+            pairs = itertools.combinations(ids, 2)
+            return sum(max(0.0, 18 - math.dist(pos[a], pos[b])) for a, b in pairs)
+
+        assert overlap(1.0) < 0.5 * overlap(0.0)
+
+    def test_the_viewer_starts_with_them(self):
+        from edgecase.svg_renderer import PLOT_FORCES
+
+        g = ec.karate_club()
+        html = g.plot(backend="viewer", seed=1, forces={"gravity": 0.1})._repr_html_()
+        options = json.loads(re.search(r'class="ec-options">(.*?)</script>', html).group(1))
+        forces = options["forces"]
+        assert forces["start"] == {**PLOT_FORCES, "gravity": 0.1}
+        assert forces["default"] == PLOT_FORCES and 5 < forces["unit"] < 20
+        html = g.plot(backend="viewer", layout="circular")._repr_html_()
+        options = json.loads(re.search(r'class="ec-options">(.*?)</script>', html).group(1))
+        assert options["forces"]["start"] == PLOT_FORCES and options["forces"]["unit"] is None
 
 
 def _crossings(g, pos):
