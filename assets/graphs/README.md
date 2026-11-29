@@ -5614,6 +5614,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 ![Circular layout](../assets/graphs/layout-circular.light.svg){.lightbox fig-alt="On the left, an eight-node graph scattered at random: a ring of eight nodes with two chords. On the right, layout_circular() puts the nodes evenly around a circle in the order a depth-first search from node 1 meets them, which here is id order, so the ring becomes a regular octagon and the two chords cross its middle." width="100%"}
 ```
 
+### `layout_force()` — Force layout
+
+<img src="layout-force.light.svg" alt="On the left, a ladder graph (two rails of five nodes, joined rung by rung) scattered at random. On the right, layout_force(seed=5) holds each edge to about one length and pushes the nodes apart, so the ladder lies flat, bent into an arch, with no edges crossing." width="570">
+
+```markdown
+![Force layout](../assets/graphs/layout-force.light.svg){.lightbox fig-alt="On the left, a ladder graph (two rails of five nodes, joined rung by rung) scattered at random. On the right, layout_force(seed=5) holds each edge to about one length and pushes the nodes apart, so the ladder lies flat, bent into an arch, with no edges crossing." width="100%"}
+```
+
 ### `layout_forceatlas2()` — ForceAtlas2 layout
 
 <img src="layout-forceatlas2.light.svg" alt="On the left, a ring of three triangles, each joined to the next by one edge, scattered at random. On the right, layout_forceatlas2(seed=1) pulls each triangle together and pushes the triangles apart, so they sit as three separate clusters linked in a ring." width="570">
