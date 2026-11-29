@@ -1163,6 +1163,11 @@ def _remove_overlaps(
 # the more crowded they are
 OVERLAP_COVER_MAX = 0.2
 
+# The most of a plot's area that nodes sized in proportion to counts (`build_scene(proportional=
+# True)`, as `plot(reduce=)` draws them) cover at the automatic node size, so that overlap
+# removal has room to push them apart
+PROPORTIONAL_COVER = 0.12
+
 
 def _overlap_cover(radii: Sequence[float], padding: float, width: float, height: float) -> float:
     """The share of a `width` by `height` plot that circles of `radii`, each grown by half of
@@ -2598,6 +2603,7 @@ def build_scene(
     backend: str = "svg",
     fits: Optional[Callable[[Scene], bool]] = None,
     keep: Optional[Dict[str, Any]] = None,
+    proportional: bool = False,
 ) -> Scene:
     """The scene for `plot()` of `graph`, which takes the same arguments: the layout, and the
     colors, sizes, highlighting, shapes, labels, tooltips and legend that the arguments give.
@@ -2617,6 +2623,10 @@ def build_scene(
 
     `forces` (as `plot(forces=)` takes them) are those of the force layout, and with a
     `"cluster_by"`, the scene has its groups, for the viewer's cluster force.
+
+    With `proportional`, as for counts, the nodes' areas and the edges' widths are in proportion
+    to the values of `size_by` and `edge_width_by` from 0, rather than spread over their range,
+    so that a value twice another's draws twice as large.
 
     `keep`, a dict, is given the scene's `"positions"`, the nodes' `(x, y)` by their IDs, after
     the overlap removal, and its `"node_size"`, the base radius, for the viewer of a figure to
@@ -2730,16 +2740,28 @@ def build_scene(
         # The colors, sizes and widths. Legends are shown only for what they can tell apart: a
         # palette's colors repeat after its length, so a categorical block with more values
         # than that is left out
-        legend_blocks = builder.encode(
-            get_palette(palette) if color_by or edge_color_by else [],
-            color_scale,
-            color_midpoint,
-            cross_community_color,
-            size,
-            edge_width,
-            edge_opacity,
-            LEGEND_MAX_ITEMS if legend else None,
-        )
+        def encoded(size: float) -> Any:
+            return builder.encode(
+                get_palette(palette) if color_by or edge_color_by else [],
+                color_scale,
+                color_midpoint,
+                cross_community_color,
+                size,
+                edge_width,
+                edge_opacity,
+                LEGEND_MAX_ITEMS if legend else None,
+                proportional=proportional,
+            )
+
+        legend_blocks = encoded(size)
+        # Sizes in proportion to counts grow the nodes of a size alike to the largest, which
+        # can crowd the plot. The automatic size is then cut until they cover PROPORTIONAL_COVER
+        # of it at most, as radii grow with the size
+        if proportional and size_by and node_size == 16.0:
+            cover = _overlap_cover(builder.radii, 0.0, width, height)
+            if cover > PROPORTIONAL_COVER:
+                size *= math.sqrt(PROPORTIONAL_COVER / cover)
+                legend_blocks = encoded(size)
         return size, legend_blocks
 
     # The space that overlap removal keeps between nodes
