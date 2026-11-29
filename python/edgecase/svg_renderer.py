@@ -6,6 +6,7 @@ edges, minimal chrome.
 
 from __future__ import annotations
 
+import array
 import base64
 import dataclasses
 import gzip
@@ -1403,6 +1404,42 @@ def _force_directed_layout(
     return {node_ids[i]: at[i] for i in range(n)}
 
 
+# The most layouts that a graph keeps for `plot()` (see `_kept_layout()`)
+LAYOUTS_KEPT = 4
+
+
+def _digest(values: Sequence[float], code: str) -> bytes:
+    """A short digest of a long list of numbers (an `array` of type `code`), for a key."""
+    return hashlib.blake2b(array.array(code, values).tobytes(), digest_size=16).digest()
+
+
+def _kept_layout(
+    graph: Any,
+    key: Tuple[Any, ...],
+    node_ids: List[str],
+    make: Callable[[], Tuple[Dict[str, Tuple[float, float]], Any]],
+) -> Tuple[Dict[str, Tuple[float, float]], Any]:
+    """The positions of `node_ids` that `make()` gives, with something to keep beside them,
+    kept on `graph` by `key` for another plot of it: the force layout, which takes most of the
+    time of a plot of a large graph, and its overlap removal.
+
+    The key has the scene builder's `layout_key`, which changes with the graph's nodes and edges,
+    and the arguments that the positions depend on. Only seeded layouts are kept, since without
+    a seed, positions differ between calls. The last `LAYOUTS_KEPT` are kept, each as columns of
+    numbers, and the positions come back as `make()` gave them, in the order of `node_ids`."""
+    kept = graph.__dict__.setdefault("_layouts_kept", {})
+    if key in kept:
+        xs, ys, extra = kept.pop(key)
+        kept[key] = (xs, ys, extra)  # now the latest
+        return dict(zip(node_ids, zip(xs, ys))), extra
+    positions, extra = make()
+    at = [positions[nid] for nid in node_ids]
+    kept[key] = (array.array("d", [p[0] for p in at]), array.array("d", [p[1] for p in at]), extra)
+    while len(kept) > LAYOUTS_KEPT:
+        del kept[next(iter(kept))]
+    return positions, extra
+
+
 # ---------------------------------------------------------------------------
 # Color helpers
 # ---------------------------------------------------------------------------
@@ -2696,6 +2733,8 @@ def build_scene(
     # The force layout's unit is kept for the viewer
     given = None if view is None else view.get("positions")
     laid: Dict[str, Any] = {}
+    # The key that the force layout is kept by on the graph, when it is
+    layout_key: Optional[Tuple[Any, ...]] = None
     if given is not None:
         missing = [i for i in node_ids if i not in given]
         if missing:
@@ -2717,17 +2756,37 @@ def build_scene(
         if forces["collision"] > 0:
             encode("svg" if backend == "auto" else backend)
             radii = [r + overlap_pad / 2 for r in builder.radii]
-        positions = _force_directed_layout(
-            str_ids,
-            edges,
-            float(width),
-            float(height),
-            seed=seed,
-            forces=forces,
-            groups=None if cluster is None else cluster[1],
-            radii=radii,
-            keep=laid,
-        )
+        groups = None if cluster is None else cluster[1]
+
+        def force() -> Tuple[Dict[str, Tuple[float, float]], Any]:
+            at = _force_directed_layout(
+                str_ids,
+                edges,
+                float(width),
+                float(height),
+                seed=seed,
+                forces=forces,
+                groups=groups,
+                radii=radii,
+                keep=laid,
+            )
+            return at, laid.get("unit")
+
+        if seed is None:
+            positions, _ = force()
+        else:
+            # Kept on the graph for another plot of it, as with other colors or labels
+            layout_key = (
+                "force",
+                builder.layout_key,
+                float(width),
+                float(height),
+                seed,
+                tuple(sorted((k, repr(v)) for k, v in forces.items())),
+                None if groups is None else _digest(groups, "q"),
+                None if radii is None else _digest(radii, "d"),
+            )
+            positions, laid["unit"] = _kept_layout(graph, layout_key, str_ids, force)
 
     # --- Aesthetic mappings, overlap removal and routing, which depend on the node size ---
     def scene_for(backend: str) -> Scene:
@@ -2743,8 +2802,17 @@ def build_scene(
         # --- Overlap removal (force layout only), but for positions given ---
         placed = positions
         if node_overlap != "allow" and layout not in ("circular",) and n >= 2 and given is None:
-            radii = dict(zip(str_ids, builder.radii))
-            placed = _remove_overlaps(positions, radii, padding=overlap_pad, seed=seed)
+            radii = builder.radii
+
+            def spread() -> Tuple[Dict[str, Tuple[float, float]], Any]:
+                at = dict(zip(str_ids, radii))
+                return _remove_overlaps(positions, at, padding=overlap_pad, seed=seed), None
+
+            if layout_key is None:
+                placed, _ = spread()
+            else:
+                key = ("spread", layout_key, _digest(radii, "d"), overlap_pad)
+                placed, _ = _kept_layout(graph, key, str_ids, spread)
         if keep is not None:
             keep["positions"] = {i: placed[name] for i, name in zip(node_ids, str_ids)}
             keep["node_size"] = size
