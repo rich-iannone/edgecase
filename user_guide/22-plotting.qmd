@@ -43,7 +43,8 @@ that push each other apart, so closely knit groups end up near each other. The t
 club are already visible: the instructor, `"0"`, sits among one group on the right, and the
 administrator, `"33"`, among the other on the left. Before the drawing is rendered, nodes that would
 overlap are pushed apart, and straight edges that would pass through a node are bent around it,
-unless so many edges need it that the bends would crowd the drawing.
+unless the drawing is too crowded for that: its nodes cover much of it, or so many edges need
+bends that they would crowd it.
 
 The image is not entirely static: in a notebook or a web page, hovering over a node or an edge shows
 a tooltip with its attributes, which makes it easy to identify a node of interest without labelling
@@ -263,14 +264,17 @@ multigraphs.
 
 Two adjustments are made after the layout and before drawing, and both can be turned off or tuned.
 
-`node_overlap=` controls overlapping nodes. The default, `"remove"`, pushes nodes apart until they
-are at least 2 pixels from each other, and a number sets a different minimum gap. `"allow"` keeps
-the positions exactly as the layout computed them. The adjustment applies to the force and random
-layouts, and not to positions given by a `"pos"` attribute, which are taken to be meaningful.
+`node_overlap=` controls overlapping nodes. The default, `"auto"`, pushes nodes apart until they
+are at least 2 pixels from each other, as long as there is room for that: in a drawing whose nodes
+cover more than a fifth of it, pushing them apart would only spread them out evenly and hide the
+graph's shape, so they are left where the layout put them. `"remove"` always pushes them apart, and
+a number always does, with that minimum gap. `"allow"` keeps the positions exactly as the layout
+computed them. The adjustment applies to the force and random layouts, and not to positions given
+by a `"pos"` attribute, which are taken to be meaningful.
 
 `edge_routing=` controls edges that pass through nodes. The default, `"auto"`, bends such an edge
 so that it clears the nodes in its way by 3 pixels, as long as the bends in the whole drawing stay
-few, and draws direct lines otherwise. `"around"` always bends them, and a number always bends them
+few and the nodes have room to be kept clear of, and draws direct lines otherwise. `"around"` always bends them, and a number always bends them
 with that clearance. `"straight"` draws every edge as a direct line. Turning both adjustments off shows the raw layout of the dolphin
 network:
 
@@ -380,7 +384,7 @@ For graphs the size of the jazz network and larger, several strategies help:
 | `max_labels=` | the most node labels drawn, all up to 50 nodes and 30 past that at `None` | `None` |
 | `edge_label_by=` | an edge attribute to write along the edges | `None` |
 | `curved_edges=` | curved rather than straight edges | `False` |
-| `node_overlap=`, `edge_routing=` | overlap removal and routing around nodes | `"remove"`, `"auto"` |
+| `node_overlap=`, `edge_routing=` | overlap removal and routing around nodes | `"auto"`, `"auto"` |
 | `theme=` | `"auto"`, `"light"` or `"dark"` | `None` (automatic on screen, light in files) |
 | `shade=` | nodes shaded as spheres rather than flat | `False` |
 | `edge_tone=` | how crossing edges show: `"over"`, or `"log"` for images and the viewer | `"auto"` |
