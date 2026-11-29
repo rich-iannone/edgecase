@@ -1347,6 +1347,196 @@ class TestPlotForces:
         assert options["forces"]["start"] == PLOT_FORCES and options["forces"]["unit"] is None
 
 
+class TestLayoutCache:
+    """`plot()` keeps its seeded force layout, and the overlap removal after it, on the graph,
+    for another plot of it, until the graph's nodes or edges change."""
+
+    @pytest.fixture
+    def calls(self, monkeypatch):
+        # How many times the layout and the overlap removal run
+        from edgecase import svg_renderer
+
+        count = {"layout": 0, "spread": 0}
+
+        def counted(name, key):
+            run = getattr(svg_renderer, name)
+
+            def wrapper(*args, **kwargs):
+                count[key] += 1
+                return run(*args, **kwargs)
+
+            monkeypatch.setattr(svg_renderer, name, wrapper)
+
+        counted("_force_directed_layout", "layout")
+        counted("_remove_overlaps", "spread")
+        return count
+
+    @staticmethod
+    def _laid(g, **kw):
+        from edgecase.svg_renderer import build_scene
+
+        keep = {}
+        build_scene(g, keep=keep, **kw)
+        return keep
+
+    @staticmethod
+    def _fresh(g):
+        # The graph with nothing kept, for what a first plot of it draws
+        g.__dict__.pop("_layouts_kept", None)
+        return g
+
+    def test_a_second_plot_draws_from_it(self, calls):
+        g = ec.les_miserables()
+        first = g.plot(seed=1).svg
+        assert calls == {"layout": 1, "spread": 1}
+        assert g.plot(seed=1).svg == first
+        assert calls == {"layout": 1, "spread": 1}
+        # The same to the bit as a plot of the same graph from scratch
+        assert ec.les_miserables().plot(seed=1).svg == first
+        assert calls == {"layout": 2, "spread": 2}
+
+    def test_it_keeps_the_unit_for_the_viewer(self, calls):
+        g = ec.karate_club()
+        a = self._laid(g, seed=1)
+        b = self._laid(g, seed=1)
+        assert calls["layout"] == 1 and a == b and 5 < b["unit"] < 20
+
+    @pytest.mark.parametrize(
+        "kw",
+        [
+            {"color_by": "faction"},
+            {"label_by": "faction"},
+            {"show_labels": False},
+            {"edge_width": 3.0},
+            {"theme": "dark"},
+            {"legend": False},
+        ],
+    )
+    def test_other_encodings_draw_on_it(self, calls, kw):
+        g = ec.karate_club()
+        g.plot(seed=1)
+        drawn = g.plot(seed=1, **kw).svg
+        assert calls == {"layout": 1, "spread": 1}
+        assert drawn == ec.karate_club().plot(seed=1, **kw).svg
+
+    def test_a_new_node_size_keeps_the_layout_but_not_the_spread(self, calls):
+        g = ec.karate_club()
+        g.plot(seed=1)
+        drawn = g.plot(seed=1, node_size=30).svg
+        assert calls == {"layout": 1, "spread": 2}
+        g.plot(seed=1, node_overlap=6)
+        assert calls == {"layout": 1, "spread": 3}
+        assert drawn == ec.karate_club().plot(seed=1, node_size=30).svg
+
+    @pytest.mark.parametrize(
+        "kw",
+        [
+            {"seed": 2},
+            {"width": 500},
+            {"height": 400},
+            {"forces": {"gravity": 0.2}},
+            {"forces": {"cluster_by": "faction"}},
+            {"forces": {"collision": 1.0}},
+            {"forces": {"collision": 1.0}, "node_size": 30},
+        ],
+    )
+    def test_its_arguments_lay_it_out_again(self, calls, kw):
+        g = ec.karate_club()
+        g.plot(seed=1, forces={"collision": 1.0} if "node_size" in kw else None)
+        drawn = g.plot(**{"seed": 1, **kw}).svg
+        assert calls["layout"] == 2
+        assert drawn == ec.karate_club().plot(**{"seed": 1, **kw}).svg
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            lambda g: g.add_node(label="new"),
+            lambda g: g.add_edge(1, 20),
+            lambda g: g.delete_edge(1, 2),
+            lambda g: g.delete_node(34),
+            lambda g: g.delete_node(34).add_node(label="again"),
+        ],
+    )
+    def test_a_change_to_the_graph_lays_it_out_again(self, calls, change):
+        g = ec.karate_club()
+        before = self._laid(g, seed=1)["positions"]
+        change(g)
+        after = self._laid(g, seed=1)["positions"]
+        assert calls["layout"] == 2 and after != before
+        assert after == self._laid(self._fresh(g), seed=1)["positions"]
+
+    def test_new_groups_lay_it_out_again(self, calls):
+        g = ec.karate_club()
+        forces = {"cluster_by": "faction", "cluster_strength": 1.0}
+        before = self._laid(g, seed=1, forces=forces)["positions"]
+        g.set_node_attrs("faction", "Officer", nodes=[1, 2, 3])
+        after = self._laid(g, seed=1, forces=forces)["positions"]
+        assert calls["layout"] == 2 and after != before
+        assert after == self._laid(self._fresh(g), seed=1, forces=forces)["positions"]
+
+    def test_new_labels_draw_on_it(self, calls):
+        g = ec.karate_club()
+        before = self._laid(g, seed=1)["positions"]
+        g.relabel_nodes({1: "first"})
+        svg = g.plot(seed=1, label_by="label").svg
+        assert calls["layout"] == 1 and ">first</text>" in svg
+        assert self._laid(g, seed=1)["positions"] == before
+
+    def test_a_layout_without_a_seed_is_not_kept(self, calls):
+        g = ec.karate_club()
+        g.plot()
+        g.plot()
+        assert calls["layout"] == 2 and "_layouts_kept" not in g.__dict__
+
+    def test_other_layouts_are_not_kept(self, calls):
+        g = ec.karate_club()
+        g.plot(layout="random", seed=1)
+        g.plot(layout="circular", seed=1)
+        assert "_layouts_kept" not in g.__dict__
+
+    def test_it_keeps_the_latest(self, calls):
+        from edgecase.svg_renderer import LAYOUTS_KEPT
+
+        g = ec.karate_club()
+        for seed in range(1, 6):
+            g.plot(seed=seed)
+        # Each plot keeps a layout and its spread
+        assert len(g.__dict__["_layouts_kept"]) == LAYOUTS_KEPT
+        g.plot(seed=5)
+        g.plot(seed=4)
+        assert calls["layout"] == 5
+        g.plot(seed=1)
+        assert calls["layout"] == 6
+
+    def test_each_graph_keeps_its_own(self, calls):
+        a, b = ec.karate_club(), ec.karate_club()
+        a.plot(seed=1)
+        b.plot(seed=1)
+        assert calls["layout"] == 2 and "_layouts_kept" in b.__dict__
+
+    def test_the_key_follows_the_nodes_and_edges(self):
+        from edgecase._core import SceneBuilder
+        from edgecase.svg_renderer import _SCENE_COLORS
+
+        def key(g):
+            return SceneBuilder(g._graph, _SCENE_COLORS).layout_key
+
+        g = ec.karate_club()
+        first = key(g)
+        assert key(g) == first and key(ec.karate_club()) == first
+        g.set_node_attrs("faction", "Officer").relabel_nodes({1: "first"})
+        assert key(g) == first
+        g.add_edge(1, 20)
+        assert key(g) != first
+        g.delete_edge(1, 20)
+        assert key(g) == first
+        directed = ec.Graph(directed=True)
+        directed.add_node(label="a").add_node(label="b").add_edge("a", "b")
+        flipped = ec.Graph(directed=True)
+        flipped.add_node(label="a").add_node(label="b").add_edge("b", "a")
+        assert key(directed) != key(flipped)
+
+
 def _crossings(g, pos):
     # Count pairs of edges with no shared end whose straight segments cross
     edges = [(s, t) for _, s, t in g.get_edges_as_tuples()]
