@@ -130,6 +130,20 @@ def _no_browser():
             tempfile.tempdir = real_tempdir
 
 
+@contextlib.contextmanager
+def _kept_settings():
+    """Restore what the examples set for the rest of the session: `set_runtime()`'s example
+    turns the viewer's runtime off, and the plots of later tests in the same process left it
+    out."""
+    from edgecase import svg_renderer
+
+    runtime = svg_renderer._runtime
+    try:
+        yield
+    finally:
+        svg_renderer._runtime = runtime
+
+
 def _make_namespace() -> dict:
     """Create a fresh execution namespace with edgecase pre-imported."""
     namespace = {
@@ -213,7 +227,7 @@ def test_all_docstring_examples():
     shared_ns: dict = {}  # namespace shared within a (filepath, context) group
     current_group: tuple = ()
 
-    with _no_browser(), _in_temp_dir():
+    with _no_browser(), _in_temp_dir(), _kept_settings():
         for i, (filepath, context, code) in enumerate(all_examples, 1):
             location = f"{filepath.relative_to(project_root)}: {context}"
             print(f"\n[{i}/{len(all_examples)}] Testing: {location}")
@@ -264,6 +278,16 @@ def test_docstring_harness_restores_patches():
         assert webbrowser.open is not before[0]
         assert tempfile.tempdir != before[1]
     assert (webbrowser.open, tempfile.tempdir) == before
+
+
+def test_docstring_harness_restores_the_runtime_setting():
+    import edgecase as ec
+    from edgecase import svg_renderer
+
+    before = svg_renderer._runtime
+    with _kept_settings():
+        ec.set_runtime("none" if before == "inline" else "inline")
+    assert svg_renderer._runtime == before
 
 
 if __name__ == "__main__":
