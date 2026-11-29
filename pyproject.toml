@@ -49,8 +49,11 @@ test = [
     "scipy>=1.11.0",
     "pandas>=2.0",
     "ipython>=8.0",
-    # the apps' frameworks, whose adapters' tests skip a framework that isn't installed
-    "edgecase[shiny,streamlit,panel,solara]",
+    # the apps' frameworks, whose adapters' tests skip a framework that isn't installed; the
+    # lowest Streamlit and Panel need Python 3.11 and 3.12
+    "edgecase[shiny,solara]",
+    "edgecase[streamlit]; python_version >= '3.11'",
+    "edgecase[panel]; python_version >= '3.12'",
 ]
 dev = [
     "edgecase[test]",
