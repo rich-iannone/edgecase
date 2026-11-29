@@ -70,7 +70,7 @@ jobs:
         run: cargo test --all-targets --features temporal,weighted,parallel
 
   msrv:
-    name: Rust 1.82 (MSRV)
+    name: Rust 1.85 (MSRV)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -80,7 +80,7 @@ jobs:
           python-version: "3.12"
 
       # Keep in step with `rust-version` in Cargo.toml
-      - uses: dtolnay/rust-toolchain@1.82
+      - uses: dtolnay/rust-toolchain@1.85
 
       - uses: Swatinem/rust-cache@v2
 
