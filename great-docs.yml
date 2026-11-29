@@ -279,6 +279,8 @@ reference:
       contents:
         - Graph.layout_circular
         - Graph.layout_shell
+        - Graph.layout_rings
+        - Graph.layout_group_in_a_box
         - Graph.layout_random
         - Graph.layout_spiral
         - Graph.layout_bipartite
@@ -286,6 +288,7 @@ reference:
         - Graph.layout_bfs
         - Graph.layout_spectral
         - Graph.layout_planar
+        - Graph.layout_embedding
         - Graph.layout_force
         - Graph.layout_spring
         - Graph.layout_kamada_kawai
