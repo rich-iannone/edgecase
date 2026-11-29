@@ -987,7 +987,9 @@ impl SceneBuilder {
 
     /// Map the values to colors (from `palette`, or on a numeric scale), sizes and widths, and
     /// return the legend's blocks: those that can tell their values apart with no more than
-    /// `legend_max` items, or none for None
+    /// `legend_max` items, or none for None. With `proportional`, as for counts, the sizes and
+    /// widths are in proportion to the values from 0 (a node's area, an edge's width), the
+    /// largest at the most they take, and no less than the least
     #[pyo3(signature = (
         palette,
         color_scale,
@@ -997,6 +999,7 @@ impl SceneBuilder {
         edge_width,
         edge_opacity,
         legend_max,
+        proportional=false,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn encode<'py>(
@@ -1010,6 +1013,7 @@ impl SceneBuilder {
         edge_width: f64,
         mut edge_opacity: f64,
         legend_max: Option<usize>,
+        proportional: bool,
     ) -> PyResult<Bound<'py, PyList>> {
         let n = self.ids.len();
         let m = self.src.len();
@@ -1233,7 +1237,11 @@ impl SceneBuilder {
                 }
                 for (w, v) in widths.iter_mut().zip(&nums) {
                     if let Some(v) = v {
-                        *w = edge_width * (0.5 + 2.0 * (v - lo) / span);
+                        *w = if proportional {
+                            edge_width * py_max(0.5, 2.5 * v / py_max(hi, f64::MIN_POSITIVE))
+                        } else {
+                            edge_width * (0.5 + 2.0 * (v - lo) / span)
+                        };
                     }
                 }
             }
@@ -1266,7 +1274,12 @@ impl SceneBuilder {
                 let range = if hi != lo { hi - lo } else { 1.0 };
                 for (r, v) in radii.iter_mut().zip(&sizes) {
                     if let Some(v) = v {
-                        *r = node_size * (0.5 + (v - lo) / range * 1.5);
+                        *r = if proportional {
+                            let share = py_max(*v, 0.0) / py_max(hi, f64::MIN_POSITIVE);
+                            node_size * py_max(0.5, 2.0 * share.sqrt())
+                        } else {
+                            node_size * (0.5 + (v - lo) / range * 1.5)
+                        };
                     }
                 }
             }
