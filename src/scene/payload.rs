@@ -28,9 +28,9 @@
 // edge's value less the least, which keeps a float's precision for values far from 0, and NaN
 // for none.
 //
-// For the Layout tab's cluster force, with a categorical `color_by=`, "cluster" has the
-// attribute's name and the number of its values ("count"), and the column "cluster" each node's
-// value's place among them sorted, plus 1 (0 for none). "legend_h" is the height of the band
+// For the Layout tab's cluster force, "cluster" has the name of the attribute that groups the
+// nodes, that of `plot(forces={"cluster_by": ...})` or a categorical `color_by=`, and the number
+// of its groups ("count"), and the column "cluster" each node's group, from 1 (0 for none). "legend_h" is the height of the band
 // along the bottom that the viewer's legend takes, in the plot's pixels, as "legend_w" is its
 // width.
 //
