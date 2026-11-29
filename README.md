@@ -39,8 +39,8 @@
   cuts, matching, coloring, isomorphism, spectral methods, DAGs, motifs, 85 graph generators,
   and toolkits for network biology and spreading processes.
 - **Publication-ready pictures.** `plot()` draws a self-contained SVG in light or dark themes,
-  with nodes colored and sized by any attribute. Interactive widgets and a GPU renderer for
-  large graphs are one call away.
+  with nodes colored and sized by any attribute. A WebGL viewer, for exploring graphs of
+  hundreds of thousands of edges, is one argument away.
 - **Every method illustrated.** 709 methods have their own diagram showing what they compute
   on a small example (see the [gallery](#every-method-illustrated)).
 - **Validated.** Over 9,200 tests, including cross-checks against NetworkX and property-based
