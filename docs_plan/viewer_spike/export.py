@@ -21,10 +21,10 @@ OUT = Path(__file__).parent / "data"
 PALETTE = get_palette("default")
 
 
-def write(name, n, edges, colors, iterations, note):
+def write(name, n, edges, colors, note):
     start = time.perf_counter()
     # The layout `plot()` draws: components laid out alone and packed, on a 1400 x 1000 frame
-    raw = _force_directed_layout(list(range(n)), edges, 1400, 1000, iterations, seed=1)
+    raw = _force_directed_layout(list(range(n)), edges, 1400, 1000, seed=1)
     took = time.perf_counter() - start
     xy = np.array([raw[i] for i in range(n)], dtype=np.float32)
     xy[:, 1] *= -1  # SVG's y runs down, WebGL's up
@@ -45,7 +45,7 @@ def write(name, n, edges, colors, iterations, note):
         "xy": [0, xy.nbytes],
         "ends": [xy.nbytes, ends.nbytes],
         "color": [xy.nbytes + ends.nbytes, color.nbytes],
-        "layout": f"svg_renderer._force_directed_layout, {iterations} iterations, {took:.1f} s",
+        "layout": f"svg_renderer._force_directed_layout, {took:.1f} s",
         "note": note,
     }
     (OUT / f"{name}.json").write_text(json.dumps(header, indent=1))
@@ -73,13 +73,13 @@ def main():
     rank = {c: r for r, c in enumerate(sorted(sizes, key=lambda c: -sizes[c]))}
     top = len(PALETTE) - 1
     colors = [min(rank[cmty[v]], top) for v in ids]
-    write("wiki_vote", len(ids), edges, colors, 300, "colored by Louvain on the undirected graph")
+    write("wiki_vote", len(ids), edges, colors, "colored by Louvain on the undirected graph")
 
     rng = random.Random(1)
     n = 200_000
     edges = [(rng.randrange(n), rng.randrange(n)) for _ in range(1_000_000)]
     colors = [i % 8 for i in range(n)]
-    write("rand_1m", n, edges, colors, 100, "uniform random edges; colors by node index mod 8")
+    write("rand_1m", n, edges, colors, "uniform random edges; colors by node index mod 8")
 
 
 if __name__ == "__main__":
