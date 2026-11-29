@@ -71,13 +71,31 @@ ALL_LAYOUTS = [
     "layout_kamada_kawai",
     "layout_forceatlas2",
     "layout_arf",
+    "layout_rings",
+    "layout_group_in_a_box",
+    "layout_embedding",
 ]
-SEEDED = {"layout_random", "layout_force", "layout_spring", "layout_forceatlas2", "layout_arf"}
+SEEDED = {
+    "layout_random",
+    "layout_force",
+    "layout_spring",
+    "layout_forceatlas2",
+    "layout_arf",
+    "layout_rings",
+    "layout_group_in_a_box",
+}
 
 
 def call(g, method, **kwargs):
     if method in SEEDED:
         kwargs.setdefault("seed", 1)
+    ids = g.get_node_ids(limit=None)
+    if method == "layout_rings":
+        return g.layout_rings({n: n % 3 for n in ids}, **kwargs)
+    if method == "layout_group_in_a_box":
+        return g.layout_group_in_a_box({n: n % 3 for n in ids}, **kwargs)
+    if method == "layout_embedding":
+        return g.layout_embedding({n: [n, n % 3, n % 5] for n in ids}, **kwargs)
     return getattr(g, method)(**kwargs)
 
 
@@ -232,6 +250,16 @@ class TestShared:
         shifted = {k: (x - 10, y + 4) for k, (x, y) in pos.items()}
         if method == "layout_random":
             assert extent(shifted) <= 2.5
+            return
+        if method == "layout_rings":
+            # The outermost ring has radius `scale`
+            radii = [math.hypot(x, y) for x, y in shifted.values()]
+            assert max(radii) == pytest.approx(2.5, rel=1e-9)
+            return
+        if method == "layout_group_in_a_box":
+            # The boxes fill a frame `scale` across from the center and `scale / aspect` up
+            assert max(abs(x) for x, _ in shifted.values()) < 2.5
+            assert max(abs(y) for _, y in shifted.values()) < 2.5 / 1.5
             return
         assert extent(shifted) == pytest.approx(2.5, rel=1e-9)
         if method != "layout_shell":
@@ -760,6 +788,276 @@ class TestForceLayout:
     def test_validation(self, kwargs, match):
         with pytest.raises(ValueError, match=match):
             ec.Graph().add_path_graph(3).layout_force(**kwargs)
+
+
+# =============================================================================
+# Rings, boxes and embeddings
+# =============================================================================
+
+
+def _radius(p, center=(0.0, 0.0)):
+    return math.dist(p, center)
+
+
+def _bounding_boxes(pos, group):
+    boxes = {}
+    for n, (x, y) in pos.items():
+        x0, y0, x1, y1 = boxes.get(group[n], (x, y, x, y))
+        boxes[group[n]] = (min(x0, x), min(y0, y), max(x1, x), max(y1, y))
+    return boxes
+
+
+class TestRingsLayout:
+    def test_each_value_is_a_ring(self):
+        g = ec.karate_club()
+        ring = {n: n % 3 for n in g.get_node_ids(limit=None)}
+        pos = g.layout_rings(ring, seed=1, return_dict=True)
+        for n, p in pos.items():
+            assert _radius(p) == pytest.approx((ring[n] + 1) / 3, abs=1e-12)
+        pos = g.layout_rings(ring, scale=3, center=(2, -1), seed=1, return_dict=True)
+        for n, p in pos.items():
+            assert _radius(p, (2, -1)) == pytest.approx(ring[n] + 1, abs=1e-12)
+
+    def test_a_lone_first_ring_is_the_center(self):
+        g = ec.Graph().add_balanced_tree(3, 2)
+        depth = g.single_source_shortest_path_length(1, return_dict=True)
+        pos = g.layout_rings(depth, center=(1, 1), seed=1, return_dict=True)
+        assert pos[1] == (1, 1)
+        for n, p in pos.items():
+            assert _radius(p, (1, 1)) == pytest.approx(depth[n] / 2, abs=1e-12)
+
+    def test_order_and_bins(self):
+        g = ec.karate_club()
+        ids = g.get_node_ids(limit=None)
+        ring = {n: "abc"[n % 3] for n in ids}
+        pos = g.layout_rings(ring, order=["c", "b", "a"], seed=1, return_dict=True)
+        for n, p in pos.items():
+            assert _radius(p) == pytest.approx(("cba".index(ring[n]) + 1) / 3, abs=1e-12)
+        # Equal ranges of the values, the largest value in the last
+        value = {n: n / 34 for n in ids}
+        pos = g.layout_rings(value, bins=2, seed=1, return_dict=True)
+        assert {round(_radius(p), 9) for p in pos.values()} == {0.5, 1.0}
+        assert all((_radius(pos[n]) > 0.75) == (value[n] >= 0.5 + 1 / 68) for n in ids)
+        assert g.layout_rings({n: 7 for n in ids}, bins=3, seed=1, return_dict=True)
+
+    def test_values_that_dont_sort_keep_their_first_order(self):
+        g = ec.Graph().add_cycle_graph(6)
+        ring = {1: "x", 2: 5, 3: [1], 4: "x", 5: 5, 6: [1]}
+        pos = g.layout_rings(ring, seed=1, return_dict=True)
+        radii = {n: round(_radius(p), 9) for n, p in pos.items()}
+        assert radii[1] == radii[4] < radii[2] == radii[5] < radii[3] == radii[6] == 1.0
+
+    def test_neighbors_are_kept_close(self):
+        g = ec.Graph().add_balanced_tree(2, 4)
+        g.single_source_shortest_path_length(1, attr_name="depth")
+        assert _crossings(g, g.layout_rings("depth", seed=1, return_dict=True)) == 0
+        karate = ec.karate_club().coreness(attr_name="core")
+        rings = karate.layout_rings("core", order=[4, 3, 2, 1], seed=1, return_dict=True)
+        shells = karate.layout_shell(nlist="core", return_dict=True)
+        assert mean_edge_ratio(karate, rings) < 0.8 * mean_edge_ratio(karate, shells)
+
+    def test_same_layout_for_a_seed(self):
+        g = ec.dolphins().coreness(attr_name="core")
+        first = g.layout_rings("core", seed=3, return_dict=True)
+        assert g.layout_rings("core", seed=3, return_dict=True) == first
+
+    @pytest.mark.parametrize(
+        "kwargs, error, match",
+        [
+            (dict(ring_by=None), TypeError, "ring_by= must be"),
+            (dict(ring_by={1: 0}), ValueError, "2 node"),
+            (dict(ring_by="nothing"), ValueError, "which no node has"),
+            (dict(order=[0, 1], bins=2), ValueError, "not both"),
+            (dict(bins=0), ValueError, "bins must be a positive integer"),
+            (dict(bins=True), ValueError, "bins must be a positive integer"),
+            (dict(bins=1.5), ValueError, "bins must be a positive integer"),
+            (dict(order=[0, 1, 0]), ValueError, "twice"),
+            (dict(order=[0]), ValueError, "not in order="),
+            (dict(ring_by={1: 0, 2: "a", 3: 1}, bins=2), ValueError, "finite numbers"),
+            (dict(ring_by={1: 0, 2: math.inf, 3: 1}, bins=2), ValueError, "finite numbers"),
+            (dict(scale=None), ValueError, "scale"),
+        ],
+    )
+    def test_validation(self, kwargs, error, match):
+        g = ec.Graph().add_path_graph(3)
+        kwargs.setdefault("ring_by", {1: 0, 2: 1, 3: 1})
+        with pytest.raises(error, match=match):
+            g.layout_rings(**kwargs)
+
+
+class TestGroupInABoxLayout:
+    @staticmethod
+    def _communities():
+        return ec.Graph().add_random_partition_graph([16, 8, 4], 0.4, 0.03, seed=1)
+
+    def test_each_group_has_a_box_of_its_own(self):
+        g = self._communities()
+        community = g.get_node_attrs("community")
+        pos = g.layout_group_in_a_box("community", seed=1, return_dict=True)
+        boxes = _bounding_boxes(pos, community)
+        assert len(boxes) == 3
+        for a, b in itertools.combinations(boxes.values(), 2):
+            assert a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1]
+        # The larger the group, the more room it takes
+        size = {c: (x1 - x0) * (y1 - y0) for c, (x0, y0, x1, y1) in boxes.items()}
+        by_count = sorted(boxes, key=lambda c: sum(v == c for v in community.values()))
+        assert [size[c] for c in by_count] == sorted(size.values())
+
+    @pytest.mark.parametrize("aspect", [1, 1.5, 3])
+    def test_the_frame(self, aspect):
+        g = self._communities()
+        pos = g.layout_group_in_a_box(
+            "community", aspect=aspect, scale=2, center=(5, -5), seed=1, return_dict=True
+        )
+        assert max(abs(x - 5) for x, _ in pos.values()) < 2
+        assert max(abs(y + 5) for _, y in pos.values()) < 2 / aspect
+        raw = g.layout_group_in_a_box(
+            "community", aspect=aspect, scale=None, seed=1, return_dict=True
+        )
+        assert all(0 < x < aspect and 0 < y < 1 for x, y in raw.values())
+        for n, (x, y) in raw.items():
+            f = 4 / aspect
+            assert pos[n] == pytest.approx(((x - aspect / 2) * f + 5, (y - 0.5) * f - 5))
+
+    def test_nodes_without_a_group_share_a_box(self):
+        g = self._communities()
+        community = g.get_node_attrs("community")
+        some = {n: (None if n % 4 == 0 else [community[n]]) for n in community}
+        pos = g.layout_group_in_a_box(some, seed=1, return_dict=True)
+        assert set(pos) == set(community)
+        group = {n: "none" if some[n] is None else some[n][0] for n in some}
+        boxes = _bounding_boxes(pos, group)
+        assert len(boxes) == 4
+        for a, b in itertools.combinations(boxes.values(), 2):
+            assert a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1]
+        # Leaving a node out of the dict is the same as giving it None
+        partial = {n: v for n, v in some.items() if v is not None}
+        assert g.layout_group_in_a_box(partial, seed=1, return_dict=True) == pos
+
+    def test_same_layout_for_a_seed(self):
+        g = self._communities()
+        first = g.layout_group_in_a_box("community", seed=4, return_dict=True)
+        assert g.layout_group_in_a_box("community", seed=4, return_dict=True) == first
+
+    @pytest.mark.parametrize("aspect", [0, -1, math.nan, math.inf, True, "wide"])
+    def test_bad_aspect(self, aspect):
+        with pytest.raises(ValueError, match="aspect must be a positive number"):
+            self._communities().layout_group_in_a_box("community", aspect=aspect)
+
+    def test_group_by_is_needed(self):
+        with pytest.raises(TypeError, match="group_by= must be"):
+            self._communities().layout_group_in_a_box(None)
+
+
+class TestEmbeddingLayout:
+    @staticmethod
+    def _vectors(n, seed=3):
+        rng = random.Random(seed)
+        return {
+            i: [rng.gauss(0, 3), rng.gauss(0, 1), rng.gauss(0, 0.2), rng.gauss(5, 2)]
+            for i in range(1, n + 1)
+        }
+
+    @staticmethod
+    def _components(rows, dim):
+        """Principal component scores, each axis turned so its largest entry is positive"""
+        X = np.array(rows, float)
+        X = X - X.mean(0)
+        _, V = np.linalg.eigh(X.T @ X)
+        V = V[:, ::-1][:, :dim]
+        for j in range(dim):
+            if V[np.argmax(abs(V[:, j])), j] < 0:
+                V[:, j] *= -1
+        return X @ V
+
+    def test_principal_components(self):
+        g = ec.Graph().add_path_graph(40)
+        vectors = self._vectors(40)
+        for dim in (2, 3):
+            ours = g.layout_embedding(vectors, dim=dim, scale=None, return_dict=True)
+            theirs = self._components([vectors[i] for i in range(1, 41)], dim)
+            assert np.abs(np.array([ours[i] for i in range(1, 41)]) - theirs).max() < 1e-9
+
+    def test_standardize(self):
+        g = ec.Graph().add_path_graph(40)
+        vectors = self._vectors(40)
+        X = np.array([vectors[i] for i in range(1, 41)])
+        z = (X - X.mean(0)) / X.std(0)
+        ours = g.layout_embedding(vectors, standardize=True, scale=None, return_dict=True)
+        theirs = self._components(z, 2)
+        assert np.abs(np.array([ours[i] for i in range(1, 41)]) - theirs).max() < 1e-9
+        # A column that doesn't change is left out rather than divided by zero
+        flat = {i: v + [7.0] for i, v in vectors.items()}
+        same = g.layout_embedding(flat, standardize=True, scale=None, return_dict=True)
+        assert max_diff(same, ours) < 1e-9
+
+    def test_positions_are_taken_as_they_are(self):
+        g = ec.Graph().add_path_graph(5)
+        points = {i: [i * 2.0, (i % 2) * 10.0] for i in range(1, 6)}
+        raw = g.layout_embedding(points, scale=None, return_dict=True)
+        assert raw == {i: tuple(p) for i, p in points.items()}
+        assert g.layout_embedding(points, return_dict=True) == g.rescale_layout(
+            pos=points, return_dict=True
+        )
+        # With standardize=True, each number is scaled to the same spread first
+        scaled = g.layout_embedding(points, standardize=True, scale=None, return_dict=True)
+        X = np.array([points[i] for i in range(1, 6)])
+        z = (X - X.mean(0)) / X.std(0)
+        assert np.abs(np.array([scaled[i] for i in range(1, 6)]) - z).max() < 1e-12
+
+    def test_three_dimensions(self):
+        g = ec.Graph().add_path_graph(10)
+        vectors = self._vectors(10)
+        g.layout_embedding(vectors, dim=3, center=(1, 2, 3))
+        pos = g.get_node_attrs("pos")
+        assert all(len(p) == 3 for p in pos.values())
+        assert np.array(list(pos.values())).mean(0) == pytest.approx([1, 2, 3])
+        g.set_node_attrs("vector", vectors).layout_embedding("vector", dim=3)
+        assert g.steps[-1].code == "G.layout_embedding(embedding='vector', dim=3, attr_name='pos')"
+        flat = g.layout_embedding(vectors, dim=3, center=(1, 2), return_dict=True)
+        assert np.array(list(flat.values())).mean(0) == pytest.approx([1, 2, 0])
+
+    def test_attribute_names(self):
+        g = ec.karate_club().degree_centrality().pagerank().closeness_centrality()
+        names = ["degree_centrality", "pagerank", "closeness_centrality"]
+        columns = [g.get_node_attrs(name) for name in names]
+        vectors = {n: [c[n] for c in columns] for n in g.get_node_ids(limit=None)}
+        from_dict = g.layout_embedding(vectors, standardize=True, return_dict=True)
+        assert g.layout_embedding(names, standardize=True, return_dict=True) == from_dict
+        g.set_node_attrs("vector", vectors)
+        assert g.layout_embedding("vector", standardize=True, return_dict=True) == from_dict
+
+    def test_same_layout_beyond_one_block(self):
+        g = ec.Graph().add_path_graph(2500)
+        vectors = self._vectors(2500, seed=5)
+        first = g.layout_embedding(vectors, return_dict=True)
+        assert g.layout_embedding(vectors, return_dict=True) == first
+        theirs = self._components([vectors[i] for i in range(1, 2501)], 2)
+        raw = g.layout_embedding(vectors, scale=None, return_dict=True)
+        assert np.abs(np.array([raw[i] for i in range(1, 2501)]) - theirs).max() < 1e-9
+
+    @pytest.mark.parametrize(
+        "embedding, kwargs, error, match",
+        [
+            (None, {}, TypeError, "embedding= must be"),
+            ([], {}, TypeError, "must hold node attribute names"),
+            (["a", 1], {}, TypeError, "must hold node attribute names"),
+            (["nothing"], {}, ValueError, "which no node has"),
+            ({1: [0, 1]}, {}, ValueError, "2 node"),
+            ({1: [0, 1], 2: [0, 1], 3: "ab"}, {}, ValueError, "list of numbers"),
+            ({1: [0, 1], 2: [0, 1], 3: 5}, {}, ValueError, "list of numbers"),
+            ({1: [0, 1], 2: [0, 1], 3: [0, math.nan]}, {}, ValueError, "finite numbers"),
+            ({1: [0, 1], 2: [0, 1], 3: [0, True]}, {}, ValueError, "finite numbers"),
+            ({1: [0, 1], 2: [0, 1], 3: [0, 1, 2]}, {}, ValueError, "has 3 numbers"),
+            ({1: [0], 2: [1], 3: [2]}, {}, ValueError, "fewer than dim=2"),
+            ({1: [0, 1], 2: [0, 1], 3: [0, 1]}, dict(dim=3), ValueError, "fewer than dim=3"),
+            ({1: [0, 1], 2: [0, 1], 3: [0, 1]}, dict(dim=4), ValueError, "dim must be 2 or 3"),
+            ({1: [0, 1], 2: [0, 1], 3: [0, 1]}, dict(dim=True), ValueError, "dim must be 2 or 3"),
+        ],
+    )
+    def test_validation(self, embedding, kwargs, error, match):
+        with pytest.raises(error, match=match):
+            ec.Graph().add_path_graph(3).layout_embedding(embedding, **kwargs)
 
 
 # =============================================================================
