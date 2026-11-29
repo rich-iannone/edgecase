@@ -324,6 +324,87 @@ pub fn quotient_graph(py: Python<'_>, graph: &Graph, partition: Vec<Vec<u64>>) -
     Ok(quotient)
 }
 
+/// What `plot(reduce="communities")` draws of a graph: its nodes in blocks, and how many edges
+/// run inside each block and between each pair of blocks.
+///
+/// `members` gives the blocks as `(node IDs, block of each)`, the blocks numbered from 0, and
+/// nodes not in it are left out, with their edges. Without it, the blocks are the communities
+/// that `Graph.cmty_louvain()` finds (with the same fixed seed), here on the graph taken as
+/// undirected whatever its direction, at `resolution`.
+///
+/// Returns, for each block, its size, the edges inside it and its hub (the node ID of its
+/// member with the most edge ends, the lowest ID on a tie); the pairs of blocks that
+/// edges run between, as `(a, b, edges)`, sorted, with `a < b` unless the graph is directed;
+/// and the number of edges left out with their nodes.
+#[pyfunction]
+#[pyo3(signature = (graph, members=None, resolution=1.0))]
+#[allow(clippy::type_complexity)]
+pub fn block_summary(
+    py: Python<'_>,
+    graph: &Graph,
+    members: Option<(Vec<u64>, Vec<usize>)>,
+    resolution: f64,
+) -> PyResult<(Vec<u64>, Vec<u64>, Vec<u64>, Vec<(usize, usize, u64)>, u64)> {
+    let (ids, blocks) = match members {
+        Some((ids, blocks)) => {
+            if ids.len() != blocks.len() {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "members: as many blocks as node IDs",
+                ));
+            }
+            (ids, blocks)
+        }
+        None => crate::algorithms::community_detection::louvain_partition(graph, resolution, 42),
+    };
+    let k = blocks.iter().max().map_or(0, |&b| b + 1);
+    let directed = graph.is_directed();
+    let edges = graph.get_edges_internal();
+    py.allow_threads(|| {
+        let block_of: rustc_hash::FxHashMap<u64, usize> =
+            ids.iter().copied().zip(blocks.iter().copied()).collect();
+        let mut sizes = vec![0u64; k];
+        for &b in &blocks {
+            sizes[b] += 1;
+        }
+        let mut inside = vec![0u64; k];
+        let mut ends: rustc_hash::FxHashMap<u64, u64> = rustc_hash::FxHashMap::default();
+        let mut between: rustc_hash::FxHashMap<(usize, usize), u64> =
+            rustc_hash::FxHashMap::default();
+        let mut left_out = 0u64;
+        for e in edges {
+            let (Some(&a), Some(&b)) = (block_of.get(&e.source), block_of.get(&e.target)) else {
+                left_out += 1;
+                continue;
+            };
+            *ends.entry(e.source).or_insert(0) += 1;
+            *ends.entry(e.target).or_insert(0) += 1;
+            if a == b {
+                inside[a] += 1;
+            } else {
+                let pair = if directed || a < b { (a, b) } else { (b, a) };
+                *between.entry(pair).or_insert(0) += 1;
+            }
+        }
+        // The hub of each block: the most edge ends, the lowest ID on a tie
+        let mut hubs = vec![(0u64, 0u64, false); k];
+        let mut order: Vec<usize> = (0..ids.len()).collect();
+        order.sort_unstable_by_key(|&i| ids[i]);
+        for i in order {
+            let (id, b) = (ids[i], blocks[i]);
+            let n = ends.get(&id).copied().unwrap_or(0);
+            let hub = &mut hubs[b];
+            if !hub.2 || n > hub.1 {
+                *hub = (id, n, true);
+            }
+        }
+        let mut links: Vec<(usize, usize, u64)> =
+            between.into_iter().map(|((a, b), n)| (a, b, n)).collect();
+        links.sort_unstable();
+        let hubs = hubs.into_iter().map(|h| h.0).collect();
+        Ok((sizes, inside, hubs, links, left_out))
+    })
+}
+
 /// Helper function to create a copy of a graph
 fn copy_graph(py: Python<'_>, graph: &Graph) -> PyResult<Graph> {
     let mut new_graph = Graph::new_rust(graph.is_directed(), graph.is_weighted());
