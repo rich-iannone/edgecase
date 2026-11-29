@@ -568,12 +568,6 @@ Graph product
   `tensor_product()`, `strong_product()`, and `lexicographic_product()`. [Learn
   more](transforming.qmd#products).
 
-Graph widget
-: An interactive view of a graph, drawn on an HTML canvas in a notebook, that can be dragged,
-  panned, and zoomed, with colors and sizes mapped from the data and tooltips on hover. Available
-  via `graph_widget()`, which returns a `GraphWidget`. See also **step player**. [Learn
-  more](interactive.qmd#the-graph-widget).
-
 Great Tables
 : A Python package, installed together with EdgeCase, that turns a data frame into a formatted,
   publication-ready table. It is the natural way to present the **node table**, the **edge table**,
@@ -1324,6 +1318,13 @@ Vertex cover
   street is watched. The complement of a vertex cover is an **independent set**. Available via
   `minimum_weighted_vertex_cover()`, `bipartite_vertex_cover()`, and `is_vertex_cover()`. [Learn
   more](coloring-matching.qmd#vertex-covers-and-independent-sets).
+
+Viewer
+: The interactive drawing of a plot, made with WebGL in the browser, that can be panned, zoomed,
+  searched, and filtered, with a selection, controls in the terms of `plot()`'s arguments, and a
+  live force layout. In a notebook it is a widget whose selection, view, and filters Python can
+  read and set. Available via `plot(backend="viewer")`. See also **step player**. [Learn
+  more](interactive.qmd).
 
 VoteRank
 : A method for choosing a set of influential spreaders by rounds of voting: every node votes for its
