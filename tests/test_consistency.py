@@ -200,6 +200,8 @@ _SEED_CALLS = [
     lambda g, s: g.generate_random_paths(3, seed=s),
     lambda g, s: g.generate_stochastic_block_model([3, 3], [0.8, 0.1, 0.1, 0.8], seed=s),
     lambda g, s: g.influence_maximization(2, seed=s),
+    lambda g, s: g.layout_group_in_a_box({n: n % 3 for n in g.get_node_ids(limit=None)}, seed=s),
+    lambda g, s: g.layout_rings({n: n % 3 for n in g.get_node_ids(limit=None)}, seed=s),
     lambda g, s: g.node_percolation(0.5, seed=s),
     lambda g, s: g.panther_similarity(1, seed=s),
     lambda g, s: g.panther_vector_similarity(1, seed=s),
