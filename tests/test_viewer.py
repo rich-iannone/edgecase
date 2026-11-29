@@ -862,15 +862,33 @@ def test_the_payload_has_the_groups_of_the_cluster_force():
         assert header["cluster"] is None and "cluster" not in columns
         assert "cluster" not in header["constants"]
     assert _payload(_scene().payload())[0]["cluster"] is None
+    # The groups of forces={"cluster_by": ...} in place of color_by='s, numbered from 1 in node
+    # order, a node without a value in none
+    g.set_node_attrs("side", dict(zip(ids[:3], "bab")))
+    for kwargs in [{}, {"color_by": "faction"}]:
+        html = g.plot(backend="viewer", seed=1, forces={"cluster_by": "side"}, **kwargs)
+        header, columns = _html_payload(html._repr_html_())
+        assert header["cluster"] == {"name": "side", "count": 2}
+        assert list(columns["cluster"]) == [1, 2, 1] + [0] * (len(ids) - 3)
 
 
 def test_the_viewer_has_a_layout_tab():
     js = (Path(svg_renderer.__file__).parent / "static" / "viewer.js").read_text()
-    # The forces by the names that the Rust layout is to take, which the copied code leaves out
+    # The forces by the names of plot(forces=), starting from the plot's, which the copied code
+    # writes as forces= where they differ from plot()'s (see test_parity.py)
     for name in ["gravity", "repulsion", "link_strength", "link_distance", "friction", "collision"]:
         assert f'force("{name}"' in js
     assert 'name: "cluster_by"' in js and 'force("cluster_strength"' in js
-    assert "if (c.value === c.start || c.view) continue;" in js
+    assert "const forcesAt = { ...FORCES, ...options.forces?.start };" in js
+    assert "if (c.value === c.start || c.force) continue;" in js
+    assert 'args.set("forces", `{${forced.join(", ")}}`);' in js
+    # The viewer's defaults are PLOT_FORCES, and its simulation takes up the layout's unit
+    defaults = re.search(r"const FORCES = \{(.*?)\};", js, re.S).group(1)
+    pairs = dict(re.findall(r"(\w+): ([\w.]+)", defaults))
+    assert {k: None if v == "null" else float(v) for k, v in pairs.items()} == {
+        k: v if v is None else float(v) for k, v in svg_renderer.PLOT_FORCES.items()
+    }
+    assert "const scale = init.unit > 0 ? 1 / init.unit" in js
     assert "Capture view's code keeps the nodes where they are" in js
     # Run, pause and restore; a node dragged while it runs; a worker, or the page where none
     assert "function runBar(" in js and "Restore positions" in js and "function grab(" in js
