@@ -1,0 +1,537 @@
+"""Tests for the players' frames for the viewer (`edgecase.player`).
+
+The states are checked against what the SVG players draw for small replays, the packing for
+round trips and the keyframe rule, and the sampling of long replays for the runs it picks and
+what the merged frames say.
+"""
+
+import base64
+import random
+
+import edgecase as ec
+import edgecase.player as pl
+import edgecase.svg_renderer as sr
+import pytest
+
+np = pytest.importorskip("numpy")
+
+
+@pytest.fixture
+def capture(monkeypatch):
+    """Payloads from the arguments the plotting methods give their SVG renderers."""
+    calls = {}
+
+    def record(name):
+        def stand_in(*args, **kwargs):
+            calls[name] = (args, kwargs)
+
+        monkeypatch.setattr(sr, name, stand_in)
+
+    for name in ("render_steps", "render_traversal", "render_traversal_chain"):
+        record(name)
+
+    class Capture:
+        @staticmethod
+        def play(g, max_frames=pl.MAX_FRAMES, **kwargs):
+            g.play(**kwargs)
+            _, kw = calls["render_steps"]
+            return pl.steps_payload(
+                kw["graph"],
+                kw["steps"],
+                kw.get("full_steps"),
+                kw.get("baseline"),
+                kw.get("highlight"),
+                kw.get("highlight_edges"),
+                max_frames=max_frames,
+            )
+
+        @staticmethod
+        def filtered(g, max_frames=pl.MAX_FRAMES, **filters):
+            g.steps.filter(**filters).play()
+            _, kw = calls["render_steps"]
+            return pl.steps_payload(
+                kw["graph"], kw["steps"], kw["full_steps"], kw["baseline"], max_frames=max_frames
+            )
+
+        @staticmethod
+        def traversal(g, max_frames=pl.MAX_FRAMES, **kwargs):
+            g.plot_traversal(**kwargs)
+            (graph,), kw = calls["render_traversal"]
+            return pl.traversal_payload(
+                graph, kw["visit_order"], kw["tree_edges"], kw["algorithm"], max_frames
+            )
+
+        @staticmethod
+        def chain(recorder, max_frames=pl.MAX_FRAMES):
+            recorder.plot()
+            (graph, chain_steps), _ = calls["render_traversal_chain"]
+            return pl.chain_payload(graph, chain_steps, max_frames)
+
+    return Capture
+
+
+def edge_list(p):
+    """The payload's edges, by their ends' keys."""
+    e, nodes = p["edges"], p["nodes"]
+    return [(nodes[e[2 * j]], nodes[e[2 * j + 1]]) for j in range(len(e) // 2)]
+
+
+def by_key(p, states):
+    """A frame's states as {node: state} and {(src, tgt): state}."""
+    n = len(p["nodes"])
+    return (
+        dict(zip(p["nodes"], states[:n].tolist())),
+        dict(zip(edge_list(p), states[n:].tolist())),
+    )
+
+
+def frames_of(p, method):
+    """(meta, node states, edge states) of the frames of steps of this method."""
+    states = pl.decode_states(p)
+    return [(m, *by_key(p, s)) for m, s in zip(p["frames"], states) if m["method"] == method]
+
+
+def path(labels):
+    return ec.Graph().add_nodes(list(labels)).add_edges(list(zip(labels, labels[1:])))
+
+
+def rand(n, m, seed=1):
+    rng = random.Random(seed)
+    edges = set()
+    while len(edges) < m:
+        a, b = rng.randrange(n), rng.randrange(n)
+        if a != b:
+            edges.add((min(a, b), max(a, b)))
+    g = ec.Graph()
+    g.add_nodes([str(i) for i in range(n)])
+    g.add_edges([(str(a), str(b)) for a, b in sorted(edges)])
+    return g
+
+
+# --- Packing -------------------------------------------------------------------------------------
+
+
+def pack(frames):
+    packed = pl._Frames()
+    for states in frames:
+        packed.add(np.asarray(states, np.uint8))
+    size = len(frames[0])
+    payload = {"nodes": [None] * size, "edges": [], "states": packed.packed}
+    return packed, payload
+
+
+class TestPacking:
+    def test_round_trip(self):
+        rng = np.random.default_rng(1)
+        frames = [rng.integers(0, 4, 300, dtype=np.uint8)]
+        for _ in range(60):
+            nxt = frames[-1].copy()
+            k = int(rng.integers(0, 40))
+            nxt[rng.integers(0, 300, k)] = rng.integers(0, 256, k, dtype=np.uint8)
+            frames.append(nxt)
+        _, payload = pack(frames)
+        decoded = pl.decode_states(payload)
+        assert len(decoded) == len(frames)
+        for got, want in zip(decoded, frames):
+            np.testing.assert_array_equal(got, want)
+
+    def test_long_runs_and_gaps(self):
+        # Runs and gaps of one, two and three varint bytes (gaps of 0, 128, 16,870 and 22,998)
+        a = np.zeros(40_000, np.uint8)
+        a[20_000:] = 7
+        b = a.copy()
+        b[[0, 129, 17_000, 39_999]] = [1, 2, 3, 255]
+        _, payload = pack([a, b])
+        got = pl.decode_states(payload)
+        np.testing.assert_array_equal(got[0], a)
+        np.testing.assert_array_equal(got[1], b)
+        assert len(base64.b64decode(payload["states"][1])) == 1 + (1 + 2 + 3 + 3) + 4
+
+    def test_frame_bytes(self):
+        packed, _ = pack([[1, 1, 1, 2], [1, 3, 1, 2]])
+        assert base64.b64decode(packed.packed[0]) == bytes([0, 3, 1, 1, 2])
+        assert base64.b64decode(packed.packed[1]) == bytes([1, 1, 3])
+
+    def test_keyframes(self):
+        # A change of every state is more than a whole frame of one run
+        packed, _ = pack([[1] * 50, [1] * 49 + [2], [3] * 50, [3] * 50])
+        assert packed.keys == [0, 2]
+        kinds = [base64.b64decode(f)[0] for f in packed.packed]
+        assert kinds == [0, 1, 0, 1]
+        # An unchanged frame is the one byte of its kind
+        assert base64.b64decode(packed.packed[3]) == b"\x01"
+
+    def test_keyframe_when_the_changes_add_up(self):
+        # Each frame changes 2 of 20 states (5 bytes); a whole frame of 20 runs is 41 bytes, so
+        # the changes since the last keyframe pass it in the ninth frame after
+        frames = [[10 * i for i in range(20)]]
+        for k in range(1, 20):
+            nxt = list(frames[-1])
+            nxt[k % 20] += 1
+            nxt[(k + 7) % 20] += 1
+            frames.append(nxt)
+        packed, payload = pack(frames)
+        assert packed.keys == [0, 9, 18]
+        for got, want in zip(pl.decode_states(payload), frames):
+            assert got.tolist() == want
+
+    def test_keyframe_of_the_wrong_size(self):
+        _, payload = pack([[1, 2, 3]])
+        payload["nodes"] = [None] * 4
+        with pytest.raises(ValueError, match="a keyframe of 3 states"):
+            pl.decode_states(payload)
+
+
+# --- Runs of frames ------------------------------------------------------------------------------
+
+
+def check_runs(runs, n):
+    assert runs[0][0] == 0 and runs[-1][1] == n - 1
+    for (a, b), (c, _) in zip(runs, runs[1:]):
+        assert a <= b and c == b + 1
+
+
+class TestRuns:
+    def test_all_shown_within_the_budget(self):
+        assert pl._runs([None, 0, 0, None], 4) == [(0, 0), (1, 1), (2, 2), (3, 3)]
+
+    def test_ungrouped_frames_kept_and_groups_sharing_the_rest(self):
+        groups = [None] + [0] * 300 + [None, None] + [1] * 100 + [None]
+        runs = pl._runs(groups, 100)
+        check_runs(runs, len(groups))
+        assert len(runs) == 100
+        # Each frame of no group stands alone
+        for i in (0, 301, 302, 403):
+            assert (i, i) in runs
+        # The groups share the other 96, three to one, in runs that differ by at most a frame
+        first = [r for r in runs if 1 <= r[0] <= 300]
+        second = [r for r in runs if 303 <= r[0] <= 402]
+        assert (len(first), len(second)) == (72, 24)
+        for share in (first, second):
+            lengths = {b - a + 1 for a, b in share}
+            assert max(lengths) - min(lengths) <= 1
+
+    def test_too_many_runs(self):
+        groups = [None] * 1000
+        runs = pl._runs(groups, 10)
+        check_runs(runs, 1000)
+        assert runs[0] == (0, 0)
+        assert [b - a + 1 for a, b in runs[1:]] == [111] * 9
+
+    def test_every_group_gets_a_frame(self):
+        groups = [None] + [0] * 1000 + [1] * 2 + [2] * 3
+        runs = pl._runs(groups, 4)
+        assert runs == [(0, 0), (1, 1000), (1001, 1002), (1003, 1005)]
+
+    @pytest.mark.parametrize("total", [4, 10, 57, 100])
+    def test_apportion(self, total):
+        lengths = [1, 5, 40, 54]
+        shares = pl._apportion(lengths, total)
+        assert sum(shares) == total
+        assert all(1 <= s <= n for s, n in zip(shares, lengths))
+
+    @pytest.mark.parametrize("bad", [1, 0, -5])
+    def test_budget_too_small(self, capture, bad):
+        with pytest.raises(ValueError, match="at least 2"):
+            capture.play(path("ab"), max_frames=bad)
+
+    @pytest.mark.parametrize("bad", [True, 10.0, "10", None])
+    def test_budget_not_an_integer(self, capture, bad):
+        with pytest.raises(TypeError, match="must be an integer"):
+            capture.play(path("ab"), max_frames=bad)
+
+
+# --- play() --------------------------------------------------------------------------------------
+
+
+class TestSteps:
+    def test_payload(self, capture):
+        p = capture.play(path("abc"))
+        assert p["v"] == 1 and p["player"] == "steps" and p["directed"] is False
+        assert p["nodes"] == ["a", "b", "c"]
+        assert edge_list(p) == [("a", "b"), ("b", "c")]
+        assert p["steps"] == len(p["frames"]) == len(p["states"])
+        assert p["at"] == list(range(p["steps"])) and p["sampled"] is False
+        assert p["keys"][0] == 0
+        for state in ("0", "1", "2", "10"):
+            assert state in p["styles"]["nodes"] and state in p["styles"]["edges"]
+
+    def test_added_and_removed(self, capture):
+        g = path("abc").delete_node("c")
+        p = capture.play(g)
+        states = [by_key(p, s) for s in pl.decode_states(p)]
+        kinds = [m["kind"] for m in p["frames"]]
+        assert kinds == ["init", "build_nodes", "build_edges", "remove", "done"]
+        nodes, edges = states[0]
+        assert set(nodes.values()) == {pl.N_HIDDEN} and set(edges.values()) == {pl.E_HIDDEN}
+        nodes, edges = states[1]
+        assert set(nodes.values()) == {pl.N_ADDED} and set(edges.values()) == {pl.E_HIDDEN}
+        nodes, edges = states[2]
+        assert set(nodes.values()) == {pl.N_DEFAULT} and set(edges.values()) == {pl.E_ADDED}
+        nodes, edges = states[3]
+        assert nodes == {"a": pl.N_DEFAULT, "b": pl.N_DEFAULT, "c": pl.N_REMOVED}
+        # The edge goes with the node, but the step lists only the node as removed
+        assert edges == {("a", "b"): pl.E_DEFAULT, ("b", "c"): pl.E_HIDDEN}
+        nodes, edges = states[4]
+        assert nodes["c"] == pl.N_HIDDEN
+        assert p["frames"][1]["chips"] == [["add", "+ 3 nodes"]]
+        assert p["frames"][3]["chips"] == [["rm", "− c"]]
+
+    def test_deleted_and_readded_label(self, capture):
+        g = path("abc").delete_node("b").add_node("b")
+        p = capture.play(g)
+        assert sorted(p["nodes"]) == p["nodes"]
+        assert "b" in p["nodes"]
+        nodes, _ = by_key(p, pl.decode_states(p)[-1])
+        assert nodes["b"] == pl.N_DEFAULT
+
+    def test_traversal(self, capture):
+        g = ec.Graph().add_path_graph(n=4).bfs(source="1")
+        p = capture.play(g)
+        bfs = frames_of(p, "bfs")
+        assert [m["badge"] for m, _, _ in bfs] == [f"BFS ({k}/4)" for k in range(1, 5)]
+        m, nodes, edges = bfs[1]
+        assert nodes == {
+            "1": pl.N_VISITED,
+            "2": pl.N_CURRENT,
+            "3": pl.N_FRONTIER,
+            "4": pl.N_UNVISITED,
+        }
+        assert edges == {("1", "2"): pl.E_CURRENT, ("2", "3"): pl.E_OTHER, ("3", "4"): pl.E_OTHER}
+        _, nodes, edges = bfs[3]
+        assert edges == {("1", "2"): pl.E_TREE, ("2", "3"): pl.E_TREE, ("3", "4"): pl.E_CURRENT}
+        # The group gives the nodes' numbers, by when they were visited
+        group = p["groups"][str(m["group"])]
+        assert [p["nodes"][i] for i in group["order"]] == ["1", "2", "3", "4"]
+        assert group["code"].startswith("G.bfs(")
+        assert [m["visits"] for m, _, _ in bfs] == [1, 2, 3, 4]
+
+    def test_selection(self, capture):
+        g = path("abcd")
+        g.clear_steps()
+        g.select_nodes(lambda n: n.label in "abc")
+        (m, nodes, edges), *_ = frames_of(p := capture.play(g), "select_nodes")
+        assert nodes == {"a": pl.N_SELECTED, "b": pl.N_SELECTED, "c": pl.N_SELECTED, "d": pl.N_DIM}
+        assert edges == {("a", "b"): pl.E_BETWEEN, ("b", "c"): pl.E_BETWEEN, ("c", "d"): pl.E_DIM}
+        assert m["chips"] == [["sel", "◉ " + ", ".join(sorted("abc", key="bca".index))]]
+        assert p["frames"][-1]["kind"] == "done"
+
+    def test_metric(self, capture):
+        g = path("abcd")
+        g.clear_steps()
+        g.degree_centrality()
+        (m, nodes, edges), *_ = frames_of(capture.play(g), "degree_centrality")
+        # The least value at the start of the ramp, the most at its end
+        assert nodes == {"a": 128, "b": 255, "c": 255, "d": 128}
+        assert set(edges.values()) == {pl.E_DEFAULT}
+        assert m["values"]["name"] == "degree_centrality"
+        values = dict(zip(m["values"]["nodes"], m["values"]["v"]))
+        assert values == pytest.approx({0: 1 / 3, 1: 2 / 3, 2: 2 / 3, 3: 1 / 3}, abs=1e-4)
+
+    def test_groups(self, capture):
+        g = ec.Graph().add_path_graph(n=4)
+        g.clear_steps()
+        g.is_bipartite()
+        (_, nodes, _), *_ = frames_of(capture.play(g), "is_bipartite")
+        assert nodes["1"] == nodes["3"] != nodes["2"] == nodes["4"]
+        assert {nodes["1"], nodes["2"]} <= set(range(pl.N_GROUP, pl.N_GROUP + 10))
+
+    def test_highlight(self, capture):
+        g = path("abcx").bfs("a")
+        p = capture.play(g, highlight=["a", "b"], highlight_edges={"soft": [("c", "x")]})
+        nodes, edges = by_key(p, pl.decode_states(p)[-1])
+        # The ends of soft edges are soft too
+        assert nodes == {"a": pl.N_ACCENT, "b": pl.N_ACCENT, "c": pl.N_SOFT, "x": pl.N_SOFT}
+        assert edges == {
+            ("a", "b"): pl.E_ACCENT,
+            ("b", "c"): pl.E_HL_FADED,
+            ("c", "x"): pl.E_SOFT,
+        }
+        # Only the last frame is highlighted
+        nodes, _ = by_key(p, pl.decode_states(p)[1])
+        assert pl.N_ACCENT not in nodes.values()
+
+    def test_directed_edges_one_way(self, capture):
+        g = ec.Graph(directed=True).add_nodes(list("ab")).add_edges([("a", "b"), ("b", "a")])
+        p = capture.play(g)
+        assert p["directed"] is True
+        assert edge_list(p) == [("a", "b"), ("b", "a")]
+
+    def test_filtered_steps(self, capture):
+        g = ec.karate_club()
+        g.bfs(source=1)
+        p = capture.filtered(g, kind="traverse")
+        states = [by_key(p, s)[0] for s in pl.decode_states(p)]
+        # The replay starts where the log does (karate_club() builds the graph), but the steps
+        # shown are only the traversal's, so every node is there from its first frame on
+        assert set(states[0].values()) == {pl.N_HIDDEN}
+        assert all(m["kind"] == "traverse" for m in p["frames"][1:-1])
+        assert all(pl.N_HIDDEN not in nodes.values() for nodes in states[1:])
+        assert len(states[-1]) == 34
+
+    def test_sampled(self, capture):
+        g = rand(300, 900).bfs(source="0")
+        whole = capture.play(g)
+        p = capture.play(g, max_frames=50)
+        n = whole["steps"]
+        assert p["steps"] == n and p["sampled"] is True
+        assert len(p["frames"]) == len(p["states"]) == len(p["at"]) == 50
+        # The frames of no group (before and after the traversal) are shown as they are
+        assert p["at"][:2] == [0, 1] and p["at"][-1] == n - 1
+        # A shown frame is the last of its run, and says which frames it stands for
+        every = pl.decode_states(whole)
+        start = 0
+        for k, (meta, states) in enumerate(zip(p["frames"], pl.decode_states(p))):
+            end = p["at"][k]
+            np.testing.assert_array_equal(states, every[end])
+            if start == end:
+                assert "span" not in meta
+                assert meta["narration"] == whole["frames"][end]["narration"]
+            else:
+                assert meta["span"] == [start, end]
+                assert meta["narration"] == (
+                    f"Steps {start + 1:,}–{end + 1:,} of {n:,}, in one frame. "
+                    + whole["frames"][end]["narration"]
+                )
+            start = end + 1
+        # A long replay comes with keyframes along the way
+        assert p["keys"][0] == 0
+
+    def test_step_frames_sources(self):
+        g = path("abc").bfs("a")
+        steps = list(g._steps)
+        rp = sr._replay(g, steps)
+        frames, sources = sr._step_frames(g, steps, rp)
+        assert len(sources) == len(frames)
+        assert sources[0] == 0 and sources[-1] == len(steps) - 1
+        assert sources == sorted(sources)
+        assert [s for f, s in zip(frames, sources) if f["kind"] == "traverse"] == [2] * 3
+
+
+# --- plot_traversal() ----------------------------------------------------------------------------
+
+
+class TestTraversal:
+    def test_states(self, capture):
+        g = ec.Graph().add_nodes(list("abcd")).add_edges([("a", "b"), ("a", "c"), ("b", "c")])
+        g.add_edge("c", "d")
+        p = capture.traversal(g, source=g.get_id_from_label("a"))
+        ids = {g.get_id_from_label(v): v for v in "abcd"}
+        assert p["player"] == "traversal" and p["algorithm"] == "BFS"
+        assert [ids[int(p["nodes"][i])] for i in p["order"]] == list("abcd")
+        states = pl.decode_states(p)
+        assert len(states) == p["steps"] == 5
+
+        def named(s):
+            nodes, edges = by_key(p, s)
+            return (
+                {ids[int(k)]: v for k, v in nodes.items()},
+                {(ids[int(a)], ids[int(b)]): v for (a, b), v in edges.items()},
+            )
+
+        nodes, edges = named(states[0])
+        # Before the first visit, the source is the frontier
+        assert nodes == {
+            "a": pl.N_FRONTIER,
+            "b": pl.N_UNVISITED,
+            "c": pl.N_UNVISITED,
+            "d": pl.N_UNVISITED,
+        }
+        assert set(edges.values()) == {pl.E_OTHER}
+        nodes, edges = named(states[2])
+        assert nodes == {
+            "a": pl.N_VISITED,
+            "b": pl.N_CURRENT,
+            "c": pl.N_FRONTIER,
+            "d": pl.N_UNVISITED,
+        }
+        assert {"".join(sorted(e)): v for e, v in edges.items()}["ab"] == pl.E_CURRENT
+        nodes, edges = named(states[4])
+        # b-c joins two visited nodes without being a tree edge
+        assert {"".join(sorted(e)): v for e, v in edges.items()} == {
+            "ab": pl.E_TREE,
+            "ac": pl.E_TREE,
+            "bc": pl.E_VISITED,
+            "cd": pl.E_CURRENT,
+        }
+        assert nodes["d"] == pl.N_CURRENT
+
+    def test_sampled(self, capture):
+        g = rand(200, 600)
+        source = g.get_id_from_label("0")
+        p = capture.traversal(g, source=source, max_frames=20)
+        whole = capture.traversal(g, source=source)
+        assert p["sampled"] and len(p["states"]) == 20 and p["at"][0] == 0
+        every = pl.decode_states(whole)
+        for k, states in enumerate(pl.decode_states(p)):
+            np.testing.assert_array_equal(states, every[p["at"][k]])
+        assert p["frames"][1]["span"] == [1, p["at"][1]]
+        assert "narration" not in p["frames"][1]
+
+
+# --- record_traversal().plot() -------------------------------------------------------------------
+
+
+def chain_frames(p, g):
+    """The chain payload's states as ({label: state}, {"ab": state}), frame by frame."""
+    label = {str(v): g.get_node(v).label for v in g.get_node_ids(limit=None)}
+    out = []
+    for s in pl.decode_states(p):
+        nodes, edges = by_key(p, s)
+        out.append(
+            (
+                {label[k]: v for k, v in nodes.items()},
+                {label[x] + label[y]: v for (x, y), v in edges.items()},
+            )
+        )
+    return out
+
+
+class TestChain:
+    def test_nodes_then_edges(self, capture):
+        g = path("abcd")
+        r = g.record_traversal()
+        r.select_nodes_by_id([g.get_id_from_label("a")]).trav_out().trav_out_edge()
+        p = capture.chain(r)
+        assert p["player"] == "chain"
+        assert [m["sel"] for m in p["frames"]] == ["nodes", "nodes", "edges"]
+        assert p["frames"][1]["op"] == "trav_out()"
+        (n0, e0), (n1, e1), (n2, e2) = chain_frames(p, g)
+        unvisited, other = pl.N_UNVISITED, pl.E_OTHER
+        # The selected nodes, and the edges at them
+        assert n0 == {"a": pl.N_SELECTED, "b": unvisited, "c": unvisited, "d": unvisited}
+        assert e0 == {"ab": pl.E_RELATED, "cb": other, "cd": other}
+        # Selected the step before, and not now
+        assert n1 == {"a": pl.N_PREV, "b": pl.N_SELECTED, "c": unvisited, "d": unvisited}
+        assert e1 == {"ab": pl.E_RELATED, "cb": pl.E_RELATED, "cd": other}
+        # The selected edges and their ends; nodes were selected the step before, not edges
+        assert n2 == {"a": pl.N_RELATED, "b": pl.N_RELATED, "c": pl.N_RELATED, "d": unvisited}
+        assert e2 == {"ab": pl.E_SELECTED, "cb": pl.E_SELECTED, "cd": other}
+
+    def test_selected_before(self, capture):
+        g = ec.Graph(directed=True).add_nodes(list("abc"))
+        g.add_edges([("a", "b"), ("b", "a"), ("b", "c")])
+        r = g.record_traversal()
+        r.select_nodes_by_id([g.get_id_from_label("a")]).trav_out().trav_both()
+        r.trav_out_edge().trav_reverse_edge()
+        p = capture.chain(r)
+        assert p["directed"] is True
+        frames = chain_frames(p, g)
+        # a, then b, then both b's neighbors (a again, and c)
+        nodes, _ = frames[2]
+        assert nodes == {"a": pl.N_SELECTED, "b": pl.N_PREV, "c": pl.N_SELECTED}
+        nodes, edges = frames[3]
+        assert edges == {"ab": pl.E_SELECTED, "ba": pl.E_OTHER, "bc": pl.E_OTHER}
+        nodes, edges = frames[4]
+        assert edges == {"ab": pl.E_PREV, "ba": pl.E_SELECTED, "bc": pl.E_OTHER}
+        assert nodes == {"a": pl.N_RELATED, "b": pl.N_RELATED, "c": pl.N_UNVISITED}
+
+    def test_sampled(self, capture):
+        g = path("abcd")
+        r = g.record_traversal().select_nodes_by_id([g.get_id_from_label("a")])
+        for _ in range(9):
+            r.trav_out()
+        p = capture.chain(r, max_frames=4)
+        assert p["steps"] == 10 and p["at"] == [0, 3, 6, 9]
+        assert [m.get("span") for m in p["frames"]] == [None, [1, 3], [4, 6], [7, 9]]
+        assert p["frames"][1]["op"] == "trav_out()"
