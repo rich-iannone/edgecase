@@ -4240,6 +4240,7 @@ class Graph:
     def plot(
         self,
         layout: str = "force",
+        dim: Optional[int] = None,
         color_by: Optional[str] = None,
         edge_color_by: Optional[str] = None,
         size_by: Optional[str] = None,
@@ -4270,7 +4271,7 @@ class Graph:
         filters: Optional[list] = None,
         legend: bool = True,
         edge_tone: str = "auto",
-        shade: bool = False,
+        shade: Optional[bool] = None,
         backend: str = "auto",
         explore: Union[bool, str] = False,
         reduce: Union[str, dict, None] = None,
@@ -4333,9 +4334,26 @@ class Graph:
             first. `"circular"` places nodes evenly
             on a circle in depth-first order (see `layout_circular()`), and `"random"` scatters
             them uniformly over the canvas. Any other string names a node attribute holding
-            `(x, y)` positions, such as the `"pos"` attribute the `layout_*()` methods set; the
-            positions are fitted to the canvas with `y` pointing up. `ValueError` is raised if
-            some node lacks the attribute or doesn't hold two numbers.
+            `(x, y)` positions, such as the `"pos"` attribute the `layout_*()` methods set, or
+            `(x, y, z)` positions, such as those of `layout_force(dim=3)`, drawn in 3D (see
+            `dim=`); the positions are fitted to the canvas with `y` pointing up, and `z` toward
+            the viewer. `ValueError` is raised if some node lacks the attribute or doesn't hold
+            two numbers, or three, as the others do.
+        dim
+            The number of dimensions to lay out and draw the graph in: `2`, or `3`, for a 3D
+            plot, drawn in perspective from a camera turned 15° about the vertical and tilted
+            20° toward the bottom of the plot (see `view=` for others), its nodes drawn far to
+            near, nearer ones larger, with their loops and the arrowheads pointing to them, and
+            those behind the middle of the layout faded toward the background, with their labels
+            (see `max_labels=`). `"force"` then lays the graph out in 3D, turned so that it spreads most
+            across the plot and least in depth, and `"random"` scatters the nodes in a cube.
+            A 3D plot's nodes aren't pushed apart nor its edges routed, so `node_overlap=` must
+            be `"auto"` or `"allow"` and `edge_routing=` `"auto"` or `"straight"`. If `None`
+            (default), it is `3` for a `layout=` attribute of `(x, y, z)` positions (or such
+            positions in `view=`) and `2` otherwise; `dim=2` draws such positions from above, by
+            their `x` and `y`. `dim=3` with `"circular"` or positions in 2D raises `ValueError`,
+            as does `dim=3` with `backend="viewer"` or `explore=`, which the viewer doesn't draw
+            yet, or with the `"backdrop"` of `reduce=`.
         color_by
             Node attribute to map to colors (e.g., `"community"`, `"type"` or `"pagerank"`). How
             values become colors is set by `color_scale=`: by default, an attribute holding
@@ -4439,7 +4457,10 @@ class Graph:
         max_labels
             The most node labels to draw, so that those of a large graph can be read. They are
             taken in order of priority (highlighted nodes first, then larger ones, then those
-            with more edges), leaving out any that would overlap a label taken before it. The
+            with more edges), leaving out any that would overlap a label taken before it. In a
+            3D plot (see `dim=`), the larger are those larger as drawn, so that of nodes of one
+            size the nearer come first, and a label is left out where a nearer node would cover
+            it, as it is however many are drawn; the labels fade with their nodes. The
             viewer chooses them again as it zooms, from the nodes in view. If `None` (default),
             every label is drawn for a graph of up to 50 nodes, and otherwise 30 of them. `0`
             draws none, as `show_labels=False` does. Anything but `None` or a whole number 0 or
@@ -4525,11 +4546,17 @@ class Graph:
             and `"frame"`, the box `(x, y, width, height)` that zoom 1 fits, which is otherwise
             fitted to them. The viewer's "Capture view" button (the camera by the zoom buttons,
             or `C`) copies the call with `view=` at its camera, and once its simulation has moved
-            the nodes, with their positions and frame. A dict of other keys, a zoom of 0 or
-            less, a frame without positions or positions without a node of the graph raise
-            `ValueError` (IDs not in the graph are left out), and a value that isn't a finite
-            number `TypeError`. Default is `None`, for the graph fitted to the box, framed as
-            usual.
+            the nodes, with their positions and frame. A 3D plot's view (see `dim=`) can also
+            have `"z"`, the target's depth, with `"x"` and `"y"` the point that the camera turns
+            about (the middle of the layout by default), drawn where the middle is, and the
+            camera's turn: `"yaw"`, in degrees about the vertical (from -180 to 180, by default
+            15), and `"pitch"`, in degrees toward the bottom of the plot (from -90 to 90, by
+            default 20); the zoom moves the camera in toward the point. Its `"positions"` are
+            then `(x, y, z)`. A dict of other keys, a zoom of 0 or less, a frame without
+            positions, positions without a node of the graph, or `"z"`, `"yaw"` or `"pitch"` in a
+            2D plot raise `ValueError` (IDs not in the graph are left out), and a value that isn't
+            a finite number `TypeError`. Default is `None`, for the graph fitted to the box,
+            framed as usual.
         filters
             What to leave out of the plot, as the viewer's filters do (see
             `StepPlayer.filters`): a list of dicts, each with `"attr"`, an attribute's name,
@@ -4561,7 +4588,8 @@ class Graph:
         shade
             Whether to shade the nodes as spheres, lit from the upper left: lighter there and
             darker toward the far side, with the node's color in between, alike in each backend.
-            Default is `False`, for flat nodes.
+            If `None` (default), the nodes of a 3D plot (see `dim=`) are shaded, and others are
+            flat.
         backend
             What the edges and nodes are drawn as: `"svg"`, an SVG element each, or `"png"`, an
             image of the edges and one of the nodes in the SVG, with the edges drawn by their
@@ -4696,7 +4724,8 @@ class Graph:
             unknown, `edge_tone="log"` is given with `backend="svg"`,
             `width=` is a string other than a CSS length or without `backend="viewer"`,
             `output=` has an extension other than `.html`, `.svg` or `.png`, `explore=` is given
-            with `backend="viewer"` or names a file other than an `.html` one, `forces=` has an
+            with `backend="viewer"` or names a file other than an `.html` one, `dim=` is other
+            than `2`, `3` or `None` or meets what a 3D plot can't draw (see `dim=`), `forces=` has an
             unknown key or a value out of range (see `forces=`), `reduce=` is of an unknown
             kind, has an unknown option or one out of range, names a core, a node or (as `"by"`)
             an attribute the graph doesn't have, finds no core small enough, or asks for
@@ -4835,6 +4864,15 @@ class Graph:
         graph.plot(reduce={"to": "sample", "by": "community", "max": 300}, seed=1)
         ```
 
+        `dim=3` lays the graph out in three dimensions and draws it in perspective, from a
+        camera turned a little about the vertical and tilted toward the bottom of the plot:
+        nearer nodes are larger and drawn over those farther away, whose labels they hide, and
+        what lies behind the middle fades toward the background:
+
+        ```{python}
+        ec.karate_club().plot(dim=3, color_by="faction", seed=1)
+        ```
+
         Curved edges and the dark theme give a different look:
 
         ```{python}
@@ -4883,6 +4921,7 @@ class Graph:
             graph,
             call=call,
             layout=layout,
+            dim=dim,
             color_by=color_by,
             edge_color_by=edge_color_by,
             size_by=size_by,
@@ -7702,9 +7741,15 @@ class Graph:
         of a cube, each at the same distance from the center:
 
         ```{python}
-        pos = ec.Graph().add_hypercube_graph(3).layout_force(dim=3, seed=4, return_dict=True)
+        pos = ec.Graph().add_hypercube_graph(3).layout_force(dim=3, seed=9, return_dict=True)
 
         sorted({round(sum(c * c for c in p) ** 0.5, 2) for p in pos.values()})
+        ```
+
+        `plot()` draws the positions in 3D, in perspective, the nearer corners larger:
+
+        ```{python}
+        ec.Graph().add_hypercube_graph(3).layout_force(dim=3, seed=9).plot(layout="pos")
         ```
 
         [Layouts](../user-guide/layouts.qmd#force-directed-layouts) compares the force-directed
