@@ -1082,7 +1082,7 @@ class TestStoredLayoutPlotting:
         g = ec.Graph().add_node(label="low").add_node(label="high")
         g._graph.set_node_attr(1, "pos", [0.0, 0.0])
         g._graph.set_node_attr(2, "pos", [0.0, 1.0])
-        pos = _stored_layout(g, [1, 2], "pos", 600.0, 400.0)
+        pos, _ = _stored_layout(g, [1, 2], "pos", 600.0, 400.0)
         assert pos["2"][1] < pos["1"][1]  # SVG y grows downward
 
     def test_unknown_layout_message(self):
