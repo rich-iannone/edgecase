@@ -1,5 +1,6 @@
 """Tests for `plot(reduce=...)`: the summary graphs it draws (`edgecase.reduction`)."""
 
+import base64
 import json
 import math
 import random
@@ -8,8 +9,11 @@ from collections import Counter
 
 import edgecase as ec
 import pytest
-from edgecase._core import block_summary, core_nodes, walk_sample
+from edgecase._core import Scene, block_summary, core_nodes, draw_backdrop, walk_sample
 from edgecase.reduction import _count, _of, reduce_options, reduced
+from edgecase.svg_renderer import BACKDROP_COLORS
+
+from tests.test_raster import FILL, LIGHTS, PAIRS, _decode, _pixel, _rgb
 
 
 def _counts(graph, block_of):
@@ -39,7 +43,7 @@ class TestBlockSummary:
     def test_louvain_matches_a_hand_count(self):
         graph = ec.karate_club()
         partition = graph.cmty_louvain(return_dict=True)
-        sizes, inside, hubs, links, left_out = block_summary(graph._graph)
+        sizes, inside, hubs, links, left_out, _ = block_summary(graph._graph)
         want_sizes, want_inside, want_between, want_left = _counts(graph, partition)
         assert sizes == [want_sizes[b] for b in range(len(sizes))]
         assert inside == [want_inside[b] for b in range(len(sizes))]
@@ -50,7 +54,7 @@ class TestBlockSummary:
     def test_hub_has_the_most_edge_ends(self):
         graph = ec.karate_club()
         partition = graph.cmty_louvain(return_dict=True)
-        _, _, hubs, _, _ = block_summary(graph._graph)
+        _, _, hubs, _, _, _ = block_summary(graph._graph)
         ends = Counter()
         for _, s, t in graph.get_edges_as_tuples():
             ends[s] += 1
@@ -64,7 +68,7 @@ class TestBlockSummary:
     def test_given_blocks_leave_out_the_other_nodes(self):
         graph = _directed()
         block_of = {1: 0, 2: 0, 3: 1, 4: 1}
-        sizes, inside, _, links, left_out = block_summary(
+        sizes, inside, _, links, left_out, _ = block_summary(
             graph._graph, (list(block_of), list(block_of.values()))
         )
         want_sizes, want_inside, want_between, want_left = _counts(graph, block_of)
@@ -76,7 +80,7 @@ class TestBlockSummary:
 
     def test_directed_louvain_takes_the_graph_as_undirected(self):
         graph = _directed()
-        sizes, inside, _, links, left_out = block_summary(graph._graph)
+        sizes, inside, _, links, left_out, _ = block_summary(graph._graph)
         assert sum(sizes) == 5 and left_out == 0
         assert sum(inside) + sum(k for *_, k in links) == graph.count_edges()
 
@@ -193,6 +197,8 @@ class TestCommunities:
             ({"to": "sample", "resolution": -1}, ValueError, "'resolution'"),
             ({"to": "sample", "by": 3}, TypeError, "'by'"),
             ({"to": "sample", "by": "nope"}, ValueError, "no node has a value of 'nope'"),
+            ({"to": "core", "backdrop": 1}, TypeError, "'backdrop' must be True or False"),
+            ({"to": "communities", "backdrop": "yes"}, TypeError, "'backdrop'"),
         ],
     )
     def test_bad_reduce_raises(self, reduce, error, match):
@@ -202,13 +208,16 @@ class TestCommunities:
     def test_options_take_defaults(self):
         assert reduce_options("communities") == (
             "communities",
-            {"by": None, "resolution": 1.0, "max": 500},
+            {"by": None, "resolution": 1.0, "max": 500, "backdrop": False},
         )
-        assert reduce_options("core") == ("core", {"k": None, "max": 20_000})
-        assert reduce_options({"to": "ego", "radius": 2}) == ("ego", {"nodes": None, "radius": 2})
+        assert reduce_options("core") == ("core", {"k": None, "max": 20_000, "backdrop": False})
+        assert reduce_options({"to": "ego", "radius": 2}) == (
+            "ego",
+            {"nodes": None, "radius": 2, "backdrop": False},
+        )
         assert reduce_options("sample") == (
             "sample",
-            {"by": None, "resolution": 1.0, "max": 2000, "seed": 42},
+            {"by": None, "resolution": 1.0, "max": 2000, "seed": 42, "backdrop": False},
         )
 
     def test_unknown_kind_names_the_kinds(self):
@@ -708,3 +717,137 @@ class TestNote:
         texts = _texts(legend)
         assert texts[0] == "group" and _note(texts, "Sample") == texts[-4:]
         assert texts[-1] == "from 8 groups by group"
+
+
+def _frame(legend_w=0.0, legend_h=0.0):
+    # Nodes a, b and c of a frame of 200 by 100, at the ends and under the middle as in
+    # test_raster.py, in FILL, with no edges
+    scene = Scene(
+        200,
+        100,
+        viewbox=(0.0, 0.0, 200.0, 100.0),
+        colors=PAIRS,
+        legend_w=legend_w,
+        legend_h=legend_h,
+    )
+    scene.set_nodes(
+        ["1", "2", "3"], [20.0, 180.0, 100.0], [50.0, 50.0, 85.0], [10.0] * 3, [1] * 3, [1] * 3,
+        [0.0] * 3, [1.0] * 3, [0, 1, 2], ["{}"] * 3,
+    )  # fmt: skip
+    return scene
+
+
+def _behind():
+    # a, b and c, which the frame places, a-b drawn along its middle, d and e out from b, and
+    # f-g, which no path joins to them
+    graph = ec.Graph().add_nodes(["a", "b", "c", "d", "e", "f", "g"])
+    return graph.add_edges([("a", "b"), ("b", "d"), ("d", "e"), ("f", "g")])
+
+
+def _alpha(backdrop, x, y):
+    return _pixel(_decode(backdrop.png()), x, y)[3]
+
+
+def _without_backdrop(svg):
+    return re.sub(r'<g class="ec-backdrop">.*?</g>\n', "", svg, count=1, flags=re.S)
+
+
+class TestBackdrop:
+    def test_the_summary_places_the_graph(self):
+        drawn = draw_backdrop(_behind()._graph, _frame(), [1, 2, 3])
+        assert drawn.size == (400, 200)
+        # a-b along the middle, c's dot under the middle, nothing between them
+        assert _alpha(drawn, 200, 100) > 0 and _alpha(drawn, 200, 170) > 0
+        assert _alpha(drawn, 200, 20) == 0 and _alpha(drawn, 200, 135) == 0
+        # f and g are left out, with their edge
+        assert (drawn.placed, drawn.edges) == (5, 3)
+
+    def test_the_legend_is_left_clear(self):
+        drawn = draw_backdrop(_behind()._graph, _frame(legend_w=50.0, legend_h=20.0), [1, 2, 3])
+        image = _decode(drawn.png())
+        assert _pixel(image, 290, 100)[3] > 0
+        assert all(_pixel(image, x, y)[3] == 0 for y in range(200) for x in range(300, 400))
+        # c's dot is in the band
+        assert all(_pixel(image, x, y)[3] == 0 for y in range(160, 200) for x in range(400))
+
+    def test_it_goes_under_the_edges_and_nodes(self):
+        scene = _frame()
+        drawn = draw_backdrop(_behind()._graph, scene, [1, 2, 3])
+        image = _decode(scene.png(LIGHTS, "#ffffff", 2.0, under=(drawn, "#ff0000")))
+        r, g, b = _pixel(image, 200, 100)[:3]
+        assert r == 255 and g == b < 255
+        assert _pixel(image, 200, 20)[:3] == (255, 255, 255)
+        assert _pixel(image, 40, 100)[:3] == _rgb(FILL)
+        with pytest.raises(ValueError, match="another size or scale"):
+            scene.png(LIGHTS, "#ffffff", 3.0, under=(drawn, "#ff0000"))
+
+    def test_the_same_every_time(self):
+        graph, scene = _behind(), _frame()
+        png = draw_backdrop(graph._graph, scene, [1, 2, 3]).png()
+        assert png == draw_backdrop(graph._graph, scene, [1, 2, 3]).png()
+        # d and e stray from b by the seed's steps
+        assert png != draw_backdrop(graph._graph, scene, [1, 2, 3], seed=7).png()
+
+    def test_communities_spread_around_their_nodes(self):
+        graph = _planted(groups=3, size=40)
+        reduce = {"to": "communities", "by": "group", "backdrop": True}
+        svg = graph.plot(reduce=reduce, seed=1, show_labels=False).svg
+        group = re.search(r'<g class="ec-backdrop">.*?</g>', svg, flags=re.S).group(0)
+        box = re.search(r'<image x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"', group)
+        x0, y0, w, h = map(float, box.groups())
+        href = re.search(r'href="data:image/png;base64,([^"]+)"', group).group(1)
+        image = _decode(base64.b64decode(href))
+        width, height = image[0], image[1]
+        centers = re.findall(r'<circle[^>]* cx="([-\d.]+)" cy="([-\d.]+)"', svg)
+        assert len(centers) == 3
+        for cx, cy in centers:
+            px = int((float(cx) - x0) / w * width)
+            py = int((float(cy) - y0) / h * height)
+            assert _pixel(image, px, py)[3] > 0
+
+    def test_in_every_figure_backend(self, tmp_path):
+        graph = ec.les_miserables()
+        reduce = {"to": "ego", "nodes": "Javert"}
+        backdrop = {**reduce, "backdrop": True}
+        for backend in ("svg", "png", "auto"):
+            # In a theme of its own, whose colors the SVG has in place, rather than as variables
+            args = {"seed": 1, "backend": backend, "theme": "light"}
+            plain = graph.plot(reduce=reduce, **args)
+            drawn = graph.plot(reduce=backdrop, **args)
+            svg = drawn.svg
+            assert 'class="ec-backdrop"' in svg and 'class="ec-backdrop"' in drawn._repr_html_()
+            # Under the rest, which it leaves as it was
+            if backend == "svg":
+                assert svg.index('class="ec-backdrop"') < svg.index("<circle")
+            assert _without_backdrop(svg) == plain.svg
+            plain.save(tmp_path / "plain.png")
+            drawn.save(tmp_path / "drawn.png")
+            assert (tmp_path / "plain.png").read_bytes() != (tmp_path / "drawn.png").read_bytes()
+        # Asked not to, as without it
+        off = graph.plot(reduce={**reduce, "backdrop": False}, seed=1).svg
+        assert off == graph.plot(reduce=reduce, seed=1).svg and "ec-backdrop" not in off
+
+    def test_in_the_themes_color(self):
+        reduce = {"to": "core", "backdrop": True}
+        for theme, color in zip(("light", "dark"), BACKDROP_COLORS):
+            svg = ec.karate_club().plot(reduce=reduce, seed=1, theme=theme).svg
+            assert f'fill="{color}" mask="url(#ec-backdrop-' in svg
+
+    def test_not_in_the_viewer(self, tmp_path):
+        graph = ec.karate_club()
+        with pytest.raises(ValueError, match="the viewer doesn't draw it"):
+            graph.plot(reduce={"to": "core", "backdrop": True}, backend="viewer")
+        # Nor in an Explore button's
+        file = tmp_path / "explore.html"
+        player = graph.plot(reduce={"to": "core", "backdrop": True}, explore=file)
+        assert "ec-backdrop" in player.svg and "ec-backdrop" not in file.read_text()
+
+    def test_its_arguments_are_checked(self):
+        graph, scene = _behind(), _frame()
+        with pytest.raises(ValueError, match="one for each of the scene's 3 nodes, not 2"):
+            draw_backdrop(graph._graph, scene, [1, 2])
+        with pytest.raises(ValueError, match="the graph has no node 99"):
+            draw_backdrop(graph._graph, scene, [1, 2, 99])
+        blocks = block_summary(graph._graph)[5]
+        with pytest.raises(ValueError, match="no block 99"):
+            draw_backdrop(graph._graph, scene, [0, 1, 99], blocks)
