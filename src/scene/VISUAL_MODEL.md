@@ -139,26 +139,39 @@ With `highlight=`, each node and edge has a level: 0 (muted), 1 (soft) or 2 (acc
 
 ## In 3D
 
-A plot with `dim=3` is drawn from (x, y, z) positions by a camera (`space.rs`); the viewer doesn't
-draw 3D yet.
+A plot with `dim=3` is drawn from (x, y, z) positions by a camera (`space.rs`). The static
+backends are given the scene projected; the viewer is given the nodes' z and the camera's `space`
+(the middle, `R` and the home turn, `payload.rs`) and projects them itself, the marks in the
+shaders (`see()` in `SPACE`, used by `LINK_VS` and `POINT_VS`) and the labels and picking in
+JavaScript (`seen()`).
 
 - The camera targets the middle of the layout's box from a turn (yaw about the vertical, then
   pitch about the horizontal; home is 15° and 20°), at `focal = R / sin 15°` over the zoom, where
   `R` is the radius of the sphere about the middle that holds every node (`Space`, `Eye`).
 - A point at depth `w` toward the eye is drawn at its turned (x, y) times `focal / (d − w)`, `d`
   being the eye's distance, and its node's radius grows by `√zoom · d / (d − w)`; within
-  `NEAR` (0.1) of `d` of the eye, or behind it, it isn't drawn (`Eye::see()`).
+  `NEAR` (0.1) of `d` of the eye, or behind it, it isn't drawn (`Eye::see()`, `see()`).
 - Behind the target, nodes, edges (by their middles) and the nodes' labels fade toward the
-  background by `FADE_MAX · min(−w / R, 1)`, with `FADE_MAX` 0.65, in 16 steps (`Eye::fade_step()`).
+  background by `FADE_MAX · min(−w / R, 1)`, with `FADE_MAX` 0.65, in `FADE_STEPS` (16) steps
+  (`Eye::fade_step()`; `faded()` in `SPACE`, and `fadedColor()` for the labels). The colors are
+  mixed in OKLab (`towardBg()`); an edge's fade takes its opacity down, a node's its color.
 - Painter's order: edges far to near by their middles, then nodes far to near, each within its
-  highlight level; the labels are drawn over them all, as in 2D.
+  highlight level; the labels are drawn over them all, as in 2D. The viewer orders the nodes
+  itself (`seen()`'s `order`), and the edges not at all: their density adds up the same in any
+  order.
+- The viewer's camera turns about its target: a drag turns it (and it glides on), a right-drag,
+  or a drag with Ctrl or ⌘, pans, and the wheel, a double click and the buttons zoom as in 2D;
+  on a touch screen one finger turns it and two pan and pinch. A view's `z` is the target's
+  depth, beside its `x` and `y`.
 - Arrowheads grow with the node they point at, by `grow` (zoom and perspective):
   `zoomed = clamp(min(grow, r_tgt / (4·base)), min(1, grow / √zoom), 3)`, so that those pointing
   at far nodes shrink by their perspective (`builder.rs` head widths). Self-loops are drawn at
   their node's radius as drawn. Edge widths, edge labels and the font stay as in 2D.
 - Node labels are taken in order of level, radius as drawn (so that of nodes of one size the
   nearer come first), degree and index, and a label is left out where the disc of a node drawn
-  after its own crosses its box, however many are drawn (`labels::Cover`).
+  after its own crosses its box, however many are drawn (`labels::Cover`; `coverOf()`). Of more
+  than 5,000 nodes, the viewer takes them again in that order only once the camera stops, and of
+  more than 100,000 it orders the nodes and draws the labels only then.
 
 ## Differences by design
 
@@ -184,6 +197,8 @@ The parity tests measure these, and their tolerances allow for them.
   the node, but a curved edge's shows past its arrowhead's tip.
 - The browser antialiases the SVG's strokes its own way, thin ones most (on Linux, by up to 3 of
   255 over the pixels drawn).
+- In 3D, the viewer's shaders fade a mark's color without rounding it to 8 bits, as the scene's
+  colors are, and keep its alpha.
 
 ## Shared constants
 
@@ -228,3 +243,6 @@ The parity tests measure these, and their tolerances allow for them.
 | `EDGE_FONT` | 10 | `svg::draw_edge_labels()` | `labelLayer()` |
 | `EDGE_LABEL_OPACITY` | 0.7 | `svg::draw_edge_labels()` | `labelLayer()` |
 | `HALO` | 3 | `svg::draw_edge_labels()` | `labelLayer()` |
+| `NEAR` | 0.1 | `space::Eye` | `SPACE`, `seen()` |
+| `FADE_MAX` | 0.65 | `space::Eye` | `SPACE`, `fadedColor()` |
+| `FADE_STEPS` | 16 | `space::Eye` | `SPACE`, `seen()`, `fadedColor()` |
