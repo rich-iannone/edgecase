@@ -538,9 +538,11 @@ function renderer(canvas, data) {
   // The last is 1 for a node hidden
   const styleTable = () => table(gl, n, (t, j, i) => t.set([at(data.border, i), at(data.border_width, i), at(data.border_opacity, i), at(data.hidden, i)], j));
   let styles = styleTable();
-  // A 3D scene's z, which the camera sees with x and y (see `SPACE`)
-  const zTable = (into) => table(gl, data.z === null ? 0 : n, (t, j, i) => t.set([at(data.z, i), 0, 0, 0], j), into);
-  let zs = zTable();
+  // A 3D scene's z, which the camera sees with x and y (see `SPACE`), made again where the plot
+  // goes between 2D and 3D
+  const zCount = () => (data.z === null ? 0 : n);
+  const zTable = (into) => table(gl, zCount(), (t, j, i) => t.set([at(data.z, i), 0, 0, 0], j), into);
+  let zs = zTable(), zOf = zCount();
   let colors = null;
 
   // Edges: a strip per instance, along a quadratic curve (or a self-loop's two cubic ones) in
@@ -811,7 +813,11 @@ function renderer(canvas, data) {
       if (["width", "opacity", "color"].some((name) => names.includes(name))) lone = null;
       // As the simulation moves the nodes, a frame at a time, in place
       if (["x", "y", "r", "fill"].some((name) => names.includes(name))) nodes = nodeTable(nodes);
-      if (names.includes("z")) zs = zTable(zs);
+      if (names.includes("z") && zCount() === zOf) zs = zTable(zs);
+      else if (names.includes("z")) {
+        gl.deleteTexture(zs);
+        [zs, zOf] = [zTable(), zCount()];
+      }
       if (["border", "border_width", "border_opacity", "hidden"].some((name) => names.includes(name))) {
         gl.deleteTexture(styles);
         styles = styleTable();
@@ -1253,10 +1259,13 @@ export function mount(root, buffer, options = {}) {
   canvas.tabIndex = 0;
   canvas.className = "ec-grab";
   canvas.setAttribute("role", "img");
-  const moves = header.space
-    ? "Drag to turn it, and right-drag or drag with Ctrl or Command to pan, or on a touch screen drag with one finger to turn it and two to pan"
-    : "Drag to pan";
-  canvas.setAttribute("aria-label", `Graph of ${header.nodes} nodes and ${header.edges} edges. ${moves}; zoom with the buttons, the keys + and -, or the wheel once clicked; F for full screen; hover over a node or an edge for its details; click one to select it, with Shift to add it, Shift and drag to lasso nodes, Esc to clear; / to search the nodes; the Settings button opens the plot's controls, where the Layout tab runs a force layout, while which a node can be dragged`);
+  // Said again when the Layout tab switches between 2D and 3D
+  const describe = () => {
+    const moves = space
+      ? "Drag to turn it, and right-drag or drag with Ctrl or Command to pan, or on a touch screen drag with one finger to turn it and two to pan"
+      : "Drag to pan";
+    canvas.setAttribute("aria-label", `Graph of ${header.nodes} nodes and ${header.edges} edges. ${moves}; zoom with the buttons, the keys + and -, or the wheel once clicked; F for full screen; hover over a node or an edge for its details; click one to select it, with Shift to add it, Shift and drag to lasso nodes, Esc to clear; / to search the nodes; the Settings button opens the plot's controls, where the Layout tab runs a force layout, while which a node can be dragged, and switches between 2D and 3D`);
+  };
   // In 3D a touch turns the camera rather than scrolling the page
   if (header.space) canvas.style.touchAction = "none";
   root.prepend(canvas);
@@ -1321,13 +1330,14 @@ export function mount(root, buffer, options = {}) {
   // the canvas as the SVG's viewBox fits its box. In 3D (`space`), the point that it turns about
   // (its target, `cx`, `cy` and `z`), its turn (`yaw` and `pitch`, in degrees) and its zoom, as
   // `eyeFor()` has them; what it sees is drawn as a 2D scene at the frame's middle at zoom 1
-  // (`flat()`), where it draws the target at the layout's middle
+  // (`flat()`), where it draws the target at the layout's middle. The Layout tab switches between
+  // the two (see `setSpace()`)
   const [vx, vy, vw, vh] = header.viewbox;
-  const space = header.space ?? null;
+  let space = header.space ?? null;
+  describe();
   const flatHome = { cx: vx + vw / 2, cy: vy + vh / 2, zoom: 1 };
-  const home = space
-    ? { cx: space.center[0], cy: space.center[1], z: space.center[2], yaw: space.yaw, pitch: space.pitch, zoom: 1 }
-    : flatHome;
+  const homeOf = (s) => (s ? { cx: s.center[0], cy: s.center[1], z: s.center[2], yaw: s.yaw, pitch: s.pitch, zoom: 1 } : flatHome);
+  let home = homeOf(space);
   const cam = { ...home };
   const flat = () => (space ? flatHome : cam);
   const fit = (w, h) => Math.min(w / vw, h / vh);
@@ -1354,7 +1364,8 @@ export function mount(root, buffer, options = {}) {
   // cosines of the yaw and the pitch, where it draws the target and the eye's distance from it at
   // the zoom and at zoom 1, the square root of the zoom, and the layout's radius, as `SPACE` takes
   // them. The eye stands where a sphere of the layout's radius fills the field of view, 30 degrees
-  const focal = space ? space.radius / Math.sin(Math.PI / 12) : 0;
+  const focalOf = (s) => (s ? s.radius / Math.sin(Math.PI / 12) : 0);
+  let focal = focalOf(space);
   function eyeFor(c) {
     const yaw = (c.yaw * Math.PI) / 180, pitch = (c.pitch * Math.PI) / 180;
     return {
@@ -2109,7 +2120,7 @@ export function mount(root, buffer, options = {}) {
   const down = new Map();
   let pinch = null, active = false;
   let tap = null, press = null, spin = null;
-  if (space) canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  canvas.addEventListener("contextmenu", (e) => { if (space) e.preventDefault(); });
   canvas.addEventListener("pointerdown", (e) => {
     if (e.pointerType === "mouse" && e.button !== 0 && !(space && e.button === 2)) return;
     cancelAnimationFrame(flight);
@@ -2478,16 +2489,15 @@ export function mount(root, buffer, options = {}) {
     for (const name of ["gravity", "repulsion", "link_strength", "link_distance", "friction", "collision"]) out[name] = v[name];
     return out;
   }
-  // Warm at first, then from where it was, or `alpha` (and warm again once settled)
+  // Warm at first, then from where it was, or `alpha` (and warm again once settled). In 3D, in
+  // (x, y, z)
   function runSim(alpha) {
-    // In 2D only, for now
-    if (space) return;
     if (!sim.engine) {
       // The nodes' own columns, which the steps take the place of, kept to be restored
       sim.start ??= { x: data.x, y: data.y, z: data.z };
       const n = header.nodes, own = (col) => (typeof col === "number" ? new Float32Array(n).fill(col) : col.slice());
       sim.engine = engine({
-        n, m: header.edges, frame: header.viewbox, x: own(data.x), y: own(data.y), r: cloned(data.r),
+        n, m: header.edges, frame: header.viewbox, x: own(data.x), y: own(data.y), z: space ? own(data.z) : null, r: cloned(data.r),
         src: cloned(data.src), tgt: cloned(data.tgt), cluster: cloned(data.cluster), groups: header.cluster?.count ?? 0,
         forces: forces(), alpha: alpha ?? WARM, unit: options.forces?.unit ?? null,
       }, took);
@@ -2510,12 +2520,15 @@ export function mount(root, buffer, options = {}) {
     sim.engine?.stop();
     cancelAnimationFrame(sim.frame);
     Object.assign(sim, { engine: null, frame: 0, busy: false, drag: null, moved: false, ticks: 0, alpha: 0 });
+    // In the payload's dimensions too, from its home
     if (sim.start) {
       data.x = sim.start.x;
       data.y = sim.start.y;
       data.z = sim.start.z;
       sim.start = null;
       r.update(["x", "y", "z"]);
+      if ((data.z !== null) !== Boolean(space)) setSpace(header.space ?? null);
+      panelControls.set("dim", header.space ? "3" : "2");
     }
     repick();
     setStatus("off");
@@ -2527,9 +2540,10 @@ export function mount(root, buffer, options = {}) {
     if (!sim.engine) return;
     data.x = out.x;
     data.y = out.y;
+    if (out.z) data.z = out.z;
     sim.alpha = out.alpha;
     sim.ticks++;
-    r.update(["x", "y"]);
+    r.update(out.z ? ["x", "y", "z"] : ["x", "y"]);
     sim.stale = true;
     if (!sim.moved) {
       sim.moved = true;
@@ -2554,18 +2568,32 @@ export function mount(root, buffer, options = {}) {
       loop();
     });
   }
-  // A node dragged: held where the pointer has it, from where it was pressed
+  // A node dragged: held where the pointer has it, from where it was pressed. In 3D it moves in
+  // the plane that faces the camera at its depth (`w`, toward the eye), where the camera draws it
   function grab(i, e) {
     const [x, y] = toScene(e.clientX, e.clientY);
-    sim.drag = { id: e.pointerId, node: i, dx: at(data.x, i) - x, dy: at(data.y, i) - y };
-    sim.engine.send("pin", i, at(data.x, i), at(data.y, i));
+    if (space) {
+      const s = seen(true);
+      sim.drag = { id: e.pointerId, node: i, dx: s.x[i] - x, dy: s.y[i] - y, w: s.depth[i] };
+      sim.engine.send("pin", i, at(data.x, i), at(data.y, i), at(data.z, i));
+    } else {
+      sim.drag = { id: e.pointerId, node: i, dx: at(data.x, i) - x, dy: at(data.y, i) - y };
+      sim.engine.send("pin", i, at(data.x, i), at(data.y, i));
+    }
     sim.engine.send("hold", true);
     setStatus("running");
     loop();
   }
   function dragTo(ex, ey) {
     const [x, y] = toScene(ex, ey), d = sim.drag;
-    sim.engine?.send("pin", d.node, x + d.dx, y + d.dy);
+    if (!space) {
+      sim.engine?.send("pin", d.node, x + d.dx, y + d.dy);
+      return;
+    }
+    // Back from where it's drawn (see `seen()`), at its depth
+    const e = eyeFor(cam), [tx, ty, tz] = e.target, [ax, ay, dist] = e.eye, k = (dist - d.w) / focal;
+    const [qx, qy, qz] = unturned(e, (x + d.dx - ax) * k, (y + d.dy - ay) * k, d.w);
+    sim.engine?.send("pin", d.node, tx + qx, ty + qy, tz + qz);
   }
   function letDrop() {
     const d = sim.drag;
@@ -2580,6 +2608,84 @@ export function mount(root, buffer, options = {}) {
   function setStatus(s) {
     sim.status = s;
     syncRun();
+  }
+  // The Layout tab's switch between 2D and 3D (`three`). Into 3D, the nodes go on the plane z = 0
+  // with their depths jiggled (seeded, by a quarter of their mean spacing either way) and the
+  // simulation runs in 3D (from `DEEP`, to lift them off it), seen from the home turn about the
+  // middle of their box; into 2D, they keep the x and y that the camera sees them at, without its
+  // perspective, as the camera draws its target's plane, and the simulation goes on if it was
+  // running
+  const DEEP = 0.3;
+  function setDim(three) {
+    if (Boolean(space) === three) return;
+    const n = header.nodes, running = sim.status === "running";
+    sim.engine?.stop();
+    cancelAnimationFrame(sim.frame);
+    sim.start ??= { x: data.x, y: data.y, z: data.z };
+    Object.assign(sim, { engine: null, frame: 0, busy: false, drag: null, moved: true, ticks: 0, alpha: 0 });
+    const x = new Float32Array(n), y = new Float32Array(n);
+    if (three) {
+      const [x0, y0, x1, y1] = extent(false), mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+      const spread = 0.5 * Math.sqrt(Math.max((x1 - x0) * (y1 - y0), 1) / Math.max(n, 1));
+      const z = new Float32Array(n);
+      let s = 0x9e3779b9, far = 0;
+      for (let i = 0; i < n; i++) {
+        s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
+        [x[i], y[i], z[i]] = [at(data.x, i), at(data.y, i), ((s >>> 0) / 4294967296 - 0.5) * spread];
+        far = Math.max(far, Math.hypot(x[i] - mx, y[i] - my, z[i]));
+      }
+      Object.assign(data, { x, y, z });
+      setSpace({ center: [mx, my, 0], radius: Math.max(far, 1), yaw: 15, pitch: 20 });
+      r.update(["x", "y", "z"]);
+      runSim(DEEP);
+    } else {
+      const e = eyeFor(cam), [tx, ty, tz] = e.target, [sy, cy, sp, cp] = e.turn, [ax, ay] = e.eye;
+      for (let i = 0; i < n; i++) {
+        const qx = at(data.x, i) - tx, qy = at(data.y, i) - ty, qz = at(data.z, i) - tz;
+        x[i] = cam.cx + cy * qx - sy * qz;
+        y[i] = cam.cy + cp * qy - sp * (sy * qx + cy * qz);
+      }
+      // The target's plane drawn where it was, at the zoom
+      const to = { cx: cam.cx - (ax - flatHome.cx) / cam.zoom, cy: cam.cy - (ay - flatHome.cy) / cam.zoom, zoom: cam.zoom };
+      Object.assign(data, { x, y, z: null });
+      setSpace(null, to);
+      r.update(["x", "y", "z"]);
+      if (running) runSim();
+      else if (sim.status !== "off") setStatus("paused");
+    }
+    syncRun();
+    keepNodes();
+    redraw();
+  }
+  // The plot drawn in 3D in the space `s` (as the payload's header has one) or in 2D (null), with
+  // the camera at `to`, or else at the home view: what the pointer does, the picker, and in 2D
+  // the nodes in the order of their levels, as the builder draws them (the payload's own order
+  // where it is a 2D one)
+  const ownOrder = orig.order;
+  function setSpace(s, to) {
+    space = s;
+    focal = focalOf(s);
+    home = homeOf(s);
+    for (const k of ["z", "yaw", "pitch"]) delete cam[k];
+    Object.assign(cam, to ?? homeView());
+    seenAs = null;
+    describe();
+    canvas.style.touchAction = lassoOn || space ? "none" : "";
+    const order = s || !header.space ? ownOrder : flatOrder();
+    if (orig.order !== order) {
+      orig.order = order;
+      relook();
+    }
+    if (!space && data.order !== styled.order) {
+      data.order = styled.order;
+      r.update(["order"]);
+    }
+    repick();
+  }
+  function flatOrder() {
+    const level = data.node_level;
+    const out = Uint32Array.from({ length: header.nodes }, (_, i) => i);
+    return level === null ? out : out.sort((a, b) => at(level, a) - at(level, b) || a - b);
   }
 
   // The legend's swatches show or hide what they stand for, or with Alt (Option) show it alone of
@@ -2716,6 +2822,9 @@ export function mount(root, buffer, options = {}) {
       list.push({ name: "max_labels", tab: "Labels", label: "At most", kind: "steps", start: most, steps: [null, ...steps],
         text: (v) => (v === null ? `Auto (${info.auto === null ? "all" : info.auto})` : String(v)), code: (v) => (v === null ? null : String(v)) });
     }
+    // The switch between 2D and 3D, as `plot(dim=)` (see `setDim()`)
+    list.push({ name: "dim", tab: "Layout", label: "Dimensions", kind: "choice", start: header.space ? "3" : "2",
+      choices: [["2", "2D"], ["3", "3D"]], code: (v) => v });
     // The simulation's forces, by the names of `plot(forces=)`, starting from those of the plot's
     // layout, and in the copied code as that argument (`force`)
     const forcesAt = { ...FORCES, ...options.forces?.start };
@@ -2816,6 +2925,8 @@ export function mount(root, buffer, options = {}) {
         const most = byName.max_labels.value;
         Object.assign(words.state, { show: byName.show_labels.value, limit: most === null ? info.auto : most });
         redraw();
+      } else if (c.name === "dim") {
+        setDim(c.value === "3");
       } else if (c.force) {
         forcesChanged();
       } else {
@@ -2836,9 +2947,7 @@ export function mount(root, buffer, options = {}) {
       run.restore.addEventListener("click", restoreSim);
       run.state = el("span", "ec-state");
       run.state.setAttribute("role", "status");
-      // The simulation lays out in 2D, so not for a 3D plot yet
-      run.button.disabled = Boolean(space);
-      bar.append(run.button, run.restore, run.state, el("p", "ec-note", space ? "The simulation runs in 2D for now" : "Drag a node to move it while it runs"));
+      bar.append(run.button, run.restore, run.state, el("p", "ec-note", "Drag a node to move it while it runs"));
       return bar;
     }
     function syncRun() {
@@ -3393,6 +3502,13 @@ export function mount(root, buffer, options = {}) {
         if (source === null) args.delete(c.name);
         else args.set(c.name, source);
       }
+      // Switched into 3D, without what `plot()` takes in 2D alone: the circular layout or a
+      // stored one (of pairs, as the plot was 2D), for the force layout, and overlap removal and
+      // routing
+      if (byName.dim.value === "3" && byName.dim.start === "2") {
+        const kept = { layout: ['"force"', '"random"'], node_overlap: ['"auto"', '"allow"'], edge_routing: ['"auto"', '"straight"'] };
+        for (const [name, ok] of Object.entries(kept)) if (args.has(name) && !ok.includes(args.get(name))) args.delete(name);
+      }
       if (chosen.nodes.size || chosen.edges.size) {
         args.delete("highlight");
         args.delete("highlight_edges");
@@ -3628,7 +3744,7 @@ export function mount(root, buffer, options = {}) {
       run: (alpha) => runSim(alpha),
       pause: pauseSim,
       restore: restoreSim,
-      state: () => ({ status: sim.status, alpha: sim.alpha, ticks: sim.ticks, local: sim.engine?.local ?? null, moved: sim.moved }),
+      state: () => ({ status: sim.status, alpha: sim.alpha, ticks: sim.ticks, local: sim.engine?.local ?? null, moved: sim.moved, dim: space ? 3 : 2 }),
     },
     state: {
       get: (name) => state[known(name)](),
@@ -3960,13 +4076,15 @@ function picker(data, segments, frame = data.header.viewbox, clip = false) {
 }
 
 // The Layout tab's force layout, by the model that the Rust layout shares (see `multilevel.rs`):
-// d3's forces, under Cosmograph's names, in the units of the force layout that placed the nodes,
-// or where none did, units where their mean spacing starts at the default `link_distance`, 10,
-// about the frame's center. Each tick, with the heat `alpha`:
+// d3's forces, under Cosmograph's names, in two dimensions or three, in the units of the force
+// layout that placed the nodes, or where none did, units where their mean spacing starts at the
+// default `link_distance`, 10, about the frame's center (and 0 in depth). Each tick, with the heat
+// `alpha`:
 //
 // - links pull or push each edge's ends toward `link_distance` apart, by `link_strength` over the
 //   lesser of their degrees, the one of more degree moving less (self-loops have no part)
-// - every node pushes every other away by `repulsion` over the distance, by Barnes-Hut
+// - every node pushes every other away by `repulsion` over the distance, by Barnes-Hut, on a
+//   quadtree, or an octree in 3D
 // - `gravity` pulls each one toward the center, by a tenth of it (`GRAVITY`) times the distance,
 //   and `cluster_strength` (with `cluster`) toward the center of its group of `cluster_by`, the
 //   payload's "cluster" column
@@ -3979,16 +4097,17 @@ function picker(data, segments, frame = data.header.viewbox, clip = false) {
 // 64-bit floats, with a seeded jiggle for nodes on the same point, so that it runs alike in a
 // worker or here. It refers to nothing outside itself, as a worker runs it from its source.
 //
-// `init` has the counts, the frame, the nodes' positions and radii (in the scene's units), the
-// edges' ends, the nodes' groups (0 for none) and their count, the forces, the starting heat and
-// the layout's `unit` (null for none). It gives `set(forces)`, `heat(alpha)` (up to it),
-// `hold(on)` (the drag's heat as the target), `pin(i, x, y)` (or `pin(i, null)`, to let go),
-// `place(x, y)` and `size(r)`, and `step(ticks)`, which gives the positions as
-// `{ x, y, alpha, settled }`, x and y in the scene's units
+// `init` has the counts, the frame, the nodes' positions (`z` too in 3D, else null) and radii (in
+// the scene's units), the edges' ends, the nodes' groups (0 for none) and their count, the forces,
+// the starting heat and the layout's `unit` (null for none). It gives `set(forces)`, `heat(alpha)`
+// (up to it), `hold(on)` (the drag's heat as the target), `pin(i, x, y, z)` (or `pin(i, null)`,
+// to let go), `place(x, y, z)` and `size(r)`, and `step(ticks)`, which gives the positions as
+// `{ x, y, z, alpha, settled }`, in the scene's units, z null in 2D
 function simulation(init) {
   const GRAVITY = 0.1, THETA2 = 0.81, DIST_MIN2 = 1, DEPTH = 40;
   const DECAY = 1 - Math.pow(0.001, 1 / 300), ALPHA_MIN = 0.001, DRAG_HEAT = 0.3;
   const { n, m } = init;
+  const three = init.z != null;
   const val = (col, i) => (typeof col === "number" ? col : col[i]);
   const f = { gravity: 0.25, repulsion: 1, link_strength: 1, link_distance: 10, friction: 0.85,
     collision: 0, cluster: false, cluster_strength: 0.1, ...init.forces };
@@ -3998,7 +4117,9 @@ function simulation(init) {
 
   // The scale, about the frame's center: that of the force layout that placed the nodes, `unit`
   // of the scene's to one of its own, or else 10 over the nodes' mean spacing, the square root
-  // of the area of their box (or else the frame's) over their count
+  // of the area of their box in x and y (or else the frame's) over their count, or in 3D that
+  // root over the cube root of their count. The cube root is Newton's from the power of 2 at or
+  // above it, in arithmetic that rounds alike everywhere, as `Math.cbrt` needn't
   const [fx0, fy0, fw, fh] = init.frame;
   const ox = fx0 + fw / 2, oy = fy0 + fh / 2;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -4009,7 +4130,12 @@ function simulation(init) {
     y1 = Math.max(y1, init.y[i]);
   }
   const area = (x1 - x0) * (y1 - y0) > 0 ? (x1 - x0) * (y1 - y0) : fw * fh;
-  const scale = init.unit > 0 ? 1 / init.unit : 10 / (Math.sqrt(area / Math.max(n, 1)) || 1);
+  const nodes = Math.max(n, 1);
+  let root = 1;
+  while (root * root * root < nodes) root *= 2;
+  for (let k = 0; k < 8; k++) root = (2 * root + nodes / (root * root)) / 3;
+  const spacing = three ? Math.sqrt(area) / root : Math.sqrt(area / nodes);
+  const scale = init.unit > 0 ? 1 / init.unit : 10 / (spacing || 1);
   // The edges but self-loops
   const ls = [], lt = [];
   for (let j = 0; j < m; j++) {
@@ -4031,34 +4157,44 @@ function simulation(init) {
     weight[j] = 1 / Math.min(a, b);
   }
 
+  // Each axis's positions and velocities, z's empty in 2D, as are all that z has below
+  const nz = three ? n : 0;
   const px = new Float64Array(n), py = new Float64Array(n), vx = new Float64Array(n), vy = new Float64Array(n);
-  const pinX = new Float64Array(n).fill(NaN), pinY = new Float64Array(n).fill(NaN);
+  const pz = new Float64Array(nz), vz = new Float64Array(nz);
+  const pinX = new Float64Array(n).fill(NaN), pinY = new Float64Array(n).fill(NaN), pinZ = new Float64Array(nz);
   const radius = new Float64Array(n);
-  function place(x, y) {
+  function place(x, y, z) {
     for (let i = 0; i < n; i++) {
       px[i] = (x[i] - ox) * scale;
       py[i] = (y[i] - oy) * scale;
     }
     vx.fill(0);
     vy.fill(0);
+    for (let i = 0; i < nz; i++) pz[i] = z[i] * scale;
+    vz.fill(0);
   }
   function size(r) {
     for (let i = 0; i < n; i++) radius[i] = val(r, i) * scale;
   }
-  place(init.x, init.y);
+  place(init.x, init.y, init.z);
   size(init.r);
   const groups = init.groups, cluster = init.cluster;
   const sumX = new Float64Array(groups + 1), sumY = new Float64Array(groups + 1), count = new Float64Array(groups + 1);
+  const sumZ = new Float64Array(three ? groups + 1 : 0);
 
   function links() {
     const strength = f.link_strength, distance = f.link_distance;
     if (!strength) return;
     for (let j = 0; j < k; j++) {
       const s = ls[j], t = lt[j];
-      let x = px[t] + vx[t] - px[s] - vx[s], y = py[t] + vy[t] - py[s] - vy[s];
+      let x = px[t] + vx[t] - px[s] - vx[s], y = py[t] + vy[t] - py[s] - vy[s], z = 0;
       if (x === 0) x = jiggle();
       if (y === 0) y = jiggle();
-      let l = Math.sqrt(x * x + y * y);
+      if (three) {
+        z = pz[t] + vz[t] - pz[s] - vz[s];
+        if (z === 0) z = jiggle();
+      }
+      let l = Math.sqrt(three ? x * x + y * y + z * z : x * x + y * y);
       l = ((l - distance) / l) * alpha * strength * weight[j];
       x *= l;
       y *= l;
@@ -4067,18 +4203,25 @@ function simulation(init) {
       vy[t] -= y * b;
       vx[s] += x * (1 - b);
       vy[s] += y * (1 - b);
+      if (three) {
+        z *= l;
+        vz[t] -= z * b;
+        vz[s] += z * (1 - b);
+      }
     }
   }
 
-  // The quadtree, made again each tick, its cells in arrays: cell c covers the square of side
-  // `side[c]` from (`cornerX[c]`, `cornerY[c]`), its children (0 for none, the root being cell 0)
-  // are `kids[4c]` on, and a leaf's nodes are a chain from `first[c]` (-1 for none, -2 for a cell
-  // with children) through `next`. Nodes on one point, or past `DEPTH`, share a leaf
+  // The quadtree (an octree in 3D), made again each tick, its cells in arrays: cell c covers the
+  // square (or cube) of side `side[c]` from (`cornerX[c]`, `cornerY[c]`, `cornerZ[c]`), its
+  // `K` children (0 for none, the root being cell 0) are `kids[Kc]` on, by the bits of x, y and
+  // z, and a leaf's nodes are a chain from `first[c]` (-1 for none, -2 for a cell with children)
+  // through `next`. Nodes on one point, or past `DEPTH`, share a leaf
+  const K = three ? 8 : 4, PF = three ? 5 : 4, PI = K + 1;
   let cap = 0, cells = 0;
-  let kids, first, side, cornerX, cornerY, parent, mass, massX, massY, packF, packI;
+  let kids, first, side, cornerX, cornerY, cornerZ, parent, mass, massX, massY, massZ, packF, packI;
   const next = new Int32Array(n), order = Int32Array.from({ length: n }, (_, i) => i);
-  const sortX = new Float64Array(n), sortY = new Float64Array(n);
-  const stack = new Int32Array(4 * DEPTH + 8);
+  const sortX = new Float64Array(n), sortY = new Float64Array(n), sortZ = new Float64Array(nz);
+  const stack = new Int32Array(K * DEPTH + 8);
   function room(need) {
     if (need <= cap) return;
     const was = cap;
@@ -4088,17 +4231,19 @@ function simulation(init) {
       if (old) a.set(old.subarray(0, was * per));
       return a;
     };
-    kids = keep(kids, Int32Array, 4);
+    kids = keep(kids, Int32Array, K);
     first = keep(first, Int32Array, 1);
     side = keep(side, Float64Array, 1);
     cornerX = keep(cornerX, Float64Array, 1);
     cornerY = keep(cornerY, Float64Array, 1);
+    cornerZ = keep(cornerZ, Float64Array, three ? 1 : 0);
     parent = keep(parent, Int32Array, 1);
     mass = keep(mass, Float64Array, 1);
     massX = keep(massX, Float64Array, 1);
     massY = keep(massY, Float64Array, 1);
-    packF = new Float64Array(cap * 4);
-    packI = new Int32Array(cap * 5);
+    massZ = keep(massZ, Float64Array, three ? 1 : 0);
+    packF = new Float64Array(cap * PF);
+    packI = new Int32Array(cap * PI);
   }
   function cell(p, q) {
     room(cells + 1);
@@ -4106,17 +4251,19 @@ function simulation(init) {
     side[c] = h;
     cornerX[c] = cornerX[p] + (q & 1 ? h : 0);
     cornerY[c] = cornerY[p] + (q & 2 ? h : 0);
+    if (three) cornerZ[c] = cornerZ[p] + (q & 4 ? h : 0);
     parent[c] = p;
-    kids.fill(0, 4 * c, 4 * c + 4);
-    kids[4 * p + q] = c;
+    kids.fill(0, K * c, K * c + K);
+    kids[K * p + q] = c;
     return c;
   }
-  const quadrant = (c, i) => (px[i] >= cornerX[c] + side[c] / 2 ? 1 : 0) | (py[i] >= cornerY[c] + side[c] / 2 ? 2 : 0);
+  const quadrant = (c, i) => (px[i] >= cornerX[c] + side[c] / 2 ? 1 : 0) | (py[i] >= cornerY[c] + side[c] / 2 ? 2 : 0)
+    | (three && pz[i] >= cornerZ[c] + side[c] / 2 ? 4 : 0);
   function insert(i) {
     let c = 0, depth = 0;
     for (;;) {
       if (first[c] === -2) {
-        const q = quadrant(c, i), kid = kids[4 * c + q];
+        const q = quadrant(c, i), kid = kids[K * c + q];
         if (!kid) {
           first[cell(c, q)] = i;
           next[i] = -1;
@@ -4130,7 +4277,7 @@ function simulation(init) {
         return;
       } else {
         const j = first[c];
-        if ((px[j] === px[i] && py[j] === py[i]) || depth >= DEPTH) {
+        if ((px[j] === px[i] && py[j] === py[i] && (!three || pz[j] === pz[i])) || depth >= DEPTH) {
           next[i] = next[j];
           next[j] = i;
           return;
@@ -4142,21 +4289,26 @@ function simulation(init) {
     }
   }
   function tree() {
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
     for (let i = 0; i < n; i++) {
       x0 = Math.min(x0, px[i]);
       y0 = Math.min(y0, py[i]);
       x1 = Math.max(x1, px[i]);
       y1 = Math.max(y1, py[i]);
     }
+    for (let i = 0; i < nz; i++) {
+      z0 = Math.min(z0, pz[i]);
+      z1 = Math.max(z1, pz[i]);
+    }
     room(Math.max(64, 2 * n));
     cells = 1;
-    side[0] = Math.max(x1 - x0, y1 - y0, 1e-9) * (1 + 1e-9) + 1e-9;
+    side[0] = Math.max(x1 - x0, y1 - y0, three ? z1 - z0 : 0, 1e-9) * (1 + 1e-9) + 1e-9;
     cornerX[0] = x0;
     cornerY[0] = y0;
+    if (three) cornerZ[0] = z0;
     parent[0] = -1;
     first[0] = -1;
-    kids.fill(0, 0, 4);
+    kids.fill(0, 0, K);
     // In the last tick's order, below, which makes the cells near one another near in memory too
     for (let o = 0; o < n; o++) insert(order[o]);
     // Each cell's count and the sum of its nodes' positions, the children's before the parent's,
@@ -4164,42 +4316,48 @@ function simulation(init) {
     mass.fill(0, 0, cells);
     massX.fill(0, 0, cells);
     massY.fill(0, 0, cells);
+    if (three) massZ.fill(0, 0, cells);
     for (let c = cells - 1; c >= 0; c--) {
       for (let i = first[c]; i >= 0; i = next[i]) {
         mass[c]++;
         massX[c] += px[i];
         massY[c] += py[i];
+        if (three) massZ[c] += pz[i];
       }
       const p = parent[c];
       if (p >= 0) {
         mass[p] += mass[c];
         massX[p] += massX[c];
         massY[p] += massY[c];
+        if (three) massZ[p] += massZ[c];
       }
     }
     // The cells packed for the walk in `repel()`: each one's count, center of mass and how far
     // off it's taken whole (`packF`), then its children, or for a leaf (-2 on) the run of its
-    // nodes in `order`, the tree's order, where `sortX` and `sortY` have their positions. One
-    // after another, the nodes walk much the same cells, near one another in memory, as a large
-    // graph's tree is too big for the cache
+    // nodes in `order`, the tree's order, where `sortX`, `sortY` and `sortZ` have their
+    // positions. One after another, the nodes walk much the same cells, near one another in
+    // memory, as a large graph's tree is too big for the cache
     let top = 0, k = 0;
     stack[top++] = 0;
     while (top) {
-      const c = stack[--top], F = 4 * c, I = 5 * c;
+      const c = stack[--top], F = PF * c, I = PI * c;
       packF[F] = mass[c];
       packF[F + 1] = massX[c] / mass[c];
       packF[F + 2] = massY[c] / mass[c];
-      packF[F + 3] = (side[c] * side[c]) / THETA2;
+      if (three) packF[F + 3] = massZ[c] / mass[c];
+      packF[F + PF - 1] = (side[c] * side[c]) / THETA2;
       if (first[c] === -2) {
         packI[I] = -2;
-        for (let q = 0; q < 4; q++) packI[I + 1 + q] = kids[4 * c + q];
-        for (let q = 3; q >= 0; q--) if (kids[4 * c + q]) stack[top++] = kids[4 * c + q];
+        for (let q = 0; q < K; q++) packI[I + 1 + q] = kids[K * c + q];
+        for (let q = K - 1; q >= 0; q--) if (kids[K * c + q]) stack[top++] = kids[K * c + q];
       } else {
         packI[I] = k;
         for (let i = first[c]; i >= 0; i = next[i]) {
           order[k] = i;
           sortX[k] = px[i];
-          sortY[k++] = py[i];
+          sortY[k] = py[i];
+          if (three) sortZ[k] = pz[i];
+          k++;
         }
         packI[I + 1] = k;
       }
@@ -4210,24 +4368,26 @@ function simulation(init) {
     const strength = -f.repulsion * alpha;
     tree();
     for (let o = 0; o < n; o++) {
-      const i = order[o], xi = sortX[o], yi = sortY[o];
-      let ax = 0, ay = 0, top = 0;
+      const i = order[o], xi = sortX[o], yi = sortY[o], zi = three ? sortZ[o] : 0;
+      let ax = 0, ay = 0, az = 0, top = 0;
       stack[top++] = 0;
       while (top) {
-        const c = stack[--top], F = 4 * c, I = 5 * c, count = packF[F];
+        const c = stack[--top], F = PF * c, I = PI * c, count = packF[F];
         if (!count) continue;
-        const x = packF[F + 1] - xi, y = packF[F + 2] - yi;
+        const x = packF[F + 1] - xi, y = packF[F + 2] - yi, z = three ? packF[F + 3] - zi : 0;
         let l = x * x + y * y;
+        if (three) l += z * z;
         // Far enough to be taken as one
-        if (packF[F + 3] < l) {
+        if (packF[F + PF - 1] < l) {
           if (l < DIST_MIN2) l = Math.sqrt(DIST_MIN2 * l);
           const g = (strength * count) / l;
           ax += x * g;
           ay += y * g;
+          if (three) az += z * g;
           continue;
         }
         if (packI[I] === -2) {
-          for (let q = 1; q <= 4; q++) if (packI[I + q]) stack[top++] = packI[I + q];
+          for (let q = 1; q <= K; q++) if (packI[I + q]) stack[top++] = packI[I + q];
           continue;
         }
         for (let p = packI[I], end = packI[I + 1]; p < end; p++) {
@@ -4236,13 +4396,20 @@ function simulation(init) {
           if (ex === 0) ex = jiggle();
           if (ey === 0) ey = jiggle();
           let d = ex * ex + ey * ey;
-          if (d < DIST_MIN2) d = Math.sqrt(DIST_MIN2 * d);
+          if (three) {
+            let ez = sortZ[p] - zi;
+            if (ez === 0) ez = jiggle();
+            d += ez * ez;
+            if (d < DIST_MIN2) d = Math.sqrt(DIST_MIN2 * d);
+            az += (ez * strength) / d;
+          } else if (d < DIST_MIN2) d = Math.sqrt(DIST_MIN2 * d);
           ax += (ex * strength) / d;
           ay += (ey * strength) / d;
         }
       }
       vx[i] += ax;
       vy[i] += ay;
+      if (three) vz[i] += az;
     }
   }
   function pull() {
@@ -4252,16 +4419,19 @@ function simulation(init) {
         vx[i] -= px[i] * g;
         vy[i] -= py[i] * g;
       }
+      for (let i = 0; i < nz; i++) vz[i] -= pz[i] * g;
     }
     const c = f.cluster && cluster !== null && groups > 0 ? f.cluster_strength * alpha : 0;
     if (!c) return;
     sumX.fill(0);
     sumY.fill(0);
+    sumZ.fill(0);
     count.fill(0);
     for (let i = 0; i < n; i++) {
       const at = val(cluster, i);
       sumX[at] += px[i];
       sumY[at] += py[i];
+      if (three) sumZ[at] += pz[i];
       count[at]++;
     }
     for (let i = 0; i < n; i++) {
@@ -4269,13 +4439,15 @@ function simulation(init) {
       if (!at) continue;
       vx[i] += (sumX[at] / count[at] - px[i]) * c;
       vy[i] += (sumY[at] / count[at] - py[i]) * c;
+      if (three) vz[i] += (sumZ[at] / count[at] - pz[i]) * c;
     }
   }
 
   // Collision, by a hashed grid of cells twice the largest radius across, of where each node is
-  // headed; each pair once, the later node to the earlier
-  let heads = null, chain = null, cellX = null, cellY = null;
-  const hash = (a, b, mask) => (Math.imul(a, 73856093) ^ Math.imul(b, 19349663)) & mask;
+  // headed; each pair once, the later node to the earlier. In 3D the cells are cubes, and the 27
+  // about a node's are taken by depth, then row, then column
+  let heads = null, chain = null, cellX = null, cellY = null, cellZ = null;
+  const hash = (a, b, c, mask) => (Math.imul(a, 73856093) ^ Math.imul(b, 19349663) ^ Math.imul(c, 83492791)) & mask;
   function collide() {
     const strength = f.collision;
     if (!strength) return;
@@ -4291,40 +4463,72 @@ function simulation(init) {
     chain ??= new Int32Array(n);
     cellX ??= new Float64Array(n);
     cellY ??= new Float64Array(n);
+    cellZ ??= new Float64Array(nz);
     for (let i = 0; i < n; i++) {
       cellX[i] = Math.floor((px[i] + vx[i]) / size);
       cellY[i] = Math.floor((py[i] + vy[i]) / size);
-      const h = hash(cellX[i], cellY[i], mask);
+      if (three) cellZ[i] = Math.floor((pz[i] + vz[i]) / size);
+      const h = hash(cellX[i], cellY[i], three ? cellZ[i] : 0, mask);
       chain[i] = heads[h];
       heads[h] = i;
     }
+    // Pushed apart, `x`, `y` and `z` from j to i, `l` the square of that, and `r` their radii's sum
+    const push = (i, j, x, y, z, l, r, ri2) => {
+      if (x === 0) {
+        x = jiggle();
+        l += x * x;
+      }
+      if (y === 0) {
+        y = jiggle();
+        l += y * y;
+      }
+      if (three && z === 0) {
+        z = jiggle();
+        l += z * z;
+      }
+      l = Math.sqrt(l);
+      l = ((r - l) / l) * strength;
+      x *= l;
+      y *= l;
+      const rj = radius[j], rj2 = rj * rj, share = rj2 / (ri2 + rj2 || 1);
+      vx[i] += x * share;
+      vy[i] += y * share;
+      vx[j] -= x * (1 - share);
+      vy[j] -= y * (1 - share);
+      if (three) {
+        z *= l;
+        vz[i] += z * share;
+        vz[j] -= z * (1 - share);
+      }
+    };
     for (let i = 0; i < n; i++) {
       const xi = px[i] + vx[i], yi = py[i] + vy[i], ri = radius[i], ri2 = ri * ri;
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const cx = cellX[i] + dx, cy = cellY[i] + dy;
-          for (let j = heads[hash(cx, cy, mask)]; j >= 0; j = chain[j]) {
-            if (j <= i || cellX[j] !== cx || cellY[j] !== cy) continue;
-            const rj = radius[j], r = ri + rj;
-            let x = xi - px[j] - vx[j], y = yi - py[j] - vy[j], l = x * x + y * y;
-            if (l >= r * r) continue;
-            if (x === 0) {
-              x = jiggle();
-              l += x * x;
+      if (!three) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const cx = cellX[i] + dx, cy = cellY[i] + dy;
+            for (let j = heads[hash(cx, cy, 0, mask)]; j >= 0; j = chain[j]) {
+              if (j <= i || cellX[j] !== cx || cellY[j] !== cy) continue;
+              const r = ri + radius[j];
+              const x = xi - px[j] - vx[j], y = yi - py[j] - vy[j], l = x * x + y * y;
+              if (!(l >= r * r)) push(i, j, x, y, 0, l, r, ri2);
             }
-            if (y === 0) {
-              y = jiggle();
-              l += y * y;
+          }
+        }
+        continue;
+      }
+      const zi = pz[i] + vz[i];
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const cx = cellX[i] + dx, cy = cellY[i] + dy, cz = cellZ[i] + dz;
+            for (let j = heads[hash(cx, cy, cz, mask)]; j >= 0; j = chain[j]) {
+              if (j <= i || cellX[j] !== cx || cellY[j] !== cy || cellZ[j] !== cz) continue;
+              const r = ri + radius[j];
+              const x = xi - px[j] - vx[j], y = yi - py[j] - vy[j], z = zi - pz[j] - vz[j];
+              const l = x * x + y * y + z * z;
+              if (!(l >= r * r)) push(i, j, x, y, z, l, r, ri2);
             }
-            l = Math.sqrt(l);
-            l = ((r - l) / l) * strength;
-            x *= l;
-            y *= l;
-            const rj2 = rj * rj, share = rj2 / (ri2 + rj2 || 1);
-            vx[i] += x * share;
-            vy[i] += y * share;
-            vx[j] -= x * (1 - share);
-            vy[j] -= y * (1 - share);
           }
         }
       }
@@ -4344,9 +4548,14 @@ function simulation(init) {
         px[i] = pinX[i];
         py[i] = pinY[i];
         vx[i] = vy[i] = 0;
+        if (three) {
+          pz[i] = pinZ[i];
+          vz[i] = 0;
+        }
       } else {
         px[i] += vx[i] *= keep;
         py[i] += vy[i] *= keep;
+        if (three) pz[i] += vz[i] *= keep;
       }
     }
   }
@@ -4354,20 +4563,23 @@ function simulation(init) {
     set(forces) { Object.assign(f, forces); },
     heat(a) { alpha = Math.max(alpha, a); },
     hold(on) { target = on ? DRAG_HEAT : 0; },
-    pin(i, x, y) {
+    pin(i, x, y, z) {
       pinX[i] = x === null ? NaN : (x - ox) * scale;
       pinY[i] = x === null ? NaN : (y - oy) * scale;
+      if (three) pinZ[i] = x === null ? NaN : z * scale;
     },
     place,
     size,
     step(ticks = 1) {
       for (let t = 0; t < ticks && !settled(); t++) tick();
       const x = new Float32Array(n), y = new Float32Array(n);
+      const z = three ? new Float32Array(n) : null;
       for (let i = 0; i < n; i++) {
         x[i] = px[i] / scale + ox;
         y[i] = py[i] / scale + oy;
       }
-      return { x, y, alpha, settled: settled() };
+      for (let i = 0; i < nz; i++) z[i] = pz[i] / scale;
+      return { x, y, z, alpha, settled: settled() };
     },
   };
 }
@@ -4382,7 +4594,7 @@ function workerMain(make) {
       self.postMessage("ready");
     } else if (op === "step") {
       const out = sim.step(...args);
-      self.postMessage(out, [out.x.buffer, out.y.buffer]);
+      self.postMessage(out, [out.x.buffer, out.y.buffer, ...(out.z ? [out.z.buffer] : [])]);
     } else {
       sim[op](...args);
     }
