@@ -4995,6 +4995,12 @@ class Graph:
         previous/next buttons, a play/pause button with a speed menu, a slider, and keyboard
         shortcuts (arrow keys, space, Home/End, and `L` to toggle a list of all steps).
 
+        Past 500 nodes or 3,000 edges, the player is drawn with the viewer, the WebGL renderer of
+        `plot(backend="viewer")` (see `backend=`). It has the same code, narration, timeline
+        and controls, around a drawing that zooms, pans and shows each node's state as a
+        tooltip, and it plays graphs of tens of thousands of nodes. It has no list of steps.
+        Past `max_frames=` frames, runs of steps share a frame, and the narration says which.
+
         This makes `play()` useful for:
 
         - teaching how a graph algorithm or construction proceeds, one step at a time
@@ -5181,6 +5187,24 @@ class Graph:
         ring.play(layout="circular", layout_mode="stable", speed=2.0)
         ```
 
+        ### A larger replay
+
+        The power grid of the western United States has 4,941 stations (generators, transformers
+        and substations) and 6,594 lines, more than the SVG player draws, so `play()` draws its
+        replay with the viewer. A breadth-first search from station 0 visits every station, one
+        frame each, and the viewer shows them in 500 frames, about ten visits to a frame:
+
+        ```{python}
+        grid = ec.power_grid()
+        grid.clear_steps()
+        grid.bfs(source="0")
+
+        grid.play(show_labels=False, seed=1)
+        ```
+
+        The narration of each frame says which steps it stands for. Half of the stations are
+        within 24 lines of station 0, and the last ones the search reaches are 40 lines away.
+
         [The step log](../user-guide/step-log.qmd#replaying-with-play) replays the log of a small
         book club, and explains what each frame shows.
         """
@@ -5257,6 +5281,12 @@ class Graph:
 
         Each node shows its label (or its ID if it has none), but the visit order must be
         expressed in node IDs (as returned by `bfs()` and `dfs()` with `return_list=True`).
+
+        A graph of more than 500 nodes or 3,000 edges is drawn with the viewer, the WebGL
+        renderer of `plot(backend="viewer")` (see `backend=`), whose drawing zooms, pans and
+        shows each node's state and visit as a tooltip, with the slider below it and the arrow
+        keys, space and Home/End to step through it. Past `max_frames=` visits, runs of visits
+        share a frame, and the slider's counter says which.
 
         Parameters
         ----------
@@ -5387,6 +5417,16 @@ class Graph:
         )
         ```
 
+        ### A larger graph
+
+        The power grid of the western United States has 4,941 stations, so its traversal is
+        drawn with the viewer, which shows the 4,941 visits in 500 frames. Zooming in on the
+        frontier shows the stations that the search reaches next:
+
+        ```{python}
+        ec.power_grid().plot_traversal(source="0", show_labels=False, seed=1)
+        ```
+
         To replay a traversal along with everything else that happened to a graph, use `play()`
         instead: it shows each `bfs()` or `dfs()` call in the step log one visited node at a time.
 
@@ -5467,8 +5507,9 @@ class Graph:
         TraversalRecorder
             A recorder object supporting the same traversal/selection API as `Graph`, plus a
             `plot()` method to visualize the chain. `plot()` accepts `layout=`, `theme=`, `width=`,
-            `height=`, `node_size=`, `edge_width=`, `node_overlap=`, `show_labels=`, `output=` and
-            `seed=` (as in `plot_traversal()`), and returns a `StepPlayer`.
+            `height=`, `node_size=`, `edge_width=`, `node_overlap=`, `show_labels=`, `output=`,
+            `seed=`, `backend=` and `max_frames=` (as in `plot_traversal()`), and returns a
+            `StepPlayer`.
 
         See Also
         --------
