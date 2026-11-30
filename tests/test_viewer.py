@@ -523,7 +523,7 @@ def test_the_viewer_has_the_call_for_its_code():
     html = g.plot(backend="viewer", seed=1, color_by="c", width=700, highlight=[1, 2])._repr_html_()
     call = _options(html)["call"]
     # The parameters in order, and the arguments that aren't the defaults, as Python source
-    assert call["params"][:2] == ["layout", "color_by"] and "self" not in call["params"]
+    assert call["params"][:3] == ["layout", "dim", "color_by"] and "self" not in call["params"]
     assert dict(call["args"]) == {
         "color_by": '"c"', "seed": "1", "highlight": "[1, 2]", "backend": '"viewer"',
     }  # fmt: skip
@@ -1360,7 +1360,7 @@ def test_the_viewer_starts_with_the_nodes_at_the_views_positions():
         ({"z": 1}, ValueError),
         (2, TypeError),
         ({"positions": [(0, 0)]}, TypeError),
-        ({"positions": {1: (0, 0, 0)}}, TypeError),
+        ({"positions": {1: (0, 0, 0, 0)}}, TypeError),
         ({"positions": {1: (0, float("inf"))}}, TypeError),
         ({"positions": {"one": (0, 0)}}, TypeError),
         ({"frame": (0, 0, 700, 500)}, ValueError),
