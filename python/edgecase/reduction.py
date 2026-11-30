@@ -9,12 +9,16 @@ from edgecase.svg_renderer import SVG_ELEMENTS_MAX
 # The most blocks that a summary of communities has, the largest
 BLOCKS_MAX = 500
 
+# The most nodes that a sample has
+SAMPLE_MAX = 2_000
+
 # Each kind of reduction, with its options and their defaults: a core of at most as many nodes
 # and edges as are drawn as SVG elements
 _KINDS: Dict[str, Dict[str, Any]] = {
     "communities": {"by": None, "resolution": 1.0, "max": BLOCKS_MAX},
     "core": {"k": None, "max": SVG_ELEMENTS_MAX},
     "ego": {"nodes": None, "radius": 1},
+    "sample": {"by": None, "resolution": 1.0, "max": SAMPLE_MAX, "seed": 42},
 }
 
 
@@ -54,6 +58,8 @@ def reduced(graph: Any, reduce: Any) -> Tuple[Any, Dict[str, Any]]:
         return _core(graph, options["k"], options["max"])
     if kind == "ego":
         return _ego(graph, options["nodes"], options["radius"])
+    if kind == "sample":
+        return _sample(graph, options["by"], options["resolution"], options["max"], options["seed"])
     return _communities(graph, options["by"], options["resolution"], options["max"])
 
 
@@ -70,6 +76,8 @@ def plot_defaults(summary: Any, note: Dict[str, Any]) -> Dict[str, Any]:
     if note["to"] == "ego":
         # A set, which is not taken as a path
         return {"highlight": set(note["centers"])}
+    if note["to"] == "sample":
+        return {"color_by": note["by"] or "community"}
     return {}
 
 
@@ -156,10 +164,10 @@ def _ego(graph: Any, nodes: Any, radius: Any) -> Tuple[Any, Dict[str, Any]]:
     return summary, note
 
 
-def _communities(graph: Any, by: Any, resolution: Any, most: Any) -> Tuple[Any, Dict[str, Any]]:
-    """The summary of `graph`'s blocks: an attribute's values with `by`, or else its Louvain
-    communities at `resolution`; the `most` largest of them."""
-    _whole(most, "max", 1)
+def _blocks(graph: Any, by: Any, resolution: Any) -> Tuple[Any, List[Any], float]:
+    """The blocks of `graph` for `_core.block_summary()` and `_core.walk_sample()`: with `by`,
+    `(node IDs, block of each)` for the values of that attribute, and the values; without it,
+    `None` for the Louvain communities at `resolution`. Then `resolution`, checked."""
     values: List[Any] = []
     if by is None:
         if (
@@ -169,34 +177,65 @@ def _communities(graph: Any, by: Any, resolution: Any, most: Any) -> Tuple[Any, 
             or resolution <= 0
         ):
             raise ValueError(f"reduce: 'resolution' must be a positive number, not {resolution!r}")
-        sizes, inside, hubs, links, left_out = rust.block_summary(
-            graph._graph, None, float(resolution)
-        )
-    else:
-        if not isinstance(by, str):
-            raise TypeError(f"reduce: 'by' must be a node attribute's name, not {by!r}")
-        ids: List[int] = []
-        blocks: List[int] = []
-        numbers: Dict[Any, int] = {}
-        # In the order of the node IDs, so that of blocks of a size, the first is the one with
-        # the lowest
-        for nid, value in sorted(graph.get_node_attrs(by).items()):
-            if value is None:
-                continue
-            key = value
-            try:
-                hash(key)
-            except TypeError:
-                key = repr(value)
-            block = numbers.get(key)
-            if block is None:
-                block = numbers[key] = len(values)
-                values.append(value)
-            ids.append(nid)
-            blocks.append(block)
-        if not ids:
-            raise ValueError(f"reduce: no node has a value of {by!r} to group the nodes by")
-        sizes, inside, hubs, links, left_out = rust.block_summary(graph._graph, (ids, blocks))
+        return None, values, float(resolution)
+    if not isinstance(by, str):
+        raise TypeError(f"reduce: 'by' must be a node attribute's name, not {by!r}")
+    ids: List[int] = []
+    blocks: List[int] = []
+    numbers: Dict[Any, int] = {}
+    # In the order of the node IDs, so that of blocks of a size, the first is the one with the
+    # lowest
+    for nid, value in sorted(graph.get_node_attrs(by).items()):
+        if value is None:
+            continue
+        key = value
+        try:
+            hash(key)
+        except TypeError:
+            key = repr(value)
+        block = numbers.get(key)
+        if block is None:
+            block = numbers[key] = len(values)
+            values.append(value)
+        ids.append(nid)
+        blocks.append(block)
+    if not ids:
+        raise ValueError(f"reduce: no node has a value of {by!r} to group the nodes by")
+    return (ids, blocks), values, 1.0
+
+
+def _sample(
+    graph: Any, by: Any, resolution: Any, most: Any, seed: Any
+) -> Tuple[Any, Dict[str, Any]]:
+    """At most `most` of `graph`'s nodes, sampled from `seed` by random walks in strata of the
+    blocks of `by` or of the Louvain communities at `resolution`, with the edges among them; for
+    communities, with the rank of each node's as `community`."""
+    _whole(most, "max", 1)
+    _whole(seed, "seed", 0)
+    members, _, resolution = _blocks(graph, by, resolution)
+    ids, ranks, blocks, left_out = rust.walk_sample(graph._graph, members, resolution, most, seed)
+    summary = _subgraph(graph, ids)
+    if by is None:
+        summary.set_node_attrs("community", dict(zip(ids, ranks)))
+    note = {
+        "to": "sample",
+        "by": by,
+        "nodes": graph.count_nodes(),
+        "edges": graph.count_edges(),
+        "blocks": blocks,
+        "shown_nodes": summary.count_nodes(),
+        "shown_edges": summary.count_edges(),
+        "left_out_nodes": left_out,
+    }
+    return summary, note
+
+
+def _communities(graph: Any, by: Any, resolution: Any, most: Any) -> Tuple[Any, Dict[str, Any]]:
+    """The summary of `graph`'s blocks: an attribute's values with `by`, or else its Louvain
+    communities at `resolution`; the `most` largest of them."""
+    _whole(most, "max", 1)
+    members, values, resolution = _blocks(graph, by, resolution)
+    sizes, inside, hubs, links, left_out = rust.block_summary(graph._graph, members, resolution)
 
     # The blocks shown, the largest first (the first found of those of a size), and their places
     order = sorted(range(len(sizes)), key=lambda b: (-sizes[b], b))[:most]
