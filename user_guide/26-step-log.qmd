@@ -280,13 +280,51 @@ for anything other than a prefix, filtering the `StepList` is usually the better
 club.steps.filter(kind="traverse").play()
 ```
 
+### Larger graphs
+
+The step player draws every node and edge as an element of an SVG drawing, which suits the small
+graphs that an explanation is usually about, but makes a page of many megabytes for a large one.
+Past 500 nodes or 3,000 edges, counting every node and edge that any step shows, `play()` draws the
+player with the *viewer* instead, the WebGL renderer of `plot(backend="viewer")` (see
+[Interactive plots](interactive.qmd)). The power grid of the western United States has 4,941
+stations and 6,594 lines, and a breadth-first search through it from station 0 replays as:
+
+```{python}
+grid = ec.power_grid()
+grid.clear_steps()
+grid.bfs(source="0")
+grid.play(show_labels=False, seed=1)
+```
+
+The player has the same code, narration, timeline and controls as the SVG one, and the same keys
+except `L`, since it has no list of steps. Its drawing zooms and pans as a plot of the viewer's
+does, and hovering over a node shows its state in the frame. Every node that any step shows is laid
+out once, so `layout_mode=` has no effect, and `layout=` takes `"force"`, `"circular"`, `"random"`
+or a stored layout, as before.
+
+A frame for each of the search's 4,941 visits would be a long replay to step through, and a large
+page. The viewer shows at most `max_frames=` frames, 500 by default: past that, runs of
+consecutive steps share a frame, which shows the graph after the run's last step, and the narration
+and the counter say which steps it stands for, such as "Steps 1,182–1,191 of 4,943". A lower
+`max_frames=` makes a shorter replay and a smaller page. The SVG player shows every step.
+
+The power grid's player is under 1 MB, and the replay of a search through a graph of 20,000 nodes
+and 100,000 edges about 5 MB. A player past 10 MB, more than a notebook's output should hold,
+warns when it is made, and is better saved to a file and opened in a browser.
+
+`backend=` chooses the player outright: `backend="viewer"` draws even a small replay with the
+viewer, and `backend="svg"` a large one as SVG, and the default `"auto"` chooses between them by
+the graph's size. `plot_traversal()` and the recorder of `record_traversal()` take the same
+`backend=` and `max_frames=`, and choose by the size of the graph.
+
 ### Saving a replay
 
 Like the other step players, the result of `play()` is a `StepPlayer`, which displays itself in
 notebooks and rendered documents. `output=` saves it as the replay is made, and the `save()` method
 saves it afterwards. A path ending in `.html` writes the complete player, with its controls, to a
-self-contained web page that can be shared or embedded, and any other extension writes the SVG of
-the final frame:
+self-contained web page that can be shared or embedded, and one ending in `.svg` writes the SVG of
+the final frame, which for a player of the viewer's is the SVG player's, drawn when it is saved
+(and refused for a graph too large to draw as SVG):
 
 ```{python}
 #| eval: false
@@ -317,5 +355,6 @@ The steps recorded after a reset are numbered from the beginning again.
 | Pick out steps | `steps.filter(kind=, method=, involves=, negate=)`, `head()`, `tail()`, slicing |
 | Export the log | `steps.select()`, `to_dicts()`, `to_json()`, `to_polars()`, `to_pandas()` |
 | Replay the log | `play()`, `steps.filter(...).play()`, `play(steps=)` |
+| Replay a large graph | `play(backend="viewer")`, `max_frames=` |
 | Save a replay | `play(output=)`, `save()` |
 | Reset the log | `clear_steps()` |
