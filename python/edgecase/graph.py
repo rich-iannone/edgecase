@@ -4619,32 +4619,43 @@ class Graph:
             edge between two communities that edges run between, its width in proportion to their
             number. A directed graph is taken as undirected to find them, and its summary keeps
             the edges' directions. `"core"` draws the graph's k-core, the largest part in which
-            each node has `k` edges or more to the others (the graph taken as undirected), for
-            the smallest `k` whose core has at most 20,000 nodes and edges in all. Where none
-            does, it draws the largest core if that has at most 20,000 nodes, and raises if not.
-            `"ego"` draws the nodes within one edge of the node with the most edges, either way
-            along them, with that node highlighted. For options, pass a dict with the kind under
-            `"to"`. Those of `"communities"` are `"by"`, a node attribute whose values group the
-            nodes instead (nodes without a value are left out, with their edges); `"resolution"`,
-            for `cmty_louvain()` (by default `1.0`); and `"max"`, the most groups to draw, the
-            largest (by default `500`). Those of `"core"` are `"k"`, to draw that core, and
-            `"max"`, the most nodes and edges to choose `k` by (by default `20000`). Those of
-            `"ego"` are `"nodes"`, the node, or a list of them, to draw the nodes around (as IDs
-            or labels), and `"radius"`, the most edges away (by default `1`). The summary of
-            communities is labeled with their value of `"by"`, or with the label of the
-            community's hub, its node with the most edges, and has the attributes `nodes`,
-            `edges` (the edges inside), `hub` and the value of `"by"` (or the community's number,
-            from 0 for the largest, as `community`), and its edges have `links`. A core and the
-            nodes around others keep their IDs and attributes. The other arguments apply to the
+            each node has `k` edges or more to the others (the graph taken as undirected), for the
+            smallest `k` whose core has at most 20,000 nodes and edges in all. Where none does, it
+            draws the largest core if that has at most 20,000 nodes, and raises if not. `"ego"`
+            draws the nodes within one edge of the node with the most edges, either way along
+            them, with that node highlighted. `"sample"` draws 2,000 of the nodes (all, in a
+            smaller graph), with the edges among them, sampled in strata, the communities: each
+            keeps its share of the 2,000, in proportion to its number of nodes, after one node for
+            each community, so that it shows (if there are no more than 2,000 of them), and its
+            nodes are those that a random walk visits, taking the community's edges either way
+            along them and jumping now and then to one of its nodes at random, so that the sample
+            keeps edges, where nodes sampled at random from a large sparse graph would have hardly
+            any. For options, pass a dict with the kind under `"to"`. Those of `"communities"` are
+            `"by"`, a node attribute whose values group the nodes instead (nodes without a value
+            are left out, with their edges); `"resolution"`, for `cmty_louvain()` (by default
+            `1.0`); and `"max"`, the most groups to draw, the largest (by default `500`). Those of
+            `"core"` are `"k"`, to draw that core, and `"max"`, the most nodes and edges to choose
+            `k` by (by default `20000`). Those of `"ego"` are `"nodes"`, the node, or a list of
+            them, to draw the nodes around (as IDs or labels), and `"radius"`, the most edges away
+            (by default `1`). Those of `"sample"` are `"by"` and `"resolution"`, for the strata's
+            groups as for `"communities"`; `"max"`, the most nodes (by default `2000`); and
+            `"seed"`, for the sampling (by default `42`). The summary of communities is labeled
+            with their value of `"by"`, or with the label of the community's hub, its node with
+            the most edges, and has the attributes `nodes`, `edges` (the edges inside), `hub` and
+            the value of `"by"` (or the community's number, from 0 for the largest, as
+            `community`), and its edges have `links`. A core, the nodes around others and a sample
+            keep their IDs and attributes, and a sample's nodes also have the number of their
+            community as `community` (unless `"by"` is given). The other arguments apply to the
             summary. That of communities is drawn by default with `size_by="nodes"`,
             `edge_width_by="links"` and `label_by="label"`, and its sizes and widths are then in
             proportion to their values, from half the base size for the smallest (or less) to
             twice it for the largest, and from half the base width to two and a half times it,
             rather than spread over the values' range, and the automatic base size is cut where
-            the nodes would cover more than an eighth of the plot. `"ego"` highlights the nodes
-            it draws around, unless `highlight=` is given. An unknown kind or option, or one out
-            of range, raises `ValueError`, as does a `"k"` of no core, and anything but a string
-            or a dict `TypeError`. Default is `None`, for the whole graph.
+            the nodes would cover more than an eighth of the plot. `"ego"` highlights the nodes it
+            draws around, unless `highlight=` is given, and a sample is drawn by default with
+            `color_by="community"`, or with the attribute of `"by"`. An unknown kind or option, or
+            one out of range, raises `ValueError`, as does a `"k"` of no core, and anything but a
+            string or a dict `TypeError`. Default is `None`, for the whole graph.
 
         Returns
         -------
@@ -4676,8 +4687,8 @@ class Graph:
             `output=` has an extension other than `.html`, `.svg` or `.png`, `explore=` is given
             with `backend="viewer"` or names a file other than an `.html` one, `forces=` has an
             unknown key or a value out of range (see `forces=`), `reduce=` is of an unknown
-            kind, has an unknown option or one out of range, names a core or a node the graph
-            doesn't have, or finds no core small enough, or the graph is so
+            kind, has an unknown option or one out of range, names a core, a node or (as `"by"`)
+            an attribute the graph doesn't have, or finds no core small enough, or the graph is so
             large that its SVG would pass 200 MB (with `backend="svg"`, or for the `.svg` of a
             plot that `backend="auto"` drew as images or that the viewer draws).
         TypeError
@@ -4802,6 +4813,15 @@ class Graph:
         ec.les_miserables().plot(reduce={"to": "ego", "nodes": "Javert"}, label_by="label", seed=1)
         ```
 
+        `reduce="sample"` draws a part of the nodes, with the edges among them, each community
+        keeping its share. Here 300 of the 3,000 nodes of a planted partition graph are sampled
+        within its six planted groups:
+
+        ```{python}
+        graph = ec.Graph().add_planted_partition_graph(6, 500, 0.012, 0.0004, seed=1)
+        graph.plot(reduce={"to": "sample", "by": "community", "max": 300}, seed=1)
+        ```
+
         Curved edges and the dark theme give a different look:
 
         ```{python}
@@ -4824,6 +4844,7 @@ class Graph:
             graph, note = reduced(self, reduce)
             defaults = plot_defaults(graph, note)
             size_by = size_by or defaults.get("size_by")
+            color_by = color_by or defaults.get("color_by")
             edge_width_by = edge_width_by or defaults.get("edge_width_by")
             label_by = label_by or defaults.get("label_by")
             if highlight is None:
