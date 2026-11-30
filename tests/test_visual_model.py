@@ -74,9 +74,9 @@ SITES = {
         (GEOMETRY, "let head_wid = # * arrow_scale;"),
         (VIEWER, "head_wid = # * grow;"),
     ],
-    "HEAD_GROW": [(BUILDER, ".clamp(1.0, #);"), (VIEWER, "const float HEAD_GROW = #,")],
+    "HEAD_GROW": [(BUILDER, ".clamp(least, #);"), (VIEWER, "const float HEAD_GROW = #,")],
     "HEAD_NODE": [
-        (BUILDER, ".min(radii[self.tgt[i]] / (# * base))"),
+        (BUILDER, ".min(radii[t] / (# * base))"),
         (VIEWER, "rb / (# * base)"),
     ],
     "LOOP_SIN": [(GEOMETRY, "const LOOP_SIN: f64 = #;"), (VIEWER, "LOOP_SIN = #,")],
