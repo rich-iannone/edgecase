@@ -382,6 +382,11 @@ courses.clear_selection().plot_traversal(source="Calculus I", algorithm="BFS", s
 To animate another search, pass its visit order as `visit_order=`, and optionally its tree edges as
 `tree_edges=` (as `(parent, child)` pairs, such as those from `bfs_edges()`).
 
+A graph of more than 500 nodes or 3,000 edges is drawn with the viewer, which zooms and pans, and
+shows at most `max_frames=` frames, 500 by default, each standing for a run of visits past that.
+`backend="svg"` or `backend="viewer"` chooses one outright, as
+[The step log](step-log.qmd#larger-graphs) describes.
+
 `record_traversal()` records a sequence of selection operations instead. It returns a recorder that
 offers the same `select_*`, `trav_*`, `deselect_*`, `invert_*`, and `clear_selection()` methods as
 the graph. Each call is applied to the graph and logged, and the recorder's `plot()` method replays
