@@ -2114,6 +2114,9 @@ BACKENDS = ("auto", "svg", "png", "viewer")
 EDGE_TONES = ("auto", "over", "log")
 # The images' pixels to a pixel of the plot, so that they stay sharp on high-density screens
 RASTER_SCALE = 2.0
+# The color of the graph that `plot(reduce=)` draws behind a summary with "backdrop", in each
+# theme: faint, for the summary over it to stand out
+BACKDROP_COLORS = ("#cbd5e1", "#334155")
 # The least radius of the automatic node size, as SVG and as an image or in the viewer, whose
 # nodes can be smaller since they don't each take an element
 _NODE_SIZE_MIN = {"svg": 3.5, "png": 1.0, "viewer": 1.0}
@@ -2200,7 +2203,9 @@ def render_plot(
     the viewer's (see `emit_viewer()`), and the SVG is drawn when it is first wanted too; `call`
     is the `plot()` call, for the viewer's "Copy as code" (see `plot_call()`). With `explore`,
     the figure has an Explore button, which opens the viewer of it from a file of its own (see
-    `_explore_file()`)."""
+    `_explore_file()`). `backdrop`, for a summary that `plot(reduce=)` draws, is the graph it
+    sums up, with what places it, to draw behind it (see `_core.draw_backdrop()`), but not in
+    the viewer: the graph, the anchors and the blocks."""
     _check_style(options.get("layout", "force"), theme, stored_ok=True)
     if backend not in BACKENDS:
         raise ValueError(
@@ -2226,6 +2231,7 @@ def render_plot(
         css_width = None
     edge_tone = options.pop("edge_tone", "auto")
     shade = bool(options.pop("shade", False))
+    backdrop = options.pop("backdrop", None)
     if edge_tone not in EDGE_TONES:
         raise ValueError(
             f"Unknown edge_tone {edge_tone!r}; use one of {', '.join(map(repr, EDGE_TONES))}"
@@ -2251,11 +2257,13 @@ def render_plot(
     built = "png" if backend == "auto" and edge_tone == "log" else backend
     kept: Dict[str, Any] = {}
     scene = build_scene(graph, backend=built, fits=fits, keep=kept, **options)
+    # The graph behind the summary, drawn once the scene is chosen
+    drawn = None
 
     def vector() -> str:
         # The SVG that the images or the viewer stand in for
         _check_svg_size(scene.node_count, scene.edge_count, plotted=True)
-        svg_str = emit_svg(scene, colors, shade=shade)[0]
+        svg_str = emit_svg(scene, colors, shade=shade, backdrop=drawn)[0]
         if len(svg_str) > NOTEBOOK_BYTES_MAX:
             why = (
                 "which is why the plot draws its edges and nodes as images"
@@ -2305,10 +2313,16 @@ def render_plot(
         picked = "svg" if fitting else "png"
     # The edges as the SVG draws them, or as its images do
     tone = ("over" if picked == "svg" else "log") if edge_tone == "auto" else edge_tone
+    if backdrop is not None and scene.node_count:
+        from edgecase._core import draw_backdrop
+
+        full, anchors, blocks = backdrop
+        drawn = draw_backdrop(full._graph, scene, anchors, blocks, RASTER_SCALE)
+    # The SVG that backend="auto" chose by, which leaves out the backdrop
     svg_str, html_str = (
         fitting[0]
-        if fitting
-        else emit_svg(scene, colors, raster=picked == "png", tone=tone, shade=shade)
+        if fitting and drawn is None
+        else emit_svg(scene, colors, raster=picked == "png", tone=tone, shade=shade, backdrop=drawn)
     )
     if len(html_str) > NOTEBOOK_BYTES_MAX:
         smaller = (
@@ -2333,7 +2347,7 @@ def render_plot(
         svg_str,
         html_str,
         output,
-        png=lambda: plot_png(scene, theme, tone, shade),
+        png=lambda: plot_png(scene, theme, tone, shade, drawn),
         svg=vector if backend == "auto" and picked == "png" and scene.node_count else None,
         explore=file,
     )
@@ -2963,11 +2977,13 @@ def emit_svg(
     raster: bool = False,
     tone: str = "log",
     shade: bool = False,
+    backdrop: Optional[Any] = None,
 ) -> Tuple[str, str]:
     """`scene` drawn in the colors of `colors`'s theme: the SVG, and the HTML that shows it with
     tooltips. With `raster`, the edges and the nodes are images (see `_raster_layers()`), with
     the edges' density in `tone`, under the labels and the legend, and have no tooltips. `shade`
-    shades the nodes as spheres."""
+    shades the nodes as spheres. `backdrop`, from `_core.draw_backdrop()`, is drawn under the
+    edges (see `_backdrop_markup()`)."""
     th = colors.theme
     legend = _legend_markup(scene, colors)
     picked = [colors.pick(*pair) for pair in scene.colors]
@@ -2975,7 +2991,10 @@ def emit_svg(
     if raster and scene.node_count:
         layers = _raster_layers(scene, colors, RASTER_SCALE, tone, shade)
     gradients = _shade_gradients(scene, colors) if shade and not layers else None
-    svg_str = scene.svg(picked, th.bg, th.label_color, FONT_FAMILY, legend, layers, gradients)
+    under = None if backdrop is None else _backdrop_markup(scene, colors, backdrop)
+    svg_str = scene.svg(
+        picked, th.bg, th.label_color, FONT_FAMILY, legend, layers, gradients, under=under
+    )
     if not scene.node_count:
         return svg_str, svg_str
     if layers:
@@ -3313,12 +3332,17 @@ def emit_viewer(
 
 
 def plot_png(
-    scene: Scene, theme: Optional[str] = None, tone: str = "log", shade: bool = False
+    scene: Scene,
+    theme: Optional[str] = None,
+    tone: str = "log",
+    shade: bool = False,
+    backdrop: Optional[Any] = None,
 ) -> bytes:
     """`scene` as a PNG image, in `theme`, or the light one for the automatic theme (an image
     can't follow the page). The edges and nodes are drawn as `Scene.png()` draws them, with the
     edges' density in `tone` and the nodes shaded with `shade`, and the labels and the legend
-    over them from their SVG. It is `RASTER_SCALE` pixels to a pixel of the plot, and indexed."""
+    over them from their SVG, and `backdrop` (from `_core.draw_backdrop()`) under them, in
+    `BACKDROP_COLORS`. It is `RASTER_SCALE` pixels to a pixel of the plot, and indexed."""
     colors = _Colors(theme if theme in ("light", "dark") else "light")
     th = colors.theme
     picked = [colors.pick(*pair) for pair in scene.colors]
@@ -3326,7 +3350,26 @@ def plot_png(
     overlay = scene.svg(picked, th.bg, th.label_color, FONT_FAMILY, legend, ("", ""))
     # The background is the image's own, under the edges; the first fill of it is its rectangle
     overlay = overlay.replace(f'fill="{th.bg}"/>', 'fill="none"/>', 1)
-    return scene.png(picked, th.bg, RASTER_SCALE, tone, palette=True, overlay=overlay, shade=shade)
+    under = None if backdrop is None else (backdrop, colors.pick(*BACKDROP_COLORS))
+    return scene.png(
+        picked, th.bg, RASTER_SCALE, tone, palette=True, overlay=overlay, shade=shade, under=under
+    )
+
+
+def _backdrop_markup(scene: Scene, colors: "_Colors", backdrop: Any) -> str:
+    """The SVG of `backdrop`, from `_core.draw_backdrop()` at `RASTER_SCALE`, behind `scene`: a
+    mask, filled in the theme's color of `BACKDROP_COLORS`, so that one image serves both themes
+    of the automatic one."""
+    x, y, w, h = scene.raster_box(RASTER_SCALE)
+    box = f'x="{x:.3f}" y="{y:.3f}" width="{w:.3f}" height="{h:.3f}"'
+    mask = backdrop.png()
+    # Named after its pixels, so that two plots on a page can't take each other's
+    mask_id = "ec-backdrop-" + hashlib.sha1(mask).hexdigest()[:10]
+    image = f'<image {box} preserveAspectRatio="none" href="{_png_href(mask)}"/>'
+    return (
+        f'<g class="ec-backdrop"><mask id="{mask_id}">{image}</mask>'
+        f'<rect {box} fill="{colors.pick(*BACKDROP_COLORS)}" mask="url(#{mask_id})"/></g>'
+    )
 
 
 def _png_href(png: bytes) -> str:
