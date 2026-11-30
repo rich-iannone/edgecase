@@ -1,12 +1,13 @@
 """Tests for `plot(reduce=...)`: the summary graphs it draws (`edgecase.reduction`)."""
 
 import math
+import random
 import re
 from collections import Counter
 
 import edgecase as ec
 import pytest
-from edgecase._core import block_summary
+from edgecase._core import block_summary, core_nodes
 from edgecase.reduction import reduce_options, reduced
 
 
@@ -172,6 +173,18 @@ class TestCommunities:
             ({"to": "communities", "resolution": math.nan}, ValueError, "'resolution'"),
             ({"to": "communities", "by": "nope"}, ValueError, "no node has a value of 'nope'"),
             ({"to": "communities", "by": 3}, TypeError, "'by'"),
+            ({"to": "core", "by": "x"}, ValueError, "unknown option 'by' for 'core'"),
+            ({"to": "core", "k": -1}, ValueError, "'k'"),
+            ({"to": "core", "k": 1.5}, ValueError, "'k'"),
+            ({"to": "core", "k": 99}, ValueError, "no core has k=99; the largest is k=4"),
+            ({"to": "core", "max": 0}, ValueError, "'max'"),
+            ({"to": "ego", "radius": -1}, ValueError, "'radius'"),
+            ({"to": "ego", "radius": True}, ValueError, "'radius'"),
+            ({"to": "ego", "nodes": "nobody"}, ValueError, "no node 'nobody'"),
+            ({"to": "ego", "nodes": 99}, ValueError, "no node 99"),
+            ({"to": "ego", "nodes": 2.5}, TypeError, "'nodes'"),
+            ({"to": "ego", "nodes": []}, TypeError, "'nodes'"),
+            ({"to": "ego", "nodes": [1, None]}, TypeError, "'nodes'"),
         ],
     )
     def test_bad_reduce_raises(self, reduce, error, match):
@@ -183,6 +196,152 @@ class TestCommunities:
             "communities",
             {"by": None, "resolution": 1.0, "max": 500},
         )
+        assert reduce_options("core") == ("core", {"k": None, "max": 20_000})
+        assert reduce_options({"to": "ego", "radius": 2}) == ("ego", {"nodes": None, "radius": 2})
+
+    def test_unknown_kind_names_the_kinds(self):
+        with pytest.raises(ValueError, match="use 'communities', 'core', 'ego'"):
+            reduced(ec.karate_club(), "bundles")
+
+
+def _random_graph(seed):
+    rng = random.Random(seed)
+    n = rng.randint(1, 60)
+    graph = ec.Graph().add_nodes(range(n))
+    pairs = {tuple(sorted(rng.sample(range(1, n + 1), 2))) for _ in range(rng.randint(0, 200))}
+    return graph.add_edges(sorted(pairs)) if n > 1 else graph
+
+
+def _core_size(graph, coreness, k):
+    core = graph.subgraph(sorted(v for v, c in coreness.items() if c >= k))
+    return core.count_nodes() + core.count_edges()
+
+
+class TestCore:
+    @pytest.mark.parametrize("seed", range(10))
+    def test_each_core_is_that_of_coreness(self, seed):
+        graph = _random_graph(seed)
+        coreness = graph.coreness(return_dict=True)
+        top = max(coreness.values())
+        for k in range(top + 1):
+            summary, note = reduced(graph, {"to": "core", "k": k})
+            assert sorted(summary.get_node_ids(limit=None)) == sorted(
+                v for v, c in coreness.items() if c >= k
+            )
+            assert note["k"] == k and note["max_k"] == top
+
+    @pytest.mark.parametrize("budget", [12, 30, 100, 200, 400])
+    def test_default_k_is_the_smallest_that_fits(self, budget):
+        graph = ec.les_miserables()
+        coreness = graph.coreness(return_dict=True)
+        top = max(coreness.values())
+        fits = [k for k in range(top + 1) if _core_size(graph, coreness, k) <= budget]
+        summary, note = reduced(graph, {"to": "core", "max": budget})
+        # The largest core, of 12 nodes and 62 edges, where none fits
+        assert note["k"] == (fits[0] if fits else top)
+        assert note["shown_nodes"] + note["shown_edges"] == _core_size(graph, coreness, note["k"])
+        assert summary.count_nodes() == note["shown_nodes"]
+
+    def test_the_whole_graph_where_it_fits(self):
+        graph = ec.karate_club()
+        summary, note = reduced(graph, "core")
+        assert note == {
+            "to": "core",
+            "k": 0,
+            "max_k": 4,
+            "nodes": 34,
+            "edges": 78,
+            "shown_nodes": 34,
+            "shown_edges": 78,
+        }
+
+    def test_none_fits_with_too_many_nodes(self):
+        graph = ec.les_miserables()
+        with pytest.raises(ValueError, match="the largest core, at k=9, has 12 nodes"):
+            reduced(graph, {"to": "core", "max": 11})
+        # Unless k is given
+        _, note = reduced(graph, {"to": "core", "k": 9, "max": 11})
+        assert note["shown_nodes"] == 12
+
+    def test_self_loops_count_toward_the_budget(self):
+        graph = ec.Graph().add_nodes(["a", "b", "c"])
+        graph.add_edges([("a", "b"), ("b", "c"), ("c", "a"), ("a", "a")])
+        # The triangle is the 2-core, of 3 nodes and 4 edges with the loop
+        assert core_nodes(graph._graph, None, 7)[0] == 0
+        assert core_nodes(graph._graph, None, 6)[0] == 2
+
+    def test_directed_is_taken_as_undirected(self):
+        summary, note = reduced(_directed(), {"to": "core", "k": 2})
+        assert summary.is_directed()
+        assert sorted(summary.get_node_df()["label"].to_list()) == ["a", "b", "c"]
+        # a and b's two edges each way count twice
+        assert note["max_k"] == 2 and summary.count_edges() == 4
+
+    def test_keeps_ids_attributes_and_labels(self):
+        graph = ec.karate_club()
+        graph.set_node_attr_to_display("faction")
+        summary, _ = reduced(graph, {"to": "core", "k": 4})
+        factions = graph.get_node_attrs("faction")
+        assert summary.get_node_attrs("faction") == {
+            v: factions[v] for v in summary.get_node_ids(limit=None)
+        }
+        assert summary._display_attr == "faction"
+
+    def test_drawn_as_is(self):
+        graph = ec.les_miserables()
+        summary, _ = reduced(graph, {"to": "core", "k": 6})
+        args = {"seed": 1, "size_by": "degree", "label_by": "label"}
+        assert graph.plot(reduce={"to": "core", "k": 6}, **args).svg == summary.plot(**args).svg
+
+
+class TestEgo:
+    @pytest.mark.parametrize("radius", range(4))
+    def test_matches_ego_graph_either_way(self, radius):
+        graph = _directed()
+        summary, note = reduced(graph, {"to": "ego", "nodes": "d", "radius": radius})
+        want = graph.ego_graph("d", radius=radius, mode="all")
+        assert summary.get_node_ids(limit=None) == want.get_node_ids(limit=None)
+        assert summary.get_edges_as_tuples() == want.get_edges_as_tuples()
+        assert note["centers"] == [4] and note["radius"] == radius
+
+    def test_around_several_nodes(self):
+        graph = ec.les_miserables()
+        summary, note = reduced(graph, {"to": "ego", "nodes": ["Myriel", "Javert"]})
+        # By hops, though the graph is weighted
+        want = set(graph.ego_graph("Myriel", weighted=False).get_node_ids(limit=None))
+        want |= set(graph.ego_graph("Javert", weighted=False).get_node_ids(limit=None))
+        assert set(summary.get_node_ids(limit=None)) == want
+        assert note["shown_nodes"] == len(want)
+
+    def test_default_is_the_node_with_the_most_edges(self):
+        graph = ec.les_miserables()
+        summary, note = reduced(graph, "ego")
+        valjean = graph._resolve_node_id("Valjean")
+        ends, around = Counter(), {valjean}
+        for _, s, t in graph.get_edges_as_tuples():
+            ends.update((s, t))
+            if valjean in (s, t):
+                around.update((s, t))
+        assert note["centers"] == [valjean] and ends[valjean] == max(ends.values())
+        assert set(summary.get_node_ids(limit=None)) == around
+
+    @pytest.mark.parametrize("seed", range(5))
+    def test_matches_ego_graph_on_random_graphs(self, seed):
+        graph = _random_graph(seed)
+        for radius in range(3):
+            summary, _ = reduced(graph, {"to": "ego", "nodes": 1, "radius": radius})
+            want = graph.ego_graph(1, radius=radius)
+            assert summary.get_node_ids(limit=None) == want.get_node_ids(limit=None)
+
+    def test_highlights_the_centers(self):
+        graph = ec.les_miserables()
+        reduce = {"to": "ego", "nodes": "Javert"}
+        summary, note = reduced(graph, reduce)
+        svg = graph.plot(reduce=reduce, seed=1).svg
+        assert svg == summary.plot(seed=1, highlight=set(note["centers"])).svg
+        # Unless the call highlights something else
+        other = graph.plot(reduce=reduce, seed=1, highlight="Valjean").svg
+        assert other == summary.plot(seed=1, highlight="Valjean").svg != svg
 
 
 class TestPlot:
