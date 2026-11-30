@@ -311,6 +311,39 @@ the viewer:
 ec.karate_club().plot(color_by="faction", shade=True, seed=1)
 ```
 
+## In 3D
+
+`dim=3` lays the graph out in three dimensions and draws it in perspective, from a camera turned a
+little from the front: 15° about the vertical, and tilted 20° so that it looks down on the graph.
+Nearer nodes are drawn larger and over the farther ones, and those behind the middle of the layout
+fade toward the background, labels and all, so that the depth can be read. The nodes are shaded as
+spheres, unless `shade=False` draws them flat:
+
+```{python}
+karate.plot(dim=3, color_by="faction", label_by="label", seed=1)
+```
+
+The force layout is turned so that the graph spreads most across the plot and least in depth, so
+that the first view of it is the widest. `view=` turns the camera to another, by `"yaw"`, its turn
+in degrees about the vertical, and `"pitch"`, its tilt, with the `"zoom"` moving it closer. From
+the other side, where the administrator's faction is behind:
+
+```{python}
+karate.plot(dim=3, color_by="faction", label_by="label", seed=1, view={"yaw": -60, "pitch": 10})
+```
+
+The `"random"` layout scatters the nodes in a cube, and positions in three dimensions, such as those
+of `layout_force(dim=3)` (see [Layouts](layouts.qmd#positions-from-vectors)), are drawn in 3D
+without `dim=`; `dim=2` draws them from above, by their `x` and `y`. The circular layout has no 3D
+version, and a 3D plot's nodes aren't pushed apart nor its edges routed, so `dim=3` takes
+`node_overlap=` only as `"auto"` or `"allow"` and `edge_routing=` only as `"auto"` or
+`"straight"`.
+
+On a page, a 3D drawing is one view of the graph, in which near nodes can hide far ones and the
+depth has to be read from the sizes and the fading. It is at its best in the viewer, where a drag
+turns it: `backend="viewer"` draws it that way, and the viewer's "Capture view" gives the `view=` of
+a turn found there (see [Interactive plots](interactive.qmd#in-3d)).
+
 ## Larger graphs
 
 `plot()` draws graphs of tens of thousands of nodes and edges in a few seconds, into a few
@@ -486,6 +519,7 @@ plot would be too large to draw, at more than 200 MB of SVG, raises an error tha
 | Argument | Controls | Default |
 |---|---|---|
 | `layout=` | node placement: `"force"`, `"circular"`, `"random"`, or a position attribute | `"force"` |
+| `dim=` | `2`, or `3` for a 3D plot, drawn in perspective | `None` (`3` for positions in 3D) |
 | `seed=` | the random start of the force and random layouts | `None` |
 | `forces=` | the force layout's forces, as a dict such as `{"gravity": 0.2}` | `None` |
 | `width=`, `height=` | canvas size in pixels, or for the viewer a CSS width such as `"100%"` | `700`, `500` |
@@ -497,7 +531,7 @@ plot would be too large to draw, at more than 200 MB of SVG, raises an error tha
 | `curved_edges=` | curved rather than straight edges | `False` |
 | `node_overlap=`, `edge_routing=` | overlap removal and routing around nodes | `"auto"`, `"auto"` |
 | `theme=` | `"auto"`, `"light"` or `"dark"` | `None` (automatic on screen, light in files) |
-| `shade=` | nodes shaded as spheres rather than flat | `False` |
+| `shade=` | nodes shaded as spheres rather than flat | `None` (shaded in 3D) |
 | `edge_tone=` | how crossing edges show: `"over"`, or `"log"` for images and the viewer | `"auto"` |
 | `backend=` | SVG elements (`"svg"`), images (`"png"`) or the viewer (`"viewer"`) for the edges and nodes | `"auto"` |
 | `reduce=` | a summary to draw instead: `"communities"`, `"core"`, `"ego"` or `"sample"`, or a dict with options | `None` |
