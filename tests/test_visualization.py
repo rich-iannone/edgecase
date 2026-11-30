@@ -316,7 +316,7 @@ class TestPlotNodeValues:
         import edgecase.svg_renderer as svg_renderer
 
         monkeypatch.setattr(svg_renderer, "PLOT_BYTES_MAX", 1000)
-        with pytest.raises(ValueError, match=r"at least 0 MB for 34 nodes and 78 edges.*k_core"):
+        with pytest.raises(ValueError, match=r"at least 0 MB for 34 nodes and 78 edges.*reduce="):
             ec.karate_club().plot(backend="svg")
         _abc_path().plot()
 
