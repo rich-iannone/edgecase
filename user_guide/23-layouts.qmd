@@ -412,7 +412,9 @@ The orange community is on its own at the right, and the other four are spread o
 with the few dolphins of the red community between them. The vectors can be one attribute of lists,
 a list of names of numeric attributes, or a dictionary from node to vector, and
 `standardize=True` gives each number the same weight when they are measured on different scales.
-Vectors of two numbers are taken as they are, as positions.
+Vectors of two numbers are taken as they are, as positions. The three-dimensional layout can also
+be drawn as it is, in perspective: `dolphins.plot(layout="force3")` draws it in 3D (see
+[Static plots](plotting.qmd#in-3d)), and the viewer turns it with a drag.
 
 ## Choosing a layout
 
