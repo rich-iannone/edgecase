@@ -335,7 +335,8 @@ pub fn quotient_graph(py: Python<'_>, graph: &Graph, partition: Vec<Vec<u64>>) -
 /// Returns, for each block, its size, the edges inside it and its hub (the node ID of its
 /// member with the most edge ends, the lowest ID on a tie); the pairs of blocks that
 /// edges run between, as `(a, b, edges)`, sorted, with `a < b` unless the graph is directed;
-/// and the number of edges left out with their nodes.
+/// the number of edges left out with their nodes; and the blocks, for a backdrop of the graph
+/// (see `scene::draw_backdrop()`).
 #[pyfunction]
 #[pyo3(signature = (graph, members=None, resolution=1.0))]
 #[allow(clippy::type_complexity)]
@@ -344,12 +345,19 @@ pub fn block_summary(
     graph: &Graph,
     members: Option<(Vec<u64>, Vec<usize>)>,
     resolution: f64,
-) -> PyResult<(Vec<u64>, Vec<u64>, Vec<u64>, Vec<(usize, usize, u64)>, u64)> {
+) -> PyResult<(
+    Vec<u64>,
+    Vec<u64>,
+    Vec<u64>,
+    Vec<(usize, usize, u64)>,
+    u64,
+    Blocks,
+)> {
     let (ids, blocks) = blocks_of(graph, members, resolution)?;
     let k = blocks.iter().max().map_or(0, |&b| b + 1);
     let directed = graph.is_directed();
     let edges = graph.get_edges_internal();
-    py.allow_threads(|| {
+    let (sizes, inside, hubs, links, left_out) = py.allow_threads(|| {
         let block_of: rustc_hash::FxHashMap<u64, usize> =
             ids.iter().copied().zip(blocks.iter().copied()).collect();
         let mut sizes = vec![0u64; k];
@@ -391,8 +399,16 @@ pub fn block_summary(
             between.into_iter().map(|((a, b), n)| (a, b, n)).collect();
         links.sort_unstable();
         let hubs = hubs.into_iter().map(|h| h.0).collect();
-        Ok((sizes, inside, hubs, links, left_out))
-    })
+        (sizes, inside, hubs, links, left_out)
+    });
+    Ok((sizes, inside, hubs, links, left_out, Blocks { ids, blocks }))
+}
+
+/// The blocks that `block_summary()` found, kept in Rust: the node IDs, and the block of each
+#[pyclass(module = "edgecase._core")]
+pub struct Blocks {
+    pub ids: Vec<u64>,
+    pub blocks: Vec<usize>,
 }
 
 /// The blocks of `block_summary()` and `walk_sample()`: `members` as given, `(node IDs, block of
@@ -571,7 +587,7 @@ pub fn walk_sample(
 /// adjacency of those places (`starts[v]..starts[v + 1]` of `ends`), each edge taken both ways
 /// whatever the graph's direction, a parallel edge as often as it runs, and self-loops left out.
 #[allow(clippy::type_complexity)]
-fn undirected_adjacency(
+pub(crate) fn undirected_adjacency(
     graph: &Graph,
 ) -> (
     Vec<u64>,
