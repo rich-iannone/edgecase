@@ -581,7 +581,8 @@ def _app_value(name: str, value: Any, now: Any = None, directed: bool = True) ->
 class StepPlayer:
     """Interactive graph visualization result.
 
-    Returned by `Graph.play()`, `Graph.plot()`, and `Graph.plot_traversal()`. Renders inline in
+    Returned by `Graph.plot()`, and by the step players: `Graph.play()`,
+    `Graph.plot_traversal()` and the `plot()` of `Graph.record_traversal()`. Renders inline in
     Jupyter via `_repr_html_`, with a PNG image of a plot (`_repr_png_`) for where HTML doesn't
     show, can be saved with `.save()`, and opens in a web browser with `.show()`.
     `.as_raw_html()` gives the HTML for a page of one's own.
@@ -589,7 +590,9 @@ class StepPlayer:
     A plot drawn with `backend="viewer"` shows as a widget in a notebook's kernel (JupyterLab,
     Jupyter Notebook, VS Code, Colab, and marimo), whose `.selection`, `.view` and `.filters`
     follow the viewer, and move it when set, with `.on_change()` for a function to call as they
-    change. Elsewhere, as in a page that Quarto renders, it is the HTML.
+    change. Elsewhere, as in a page that Quarto renders, it is the HTML. A step player drawn
+    with the viewer (with `backend="viewer"`, or `"auto"` for a large graph) is a widget too,
+    with the same `.view` and `.filters`, but it shows no selection.
     """
 
     def __init__(
@@ -639,6 +642,12 @@ class StepPlayer:
 
     @property
     def svg(self) -> str:
+        """The SVG of the rendering: a plot's drawing, or a step player's last frame.
+
+        A plot of the viewer's has SVG elements for its nodes and edges, as `backend="svg"`
+        draws them. A step player drawn with the viewer gives the SVG player's, made when it is
+        first wanted, which raises `ValueError` for a graph too large to draw as SVG.
+        """
         self._draw_svg()
         return self._svg
 
@@ -710,8 +719,8 @@ class StepPlayer:
         It is an [anywidget](https://anywidget.dev), made when it is first wanted, which a
         notebook shows when it shows the plot, so this is for putting the plot in a layout of
         widgets of one's own. Its module is the viewer's runtime, about 100 kB, so it works
-        offline, and in a notebook saved with its widgets' state. It is `None` for a plot that
-        isn't the viewer's.
+        offline, and in a notebook saved with its widgets' state. A step player drawn with the
+        viewer has one too. It is `None` for a rendering that isn't the viewer's.
 
         Examples
         --------
@@ -784,7 +793,8 @@ class StepPlayer:
         selects them in the viewer, leaving out those that the plot doesn't have. Either key can
         be left out, and `None` clears the selection. A pair selects every edge between its
         ends. It is `None` for a plot that isn't the viewer's, and setting it raises
-        `ValueError`.
+        `ValueError`. A step player drawn with the viewer shows the states of its frames rather
+        than a selection, so nothing selects there, and a selection set doesn't show.
 
         The selection is also the plotted graph's, for `highlight="selection"`,
         `get_selected_node_ids()` and the other selection methods: each change of it replaces
@@ -947,8 +957,9 @@ class StepPlayer:
 
     def save(self, path: str) -> None:
         """Write the rendering to `path`, in the format of its extension: `.html` (or `.htm`) for
-        the HTML with its tooltips and controls, `.svg` for the SVG, and `.png` for the PNG image
-        of a plot."""
+        the HTML with its tooltips and controls, `.svg` for the SVG (see `svg`), and `.png` for
+        the PNG image of a plot. A step player has no PNG image, and `.png` raises `ValueError`
+        for one, as does any other extension."""
         p = Path(path)
         suffix = p.suffix.lower()
         if suffix == ".svg":
@@ -4806,6 +4817,12 @@ class TraversalRecorder:
         backend: str = "auto",
         max_frames: int = 500,
     ) -> StepPlayer:
+        """Replay the recorded chain, highlighting the selection after each step.
+
+        The options are those of `Graph.plot_traversal()`. `backend="auto"` draws the player as
+        SVG for a graph of at most 500 nodes and 3,000 edges, and with the viewer past either;
+        `max_frames=` is the most frames the viewer shows.
+        """
         from edgecase.player import play_chain
 
         return play_chain(
