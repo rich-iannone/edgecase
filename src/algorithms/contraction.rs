@@ -405,6 +405,202 @@ pub fn block_summary(
     })
 }
 
+/// The node IDs of `graph`, sorted, and the place of each in that order, with its edges as an
+/// adjacency of those places (`starts[v]..starts[v + 1]` of `ends`), each edge taken both ways
+/// whatever the graph's direction, a parallel edge as often as it runs, and self-loops left out.
+#[allow(clippy::type_complexity)]
+fn undirected_adjacency(
+    graph: &Graph,
+) -> (
+    Vec<u64>,
+    rustc_hash::FxHashMap<u64, usize>,
+    Vec<usize>,
+    Vec<usize>,
+) {
+    let mut ids = graph.get_node_ids();
+    ids.sort_unstable();
+    let place: rustc_hash::FxHashMap<u64, usize> =
+        ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    let pairs: Vec<(usize, usize)> = graph
+        .get_edges_internal()
+        .iter()
+        .filter(|e| e.source != e.target)
+        .filter_map(|e| Some((*place.get(&e.source)?, *place.get(&e.target)?)))
+        .collect();
+    let mut starts = vec![0usize; ids.len() + 1];
+    for &(s, t) in &pairs {
+        starts[s + 1] += 1;
+        starts[t + 1] += 1;
+    }
+    for v in 0..ids.len() {
+        starts[v + 1] += starts[v];
+    }
+    let mut next = starts.clone();
+    let mut ends = vec![0usize; starts[ids.len()]];
+    for &(s, t) in &pairs {
+        ends[next[s]] = t;
+        next[s] += 1;
+        ends[next[t]] = s;
+        next[t] += 1;
+    }
+    (ids, place, starts, ends)
+}
+
+/// The coreness of each node of the adjacency (as `undirected_adjacency()` gives it): the
+/// largest `k` of a k-core it is in, by Batagelj and Zaversnik's peeling, in time linear in the
+/// edges.
+fn coreness_of(starts: &[usize], ends: &[usize]) -> Vec<usize> {
+    let n = starts.len() - 1;
+    let mut degree: Vec<usize> = (0..n).map(|v| starts[v + 1] - starts[v]).collect();
+    let top = degree.iter().copied().max().unwrap_or(0);
+    // The nodes in order of degree, with where each degree's run starts
+    let mut first = vec![0usize; top + 1];
+    for &d in &degree {
+        first[d] += 1;
+    }
+    let mut at = 0;
+    for slot in first.iter_mut() {
+        let count = *slot;
+        *slot = at;
+        at += count;
+    }
+    let mut pos = vec![0usize; n];
+    let mut order = vec![0usize; n];
+    let mut fill = first.clone();
+    for v in 0..n {
+        pos[v] = fill[degree[v]];
+        order[pos[v]] = v;
+        fill[degree[v]] += 1;
+    }
+    for i in 0..n {
+        let v = order[i];
+        for &u in &ends[starts[v]..starts[v + 1]] {
+            if degree[u] > degree[v] {
+                // Move u to the front of its degree's run, then into the run below
+                let du = degree[u];
+                let (pu, pw) = (pos[u], first[du]);
+                let w = order[pw];
+                if u != w {
+                    order.swap(pu, pw);
+                    pos[u] = pw;
+                    pos[w] = pu;
+                }
+                first[du] += 1;
+                degree[u] -= 1;
+            }
+        }
+    }
+    degree
+}
+
+/// What `plot(reduce="core")` draws of a graph: the node IDs of its k-core, the largest subgraph
+/// in which each node has `k` edges or more to the others, with the graph taken as undirected
+/// and a parallel edge counted as often as it runs.
+///
+/// With `k` left out, it is the smallest whose core has at most `budget` nodes and edges in all
+/// (the edges inside it, self-loops too), or the largest core where none does. Returns `k`, the
+/// largest `k` of any core, and the core's node IDs, sorted.
+#[pyfunction]
+#[pyo3(signature = (graph, k=None, budget=20_000))]
+pub fn core_nodes(
+    py: Python<'_>,
+    graph: &Graph,
+    k: Option<usize>,
+    budget: usize,
+) -> PyResult<(usize, usize, Vec<u64>)> {
+    let (ids, place, starts, ends) = undirected_adjacency(graph);
+    let edges = graph.get_edges_internal();
+    let (k, top, core) = py.allow_threads(|| {
+        let core = coreness_of(&starts, &ends);
+        let top = core.iter().copied().max().unwrap_or(0);
+        let k = k.unwrap_or_else(|| {
+            // The nodes and edges of each coreness, an edge's that of its lower end, and then
+            // those of each core, from the largest down
+            let mut size = vec![0usize; top + 2];
+            for &c in &core {
+                size[c] += 1;
+            }
+            for e in edges {
+                if let (Some(&s), Some(&t)) = (place.get(&e.source), place.get(&e.target)) {
+                    size[core[s].min(core[t])] += 1;
+                }
+            }
+            for c in (0..=top).rev() {
+                size[c] += size[c + 1];
+            }
+            (0..=top).find(|&c| size[c] <= budget).unwrap_or(top)
+        });
+        (k, top, core)
+    });
+    if k > top {
+        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "reduce: no core has k={k}; the largest is k={top}"
+        )));
+    }
+    let kept = ids
+        .iter()
+        .zip(&core)
+        .filter(|&(_, &c)| c >= k)
+        .map(|(&id, _)| id)
+        .collect();
+    Ok((k, top, kept))
+}
+
+/// What `plot(reduce="ego")` draws of a graph: the node IDs within `radius` edges of `centers`,
+/// following edges either way, sorted. With no centers, the center is the node with the most
+/// edges to others (the lowest ID on a tie). Returns the centers and the node IDs.
+#[pyfunction]
+#[pyo3(signature = (graph, centers, radius=1))]
+pub fn ego_nodes(
+    py: Python<'_>,
+    graph: &Graph,
+    centers: Vec<u64>,
+    radius: usize,
+) -> PyResult<(Vec<u64>, Vec<u64>)> {
+    let (ids, place, starts, ends) = undirected_adjacency(graph);
+    let mut frontier: Vec<usize> = Vec::with_capacity(centers.len());
+    for &id in &centers {
+        let Some(&v) = place.get(&id) else {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "reduce: no node has the ID {id}"
+            )));
+        };
+        frontier.push(v);
+    }
+    if frontier.is_empty() && !ids.is_empty() {
+        let degree = |v: usize| starts[v + 1] - starts[v];
+        frontier.push((0..ids.len()).fold(0, |b, v| if degree(v) > degree(b) { v } else { b }));
+    }
+    let centers = frontier.iter().map(|&v| ids[v]).collect();
+    let kept = py.allow_threads(|| {
+        let mut seen = vec![false; ids.len()];
+        for &v in &frontier {
+            seen[v] = true;
+        }
+        for _ in 0..radius {
+            let mut next = Vec::new();
+            for &v in &frontier {
+                for &u in &ends[starts[v]..starts[v + 1]] {
+                    if !seen[u] {
+                        seen[u] = true;
+                        next.push(u);
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        ids.iter()
+            .zip(&seen)
+            .filter(|&(_, &s)| s)
+            .map(|(&id, _)| id)
+            .collect()
+    });
+    Ok((centers, kept))
+}
+
 /// Helper function to create a copy of a graph
 fn copy_graph(py: Python<'_>, graph: &Graph) -> PyResult<Graph> {
     let mut new_graph = Graph::new_rust(graph.is_directed(), graph.is_weighted());
@@ -639,5 +835,31 @@ mod tests {
             let result = quotient_graph(py, &graph, partition);
             assert!(result.is_err());
         });
+    }
+
+    #[test]
+    fn test_coreness_of_a_triangle_with_a_tail() {
+        // A triangle 1-2-3 with a path 3-4-5 off it, and a loop at 5 left out
+        let mut graph = create_test_graph();
+        graph
+            .add_node_rust(Node {
+                id: 5,
+                label: None,
+                attributes: None,
+            })
+            .unwrap();
+        for (s, t) in [(1u64, 3u64), (4, 5), (5, 5)] {
+            let edge = Edge {
+                id: 0,
+                source: s,
+                target: t,
+                weight: None,
+                attributes: None,
+            };
+            graph.add_edge_rust(edge).unwrap();
+        }
+        let (ids, _, starts, ends) = undirected_adjacency(&graph);
+        assert_eq!(ids, vec![1, 2, 3, 4, 5]);
+        assert_eq!(coreness_of(&starts, &ends), vec![2, 2, 2, 1, 1]);
     }
 }
