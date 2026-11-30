@@ -1,9 +1,9 @@
-"""Tests for `plot(dim=3)`: the 3D layouts, and their projection in SVG and PNG.
+"""Tests for `plot(dim=3)`: the 3D layouts, their projection in SVG and PNG, and the viewer's payload.
 
 The projection itself is tested in Rust (`src/scene/space.rs`), as is the rule for labels that
 nearer nodes cover (`src/scene/labels.rs`); these check what `plot()` makes of them: the layouts in
-3D, the depth order and fade, the view's turn, the labels, arrowheads and loops at depth, and what
-a 3D plot raises.
+3D, the depth order and fade, the view's turn, the labels, arrowheads and loops at depth, what the
+viewer is given to draw them itself, and what a 3D plot raises.
 """
 
 import math
@@ -14,6 +14,8 @@ import edgecase as ec
 import pytest
 from edgecase import svg_renderer
 from edgecase.svg_renderer import build_scene
+
+from tests.test_viewer import _html_payload, _options
 
 CIRCLE = re.compile(
     r'<circle cx="([-\d.]+)" cy="([-\d.]+)" r="([\d.]+)" fill="([^"]+)"[^>]*data-node'
@@ -327,13 +329,51 @@ class TestDepth:
         assert heights[1] / heights[0] == pytest.approx(near / far, rel=0.05)
 
 
+class TestViewer:
+    def test_the_payload_has_the_depths_and_the_space(self):
+        g = ec.karate_club()
+        header, columns = _html_payload(g.plot(dim=3, seed=1, backend="viewer")._repr_html_())
+        at = kept(g, dim=3, seed=1)
+        assert columns["z"] == pytest.approx([at[n][2] for n in columns["node_id"]], abs=1e-4)
+        # The middle of the layout's box, the sphere about it that holds every node, the turn
+        space = header["space"]
+        assert space["center"] == [350.0, 250.0, 0.0]
+        assert (space["yaw"], space["pitch"]) == (15.0, 20.0)
+        far = max(math.dist(space["center"], p) for p in at.values())
+        assert far == pytest.approx(space["radius"], rel=1e-5)
+        # The viewer orders the marks by depth itself
+        assert "order" not in columns
+        header, columns = _html_payload(g.plot(seed=1, backend="viewer")._repr_html_())
+        assert header["space"] is None and "z" not in columns
+
+    def test_a_view_starts_the_camera(self):
+        def start(**view):
+            plot = ec.karate_club().plot(dim=3, seed=1, backend="viewer", view=view or None)
+            return _options(plot._repr_html_())["state"]["view"]
+
+        assert start() is None
+        assert start(yaw=40, pitch=-10, zoom=2, z=5) == {
+            "x": 350.0, "y": 250.0, "zoom": 2.0, "z": 5.0, "yaw": 40.0, "pitch": -10.0,
+        }  # fmt: skip
+        # A turn is taken modulo 360, and one in range kept as it is
+        assert start(yaw=400)["yaw"] == 40.0
+        assert start(yaw=-180)["yaw"] == -180.0
+        assert start(yaw=40.123456)["yaw"] == 40.123456
+
+    def test_explore(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        p = ec.karate_club().plot(dim=3, seed=1, explore=True)
+        assert "radialGradient" in p.svg and "Explore</a>" in p._repr_html_()
+        (file,) = tmp_path.glob("ec-explore-*.html")
+        header, columns = _html_payload(file.read_text(encoding="utf-8"))
+        assert header["space"] is not None and len(columns["z"]) == 34
+
+
 class TestRaises:
     @pytest.mark.parametrize(
         ("kw", "match"),
         [
             ({"layout": "circular"}, "circular layout is a 2D one"),
-            ({"backend": "viewer"}, "viewer doesn't draw 3D plots yet"),
-            ({"explore": True}, "no Explore button"),
             ({"node_overlap": "remove"}, "node_overlap='remove' is for a 2D plot"),
             ({"node_overlap": 4}, "node_overlap=4 is for a 2D plot"),
             ({"edge_routing": "around"}, "edge_routing='around' is for a 2D plot"),
