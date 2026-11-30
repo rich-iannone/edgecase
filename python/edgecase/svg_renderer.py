@@ -325,6 +325,13 @@ FONT_FAMILY = (
 # and the zooms that the viewer takes, as `ZOOM_MIN` and `ZOOM_MAX` in `static/viewer.js` have them
 STATES = ("selection", "view", "filters")
 _ZOOM_MIN, _ZOOM_MAX = 0.25, 1000.0
+
+# What a 3D plot's view has besides a 2D one's: the target's z, and the camera's turn
+_TURN_KEYS = ("z", "yaw", "pitch")
+
+# The turn that a 3D plot is drawn from by default, its yaw and pitch in degrees
+HOME_TURN = (15.0, 20.0)
+
 _widget_cls: Any = None
 
 
@@ -405,18 +412,23 @@ def _norm_selection(value: Any, directed: bool) -> Dict[str, list]:
 def _norm_view(value: Any, now: Dict[str, Any]) -> Dict[str, Any]:
     """`value` as the viewer has a view, with what it leaves out as in `now`, and left out
     where `now` doesn't have it either: the camera, and where the nodes are, by their IDs, with
-    the box that zoom 1 fits."""
-    form = "a dict of 'x', 'y', 'zoom', 'positions' and 'frame'"
-    value = _keys(value, "view", ("x", "y", "zoom", "positions", "frame"), form)
+    the box that zoom 1 fits. A 3D plot's camera also has the target's `"z"` and its turn, the
+    `"yaw"` (from -180 to 180 degrees) and the `"pitch"` (from -90 to 90)."""
+    form = "a dict of 'x', 'y', 'zoom', 'z', 'yaw', 'pitch', 'positions' and 'frame'"
+    value = _keys(value, "view", ("x", "y", "zoom", *_TURN_KEYS, "positions", "frame"), form)
     out: Dict[str, Any] = {
         k: _state_number(value.get(k, now.get(k)), f"view[{k!r}]")
-        for k in ("x", "y", "zoom")
+        for k in ("x", "y", "zoom", *_TURN_KEYS)
         if k in value or k in now
     }
     if "zoom" in out:
         if out["zoom"] <= 0:
             raise ValueError(f"view['zoom'] must be more than 0, got {out['zoom']!r}")
         out["zoom"] = min(_ZOOM_MAX, max(_ZOOM_MIN, out["zoom"]))
+    if "yaw" in out:
+        out["yaw"] = (out["yaw"] + 180.0) % 360.0 - 180.0
+    if "pitch" in out:
+        out["pitch"] = min(90.0, max(-90.0, out["pitch"]))
     positions = value.get("positions", now.get("positions"))
     if positions is not None:
         if not isinstance(positions, dict):
@@ -425,8 +437,10 @@ def _norm_view(value: Any, now: Dict[str, Any]) -> Dict[str, Any]:
             )
         placed = {}
         for node, at in positions.items():
-            if isinstance(at, (str, bytes)) or not hasattr(at, "__len__") or len(at) != 2:
-                raise TypeError(f"view['positions'] takes (x, y) pairs, got {at!r}")
+            if isinstance(at, (str, bytes)) or not hasattr(at, "__len__") or len(at) not in (2, 3):
+                raise TypeError(
+                    f"view['positions'] takes (x, y) pairs, or (x, y, z) in 3D, got {at!r}"
+                )
             placed[_state_id(node, "view['positions']")] = [
                 _state_number(v, "view['positions']") for v in at
             ]
@@ -1062,13 +1076,17 @@ def _random_layout(
     height: float,
     padding: float = 60,
     seed: Optional[int] = None,
-) -> Dict[str, Tuple[float, float]]:
+    dim: int = 2,
+) -> Dict[str, Tuple[float, ...]]:
+    """Positions scattered uniformly over the canvas, within `padding` of its edges, or with
+    `dim=3`, through the cube on that square's shorter side, its z from the middle."""
     rng = random.Random(seed)
-    positions = {}
+    depth = (min(width, height) - 2 * padding) / 2
+    positions: Dict[str, Tuple[float, ...]] = {}
     for nid in node_ids:
         x = rng.uniform(padding, width - padding)
         y = rng.uniform(padding, height - padding)
-        positions[nid] = (x, y)
+        positions[nid] = (x, y, rng.uniform(-depth, depth)) if dim == 3 else (x, y)
     return positions
 
 
@@ -1079,48 +1097,77 @@ def _stored_layout(
     width: float,
     height: float,
     padding: float = 60,
-) -> Dict[str, Tuple[float, float]]:
-    """Canvas positions from a node attribute holding `(x, y)` coordinates.
+    dim: Optional[int] = None,
+) -> Tuple[Dict[str, Tuple[float, ...]], int]:
+    """Canvas positions from a node attribute holding `(x, y)` coordinates, or `(x, y, z)`
+    in 3D, and the number of them that a node has.
 
     The coordinates are fitted to the canvas with their aspect ratio kept, and `y` points up
-    (as in the `layout_*()` methods and NetworkX drawings). Raises `ValueError` if no node has
-    the attribute, or if some node lacks it or holds something other than two finite numbers.
+    (as in the `layout_*()` methods and NetworkX drawings). In 3D, z is scaled as x and y are,
+    from its middle, toward the viewer. `dim` is `plot(dim=)`: None takes the attribute's, 2
+    takes the x and y of triples, and 3 raises for pairs. Raises `ValueError` if no node has
+    the attribute, or if some node lacks it or holds something other than two finite numbers,
+    or three, alike on every node.
     """
-    raw: Dict[str, Tuple[float, float]] = {}
+    raw: Dict[str, Tuple[float, ...]] = {}
     bad = []
     for nid in node_ids:
         obj = graph.get_node(nid)
         value = obj.attributes.get(attr) if obj is not None and obj.attributes else None
         try:
-            x, y = (float(v) for v in value)
-            if isinstance(value, (str, bytes)) or not (math.isfinite(x) and math.isfinite(y)):
+            if isinstance(value, (str, bytes)):
+                raise ValueError
+            at = tuple(float(v) for v in value)
+            if len(at) not in (2, 3) or not all(math.isfinite(v) for v in at):
                 raise ValueError
         except (TypeError, ValueError):
             bad.append((nid, value))
             continue
-        raw[str(nid)] = (x, y)
+        raw[str(nid)] = at
     if not raw:
         raise ValueError(
             f"Unknown layout {attr!r}; use one of {', '.join(map(repr, LAYOUTS))}, or the name "
             "of a node attribute holding (x, y) positions (set by the layout_*() methods)"
         )
-    if bad:
-        nid, value = bad[0]
+    sizes = sorted({len(at) for at in raw.values()})
+    if bad or len(sizes) > 1:
+        nid, value = bad[0] if bad else next((i, v) for i, v in raw.items() if len(v) == 2)
+        held = len(bad) if bad else sum(len(v) == 2 for v in raw.values())
         raise ValueError(
             f"Layout attribute {attr!r} must hold an (x, y) pair of finite numbers on every "
-            f"node; {len(bad)} of {len(node_ids)} nodes don't (node {nid!r} has {value!r})"
+            f"node, or an (x, y, z) triple on every node; {held} of {len(node_ids)} nodes don't "
+            f"(node {nid!r} has {value!r})"
         )
+    held = sizes[0]
+    if dim == 3 and held == 2:
+        raise ValueError(
+            f"dim=3 draws (x, y, z) positions, and layout attribute {attr!r} holds (x, y) pairs; "
+            "lay the graph out in 3D (as with layout_force(dim=3)), or leave dim= out"
+        )
+    dim = held if dim is None else dim
 
-    xs = [p[0] for p in raw.values()]
-    ys = [p[1] for p in raw.values()]
-    range_x = (max(xs) - min(xs)) or 1.0
-    range_y = (max(ys) - min(ys)) or 1.0
+    def fitted(axis: int) -> Tuple[float, float]:
+        values = [p[axis] for p in raw.values()]
+        return min(values), max(values)
+
+    (x0, x1), (y0, y1) = fitted(0), fitted(1)
+    range_x, range_y = (x1 - x0) or 1.0, (y1 - y0) or 1.0
     scale = min((width - 2 * padding) / range_x, (height - 2 * padding) / range_y)
-    mid_x, mid_y = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+    mid_x, mid_y = (x0 + x1) / 2, (y0 + y1) / 2
+    if dim == 2:
+        return {
+            nid: (width / 2 + (p[0] - mid_x) * scale, height / 2 - (p[1] - mid_y) * scale)
+            for nid, p in raw.items()
+        }, 2
+    mid_z = sum(fitted(2)) / 2
     return {
-        nid: (width / 2 + (x - mid_x) * scale, height / 2 - (y - mid_y) * scale)
-        for nid, (x, y) in raw.items()
-    }
+        nid: (
+            width / 2 + (p[0] - mid_x) * scale,
+            height / 2 - (p[1] - mid_y) * scale,
+            (p[2] - mid_z) * scale,
+        )
+        for nid, p in raw.items()
+    }, 3
 
 
 def _remove_overlaps(
@@ -1177,21 +1224,22 @@ def _overlap_cover(radii: Sequence[float], padding: float, width: float, height:
 
 
 def _turn_to_fill(
-    raw: Dict[int, Tuple[float, float]], width: float, height: float
-) -> Dict[int, Tuple[float, float]]:
+    raw: Dict[int, Tuple[float, ...]], width: float, height: float
+) -> Dict[int, Tuple[float, ...]]:
     """Rotate layout coordinates to the angle at which they are drawn largest in a frame.
 
     A force layout's orientation is arbitrary, so without this a long graph can come out
     upright in a wide frame and be drawn small. Angles are tried in 5-degree steps, and the
-    first of any that fit equally well wins, so the result is deterministic.
+    first of any that fit equally well wins, so the result is deterministic. In 3D, the turn is
+    about z, which is kept.
     """
     pts = list(raw.values())
     best_angle, best_scale = 0.0, 0.0
     for step in range(36):
         angle = math.radians(step * 5)
         c, s = math.cos(angle), math.sin(angle)
-        us = [x * c - y * s for x, y in pts]
-        vs = [x * s + y * c for x, y in pts]
+        us = [p[0] * c - p[1] * s for p in pts]
+        vs = [p[0] * s + p[1] * c for p in pts]
         range_u = max(us) - min(us)
         range_v = max(vs) - min(vs)
         if range_u == 0 and range_v == 0:
@@ -1205,7 +1253,26 @@ def _turn_to_fill(
     if best_angle == 0.0:
         return raw
     c, s = math.cos(best_angle), math.sin(best_angle)
-    return {idx: (x * c - y * s, x * s + y * c) for idx, (x, y) in raw.items()}
+    return {idx: (x * c - y * s, x * s + y * c, *rest) for idx, (x, y, *rest) in raw.items()}
+
+
+def _turn_to_face(raw: Dict[int, Tuple[float, ...]]) -> Dict[int, Tuple[float, ...]]:
+    """Rotate a 3D layout so that it spreads most along x, then along y, and least along z,
+    toward the viewer: its principal axes, each pointed so that its largest component is
+    positive, which makes the turn deterministic, and the last flipped if need be so that the
+    turn is a rotation rather than a reflection."""
+    import numpy as np
+
+    if len(raw) < 2:
+        return raw
+    at = np.array(list(raw.values()), dtype=float)
+    at -= at.mean(axis=0)
+    _, axes = np.linalg.eigh(at.T @ at)
+    axes = axes[:, ::-1]
+    axes *= np.where(axes[np.abs(axes).argmax(axis=0), [0, 1, 2]] < 0, -1.0, 1.0)
+    if np.linalg.det(axes) < 0:
+        axes[:, 2] *= -1
+    return {idx: tuple(float(v) for v in p) for idx, p in zip(raw, at @ axes)}
 
 
 def _force_layout_raw(
@@ -1215,11 +1282,13 @@ def _force_layout_raw(
     forces: Dict[str, Any],
     groups: Optional[List[int]] = None,
     radius: Optional[List[float]] = None,
-) -> Dict[int, Tuple[float, float]]:
+    dim: int = 2,
+) -> Dict[int, Tuple[float, ...]]:
     """The multilevel force layout (`edgecase._core.force_layout()`) of the nodes `0..n` under
-    `forces` (as `_check_forces()` gives them), keyed by node index, in the layout's own units.
-    With `groups`, each node's group (0 for none), the cluster force pulls them together, and
-    `radius` has the nodes' radii for the collision force, in the layout's units."""
+    `forces` (as `_check_forces()` gives them), in `dim` dimensions, keyed by node index, in the
+    layout's own units. With `groups`, each node's group (0 for none), the cluster force pulls
+    them together, and `radius` has the nodes' radii for the collision force, in the layout's
+    units."""
     from edgecase._core import force_layout
 
     count = max(groups, default=0) if groups is not None else 0
@@ -1229,13 +1298,14 @@ def _force_layout_raw(
         n,
         [s for s, _ in edges],
         [t for _, t in edges],
+        dim=dim,
         seed=seed,
         forces=model,
         cluster=groups if count else None,
         groups=count,
         radius=radius,
     )
-    return dict(enumerate(zip(cols[0], cols[1])))
+    return dict(enumerate(zip(*cols)))
 
 
 def _index_components(n: int, edges: List[Tuple[int, int]]) -> List[List[int]]:
@@ -1263,14 +1333,16 @@ def _pack_components(
     edges: List[Tuple[int, int]],
     width: float,
     height: float,
-    lay: Callable[[List[int], List[Tuple[int, int]]], Dict[int, Tuple[float, float]]],
-) -> Tuple[Dict[int, Tuple[float, float]], List[float]]:
+    lay: Callable[[List[int], List[Tuple[int, int]]], Dict[int, Tuple[float, ...]]],
+    dim: int = 2,
+) -> Tuple[Dict[int, Tuple[float, ...]], List[float]]:
     """Lay out each component alone and pack them in rows to fill a `width` by `height` frame.
 
     `lay(nodes, edges)` lays out a piece, of the nodes `nodes` and the edges between their
     places among them, by place. Each piece is sized by the square root of its node count, so
     nodes are spaced alike in all of them. The pieces go into rows, largest first, and the row
-    width that lets the whole be drawn largest in the frame is kept.
+    width that lets the whole be drawn largest in the frame is kept. In 3D, the pieces are
+    packed by their x and y, each centered on z = 0.
 
     Returns the positions, by node, and for each node the length in them of a unit of its
     piece's layout (1 for a node alone).
@@ -1289,7 +1361,7 @@ def _pack_components(
     unit = [1.0] * len(which)
     for comp, cedges in zip(components, comp_edges):
         if len(comp) == 1:
-            pieces.append(({comp[0]: (0.0, 0.0)}, 0.0, 0.0))
+            pieces.append(({comp[0]: (0.0,) * dim}, 0.0, 0.0))
             continue
         raw = _turn_to_fill(lay(comp, cedges), width, height)
         xs = [p[0] for p in raw.values()]
@@ -1300,7 +1372,11 @@ def _pack_components(
         f = size / extent
         for i in comp:
             unit[i] = f
-        rel = {comp[j]: ((x - min_x) * f, (y - min_y) * f) for j, (x, y) in raw.items()}
+        rel = {comp[j]: ((p[0] - min_x) * f, (p[1] - min_y) * f) for j, p in raw.items()}
+        if dim == 3:
+            zs = [p[2] for p in raw.values()]
+            mid_z = (min(zs) + max(zs)) / 2
+            rel = {comp[j]: rel[comp[j]] + ((p[2] - mid_z) * f,) for j, p in raw.items()}
         pieces.append((rel, (max(xs) - min_x) * f, (max(ys) - min_y) * f))
 
     from edgecase._core import shelve_pieces
@@ -1320,7 +1396,7 @@ def _pack_components(
         start = best_rows[-1][-1] + 1 if best_rows else 0
         best_rows.append(list(range(start, start + length)))
     total_w = max(sum(pieces[k][1] for k in row) + gap * (len(row) - 1) for row in best_rows)
-    out: Dict[int, Tuple[float, float]] = {}
+    out: Dict[int, Tuple[float, ...]] = {}
     y0 = 0.0
     for row in best_rows:
         row_h = max(pieces[k][2] for k in row)
@@ -1329,8 +1405,8 @@ def _pack_components(
         for k in row:
             rel, w, h = pieces[k]
             dy = y0 + (row_h - h) / 2
-            for i, (x, y) in rel.items():
-                out[i] = (x0 + x, dy + y)
+            for i, (x, y, *z) in rel.items():
+                out[i] = (x0 + x, dy + y, *z)
             x0 += w + gap
         y0 += row_h + gap
     return out, unit
@@ -1346,11 +1422,15 @@ def _force_directed_layout(
     groups: Optional[List[int]] = None,
     radii: Optional[List[float]] = None,
     keep: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Tuple[float, float]]:
+    dim: int = 2,
+) -> Dict[str, Tuple[float, ...]]:
     """The force layout that `plot()` draws, fitted to a `width` by `height` frame: the
     multilevel force layout under `forces` (as `_check_forces()` gives them, `PLOT_FORCES` by
     default), of each component alone, turned to be drawn largest in the frame (see
     `_turn_to_fill()`), and with more than one, packed (see `_pack_components()`).
+
+    With `dim=3`, the layout is in 3D, each piece first turned to face the viewer (see
+    `_turn_to_face()`), and z is scaled as x and y are, centered on 0.
 
     `groups` has each node's group for the cluster force (0 for none), in the order of
     `node_ids`. With the collision force, `radii` has the nodes' radii in the frame, in that
@@ -1379,23 +1459,25 @@ def _force_directed_layout(
 
     def place(
         radius: Optional[List[float]],
-    ) -> Tuple[Dict[int, Tuple[float, float]], List[float]]:
+    ) -> Tuple[Dict[int, Tuple[float, ...]], List[float]]:
         # The positions in the frame, by node index, and the length in them of a unit of each
         # node's piece's layout
-        def lay(nodes: List[int], piece: List[Tuple[int, int]]) -> Dict[int, Tuple[float, float]]:
-            return _force_layout_raw(
+        def lay(nodes: List[int], piece: List[Tuple[int, int]]) -> Dict[int, Tuple[float, ...]]:
+            raw = _force_layout_raw(
                 len(nodes),
                 piece,
                 seed,
                 forces,
                 None if groups is None else [groups[i] for i in nodes],
                 None if radius is None else [radius[i] for i in nodes],
+                dim=dim,
             )
+            return _turn_to_face(raw) if dim == 3 else raw
 
         if len(components) > 1:
             # Laid out together, the pieces push each other to the corners of the frame and
             # each is drawn small, so each piece is laid out alone and the pieces are packed
-            raw, unit = _pack_components(components, indexed_edges, usable_w, usable_h, lay)
+            raw, unit = _pack_components(components, indexed_edges, usable_w, usable_h, lay, dim)
         else:
             raw = _turn_to_fill(lay(list(range(n)), indexed_edges), usable_w, usable_h)
             unit = [1.0] * n
@@ -1407,10 +1489,14 @@ def _force_directed_layout(
         range_y = max_y - min_y if max_y != min_y else 1.0
         scale = min(usable_w / range_x, usable_h / range_y)
         cx, cy = (min_x + max_x) / 2, (min_y + max_y) / 2
-        out = {
-            i: (width / 2 + (x - cx) * scale, height / 2 + (y - cy) * scale)
-            for i, (x, y) in raw.items()
+        out: Dict[int, Tuple[float, ...]] = {
+            i: (width / 2 + (p[0] - cx) * scale, height / 2 + (p[1] - cy) * scale)
+            for i, p in raw.items()
         }
+        if dim == 3:
+            zs = [pos[2] for pos in raw.values()]
+            cz = (min(zs) + max(zs)) / 2
+            out = {i: out[i] + ((p[2] - cz) * scale,) for i, p in raw.items()}
         return out, [u * scale for u in unit]
 
     at, unit = place(None)
@@ -1436,8 +1522,8 @@ def _kept_layout(
     graph: Any,
     key: Tuple[Any, ...],
     node_ids: List[str],
-    make: Callable[[], Tuple[Dict[str, Tuple[float, float]], Any]],
-) -> Tuple[Dict[str, Tuple[float, float]], Any]:
+    make: Callable[[], Tuple[Dict[str, Tuple[float, ...]], Any]],
+) -> Tuple[Dict[str, Tuple[float, ...]], Any]:
     """The positions of `node_ids` that `make()` gives, with something to keep beside them,
     kept on `graph` by `key` for another plot of it: the force layout, which takes most of the
     time of a plot of a large graph, and its overlap removal.
@@ -1448,12 +1534,12 @@ def _kept_layout(
     numbers, and the positions come back as `make()` gave them, in the order of `node_ids`."""
     kept = graph.__dict__.setdefault("_layouts_kept", {})
     if key in kept:
-        xs, ys, extra = kept.pop(key)
-        kept[key] = (xs, ys, extra)  # now the latest
-        return dict(zip(node_ids, zip(xs, ys))), extra
+        cols, extra = kept.pop(key)
+        kept[key] = (cols, extra)  # now the latest
+        return dict(zip(node_ids, zip(*cols))), extra
     positions, extra = make()
     at = [positions[nid] for nid in node_ids]
-    kept[key] = (array.array("d", [p[0] for p in at]), array.array("d", [p[1] for p in at]), extra)
+    kept[key] = (tuple(array.array("d", col) for col in zip(*at)), extra)
     while len(kept) > LAYOUTS_KEPT:
         del kept[next(iter(kept))]
     return positions, extra
@@ -2199,7 +2285,7 @@ def render_plot(
     `backend="png"`, as images. With `backend="auto"`, they are images where their SVG would
     pass `NOTEBOOK_BYTES_MAX` or `SVG_ELEMENTS_MAX`, or for `edge_tone="log"`, and the player's
     SVG is then drawn when it is first wanted. `edge_tone` is how the edges' density shows (see
-    `EDGE_TONES`), and `shade` shades the nodes as spheres. With `backend="viewer"`, the HTML is
+    `EDGE_TONES`), and `shade` shades the nodes as spheres (by default, in 3D only). With `backend="viewer"`, the HTML is
     the viewer's (see `emit_viewer()`), and the SVG is drawn when it is first wanted too; `call`
     is the `plot()` call, for the viewer's "Copy as code" (see `plot_call()`). With `explore`,
     the figure has an Explore button, which opens the viewer of it from a file of its own (see
@@ -2230,7 +2316,8 @@ def render_plot(
     else:
         css_width = None
     edge_tone = options.pop("edge_tone", "auto")
-    shade = bool(options.pop("shade", False))
+    shade = options.pop("shade", None)
+    shade = None if shade is None else bool(shade)
     backdrop = options.pop("backdrop", None)
     if edge_tone not in EDGE_TONES:
         raise ValueError(
@@ -2246,7 +2333,8 @@ def render_plot(
     fitting: List[Tuple[str, str]] = []
 
     def fits(scene: Scene) -> bool:
-        svg_str, html_str = emit_svg(scene, colors, shade=shade)
+        shaded = scene.dim == 3 if shade is None else shade
+        svg_str, html_str = emit_svg(scene, colors, shade=shaded)
         if not _fits(svg_str, html_str):
             return False
         fitting.append((svg_str, html_str))
@@ -2257,6 +2345,19 @@ def render_plot(
     built = "png" if backend == "auto" and edge_tone == "log" else backend
     kept: Dict[str, Any] = {}
     scene = build_scene(graph, backend=built, fits=fits, keep=kept, **options)
+    if scene.dim == 3:
+        if explore:
+            raise ValueError(
+                "The viewer doesn't draw 3D plots yet, so a 3D plot has no Explore button; "
+                "leave explore= out with dim=3"
+            )
+        if backdrop is not None:
+            raise ValueError(
+                "reduce: 'backdrop' draws the graph behind the summary in 2D; use dim=2, or "
+                "leave 'backdrop' out for dim=3"
+            )
+    if shade is None:
+        shade = scene.dim == 3
     # The graph behind the summary, drawn once the scene is chosen
     drawn = None
 
@@ -2599,6 +2700,7 @@ def _draws_images(scene: Scene, colors: "_Colors") -> bool:
 def build_scene(
     graph,
     layout: str = "force",
+    dim: Optional[int] = None,
     color_by: Optional[str] = None,
     edge_color_by: Optional[str] = None,
     size_by: Optional[str] = None,
@@ -2651,13 +2753,18 @@ def build_scene(
     `forces` (as `plot(forces=)` takes them) are those of the force layout, and with a
     `"cluster_by"`, the scene has its groups, for the viewer's cluster force.
 
+    With `dim=3`, the layout is in 3D, and the scene is drawn in perspective from `HOME_TURN`, or
+    from the view's turn, without overlap removal or routing. `dim=None` is 3 for positions in
+    3D, those of a stored layout or the view's, and 2 otherwise.
+
     With `proportional`, as for counts, the nodes' areas and the edges' widths are in proportion
     to the values of `size_by` and `edge_width_by` from 0, rather than spread over their range,
     so that a value twice another's draws twice as large. `legend_note`, a `"note"` block of the
     legend (see `_legend_layout()`), such as `plot(reduce=)`'s of what it drew of the graph, comes
     after the legend's other blocks, unless `legend` is false.
 
-    `keep`, a dict, is given the scene's `"positions"`, the nodes' `(x, y)` by their IDs, after
+    `keep`, a dict, is given the scene's `"positions"`, the nodes' `(x, y)` (or in 3D,
+    `(x, y, z)`) by their IDs, after
     the overlap removal, and its `"node_size"`, the base radius, for the viewer of a figure to
     draw the nodes where and as the figure does, and the `"unit"` of the force layout (see
     `_force_directed_layout()`), or None for another layout, for the viewer's simulation.
@@ -2668,6 +2775,8 @@ def build_scene(
     from edgecase._core import Scene, SceneBuilder
 
     _check_style(layout, None, stored_ok=True)
+    if dim is not None and (isinstance(dim, bool) or not isinstance(dim, int) or dim not in (2, 3)):
+        raise ValueError(f"dim must be 2 or 3 (or None, for the layout's), not {dim!r}")
     forces = _check_forces(forces)
     if isinstance(edge_routing, str) and edge_routing not in ("auto", "around", "straight"):
         raise ValueError(
@@ -2808,6 +2917,8 @@ def build_scene(
     laid: Dict[str, Any] = {}
     # The key that the force layout is kept by on the graph, when it is
     layout_key: Optional[Tuple[Any, ...]] = None
+    positions: Optional[Dict[str, Tuple[float, ...]]] = None
+    # The positions given, or stored, have their number of dimensions
     if given is not None:
         missing = [i for i in node_ids if i not in given]
         if missing:
@@ -2815,13 +2926,55 @@ def build_scene(
                 f"view['positions'] has no (x, y) for {len(missing):,} of the graph's nodes, "
                 f"as for node {missing[0]!r}"
             )
-        positions = {name: tuple(given[i]) for i, name in zip(node_ids, str_ids)}
+        held = {len(given[i]) for i in node_ids}
+        if len(held) > 1:
+            raise ValueError(
+                "view['positions'] must hold an (x, y) pair for every node, or an (x, y, z) "
+                "triple for every node, not some of each"
+            )
+        if dim == 3 and held == {2}:
+            raise ValueError(
+                "dim=3 draws (x, y, z) positions, and view['positions'] holds (x, y) pairs; "
+                "give triples, or leave dim= out"
+            )
+        dim = held.pop() if dim is None else dim
+        positions = {name: tuple(given[i])[:dim] for i, name in zip(node_ids, str_ids)}
+    elif layout not in LAYOUTS:
+        positions, dim = _stored_layout(
+            graph, node_ids, layout, float(width), float(height), dim=dim
+        )
+    dim = 2 if dim is None else dim
+    if dim == 3:
+        if positions is None and layout == "circular":
+            raise ValueError(
+                "The circular layout is a 2D one; use dim=2, or another layout for dim=3"
+            )
+        if backend == "viewer":
+            raise ValueError(
+                "The viewer doesn't draw 3D plots yet; use backend='svg', 'png' or 'auto' with "
+                "dim=3"
+            )
+        if node_overlap not in ("auto", "allow"):
+            raise ValueError(
+                f"node_overlap={node_overlap!r} is for a 2D plot; a 3D plot's nodes aren't pushed "
+                "apart, so use 'auto' or 'allow' with dim=3"
+            )
+        if edge_routing not in ("auto", "straight"):
+            raise ValueError(
+                f"edge_routing={edge_routing!r} is for a 2D plot; a 3D plot's edges are drawn "
+                "straight, so use 'auto' or 'straight' with dim=3"
+            )
+    elif view is not None and any(k in view for k in _TURN_KEYS):
+        raise ValueError(
+            "view['z'], view['yaw'] and view['pitch'] are a 3D plot's; use dim=3, or leave them "
+            "out of the view"
+        )
+    if positions is not None:
+        pass  # given or stored
     elif layout == "circular":
         positions = _circular_layout(str_ids, float(width), float(height), edges=edges)
     elif layout == "random":
-        positions = _random_layout(str_ids, float(width), float(height), seed=seed)
-    elif layout not in LAYOUTS:
-        positions = _stored_layout(graph, node_ids, layout, float(width), float(height))
+        positions = _random_layout(str_ids, float(width), float(height), seed=seed, dim=dim)
     else:
         # With the collision force, the layout keeps the nodes apart by their radii, as the
         # SVG's (the first drawn with "auto") has them, and the space that overlap removal keeps
@@ -2831,7 +2984,7 @@ def build_scene(
             radii = [r + overlap_pad / 2 for r in builder.radii]
         groups = None if cluster is None else cluster[1]
 
-        def force() -> Tuple[Dict[str, Tuple[float, float]], Any]:
+        def force() -> Tuple[Dict[str, Tuple[float, ...]], Any]:
             at = _force_directed_layout(
                 str_ids,
                 edges,
@@ -2842,6 +2995,7 @@ def build_scene(
                 groups=groups,
                 radii=radii,
                 keep=laid,
+                dim=dim,
             )
             return at, laid.get("unit")
 
@@ -2852,6 +3006,7 @@ def build_scene(
             layout_key = (
                 "force",
                 builder.layout_key,
+                dim,
                 float(width),
                 float(height),
                 seed,
@@ -2877,10 +3032,16 @@ def build_scene(
         radii = builder.radii
         crowded = _overlap_cover(radii, overlap_pad, width, height) > OVERLAP_COVER_MAX
 
-        # --- Overlap removal (every layout but the circular), but for positions given, and with
-        # "auto", only while the nodes have room to be pushed apart ---
+        # --- Overlap removal (every layout but the circular), but for positions given or in 3D,
+        # and with "auto", only while the nodes have room to be pushed apart ---
         placed = positions
-        spreads = node_overlap != "allow" and layout != "circular" and n >= 2 and given is None
+        spreads = (
+            node_overlap != "allow"
+            and layout != "circular"
+            and n >= 2
+            and given is None
+            and dim == 2
+        )
         if node_overlap == "auto" and crowded:
             spreads = False
         if spreads:
@@ -2910,9 +3071,12 @@ def build_scene(
             legend_marks, legend_w, _ = _legend_layout(legend_blocks)
 
         # Non-curved edges are routed around the nodes in their way, except in the viewer, which
-        # draws them straight, and with "auto", among nodes too crowded to be kept clear of
+        # draws them straight, or in 3D, and with "auto", among nodes too crowded to be kept clear
+        # of
         route = None
-        routes = edge_routing != "straight" and not curved_edges and n >= 3 and not framed
+        routes = (
+            edge_routing != "straight" and not curved_edges and n >= 3 and not framed and dim == 2
+        )
         if edge_routing == "auto" and crowded:
             routes = False
         if routes:
@@ -2938,8 +3102,14 @@ def build_scene(
             off=off,
             frame=None if view is None or "frame" not in view else tuple(view["frame"]),
             cluster=cluster,
+            space=HOME_TURN if dim == 3 else None,
+            turn=turn,
         )
 
+    # The view's turn in 3D
+    turn = None
+    if dim == 3 and view is not None:
+        turn = (view.get("z"), view.get("yaw"), view.get("pitch"))
     if backend != "auto":
         return scene_for(backend)
     # The SVG's if it fits, and the images' otherwise, on the same layout
@@ -3747,7 +3917,7 @@ def render_traversal(
     elif layout == "random":
         positions = _random_layout(str_ids, float(width), float(height), seed=seed)
     elif layout not in LAYOUTS:
-        positions = _stored_layout(graph, node_ids, layout, float(width), float(height))
+        positions, _ = _stored_layout(graph, node_ids, layout, float(width), float(height), dim=2)
     else:
         positions = _force_directed_layout(str_ids, edges, float(width), float(height), seed=seed)
 
@@ -4705,7 +4875,7 @@ def render_traversal_chain(
     elif layout == "random":
         positions = _random_layout(str_ids, float(width), float(height), seed=seed)
     elif layout not in LAYOUTS:
-        positions = _stored_layout(graph, node_ids, layout, float(width), float(height))
+        positions, _ = _stored_layout(graph, node_ids, layout, float(width), float(height), dim=2)
     else:
         positions = _force_directed_layout(str_ids, edges, float(width), float(height), seed=seed)
 
@@ -5776,7 +5946,7 @@ def render_steps(
         # Stored positions for the nodes the graph still has; ones deleted since are spread at
         # random, as they have no position of their own
         present = graph.get_node_ids(limit=None)
-        positions = _stored_layout(graph, present, layout, float(width), float(height))
+        positions, _ = _stored_layout(graph, present, layout, float(width), float(height), dim=2)
         gone = [nid for nid in all_label_ids if nid not in positions]
         positions.update(_random_layout(gone, float(width), float(height), seed=seed))
     else:
