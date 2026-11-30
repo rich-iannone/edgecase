@@ -7,6 +7,7 @@ use super::color::{darken, mix, Pair, Scale, Stop};
 use super::css;
 use super::geometry::{fit_viewbox, py_max, py_min};
 use super::labels;
+use super::space::{Eye, Space, FADE_MAX, FADE_STEPS};
 use super::tips::{Cell, Tips};
 use super::{Base, Controls, Edges, Filter, Labels, Nodes, Scene, Selection};
 use crate::graph::Graph;
@@ -1404,7 +1405,13 @@ impl SceneBuilder {
     /// (min x, min y, width, height), legend included, is the viewbox, in place of the one
     /// fitted to the nodes. `cluster`, an attribute's name and each node's group (from 1, 0
     /// for none), is what the viewer's cluster force pulls together, in place of the groups of a
-    /// categorical `color_by=`
+    /// categorical `color_by=`.
+    ///
+    /// With `space`, the home camera's yaw and pitch in degrees, the positions are (x, y, z),
+    /// and the scene is drawn as that camera sees them in perspective (see `space.rs`): framed on
+    /// that projection, nearer nodes larger, drawn far to near (the edges under them all), and
+    /// what lies behind the target faded toward the background. `turn`, a view's (z, yaw, pitch),
+    /// each None for the home camera's, goes with `camera`, whose (x, y) are then the target's
     #[pyo3(signature = (
         positions,
         width,
@@ -1423,6 +1430,8 @@ impl SceneBuilder {
         off=Vec::new(),
         frame=None,
         cluster=None,
+        space=None,
+        turn=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn scene(
@@ -1445,6 +1454,8 @@ impl SceneBuilder {
         off: Vec<usize>,
         frame: Option<(f64, f64, f64, f64)>,
         cluster: Option<(String, Vec<u32>)>,
+        space: Option<(f64, f64)>,
+        turn: Option<(Option<f64>, Option<f64>, Option<f64>)>,
     ) -> PyResult<Scene> {
         let Some(enc) = &self.enc else {
             return Err(PyValueError::new_err("encode() comes before scene()"));
@@ -1461,6 +1472,7 @@ impl SceneBuilder {
             .map(|(k, s)| (s.as_str(), k))
             .collect();
         let (mut xs, mut ys) = (vec![0.0; n], vec![0.0; n]);
+        let mut zs = vec![0.0; if space.is_some() { n } else { 0 }];
         let mut placed = vec![false; n];
         let mut order = Vec::with_capacity(n);
         for (key, p) in positions.iter() {
@@ -1472,6 +1484,9 @@ impl SceneBuilder {
             };
             xs[k] = p.get_item(0)?.extract()?;
             ys[k] = p.get_item(1)?.extract()?;
+            if space.is_some() {
+                zs[k] = p.get_item(2)?.extract()?;
+            }
             if !placed[k] {
                 placed[k] = true;
                 order.push(k);
@@ -1480,6 +1495,68 @@ impl SceneBuilder {
         if let Some(k) = placed.iter().position(|p| !p) {
             return Err(PyKeyError::new_err(self.names[k].clone()));
         }
+        if turn.is_some() && space.is_none() {
+            return Err(PyValueError::new_err(
+                "a turn is of a 3D scene, with a space",
+            ));
+        }
+        if route.is_some() && space.is_some() {
+            return Err(PyValueError::new_err("a 3D scene's edges aren't routed"));
+        }
+
+        // In 3D, the nodes as the home camera sees them, each one's radius grown by its
+        // perspective, and its depth toward the eye
+        let space = match space {
+            Some((yaw, pitch)) => {
+                if !(yaw.is_finite() && pitch.is_finite()) {
+                    return Err(PyValueError::new_err(format!(
+                        "the space's turn is finite, not {:?}",
+                        (yaw, pitch)
+                    )));
+                }
+                let finite = |k: usize| [xs[k], ys[k], zs[k]].iter().all(|v: &f64| v.is_finite());
+                if let Some(k) = (0..n).find(|&k| !finite(k)) {
+                    return Err(PyValueError::new_err(format!(
+                        "the position of {} isn't finite",
+                        self.names[k]
+                    )));
+                }
+                Some(Space::new(&xs, &ys, &zs, yaw, pitch))
+            }
+            None => None,
+        };
+        let at3: Vec<[f64; 3]> = if space.is_some() {
+            (0..n).map(|k| [xs[k], ys[k], zs[k]]).collect()
+        } else {
+            Vec::new()
+        };
+        let mut grow = vec![1.0; n];
+        let mut depth = vec![0.0; if space.is_some() { n } else { 0 }];
+        let mut behind = vec![false; n];
+        let see = |eye: &Eye,
+                   xs: &mut [f64],
+                   ys: &mut [f64],
+                   grow: &mut [f64],
+                   depth: &mut [f64],
+                   behind: &mut [bool]| {
+            for (k, &p) in at3.iter().enumerate() {
+                match eye.see(p) {
+                    Some(seen) => {
+                        (xs[k], ys[k], grow[k], depth[k]) = (seen.x, seen.y, seen.grow, seen.depth);
+                        behind[k] = false;
+                    }
+                    None => behind[k] = true,
+                }
+            }
+        };
+        let mut eye = None;
+        if let Some(sp) = &space {
+            let home = sp.home();
+            see(&home, &mut xs, &mut ys, &mut grow, &mut depth, &mut behind);
+            eye = Some(home);
+        }
+        // The radii as drawn at home
+        let home_radii: Vec<f64> = enc.radii.iter().zip(&grow).map(|(r, g)| r * g).collect();
 
         // The legend gets a column of its own at the right, or a band along the bottom, so that
         // it never covers the drawing
@@ -1501,14 +1578,26 @@ impl SceneBuilder {
             degree[s] += 1;
             degree[t] += 1;
         }
-        let label_order = labels::priority(
-            levels.map(|(node_level, _)| node_level.as_slice()),
-            &enc.radii,
-            &degree,
-        );
+        // In 3D, by the radii as drawn, so that of nodes of a size the nearer come first, and
+        // none whose label a nearer node covers
+        let node_level = levels.map(|(node_level, _)| node_level.as_slice());
+        let mut label_order = labels::priority(node_level, &home_radii, &degree);
         let shown = if show_labels {
-            let (radii, texts) = (&enc.radii, &self.labels);
-            labels::choose(texts, &xs, &ys, radii, font_size, &label_order, label_limit)
+            let (radii, texts) = (&home_radii, &self.labels);
+            let cover = space
+                .is_some()
+                .then(|| labels::Cover::new(texts, &xs, &ys, radii, &depth, font_size, |_| true));
+            let order = &label_order;
+            labels::choose(
+                texts,
+                &xs,
+                &ys,
+                radii,
+                font_size,
+                order,
+                label_limit,
+                cover.as_ref(),
+            )
         } else {
             vec![false; n]
         };
@@ -1528,7 +1617,7 @@ impl SceneBuilder {
         let mut viewbox = fit_viewbox(
             &pick(&xs),
             &pick(&ys),
-            &pick(&enc.radii),
+            &pick(&home_radii),
             chars.as_deref(),
             if any_shown { 20.0 } else { 0.0 },
             30.0,
@@ -1672,11 +1761,32 @@ impl SceneBuilder {
             hx + width * u / 2.0,
             hy + height * u / 2.0,
         );
+        // In 3D, the camera targets its (x, y) and the turn's z, the middle's where it leaves them
+        // out, and the scene is projected again as it sees it
+        let (mid_x, mid_y) = space.map_or((hx, hy), |sp| (sp.center[0], sp.center[1]));
         let camera = camera
             .filter(|_| !viewer)
-            .map(|(x, y, zoom)| (x.unwrap_or(hx), y.unwrap_or(hy), zoom));
+            .map(|(x, y, zoom)| (x.unwrap_or(mid_x), y.unwrap_or(mid_y), zoom));
         let mut radii = enc.radii.clone();
-        if let Some((cx, cy, zoom)) = camera {
+        if let (Some(sp), Some((cx, cy, zoom))) = (&space, camera) {
+            let (z, yaw, pitch) = turn.unwrap_or((None, None, None));
+            let target = [cx, cy, z.unwrap_or(sp.center[2])];
+            let (yaw, pitch) = (yaw.unwrap_or(sp.yaw), pitch.unwrap_or(sp.pitch));
+            if !(zoom.is_finite()
+                && zoom > 0.0
+                && target.iter().all(|v| v.is_finite())
+                && yaw.is_finite()
+                && pitch.is_finite())
+            {
+                return Err(PyValueError::new_err(format!(
+                    "the camera is at a finite point and turn with a zoom more than 0, not {:?}",
+                    (target, yaw, pitch, zoom)
+                )));
+            }
+            let at = sp.eye(target, yaw, pitch, zoom);
+            see(&at, &mut xs, &mut ys, &mut grow, &mut depth, &mut behind);
+            eye = Some(at);
+        } else if let Some((cx, cy, zoom)) = camera {
             if !(zoom.is_finite() && zoom > 0.0 && cx.is_finite() && cy.is_finite()) {
                 return Err(PyValueError::new_err(format!(
                     "the camera is at a finite point with a zoom more than 0, not {:?}",
@@ -1692,6 +1802,11 @@ impl SceneBuilder {
                 for p in route.iter_mut() {
                     *p = at(p.0, p.1);
                 }
+            }
+        }
+        if space.is_some() {
+            for (r, g) in radii.iter_mut().zip(&grow) {
+                *r *= g;
             }
         }
 
@@ -1772,24 +1887,34 @@ impl SceneBuilder {
                     }
                 }
             }
+            // In 3D, an edge fades by the depth of its middle, in the nodes' steps, so that the
+            // edges of a step share their style
+            if let Some(eye) = &eye {
+                let step = eye.fade_step((depth[a] + depth[b]) / 2.0) as f64;
+                opacity *= 1.0 - FADE_MAX * step / FADE_STEPS as f64;
+                opacity = (opacity * 1000.0).round() / 1000.0;
+            }
             edge_color.push(table.index(&pairs, c));
             edge_width.push(w);
             edge_opacity.push(opacity);
         }
         // Zoomed in, the arrowheads grow with the nodes, as the viewer's do (see `LINK_VS` in
         // `static/viewer.js`): by the square root of the zoom, up to three times, though no
-        // longer than their nodes are across
+        // longer than their nodes are across. In 3D they grow with the nodes they point to, by
+        // the zoom and the perspective, and those of far ones shrink by their perspective
         let mut head = Vec::new();
-        if let (Some((_, _, zoom)), true) = (camera, self.directed) {
+        if self.directed && (camera.is_some() || space.is_some()) {
+            let zoom = camera.map_or(1.0, |(_, _, zoom)| zoom);
             head = (0..m)
                 .map(|i| {
-                    let w = edge_width[i];
+                    let (w, t) = (edge_width[i], self.tgt[i]);
                     let base = py_max(w / 1.2, 0.6);
-                    let zoomed = zoom
-                        .sqrt()
-                        .min(radii[self.tgt[i]] / (4.0 * base))
-                        .clamp(1.0, 3.0);
-                    if zoomed > 1.0 {
+                    let (grown, least) = match space {
+                        Some(_) => (grow[t], py_min(1.0, grow[t] / zoom.sqrt())),
+                        None => (zoom.sqrt(), 1.0),
+                    };
+                    let zoomed = grown.min(radii[t] / (4.0 * base)).clamp(least, 3.0);
+                    if zoomed != 1.0 {
                         1.2 * base * zoomed
                     } else {
                         w
@@ -1799,6 +1924,11 @@ impl SceneBuilder {
         }
         // Highlighted elements are drawn over the muted ones, and accent over soft
         let mut edge_order: Vec<usize> = (0..m).collect();
+        if !depth.is_empty() {
+            // In 3D, far to near within each level
+            let mid = |i: usize| depth[self.src[i]] + depth[self.tgt[i]];
+            edge_order.sort_by(|&i, &j| mid(i).total_cmp(&mid(j)));
+        }
         if let Some((_, edge_level)) = levels {
             edge_order.sort_by_key(|&i| edge_level[i]);
         }
@@ -1807,6 +1937,21 @@ impl SceneBuilder {
         let surface = &self.colors.surface;
         let mut softened: FxHashMap<usize, usize> = FxHashMap::default();
         let mut darkened: FxHashMap<usize, usize> = FxHashMap::default();
+        // In 3D, the colors mixed toward the background, by the fade's step
+        let mut faded: FxHashMap<(usize, u8), usize> = FxHashMap::default();
+        let mut fade = |pairs: &mut Pairs, c: usize, step: u8| -> PyResult<usize> {
+            if step == 0 {
+                return Ok(c);
+            }
+            if let Some(&f) = faded.get(&(c, step)) {
+                return Ok(f);
+            }
+            let t = FADE_MAX * step as f64 / FADE_STEPS as f64;
+            let (l, d) = pairs.list[c].clone();
+            let f = pairs.id((mix(&l, &surface.0, t)?, mix(&d, &surface.1, t)?));
+            faded.insert((c, step), f);
+            Ok(f)
+        };
         let mut fill = Vec::with_capacity(n);
         let mut border = Vec::with_capacity(n);
         let mut border_width = Vec::with_capacity(n);
@@ -1839,29 +1984,41 @@ impl SceneBuilder {
                     _ => {}
                 }
             }
-            fill.push(table.index(&pairs, c));
             let edge = match ring {
                 Some(r) => r,
                 None => darker(&mut pairs, &mut darkened, c)?,
             };
+            let step = eye.map_or(0, |eye| eye.fade_step(depth[k]));
+            let (c, edge) = (fade(&mut pairs, c, step)?, fade(&mut pairs, edge, step)?);
+            fill.push(table.index(&pairs, c));
             border.push(table.index(&pairs, edge));
             // Borders are at most half as wide as the nodes' radii, as the viewer's are, and grow
             // with them
             bw = py_min(bw, 0.5 * enc.radii[k]);
-            if let Some((_, _, zoom)) = camera {
+            if space.is_some() {
+                bw *= grow[k];
+            } else if let Some((_, _, zoom)) = camera {
                 bw *= zoom.sqrt();
             }
             border_width.push(bw);
             border_opacity.push(bo);
         }
         let mut node_order: Vec<usize> = (0..n).collect();
-        if let Some((node_level, _)) = levels {
+        if !depth.is_empty() {
+            // In 3D, far to near, whatever their highlighting
+            node_order.sort_by(|&a, &b| depth[a].total_cmp(&depth[b]));
+        } else if let Some((node_level, _)) = levels {
             node_order.sort_by_key(|&k| node_level[k]);
         }
         let mut label_colors = Vec::with_capacity(n);
         for k in 0..n {
             let muted = levels.is_some_and(|(node_level, _)| node_level[k] == 0);
-            label_colors.push(table.index(&pairs, if muted { muted_label } else { label }));
+            // In 3D, faded with their nodes
+            let step = eye
+                .filter(|_| show_labels)
+                .map_or(0, |eye| eye.fade_step(depth[k]));
+            let c = fade(&mut pairs, if muted { muted_label } else { label }, step)?;
+            label_colors.push(table.index(&pairs, c));
         }
 
         // What is hidden isn't drawn, nor at a camera is what is out of sight, and the labels are
@@ -1881,13 +2038,17 @@ impl SceneBuilder {
             };
             let in_sight = |k: usize| {
                 let r = radii[k] + border_width[k];
-                camera.is_none() || overlaps(xs[k] - r, ys[k] - r, xs[k] + r, ys[k] + r)
+                camera.is_none()
+                    || !behind[k] && overlaps(xs[k] - r, ys[k] - r, xs[k] + r, ys[k] + r)
             };
             let edge_in_sight = |i: usize| {
                 if camera.is_none() {
                     return true;
                 }
                 let (a, b) = (self.src[i], self.tgt[i]);
+                if behind[a] || behind[b] {
+                    return false;
+                }
                 let (mut x0, mut x1) = (py_min(xs[a], xs[b]), py_max(xs[a], xs[b]));
                 let (mut y0, mut y1) = (py_min(ys[a], ys[b]), py_max(ys[a], ys[b]));
                 for &(x, y) in routes[i].iter().flatten() {
@@ -1907,7 +2068,7 @@ impl SceneBuilder {
                 let masked: Vec<String> = (0..n)
                     .map(|k| {
                         let text = &self.labels[k];
-                        if node_hidden[k] {
+                        if node_hidden[k] || behind[k] {
                             return String::new();
                         }
                         if camera.is_some() {
@@ -1920,7 +2081,15 @@ impl SceneBuilder {
                         text.clone()
                     })
                     .collect();
-                shown = labels::choose(&masked, &xs, &ys, &radii, font, &label_order, label_limit);
+                // In 3D, the radii and depths are the camera's
+                let cover = space.is_some().then(|| {
+                    label_order = labels::priority(node_level, &radii, &degree);
+                    let drawn = |k: usize| !node_hidden[k] && !behind[k];
+                    labels::Cover::new(&masked, &xs, &ys, &radii, &depth, font, drawn)
+                });
+                let order = &label_order;
+                let cover = cover.as_ref();
+                shown = labels::choose(&masked, &xs, &ys, &radii, font, order, label_limit, cover);
                 for (s, text) in shown.iter_mut().zip(&masked) {
                     *s &= !text.is_empty();
                 }
@@ -2117,6 +2286,7 @@ impl SceneBuilder {
                 head,
             },
             edge_labels,
+            space,
         })
     }
 }
