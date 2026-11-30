@@ -163,6 +163,14 @@ JavaScript (`seen()`).
   or a drag with Ctrl or ⌘, pans, and the wheel, a double click and the buttons zoom as in 2D;
   on a touch screen one finger turns it and two pan and pinch. A view's `z` is the target's
   depth, beside its `x` and `y`.
+- The viewer's simulation runs in 3D as in 2D (with an octree for the quadtree, the same to the
+  bit as `dim=3`'s), and a node dragged while it runs moves in the plane that faces the camera
+  at its depth. The Layout tab switches between 2D and 3D: into 3D the nodes go on the plane
+  z = 0, their depths jiggled (seeded), and the simulation runs in 3D from the home turn; into 2D
+  they keep the x and y the camera sees them at, without its perspective. "Copy as code" writes
+  `dim=`, leaving out what `dim=3` can't take: `layout=` other than `"force"` or `"random"` (the
+  circular layout, or one the graph holds, taken as 2D), `node_overlap=` other than `"auto"` or
+  `"allow"`, and `edge_routing=` other than `"auto"` or `"straight"`.
 - Arrowheads grow with the node they point at, by `grow` (zoom and perspective):
   `zoomed = clamp(min(grow, r_tgt / (4·base)), min(1, grow / √zoom), 3)`, so that those pointing
   at far nodes shrink by their perspective (`builder.rs` head widths). Self-loops are drawn at
