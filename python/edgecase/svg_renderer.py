@@ -33,6 +33,7 @@ from typing import (
     Dict,
     Iterator,
     List,
+    NamedTuple,
     Optional,
     Sequence,
     Tuple,
@@ -3901,6 +3902,66 @@ def _sanitize_svg_id(nid: str) -> str:
     return safe or "node"
 
 
+def _graph_edges(graph) -> Tuple[List[Tuple[str, str]], Dict[str, List[str]]]:
+    """The graph's edges as the traversal players draw them, by node ID: one for each pair of nodes
+    (each way round, on directed graphs), the way the first of them goes; and each node's neighbors
+    (its successors, on directed graphs)."""
+    is_directed = graph.is_directed()
+    node_ids = list(graph.get_node_ids(limit=None))
+    edges: List[Tuple[str, str]] = []
+    seen: set = set()
+    adjacency: Dict[str, List[str]] = {str(nid): [] for nid in node_ids}
+    for nid in node_ids:
+        try:
+            neighbors = graph.get_neighbors(nid)
+        except Exception:
+            continue
+        for nb in neighbors:
+            if is_directed:
+                key = (str(nid), str(nb))
+            else:
+                key = tuple(sorted([str(nid), str(nb)]))
+            if key not in seen:
+                seen.add(key)
+                edges.append((str(nid), str(nb)))
+            adjacency.setdefault(str(nid), []).append(str(nb))
+            if not is_directed:
+                adjacency.setdefault(str(nb), []).append(str(nid))
+
+    # Deduplicate adjacency lists
+    for k in adjacency:
+        adjacency[k] = list(dict.fromkeys(adjacency[k]))
+    return edges, adjacency
+
+
+def _traversal_frames(
+    graph, visit_order: list, tree_edges: Optional[list] = None, algorithm: str = ""
+) -> Tuple[List[Tuple[str, str]], List[str], List[Dict[str, Any]]]:
+    """The frames of `plot_traversal()`'s player, packed, with the edges it draws and the visit
+    order, by node ID."""
+    is_directed = graph.is_directed()
+    edges, adjacency = _graph_edges(graph)
+    visit_order_str = [str(v) for v in visit_order]
+
+    # --- Infer tree edges if not provided ---
+    if tree_edges is None:
+        # A node's tree parent reaches it by an edge, so on directed graphs look at the node's
+        # predecessors (the adjacency lists hold successors only)
+        parent_candidates = adjacency
+        if is_directed:
+            parent_candidates = {nid: [] for nid in adjacency}
+            for src, targets in adjacency.items():
+                for tgt in targets:
+                    parent_candidates.setdefault(tgt, []).append(src)
+        is_bfs = algorithm.strip().upper().startswith("BFS")
+        tree_edges_str = _infer_tree_edges(visit_order_str, parent_candidates, earliest=is_bfs)
+    else:
+        tree_edges_str = [(str(s), str(t)) for s, t in tree_edges]
+
+    steps = _build_traversal_steps(visit_order_str, tree_edges_str, adjacency)
+    return edges, visit_order_str, steps
+
+
 def render_traversal(
     graph,
     visit_order: List[str],
@@ -3952,49 +4013,7 @@ def render_traversal(
         node_data[str(nid)] = attrs
 
     is_directed = graph.is_directed()
-    edges: List[Tuple[str, str]] = []
-    seen: set = set()
-    adjacency: Dict[str, List[str]] = {nid: [] for nid in str_ids}
-    for nid in node_ids:
-        try:
-            neighbors = graph.get_neighbors(nid)
-        except Exception:
-            continue
-        for nb in neighbors:
-            if is_directed:
-                key = (str(nid), str(nb))
-            else:
-                key = tuple(sorted([str(nid), str(nb)]))
-            if key not in seen:
-                seen.add(key)
-                edges.append((str(nid), str(nb)))
-            adjacency.setdefault(str(nid), []).append(str(nb))
-            if not is_directed:
-                adjacency.setdefault(str(nb), []).append(str(nid))
-
-    # Deduplicate adjacency lists
-    for k in adjacency:
-        adjacency[k] = list(dict.fromkeys(adjacency[k]))
-
-    visit_order_str = [str(v) for v in visit_order]
-
-    # --- Infer tree edges if not provided ---
-    if tree_edges is None:
-        # A node's tree parent reaches it by an edge, so on directed graphs look at the node's
-        # predecessors (the adjacency lists hold successors only)
-        parent_candidates = adjacency
-        if is_directed:
-            parent_candidates = {nid: [] for nid in adjacency}
-            for src, targets in adjacency.items():
-                for tgt in targets:
-                    parent_candidates.setdefault(tgt, []).append(src)
-        is_bfs = algorithm.strip().upper().startswith("BFS")
-        tree_edges_str = _infer_tree_edges(visit_order_str, parent_candidates, earliest=is_bfs)
-    else:
-        tree_edges_str = [(str(s), str(t)) for s, t in tree_edges]
-
-    # --- Build step data ---
-    steps = _build_traversal_steps(visit_order_str, tree_edges_str, adjacency)
+    edges, visit_order_str, steps = _traversal_frames(graph, visit_order, tree_edges, algorithm)
 
     # --- Layout ---
     if layout == "circular":
@@ -4847,27 +4866,7 @@ def render_traversal_chain(
         node_data[str(nid)] = attrs
 
     is_directed = graph.is_directed()
-    edges: List[Tuple[str, str]] = []
-    seen_edges: set = set()
-    adjacency: Dict[str, List[str]] = {nid: [] for nid in str_ids}
-    for nid in node_ids:
-        try:
-            neighbors = graph.get_neighbors(nid)
-        except Exception:
-            continue
-        for nb in neighbors:
-            if is_directed:
-                key = (str(nid), str(nb))
-            else:
-                key = tuple(sorted([str(nid), str(nb)]))
-            if key not in seen_edges:
-                seen_edges.add(key)
-                edges.append((str(nid), str(nb)))
-            adjacency.setdefault(str(nid), []).append(str(nb))
-            if not is_directed:
-                adjacency.setdefault(str(nb), []).append(str(nid))
-    for k in adjacency:
-        adjacency[k] = list(dict.fromkeys(adjacency[k]))
+    edges, _ = _graph_edges(graph)
 
     # --- Build edge-ID → visual-edge mapping ---
     # For each graph edge, find the edge_ids that correspond to it
@@ -5908,56 +5907,27 @@ _ICON_PAUSE = (
 )
 
 
-def render_steps(
-    graph,
-    steps: list,
-    full_steps: Optional[list] = None,
-    baseline: Optional[tuple] = None,
-    layout: str = "force",
-    theme: Optional[str] = None,
-    width: int = 700,
-    height: int = 500,
-    node_size: float = 16.0,
-    edge_width: float = 1.2,
-    show_labels: bool = True,
-    auto_play: bool = False,
-    speed: float = 1.0,
-    layout_mode: str = "progressive",
-    output: Optional[str] = None,
-    seed: Optional[int] = None,
-    highlight=None,
-    highlight_edges=None,
-) -> "StepPlayer":
-    """Render an interactive step-through visualization of recorded graph steps."""
-    if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not speed > 0:
-        raise ValueError(f"speed must be a positive number, got {speed!r}")
-    global _step_counter
-    _step_counter += 1
-    uid = f"stv{_step_counter}"
+class _Replay(NamedTuple):
+    """The graph at each step of a replay, from `_replay()`."""
 
-    _check_style(layout, theme, layout_mode, stored_ok=True)
-    colors = _Colors(theme)
-    th = colors.theme
-    sel_color = colors.pick("#7c3aed", "#a78bfa")
-    node_color = colors.pick(DEFAULT_NODE_COLOR, "#60a5fa")
+    step_states: List[Dict]
+    all_states: List[Dict]
+    visible_state_idx: List[int]
+    base_nodes: list
+    base_edges: list
+    all_nodes: set
+    all_edges: set
+    id_to_label: Dict[str, str]
+    label_to_id: Dict[str, str]
 
-    if not steps:
-        svg = (
-            f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-            f'viewBox="0 0 {width} {height}">'
-            f'<rect width="100%" height="100%" fill="{th.bg}"/>'
-            f'<text x="{width / 2}" y="{height / 2}" text-anchor="middle" '
-            f'fill="{th.label_color}" font-family="{FONT_FAMILY}" '
-            f'font-size="14">No steps recorded</text></svg>'
-        )
-        return colors.finish(svg, svg, output)
 
-    is_directed = graph.is_directed()
+def _replay(graph, steps: list, full_steps: Optional[list] = None, baseline=None) -> _Replay:
+    """What a replay of `steps` shows: the graph at each step, by label, and the maps between labels
+    and node IDs (deleted nodes get IDs of their own).
 
-    # --- Build cumulative step states (using labels) ---
-    # When full_steps is given (filtered playback), compute state from the full
-    # history so the graph is correct at each displayed step, then extract only
-    # the states for the steps we're actually showing.
+    When full_steps is given (filtered playback), the state comes from the full history so the graph
+    is right at each step shown, and only the states of those steps are kept.
+    """
     state_source = full_steps if full_steps is not None else steps
     visible_indices = {id(s) for s in steps} if full_steps is not None else None
 
@@ -6010,6 +5980,285 @@ def render_steps(
         if label not in label_to_id:
             label_to_id[label] = f"~{label}"
             id_to_label[f"~{label}"] = label
+
+    return _Replay(
+        step_states,
+        all_states,
+        visible_state_idx,
+        base_nodes,
+        base_edges,
+        all_nodes,
+        all_edges,
+        id_to_label,
+        label_to_id,
+    )
+
+
+def _step_frames(graph, steps: list, rp: _Replay, highlight=None, highlight_edges=None):
+    """The frames of a replay of `steps`, whole, and for each the index of the step whose layout it
+    takes (the first frame, the graph before the steps, takes the first step's, and the last the
+    last's)."""
+    is_directed = graph.is_directed()
+    step_states, base_nodes, base_edges = rp.step_states, rp.base_nodes, rp.base_edges
+    id_to_label = rp.id_to_label
+
+    # Prepend an initial step showing the empty graph state, or the graph as it was when the
+    # log was cleared
+    dir_label = "directed" if is_directed else "undirected"
+    if base_nodes:
+        counts = (
+            f"{len(base_nodes)} node{'s' if len(base_nodes) != 1 else ''}, "
+            f"{len(base_edges)} edge{'s' if len(base_edges) != 1 else ''}"
+        )
+        init_code = f"# Graph when the step log was cleared: {counts}"
+        init_narration = f"The graph as it was when the step log was cleared: {counts}."
+    else:
+        init_code = f"Graph(directed={'True' if is_directed else 'False'})"
+        init_narration = f"Empty {dir_label} graph."
+    step_data = [
+        {
+            "kind": "init",
+            "method": "",
+            "code": init_code,
+            "narration": init_narration,
+            "nodes": sorted(base_nodes),
+            "edges": [list(e) for e in sorted(base_edges)],
+            "delta": {"na": [], "nr": [], "ea": [], "er": []},
+        }
+    ]
+    sources = [0]
+    group_counter = 0
+    for i, step in enumerate(steps):
+        state_nodes = step_states[i]["nodes"]
+        state_edges = step_states[i]["edges"]
+        mark = len(step_data)
+
+        if step.kind == "traverse" and step.sub_steps:
+            # Build adjacency from the graph for frontier computation
+            adj: Dict[str, List[str]] = {}
+            for nid in graph.get_node_ids(limit=None):
+                obj = graph.get_node(nid)
+                lbl = str(obj.label) if obj and obj.label else str(nid)
+                try:
+                    nbs = []
+                    for nb in graph.get_neighbors(nid):
+                        nb_obj = graph.get_node(nb)
+                        nbs.append(str(nb_obj.label) if nb_obj and nb_obj.label else str(nb))
+                    adj[lbl] = nbs
+                    if not graph.is_directed():
+                        for nb_lbl in nbs:
+                            adj.setdefault(nb_lbl, []).append(lbl)
+                except Exception:
+                    pass
+            for k in adj:
+                adj[k] = list(dict.fromkeys(adj[k]))
+
+            # Infer tree edges for this traversal
+            visit_labels = [sub.delta.nodes_added[0] for sub in step.sub_steps]
+            tree_edge_for: Dict[str, Tuple[str, str]] = {}
+            for sub in step.sub_steps[1:]:
+                lbl = sub.delta.nodes_added[0]
+                parts = sub.code.split(" → ")
+                if len(parts) == 2:
+                    tree_edge_for[lbl] = (parts[0], parts[1])
+
+            group_counter += 1
+            gid = group_counter
+            n_subs = len(step.sub_steps)
+            parent_code = step.code
+            # A note() on the traversal leads its first frame
+            from edgecase.steps import auto_narrate
+
+            own_note = step.narration if step.narration != auto_narrate(step) else None
+
+            # Each frame with what its visit changes, the first with the whole of it
+            visits = _visit_frames(visit_labels, tree_edge_for, adj)
+            for j, (sub, (lbl, current_edge, ops)) in enumerate(zip(step.sub_steps, visits)):
+                if j == 0:
+                    ops = {
+                        "visited": ["=", ops["visited"][1]],
+                        "frontier": ["=", ops["frontier"][1] if "frontier" in ops else []],
+                        "tree_edges": ["=", ops["tree_edges"][1] if "tree_edges" in ops else []],
+                        "step_labels": ["=", ops["step_labels"][1]],
+                    }
+                step_data.append(
+                    {
+                        "kind": "traverse",
+                        "method": step.method,
+                        "code": sub.code,
+                        "narration": (
+                            f"{own_note} {sub.narration}"
+                            if j == 0 and own_note
+                            else sub.narration
+                        ),
+                        "nodes": state_nodes,
+                        "edges": state_edges,
+                        "group": {
+                            "id": gid,
+                            "pos": j,
+                            "total": n_subs,
+                            "parent_code": parent_code,
+                        },
+                        "traverse": {
+                            "current": lbl,
+                            "current_edge": current_edge,
+                            "step_num": j + 1,
+                            "total": len(step.sub_steps),
+                            "~": ops,
+                        },
+                    }
+                )
+        else:
+            # Other steps with sub-steps (such as the rounds of `voterank()`) get a frame per
+            # sub-step, bracketed as a group like a traversal
+            frames = [(step.code, step.narration, step.delta, None)]
+            if step.sub_steps:
+                from edgecase.steps import auto_narrate
+
+                group_counter += 1
+                own_note = step.narration if step.narration != auto_narrate(step) else None
+                frames = [
+                    (
+                        sub.code,
+                        f"{own_note} {sub.narration}" if j == 0 and own_note else sub.narration,
+                        sub.delta,
+                        {
+                            "id": group_counter,
+                            "pos": j,
+                            "total": len(step.sub_steps),
+                            "parent_code": step.code,
+                        },
+                    )
+                    for j, sub in enumerate(step.sub_steps)
+                ]
+            for code, narration, delta, group in frames:
+                frame = {
+                    "kind": step.kind,
+                    "method": step.method,
+                    "code": code,
+                    "narration": narration,
+                    "nodes": state_nodes,
+                    "edges": state_edges,
+                    "delta": _delta_json(delta),
+                }
+                if group is not None:
+                    frame["group"] = group
+                step_data.append(frame)
+        sources += [i] * (len(step_data) - mark)
+
+    # Append a final step showing the settled graph state
+    final_nodes = step_states[-1]["nodes"] if step_states else []
+    final_edges = step_states[-1]["edges"] if step_states else []
+    n_nodes = len(final_nodes)
+    n_edges = len(final_edges)
+    step_data.append(
+        {
+            "kind": "done",
+            "method": "",
+            "code": f"# Final graph: {n_nodes} node{'s' if n_nodes != 1 else ''}, {n_edges} edge{'s' if n_edges != 1 else ''}",
+            "narration": f"Graph ready — {n_nodes} node{'s' if n_nodes != 1 else ''}, {n_edges} edge{'s' if n_edges != 1 else ''}.",
+            "nodes": final_nodes,
+            "edges": final_edges,
+            "delta": {"na": [], "nr": [], "ea": [], "er": []},
+        }
+    )
+    if highlight is not None or highlight_edges is not None:
+        # What highlight= picks out in the graph as it is now, by label, for the final frame
+        picked = _resolve_highlight(graph, highlight, highlight_edges)
+
+        def ends(eid):
+            e = graph.get_edge(eid)
+            return [id_to_label.get(str(e.source)), id_to_label.get(str(e.target))]
+
+        step_data[-1]["hl"] = {
+            level[0] + key: sorted(
+                [id_to_label[str(nid)] for nid in picked[level][0]]
+                if key == "n"
+                else [ends(eid) for eid in picked[level][1]]
+            )
+            for level in HIGHLIGHT_LEVELS
+            for key in ("n", "e")
+        }
+    sources.append(len(steps) - 1)
+    return step_data, sources
+
+
+def _pack_step_frames(step_data: List[Dict]) -> None:
+    """Each frame's nodes and edges as what changed since the frame before (the frames of a step
+    share its lists), the first frame's whole."""
+    prev = None
+    for sd in step_data:
+        nodes, edges = sd.pop("nodes"), sd.pop("edges")
+        if prev is None:
+            sd["~"] = {"nodes": ["=", nodes], "edges": ["=", [list(e) for e in edges]]}
+        elif nodes is not prev[0] or edges is not prev[1]:
+            ops = {}
+            was, now = set(prev[0]), set(nodes)
+            if was != now:
+                ops["nodes"] = ["s", [v for v in nodes if v not in was], sorted(was - now)]
+            was, now = set(map(tuple, prev[1])), set(map(tuple, edges))
+            if was != now:
+                ops["edges"] = [
+                    "s",
+                    [list(e) for e in edges if tuple(e) not in was],
+                    [list(e) for e in sorted(was - now)],
+                ]
+            if ops:
+                sd["~"] = ops
+        prev = (nodes, edges)
+
+
+def render_steps(
+    graph,
+    steps: list,
+    full_steps: Optional[list] = None,
+    baseline: Optional[tuple] = None,
+    layout: str = "force",
+    theme: Optional[str] = None,
+    width: int = 700,
+    height: int = 500,
+    node_size: float = 16.0,
+    edge_width: float = 1.2,
+    show_labels: bool = True,
+    auto_play: bool = False,
+    speed: float = 1.0,
+    layout_mode: str = "progressive",
+    output: Optional[str] = None,
+    seed: Optional[int] = None,
+    highlight=None,
+    highlight_edges=None,
+) -> "StepPlayer":
+    """Render an interactive step-through visualization of recorded graph steps."""
+    if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not speed > 0:
+        raise ValueError(f"speed must be a positive number, got {speed!r}")
+    global _step_counter
+    _step_counter += 1
+    uid = f"stv{_step_counter}"
+
+    _check_style(layout, theme, layout_mode, stored_ok=True)
+    colors = _Colors(theme)
+    th = colors.theme
+    sel_color = colors.pick("#7c3aed", "#a78bfa")
+    node_color = colors.pick(DEFAULT_NODE_COLOR, "#60a5fa")
+
+    if not steps:
+        svg = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+            f'viewBox="0 0 {width} {height}">'
+            f'<rect width="100%" height="100%" fill="{th.bg}"/>'
+            f'<text x="{width / 2}" y="{height / 2}" text-anchor="middle" '
+            f'fill="{th.label_color}" font-family="{FONT_FAMILY}" '
+            f'font-size="14">No steps recorded</text></svg>'
+        )
+        return colors.finish(svg, svg, output)
+
+    is_directed = graph.is_directed()
+
+    # --- Build cumulative step states (using labels) ---
+    rp = _replay(graph, steps, full_steps, baseline)
+    step_states, all_states, visible_state_idx = rp.step_states, rp.all_states, rp.visible_state_idx
+    all_nodes, all_edges = rp.all_nodes, rp.all_edges
+    id_to_label, label_to_id = rp.id_to_label, rp.label_to_id
 
     # All label-IDs for layout (sorted for deterministic order)
     all_label_ids = sorted(label_to_id[lbl] for lbl in all_nodes)
@@ -6215,210 +6464,11 @@ def render_steps(
     svg_str = "\n".join(svg_parts)
 
     # --- Step data JSON (expand traverse sub-steps) ---
-    # Prepend an initial step showing the empty graph state, or the graph as it was when the
-    # log was cleared
-    dir_label = "directed" if is_directed else "undirected"
-    if base_nodes:
-        counts = (
-            f"{len(base_nodes)} node{'s' if len(base_nodes) != 1 else ''}, "
-            f"{len(base_edges)} edge{'s' if len(base_edges) != 1 else ''}"
-        )
-        init_code = f"# Graph when the step log was cleared: {counts}"
-        init_narration = f"The graph as it was when the step log was cleared: {counts}."
-    else:
-        init_code = f"Graph(directed={'True' if is_directed else 'False'})"
-        init_narration = f"Empty {dir_label} graph."
-    step_data = [
-        {
-            "kind": "init",
-            "method": "",
-            "code": init_code,
-            "narration": init_narration,
-            "nodes": sorted(base_nodes),
-            "edges": [list(e) for e in sorted(base_edges)],
-            "delta": {"na": [], "nr": [], "ea": [], "er": []},
-        }
-    ]
-    group_counter = 0
-    for i, step in enumerate(steps):
-        state_nodes = step_states[i]["nodes"]
-        state_edges = step_states[i]["edges"]
-        step_data_mark = len(step_data)
-
-        if step.kind == "traverse" and step.sub_steps:
-            # Build adjacency from the graph for frontier computation
-            adj: Dict[str, List[str]] = {}
-            for nid in graph.get_node_ids(limit=None):
-                obj = graph.get_node(nid)
-                lbl = str(obj.label) if obj and obj.label else str(nid)
-                try:
-                    nbs = []
-                    for nb in graph.get_neighbors(nid):
-                        nb_obj = graph.get_node(nb)
-                        nbs.append(str(nb_obj.label) if nb_obj and nb_obj.label else str(nb))
-                    adj[lbl] = nbs
-                    if not graph.is_directed():
-                        for nb_lbl in nbs:
-                            adj.setdefault(nb_lbl, []).append(lbl)
-                except Exception:
-                    pass
-            for k in adj:
-                adj[k] = list(dict.fromkeys(adj[k]))
-
-            # Infer tree edges for this traversal
-            visit_labels = [sub.delta.nodes_added[0] for sub in step.sub_steps]
-            tree_edge_for: Dict[str, Tuple[str, str]] = {}
-            for sub in step.sub_steps[1:]:
-                lbl = sub.delta.nodes_added[0]
-                parts = sub.code.split(" → ")
-                if len(parts) == 2:
-                    tree_edge_for[lbl] = (parts[0], parts[1])
-
-            group_counter += 1
-            gid = group_counter
-            n_subs = len(step.sub_steps)
-            parent_code = step.code
-            # A note() on the traversal leads its first frame
-            from edgecase.steps import auto_narrate
-
-            own_note = step.narration if step.narration != auto_narrate(step) else None
-
-            # Each frame with what its visit changes, the first with the whole of it
-            visits = _visit_frames(visit_labels, tree_edge_for, adj)
-            for j, (sub, (lbl, current_edge, ops)) in enumerate(zip(step.sub_steps, visits)):
-                if j == 0:
-                    ops = {
-                        "visited": ["=", ops["visited"][1]],
-                        "frontier": ["=", ops["frontier"][1] if "frontier" in ops else []],
-                        "tree_edges": ["=", ops["tree_edges"][1] if "tree_edges" in ops else []],
-                        "step_labels": ["=", ops["step_labels"][1]],
-                    }
-                step_data.append(
-                    {
-                        "kind": "traverse",
-                        "method": step.method,
-                        "code": sub.code,
-                        "narration": (
-                            f"{own_note} {sub.narration}"
-                            if j == 0 and own_note
-                            else sub.narration
-                        ),
-                        "nodes": state_nodes,
-                        "edges": state_edges,
-                        "group": {
-                            "id": gid,
-                            "pos": j,
-                            "total": n_subs,
-                            "parent_code": parent_code,
-                        },
-                        "traverse": {
-                            "current": lbl,
-                            "current_edge": current_edge,
-                            "step_num": j + 1,
-                            "total": len(step.sub_steps),
-                            "~": ops,
-                        },
-                    }
-                )
-        else:
-            # Other steps with sub-steps (such as the rounds of `voterank()`) get a frame per
-            # sub-step, bracketed as a group like a traversal
-            frames = [(step.code, step.narration, step.delta, None)]
-            if step.sub_steps:
-                from edgecase.steps import auto_narrate
-
-                group_counter += 1
-                own_note = step.narration if step.narration != auto_narrate(step) else None
-                frames = [
-                    (
-                        sub.code,
-                        f"{own_note} {sub.narration}" if j == 0 and own_note else sub.narration,
-                        sub.delta,
-                        {
-                            "id": group_counter,
-                            "pos": j,
-                            "total": len(step.sub_steps),
-                            "parent_code": step.code,
-                        },
-                    )
-                    for j, sub in enumerate(step.sub_steps)
-                ]
-            for code, narration, delta, group in frames:
-                frame = {
-                    "kind": step.kind,
-                    "method": step.method,
-                    "code": code,
-                    "narration": narration,
-                    "nodes": state_nodes,
-                    "edges": state_edges,
-                    "delta": _delta_json(delta),
-                }
-                if group is not None:
-                    frame["group"] = group
-                step_data.append(frame)
-        if step_frames:
-            for sd in step_data[step_data_mark:]:
-                sd["lf"] = step_frames[i]
-
-    # Append a final step showing the settled graph state
-    final_nodes = step_states[-1]["nodes"] if step_states else []
-    final_edges = step_states[-1]["edges"] if step_states else []
-    n_nodes = len(final_nodes)
-    n_edges = len(final_edges)
-    step_data.append(
-        {
-            "kind": "done",
-            "method": "",
-            "code": f"# Final graph: {n_nodes} node{'s' if n_nodes != 1 else ''}, {n_edges} edge{'s' if n_edges != 1 else ''}",
-            "narration": f"Graph ready — {n_nodes} node{'s' if n_nodes != 1 else ''}, {n_edges} edge{'s' if n_edges != 1 else ''}.",
-            "nodes": final_nodes,
-            "edges": final_edges,
-            "delta": {"na": [], "nr": [], "ea": [], "er": []},
-        }
-    )
-    if highlight is not None or highlight_edges is not None:
-        # What highlight= picks out in the graph as it is now, by label, for the final frame
-        picked = _resolve_highlight(graph, highlight, highlight_edges)
-
-        def ends(eid):
-            e = graph.get_edge(eid)
-            return [id_to_label.get(str(e.source)), id_to_label.get(str(e.target))]
-
-        step_data[-1]["hl"] = {
-            level[0] + key: sorted(
-                [id_to_label[str(nid)] for nid in picked[level][0]]
-                if key == "n"
-                else [ends(eid) for eid in picked[level][1]]
-            )
-            for level in HIGHLIGHT_LEVELS
-            for key in ("n", "e")
-        }
+    step_data, sources = _step_frames(graph, steps, rp, highlight, highlight_edges)
     if step_frames:
-        step_data[0]["lf"] = step_frames[0]
-        step_data[-1]["lf"] = step_frames[-1]
-
-    # Each frame's nodes and edges as what changed since the frame before (the frames of a step
-    # share its lists), the first frame's whole
-    prev = None
-    for sd in step_data:
-        nodes, edges = sd.pop("nodes"), sd.pop("edges")
-        if prev is None:
-            sd["~"] = {"nodes": ["=", nodes], "edges": ["=", [list(e) for e in edges]]}
-        elif nodes is not prev[0] or edges is not prev[1]:
-            ops = {}
-            was, now = set(prev[0]), set(nodes)
-            if was != now:
-                ops["nodes"] = ["s", [v for v in nodes if v not in was], sorted(was - now)]
-            was, now = set(map(tuple, prev[1])), set(map(tuple, edges))
-            if was != now:
-                ops["edges"] = [
-                    "s",
-                    [list(e) for e in edges if tuple(e) not in was],
-                    [list(e) for e in sorted(was - now)],
-                ]
-            if ops:
-                sd["~"] = ops
-        prev = (nodes, edges)
+        for sd, i in zip(step_data, sources):
+            sd["lf"] = step_frames[i]
+    _pack_step_frames(step_data)
 
     steps_json = json.dumps(step_data)
 
