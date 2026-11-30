@@ -5,6 +5,8 @@ import json
 import math
 import random
 import re
+import shutil
+import subprocess
 
 import pytest
 
@@ -20,6 +22,18 @@ def _drawing(player) -> str:
     compared."""
     markup = player if isinstance(player, str) else player._repr_html_()
     return re.sub(r"\b(?:stv|tv|tc)\d+", "uid", markup)
+
+
+def _packed(html: str) -> list:
+    """A player's frames as its page has them, each with what it changes."""
+    return json.loads(re.search(r"var STEPS=(\[.*?\]);\n", html, re.S).group(1))
+
+
+def _frames(html: str, traversal: bool = False) -> list:
+    """A player's frames, whole, as its page rebuilds them from what each one changes."""
+    from edgecase.svg_renderer import _STEP_FIELDS, _TRAVERSAL_FIELDS, _unpack_frames
+
+    return _unpack_frames(_packed(html), _TRAVERSAL_FIELDS if traversal else _STEP_FIELDS)
 
 
 class TestColorizeNodeAttrs:
@@ -458,7 +472,7 @@ class TestPlay:
         for label in "ABCD":
             assert f'"{label}"' in html
         # They are on the first frame too, rather than an empty graph
-        first = json.loads(re.search(r"var STEPS=(\[.*?\]);\n", html, re.S).group(1))[0]
+        first = _frames(html)[0]
         assert (first["nodes"], first["edges"]) == (["A", "B", "C"], [["A", "B"], ["B", "C"]])
         assert first["narration"] == (
             "The graph as it was when the step log was cleared: 3 nodes, 2 edges."
@@ -503,7 +517,7 @@ class TestPlotTraversal:
         g = ec.Graph(directed=True).add_nodes(["A", "B", "C", "D"])
         g.add_edges([("A", "B"), ("B", "C"), ("A", "D")])
         html = g.plot_traversal(source="A")._repr_html_()
-        steps = json.loads(re.search(r"var STEPS=(\[.*?\]);", html, re.S).group(1))
+        steps = _frames(html, traversal=True)
         a, b, c, d = (str(g.get_id_from_label(x)) for x in "ABCD")
         assert sorted(map(tuple, steps[-1]["tree_edges"])) == sorted([(a, b), (a, d), (b, c)])
         # Visited nodes are listed in visit order (not set order)
@@ -542,6 +556,107 @@ class TestPlotTraversal:
         assert f"background:{THEMES[theme].bg}" in outer
         assert f"color:{THEMES[theme].label_color}" in outer
         assert f"color-scheme:{theme}" in outer
+
+
+NODE = shutil.which("node")
+
+
+class TestCompactFrames:
+    """The players' frames carry what each one changes, and the page rebuilds the rest. Whole
+    frames made `play()` of a search of 500 nodes and 3,000 edges 32 MB, and `plot_traversal()`
+    of it 6.6 MB."""
+
+    @staticmethod
+    def _frontier(adjacency, visited):
+        return {nb for v in visited for nb in adjacency[v] if nb not in visited}
+
+    def test_traversal_frames_rebuild_whole(self):
+        g = ec.karate_club()
+        html = g.plot_traversal(source=1, seed=1)._repr_html_()
+        packed, frames = _packed(html), _frames(html, traversal=True)
+        order = [str(v) for v in g.bfs(1, return_list=True)]
+        adjacency = {str(v): set(map(str, g.get_neighbors(v))) for v in g.get_node_ids(limit=None)}
+        assert frames[0]["visited"] == [] and frames[0]["frontier"] == [order[0]]
+        for k, frame in enumerate(frames[1:], 1):
+            assert frame["current"] == order[k - 1]
+            assert frame["visited"] == order[:k]
+            assert frame["step_labels"] == {v: i + 1 for i, v in enumerate(order[:k])}
+            assert set(frame["frontier"]) == self._frontier(adjacency, order[:k])
+            assert len(frame["tree_edges"]) == k - 1
+            # Each frame carries its own visit and the frontier's change alone
+            assert packed[k]["~"]["visited"] == ["+", [order[k - 1]]]
+
+    def test_step_frames_rebuild_whole(self):
+        g = ec.karate_club()
+        g.clear_steps()
+        g.bfs(source=1)
+        g.delete_edge(1, 2)
+        g.dfs(source=1)
+        frames = _frames(g.play(seed=1)._repr_html_())
+        label = {v: str(g.get_node(v).label) for v in g.get_node_ids(limit=None)}
+        ends = {(label[e.source], label[e.target]) for e in map(g.get_edge, g.get_edge_ids())}
+        # The edge goes after the first search, and the last frame is the graph as it is now
+        assert [len(f["edges"]) for f in (frames[1], frames[-2])] == [78, 77]
+        assert sorted(frames[-1]["nodes"]) == sorted(label.values())
+        assert {tuple(e) for e in frames[-1]["edges"]} == ends
+        # The second search from its own start, its frontier the unvisited neighbors
+        adjacency = {lbl: set() for lbl in label.values()}
+        for a, b in ends:
+            adjacency[a].add(b)
+            adjacency[b].add(a)
+        dfs = [f["traverse"] for f in frames if f["kind"] == "traverse" and f["method"] == "dfs"]
+        assert len(dfs) == 34 and dfs[0]["visited"] == [label[1]]
+        for tv in dfs:
+            assert set(tv["frontier"]) == self._frontier(adjacency, tv["visited"])
+
+    def test_frames_grow_with_what_changes(self):
+        rng = random.Random(1)
+        edges = set()
+        while len(edges) < 3000:
+            a, b = sorted(rng.sample(range(500), 2))
+            edges.add((str(a), str(b)))
+        g = ec.Graph.from_edges(sorted(edges))
+        for player in (g.bfs(source="0").play(seed=1), g.plot_traversal(source=1, seed=1)):
+            html = player._repr_html_()
+            assert len(json.dumps(_packed(html))) < 400_000 and len(html) < 2_500_000
+
+    @pytest.mark.skipif(NODE is None, reason="needs node")
+    def test_the_page_rebuilds_them_alike(self, tmp_path):
+        from edgecase.svg_renderer import (
+            _STEP_FIELDS,
+            _TRAVERSAL_FIELDS,
+            _UNPACK_FRAMES_JS,
+            _unpack_frames,
+        )
+
+        g = ec.karate_club()
+        g.bfs(source=1)
+        g.delete_node(5)
+        g.add_edge(1, 9)
+        g.dfs(source=2)
+        cases = [
+            (g.play(seed=1)._repr_html_(), _STEP_FIELDS),
+            (g.plot_traversal(source=1, seed=1)._repr_html_(), _TRAVERSAL_FIELDS),
+        ]
+        for html, fields in cases:
+            packed = json.dumps(_packed(html))
+            (tmp_path / "unpack.mjs").write_text(
+                f"{_UNPACK_FRAMES_JS}\nconst F = {packed};\nunpackFrames(F, {json.dumps(fields)});\n"
+                "console.log(JSON.stringify(F));\n"
+            )
+            run = subprocess.run([NODE, tmp_path / "unpack.mjs"], capture_output=True, text=True)
+            assert json.loads(run.stdout) == _unpack_frames(_packed(html), fields)
+
+    def test_deleted_node_keeps_its_own_place(self):
+        """Regression: a deleted node took its label for its key, which could be another node's
+        ID: deleting karate's node 3, labelled "2", from a replay took the place of node 2,
+        labelled "1", which raised KeyError."""
+        g = ec.karate_club()
+        g.bfs(source=1)
+        g.delete_node(3)
+        svg = g.play(seed=1)._repr_html_()
+        labels = re.findall(r'<circle class="step-node" data-label="([^"]*)"', svg)
+        assert sorted(labels, key=int) == [str(i) for i in range(34)]
 
 
 def _renderings(theme, **opts):
