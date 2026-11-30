@@ -4354,8 +4354,12 @@ class Graph:
             their `x` and `y`. The viewer draws a 3D plot in the same way, turning about the
             middle as it is dragged (right-drag, or Ctrl or Command and a drag, pans, and the
             wheel zooms toward the pointer), and its "Capture view" writes the turn into
-            `view=`. `dim=3` with `"circular"`, positions in 2D or the `"backdrop"` of `reduce=`
-            raises `ValueError`.
+            `view=`. Its Layout tab runs the force layout in 3D as in 2D, a node dragged as it
+            runs moving across the screen at its depth, and switches a plot between the two:
+            into 3D the nodes start on the plane they were drawn on and the layout lifts them
+            off it, and into 2D they stay where the camera shows them. Its "Copy as code" then
+            writes `dim=`, without what `dim=3` can't take. `dim=3` with `"circular"`,
+            positions in 2D or the `"backdrop"` of `reduce=` raises `ValueError`.
         color_by
             Node attribute to map to colors (e.g., `"community"`, `"type"` or `"pagerank"`). How
             values become colors is set by `color_scale=`: by default, an attribute holding
