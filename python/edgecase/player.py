@@ -21,6 +21,8 @@ the state of its run's last frame, and says so (see `_runs()`).
 """
 
 import base64
+import json
+import math
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -29,14 +31,26 @@ from edgecase.svg_renderer import (
     ACCENT_COLOR,
     DARK,
     DEFAULT_NODE_COLOR,
+    FONT_FAMILY,
+    LAYOUTS,
     LIGHT,
     MUTED_NODE_COLOR,
+    _check_style,
+    _Colors,
     _graph_edges,
     _mix,
     _pack_step_frames,
+    _panel_style,
+    _random_layout,
     _replay,
     _step_frames,
+    _stored_layout,
     _traversal_frames,
+    _viewer_html,
+    build_scene,
+    render_steps,
+    render_traversal,
+    render_traversal_chain,
 )
 
 MAX_FRAMES = 500
@@ -288,6 +302,29 @@ _EDGE_TIPS = {
     E_SELECTED: "Selected",
     E_MUTATED: "Mutated",
     E_MUTATED_ALL: "Mutated",
+}
+# `plot_traversal()`'s and `record_traversal().plot()`'s, which the SVG players don't show
+_TRAVERSAL_TIPS = {
+    "nodes": {
+        N_CURRENT: "Current node",
+        N_VISITED: "Visited",
+        N_FRONTIER: "Frontier",
+        N_UNVISITED: "Unvisited",
+    },
+    "edges": {E_CURRENT: "Current edge", E_TREE: "Tree edge"},
+}
+_CHAIN_TIPS = {
+    "nodes": {
+        N_SELECTED: "Selected",
+        N_PREV: "Selected the step before",
+        N_SELECTED_PREV: "Selected, and the step before",
+        N_RELATED: "At a selected edge",
+    },
+    "edges": {
+        E_SELECTED: "Selected",
+        E_PREV: "Selected the step before",
+        E_RELATED: "At a selected node",
+    },
 }
 
 
@@ -873,6 +910,7 @@ def traversal_payload(
     out["edges"] = [index.nodes[v] for e in edges for v in e]
     out["styles"] = _traversal_styles()
     out["algorithm"] = algorithm
+    out["tips"] = _TRAVERSAL_TIPS
     # Frame 0 is before the first visit; the visits are as one group, shown in even runs
     groups = [None] + [0] * (len(frames) - 1)
     out.update(_encode(frames, _TraversalStates(index), groups, max_frames, narrate=False))
@@ -918,7 +956,7 @@ class _ChainStates:
         return np.concatenate([nodes, edges])
 
     def meta(self, frame: Dict[str, Any]) -> Dict[str, Any]:
-        return {"op": frame["op"], "sel": frame["sel"]}
+        return {"op": frame["op"], "short": frame["short"], "sel": frame["sel"]}
 
 
 def chain_payload(
@@ -948,7 +986,18 @@ def chain_payload(
 
     frames = []
     for step in chain_steps:
-        frame = {"sel": step["selection_type"], "op": step["op_display"], "nodes": [], "edges": []}
+        # The pill's text, as the SVG player shortens it
+        short = step["op"].replace("select_nodes_by_id", "select")
+        short = short.replace("select_edges_by_id", "select")
+        if len(short) > 16:
+            short = short[:14] + ".."
+        frame = {
+            "sel": step["selection_type"],
+            "op": step["op_display"],
+            "short": short,
+            "nodes": [],
+            "edges": [],
+        }
         if frame["sel"] == "nodes":
             ids = (index.nodes.get(str(v)) for v in step["ids"])
             frame["nodes"] = list(dict.fromkeys(i for i in ids if i is not None))
@@ -959,7 +1008,315 @@ def chain_payload(
     out = {"v": 1, "player": "chain", "directed": directed, "nodes": nodes}
     out["edges"] = [index.nodes[v] for e in edges for v in e]
     out["styles"] = _chain_styles()
+    out["tips"] = _CHAIN_TIPS
     out.update(
         _encode(frames, _ChainStates(index, incident), [None] * len(frames), max_frames, False)
     )
     return out
+
+
+# --- The players in the viewer -------------------------------------------------------------------
+
+
+def _chrome(colors, accent: Tuple[str, str]) -> str:
+    """The CSS variables of a player's chrome around the viewer (`player()` in
+    `static/viewer.js`), the SVG players' colors in `colors`'s theme."""
+    pairs = {
+        "accent": accent,
+        "border": ("#d0d7de", "#30363d"),
+        "code-bg": ("#f6f8fa", "#161b22"),
+        "narr": ("#656d76", "#8b949e"),
+        "ctrl-bg": ("#f0f3f6", "#0d1117"),
+        "kw": ("#8839ef", "#cba6f7"),
+        "fn": ("#1e66f5", "#89b4fa"),
+        "str": ("#40a02b", "#a6e3a1"),
+        "num": ("#fe640b", "#fab387"),
+        "cmt": ("#9ca0b0", "#6c7086"),
+        "replay": ("#9ca3af", "#6b7280"),
+        "btn-bg": ("#e5e7eb", "#374151"),
+        "btn-fg": ("#374151", "#e5e7eb"),
+        "add": ("#15803d", "#4ade80"),
+        "add-bg": ("#dcfce7", "#16533822"),
+        "rm": ("#b91c1c", "#f87171"),
+        "rm-bg": ("#fee2e2", "#45181822"),
+        "attr": ("#b45309", "#fbbf24"),
+        "attr-bg": ("#fef3c7", "#42290622"),
+        "sel": ("#6d28d9", "#a78bfa"),
+        "sel-bg": ("#ede9fe", "#2e1a6522"),
+    }
+    picked = {name: colors.pick(*pair) for name, pair in pairs.items()}
+    picked["badge-bg"] = colors.tint(picked["accent"])
+    return ";".join(f"--ecp-{name}:{value}" for name, value in picked.items())
+
+
+def _off_sentinel(value: float, sentinel: float) -> float:
+    """`value`, or the float next to it where it is `build_scene()`'s sentinel for a size of its
+    own choosing."""
+    return math.nextafter(value, 0.0) if value == sentinel else value
+
+
+def _in_viewer(
+    graph,
+    payload: Dict[str, Any],
+    colors,
+    layout: str,
+    width: int,
+    height: int,
+    node_size: float,
+    edge_width: float,
+    node_overlap,
+    show_labels: bool,
+    seed: Optional[int],
+    accent: Tuple[str, str],
+    output: Optional[str],
+    label_by: str = "label",
+):
+    """The player of `payload` in the viewer, `graph` laid out as `plot(backend="viewer")` lays
+    it out, labelled by `label_by`, and the chrome around it in a box like the SVG player's."""
+    kept: Dict[str, Any] = {}
+    scene = build_scene(
+        graph,
+        layout=layout,
+        dim=2,
+        label_by=label_by,
+        width=width,
+        height=height,
+        node_size=_off_sentinel(node_size, 16.0),
+        edge_width=_off_sentinel(edge_width, 1.2),
+        node_overlap=node_overlap,
+        show_labels=show_labels,
+        seed=seed,
+        legend=False,
+        backend="viewer",
+        keep=kept,
+    )
+    payload["ink"] = [LIGHT.label_color, DARK.label_color]
+    options = {"layout": layout, "node_overlap": node_overlap}
+    html, home, state = _viewer_html(
+        scene,
+        colors,
+        options,
+        None,
+        None,
+        "over",
+        "over",
+        False,
+        unit=kept["unit"],
+        player=json.dumps(payload, separators=(",", ":")),
+    )
+    box = (
+        f"max-width:{width}px;margin:1em auto;font-family:{FONT_FAMILY};font-size:13px;"
+        f"line-height:1.4;{_chrome(colors, accent)};{_panel_style(colors.theme, colors)}"
+    )
+    html = f'<div class="ec-player" style="{box}">\n{html}\n</div>'
+    empty = f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"/>'
+    return colors.finish(empty, html, output, viewer=True, home=home, state=state)
+
+
+def _check_size(node_size, edge_width) -> None:
+    for name, value in (("node_size", node_size), ("edge_width", edge_width)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
+            raise ValueError(f"{name} must be a positive number, got {value!r}")
+
+
+def render_steps_viewer(
+    graph,
+    steps: list,
+    full_steps: Optional[list] = None,
+    baseline: Optional[tuple] = None,
+    layout: str = "force",
+    theme: Optional[str] = None,
+    width: int = 700,
+    height: int = 500,
+    node_size: float = 16.0,
+    edge_width: float = 1.2,
+    show_labels: bool = True,
+    auto_play: bool = False,
+    speed: float = 1.0,
+    layout_mode: str = "progressive",
+    output: Optional[str] = None,
+    seed: Optional[int] = None,
+    highlight=None,
+    highlight_edges=None,
+    max_frames: int = MAX_FRAMES,
+):
+    """`play()`'s player in the viewer: `render_steps()`'s arguments, and the most frames it
+    shows. Every node and edge that any step shows is laid out once (`layout_mode=` has no
+    effect, as nothing moves between frames), and the frames draw them in the states' styles."""
+    from edgecase.graph import Graph
+
+    if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not speed > 0:
+        raise ValueError(f"speed must be a positive number, got {speed!r}")
+    _check_style(layout, theme, layout_mode, stored_ok=True)
+    _check_size(node_size, edge_width)
+    payload = steps_payload(
+        graph, steps, full_steps, baseline, highlight, highlight_edges, max_frames
+    )
+    if not payload["nodes"]:
+        # Nothing to lay out: the SVG player says so
+        return render_steps(graph, [], theme=theme, width=width, height=height, output=output)
+    colors = _Colors(theme)
+    labels = payload["nodes"]
+    n = len(labels)
+    # The sizes that `render_steps()` gives, but for smaller nodes on large graphs
+    if node_size == 16.0:
+        node_size = max(1.0, min(16.0, math.sqrt(width * height / n) * 0.15))
+    if edge_width == 1.2:
+        edge_width = max(0.5, 3.0 - n * 0.06) if n < 40 else max(0.5, 1.2 - (n - 40) * 0.002)
+    edge_width = max(edge_width, 0.5)
+
+    # The graph of every node and edge the steps show, by label
+    union = Graph(directed=payload["directed"])
+    union.add_nodes(labels)
+    ids = [union.get_id_from_label(label) for label in labels]
+    pairs = payload["edges"]
+    if pairs:
+        union.add_edges_by_id([(ids[a], ids[b]) for a, b in zip(pairs[::2], pairs[1::2])])
+    payload["ids"] = [str(i) for i in ids]
+    if layout not in LAYOUTS:
+        # Stored positions for the nodes the graph still has, and the others at random, as
+        # `render_steps()` places them, held by the graph drawn (y up, as stored positions are)
+        present = graph.get_node_ids(limit=None)
+        placed, _ = _stored_layout(graph, present, layout, float(width), float(height), dim=2)
+        xy = {}
+        for label in labels:
+            nid = graph.get_id_from_label(label)
+            if nid is not None and str(nid) in placed:
+                xy[label] = placed[str(nid)]
+        gone = [label for label in labels if label not in xy]
+        xy.update(_random_layout(gone, float(width), float(height), seed=seed))
+        union.set_node_attrs(
+            "xy", {i: [xy[label][0], -xy[label][1]] for i, label in zip(ids, labels)}
+        )
+        layout = "xy"
+    speeds = sorted({0.5, 1.0, 2.0, 4.0, float(speed)})
+    payload["speeds"] = [[f"{s:g}×", round(1200 / s)] for s in speeds]
+    payload["speed"] = round(1200 / speed)
+    payload["auto_play"] = bool(auto_play)
+    payload["timeline"] = {kind: colors.pick(*pair) for kind, pair in payload["timeline"].items()}
+    overlap = "auto" if layout in ("force", "random") else "allow"
+    return _in_viewer(
+        union,
+        payload,
+        colors,
+        layout,
+        width,
+        height,
+        node_size,
+        edge_width,
+        overlap,
+        show_labels,
+        seed,
+        ("#4e79a7", "#60a5fa"),
+        output,
+    )
+
+
+def _traversal_sizes(n: int, width: int, height: int, node_size: float, edge_width: float):
+    """The node size and edge width of `plot_traversal()`'s and `record_traversal().plot()`'s
+    players, the nodes smaller on large graphs."""
+    if node_size == 18.0:
+        node_size = max(1.0, min(18.0, math.sqrt(width * height / max(n, 1)) * 0.18))
+    if edge_width == 1.5:
+        edge_width = max(0.5, 3.0 - n * 0.06) if n < 40 else max(0.5, 1.5 - (n - 40) * 0.002)
+    return node_size, max(edge_width, 0.5)
+
+
+def render_traversal_viewer(
+    graph,
+    visit_order: list,
+    tree_edges: Optional[list] = None,
+    algorithm: str = "",
+    layout: str = "force",
+    theme: Optional[str] = None,
+    width: int = 700,
+    height: int = 500,
+    node_size: float = 18.0,
+    edge_width: float = 1.5,
+    node_overlap="remove",
+    show_labels: bool = True,
+    output: Optional[str] = None,
+    seed: Optional[int] = None,
+    max_frames: int = MAX_FRAMES,
+):
+    """`plot_traversal()`'s player in the viewer: `render_traversal()`'s arguments, and the most
+    frames it shows."""
+    _check_style(layout, theme, stored_ok=True)
+    _check_size(node_size, edge_width)
+    if not graph.count_nodes():
+        return render_traversal(
+            graph, visit_order, tree_edges, algorithm, theme=theme, output=output
+        )
+    payload = traversal_payload(graph, visit_order, tree_edges, algorithm, max_frames)
+    colors = _Colors(theme)
+    node_size, edge_width = _traversal_sizes(
+        len(payload["nodes"]), width, height, node_size, edge_width
+    )
+    visits = payload["steps"] - 1
+    payload["label"] = (
+        f"{algorithm} traversal — " if algorithm else "Traversal — "
+    ) + f"{visits:,} nodes"
+    payload["speeds"] = [["Slow", 1200], ["Normal", 600], ["Fast", 250], ["Very fast", 100]]
+    payload["speed"] = 600
+    return _in_viewer(
+        graph,
+        payload,
+        colors,
+        layout,
+        width,
+        height,
+        node_size,
+        edge_width,
+        "auto" if node_overlap == "remove" else node_overlap,
+        show_labels,
+        seed,
+        ("#2563eb", "#60a5fa"),
+        output,
+    )
+
+
+def render_chain_viewer(
+    graph,
+    chain_steps: List[Dict[str, Any]],
+    layout: str = "force",
+    theme: Optional[str] = None,
+    width: int = 700,
+    height: int = 500,
+    node_size: float = 18.0,
+    edge_width: float = 1.5,
+    node_overlap="remove",
+    show_labels: bool = True,
+    output: Optional[str] = None,
+    seed: Optional[int] = None,
+    max_frames: int = MAX_FRAMES,
+):
+    """`record_traversal().plot()`'s player in the viewer: `render_traversal_chain()`'s
+    arguments, and the most frames it shows."""
+    _check_style(layout, theme, stored_ok=True)
+    _check_size(node_size, edge_width)
+    if not graph.count_nodes() or not chain_steps:
+        return render_traversal_chain(graph, chain_steps, theme=theme, output=output)
+    payload = chain_payload(graph, chain_steps, max_frames)
+    colors = _Colors(theme)
+    node_size, edge_width = _traversal_sizes(
+        len(payload["nodes"]), width, height, node_size, edge_width
+    )
+    payload["speeds"] = [["Slow", 1500], ["Normal", 800], ["Fast", 350], ["Very fast", 150]]
+    payload["speed"] = 800
+    return _in_viewer(
+        graph,
+        payload,
+        colors,
+        layout,
+        width,
+        height,
+        node_size,
+        edge_width,
+        "auto" if node_overlap == "remove" else node_overlap,
+        show_labels,
+        seed,
+        ("#2563eb", "#60a5fa"),
+        output,
+        # By ID, as the SVG player labels them, and as the chain selects them
+        "id",
+    )
