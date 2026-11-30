@@ -177,6 +177,8 @@ class StepList(list):
         seed: Optional[int] = None,
         highlight=None,
         highlight_edges=None,
+        backend: str = "auto",
+        max_frames: int = 500,
     ):
         """Replay this subset of steps as an interactive visualization."""
 
@@ -186,10 +188,12 @@ class StepList(list):
                 "No graph reference available. Use G.play() or pass a graph: "
                 "G.steps.filter(...).play()"
             )
-        from edgecase.svg_renderer import render_steps
+        from edgecase.player import play
 
         full_steps = list(graph.steps)
-        return render_steps(
+        return play(
+            backend=backend,
+            max_frames=max_frames,
             graph=graph,
             steps=list(self),
             full_steps=full_steps,
