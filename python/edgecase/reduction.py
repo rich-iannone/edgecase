@@ -4,18 +4,17 @@ import math
 from typing import Any, Dict, List, Tuple
 
 from edgecase import _core as rust
+from edgecase.svg_renderer import SVG_ELEMENTS_MAX
 
 # The most blocks that a summary of communities has, the largest
 BLOCKS_MAX = 500
 
-# Each kind of reduction, with its options and their defaults
+# Each kind of reduction, with its options and their defaults: a core of at most as many nodes
+# and edges as are drawn as SVG elements
 _KINDS: Dict[str, Dict[str, Any]] = {
     "communities": {"by": None, "resolution": 1.0, "max": BLOCKS_MAX},
-}
-
-# The arguments of `plot()` that each kind sets, where the call leaves them out
-PLOT_DEFAULTS: Dict[str, Dict[str, str]] = {
-    "communities": {"size_by": "nodes", "edge_width_by": "links", "label_by": "label"},
+    "core": {"k": None, "max": SVG_ELEMENTS_MAX},
+    "ego": {"nodes": None, "radius": 1},
 }
 
 
@@ -50,15 +49,117 @@ def reduce_options(reduce: Any) -> Tuple[str, Dict[str, Any]]:
 def reduced(graph: Any, reduce: Any) -> Tuple[Any, Dict[str, Any]]:
     """The summary graph of `graph` that `reduce` asks for, and a note of what was reduced and by
     how much: the kind, the graph's nodes and edges, and what the summary shows of them."""
-    _, options = reduce_options(reduce)
+    kind, options = reduce_options(reduce)
+    if kind == "core":
+        return _core(graph, options["k"], options["max"])
+    if kind == "ego":
+        return _ego(graph, options["nodes"], options["radius"])
     return _communities(graph, options["by"], options["resolution"], options["max"])
+
+
+def plot_defaults(summary: Any, note: Dict[str, Any]) -> Dict[str, Any]:
+    """The arguments of `plot()` that the summary (with its note, as `reduced()` gives them) is
+    drawn with where the call leaves them out, and whether its sizes and widths are in proportion
+    to their values (`"proportional"`)."""
+    if note["to"] == "communities":
+        # The edges' width only where there are edges, which have the attribute
+        defaults = {"size_by": "nodes", "label_by": "label", "proportional": True}
+        if summary.count_edges():
+            defaults["edge_width_by"] = "links"
+        return defaults
+    if note["to"] == "ego":
+        # A set, which is not taken as a path
+        return {"highlight": set(note["centers"])}
+    return {}
+
+
+def _whole(value: Any, name: str, least: int) -> None:
+    """Raise unless `value` is a whole number of `least` or more."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < least:
+        raise ValueError(
+            f"reduce: {name!r} must be a whole number of {least} or more, not {value!r}"
+        )
+
+
+def _subgraph(graph: Any, ids: List[int]) -> Any:
+    """The subgraph of `graph` on the node IDs `ids`, which keeps their IDs and attributes and
+    the label to show."""
+    from edgecase.graph import Graph
+
+    summary = Graph._from_rust(rust.subgraph(graph._graph, ids))
+    summary._display_attr = getattr(graph, "_display_attr", None)
+    return summary
+
+
+def _core(graph: Any, k: Any, most: Any) -> Tuple[Any, Dict[str, Any]]:
+    """The k-core of `graph`, with `k` left out the smallest that has at most `most` nodes and
+    edges in all, or else the largest, unless it has more nodes than that."""
+    if k is not None:
+        _whole(k, "k", 0)
+    _whole(most, "max", 1)
+    chosen = k is None
+    k, top, ids = rust.core_nodes(graph._graph, k, most)
+    # A core whose edges alone are too many is drawn (the edges as an image), but not one with
+    # too many nodes to lay out, which a reduction is meant to spare
+    if chosen and len(ids) > most:
+        raise ValueError(
+            f"reduce='core': even the largest core, at k={k}, has {len(ids):,} nodes, more than "
+            f"'max' allows ({most:,}); give 'k' to draw it anyway, or use "
+            "reduce='communities'"
+        )
+    summary = _subgraph(graph, ids)
+    note = {
+        "to": "core",
+        "k": k,
+        "max_k": top,
+        "nodes": graph.count_nodes(),
+        "edges": graph.count_edges(),
+        "shown_nodes": summary.count_nodes(),
+        "shown_edges": summary.count_edges(),
+    }
+    return summary, note
+
+
+def _ego(graph: Any, nodes: Any, radius: Any) -> Tuple[Any, Dict[str, Any]]:
+    """The nodes of `graph` within `radius` edges of `nodes` (or of the node with the most
+    edges), either way along them."""
+    _whole(radius, "radius", 0)
+    if nodes is None:
+        refs: List[Any] = []
+    elif isinstance(nodes, (int, str)) and not isinstance(nodes, bool):
+        refs = [nodes]
+    elif isinstance(nodes, (list, tuple, set, frozenset)) and nodes:
+        refs = list(nodes)
+    else:
+        raise TypeError(
+            f"reduce: 'nodes' must be a node ID or label, or a list of them, not {nodes!r}"
+        )
+    centers = []
+    for ref in refs:
+        if isinstance(ref, bool) or not isinstance(ref, (int, str)):
+            raise TypeError(f"reduce: 'nodes' takes node IDs or labels, not {ref!r}")
+        try:
+            centers.append(graph._resolve_node_id(ref, auto_create=False))
+        except Exception:
+            raise ValueError(f"reduce: no node {ref!r}") from None
+    centers, ids = rust.ego_nodes(graph._graph, centers, radius)
+    summary = _subgraph(graph, ids)
+    note = {
+        "to": "ego",
+        "centers": centers,
+        "radius": radius,
+        "nodes": graph.count_nodes(),
+        "edges": graph.count_edges(),
+        "shown_nodes": summary.count_nodes(),
+        "shown_edges": summary.count_edges(),
+    }
+    return summary, note
 
 
 def _communities(graph: Any, by: Any, resolution: Any, most: Any) -> Tuple[Any, Dict[str, Any]]:
     """The summary of `graph`'s blocks: an attribute's values with `by`, or else its Louvain
     communities at `resolution`; the `most` largest of them."""
-    if isinstance(most, bool) or not isinstance(most, int) or most < 1:
-        raise ValueError(f"reduce: 'max' must be a whole number of 1 or more, not {most!r}")
+    _whole(most, "max", 1)
     values: List[Any] = []
     if by is None:
         if (
