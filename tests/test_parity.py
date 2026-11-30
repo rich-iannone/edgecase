@@ -167,6 +167,18 @@ CASES = {
         {"filters": [{"attr": "degree", "range": (3, 40)}]},
         True,
     ),
+    # In 3D: from the home turn and another, without the shading, with arrowheads and loops at
+    # depth, and with labels, nearer first and faded with their nodes
+    "3d": ("karate", {**KARATE, "show_labels": False, "dim": 3}, True),
+    "3d_turned": (
+        "karate",
+        {**KARATE, "show_labels": False, "dim": 3, "view": {"yaw": 120, "pitch": -35, "zoom": 1.6}},
+        True,
+    ),
+    "3d_flat": ("karate", {**KARATE, "show_labels": False, "dim": 3, "shade": False}, True),
+    "3d_directed": ("looped", {"show_labels": False, "dim": 3}, True),
+    "3d_labels": ("karate", {**KARATE, "dim": 3}, True),
+    "3d_many_labels": ("les_miserables", {"dim": 3}, True),
 }
 
 
@@ -288,6 +300,8 @@ def test_the_viewer_the_png_and_the_svg_draw_alike(name, page, out, tmp_path):
         ("directed_zoom", "rb / (4.0 * base)", "rb / (5.0 * base)"),
         # Node labels 2 pixels lower
         ("labels", ".grow+2;", ".grow+4;"),
+        # In 3D, what is behind the target fades up to 55% toward the background, for 65%
+        ("3d", "float faded(float w) { return 0.65 *", "float faded(float w) { return 0.55 *"),
     ],
 )
 def test_a_small_change_to_the_viewer_fails(name, old, new, page, tmp_path):
