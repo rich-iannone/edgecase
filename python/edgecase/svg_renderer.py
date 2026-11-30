@@ -425,7 +425,7 @@ def _norm_view(value: Any, now: Dict[str, Any]) -> Dict[str, Any]:
         if out["zoom"] <= 0:
             raise ValueError(f"view['zoom'] must be more than 0, got {out['zoom']!r}")
         out["zoom"] = min(_ZOOM_MAX, max(_ZOOM_MIN, out["zoom"]))
-    if "yaw" in out:
+    if "yaw" in out and not -180.0 <= out["yaw"] < 180.0:
         out["yaw"] = (out["yaw"] + 180.0) % 360.0 - 180.0
     if "pitch" in out:
         out["pitch"] = min(90.0, max(-90.0, out["pitch"]))
@@ -815,7 +815,9 @@ class StepPlayer:
         the positions it has (stopping the simulation) unless they are there already, with any
         key left out kept as it is, and `None` for the view that fits the graph.
         `plot(view=...)` takes the same dict, to start there, and to draw as SVG or PNG what the
-        viewer shows there. It is `None` for a plot that isn't the viewer's.
+        viewer shows there. A 3D plot's view also has `"z"`, the depth of the point that the
+        camera turns about, and the turn, `"yaw"` and `"pitch"` in degrees, and its positions
+        are `[x, y, z]` (see `plot(dim=3)`). It is `None` for a plot that isn't the viewer's.
 
         Examples
         --------
@@ -2345,17 +2347,11 @@ def render_plot(
     built = "png" if backend == "auto" and edge_tone == "log" else backend
     kept: Dict[str, Any] = {}
     scene = build_scene(graph, backend=built, fits=fits, keep=kept, **options)
-    if scene.dim == 3:
-        if explore:
-            raise ValueError(
-                "The viewer doesn't draw 3D plots yet, so a 3D plot has no Explore button; "
-                "leave explore= out with dim=3"
-            )
-        if backdrop is not None:
-            raise ValueError(
-                "reduce: 'backdrop' draws the graph behind the summary in 2D; use dim=2, or "
-                "leave 'backdrop' out for dim=3"
-            )
+    if scene.dim == 3 and backdrop is not None:
+        raise ValueError(
+            "reduce: 'backdrop' draws the graph behind the summary in 2D; use dim=2, or leave "
+            "'backdrop' out for dim=3"
+        )
     if shade is None:
         shade = scene.dim == 3
     # The graph behind the summary, drawn once the scene is chosen
@@ -2482,16 +2478,22 @@ def _viewer_html(
     )
     look = {"tone": {"value": edge_tone, "auto": auto_tone}, "shade": shade}
     # The view that fits the graph, and the view and the filters that the viewer starts with,
-    # with the positions given and their frame, which the viewer's HTML has as its nodes'
+    # with the positions given and their frame, which the viewer's HTML has as its nodes'. In
+    # 3D, the camera targets the middle of the layout's box from the home turn
     vb = scene.viewbox
     home = {"x": vb[0] + vb[2] / 2, "y": vb[1] + vb[3] / 2, "zoom": 1.0}
+    keys = ("x", "y", "zoom")
+    if scene.space is not None:
+        (x, y, z), _, yaw, pitch = scene.space
+        home = {"x": x, "y": y, "z": z, "yaw": yaw, "pitch": pitch, "zoom": 1.0}
+        keys = ("x", "y", "zoom", *_TURN_KEYS)
     state = {
         "view": None if view is None else _norm_view(view, home),
         "filters": _norm_filters(options.get("filters")),
     }
     if placed:
         state["view"]["frame"] = list(vb)
-    camera = state["view"] and {k: state["view"][k] for k in ("x", "y", "zoom")}
+    camera = state["view"] and {k: state["view"][k] for k in keys}
     shown = {**state, "view": camera, "placed": placed}
     forces = _check_forces(options.get("forces"))
     html_str = emit_viewer(scene, colors, css_width, call, moves, look, shown, stable, forces, unit)
@@ -2948,11 +2950,6 @@ def build_scene(
         if positions is None and layout == "circular":
             raise ValueError(
                 "The circular layout is a 2D one; use dim=2, or another layout for dim=3"
-            )
-        if backend == "viewer":
-            raise ValueError(
-                "The viewer doesn't draw 3D plots yet; use backend='svg', 'png' or 'auto' with "
-                "dim=3"
             )
         if node_overlap not in ("auto", "allow"):
             raise ValueError(
