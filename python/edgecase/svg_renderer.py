@@ -4803,10 +4803,16 @@ class TraversalRecorder:
         show_labels: bool = True,
         output: Optional[str] = None,
         seed: Optional[int] = None,
+        backend: str = "auto",
+        max_frames: int = 500,
     ) -> StepPlayer:
-        return render_traversal_chain(
+        from edgecase.player import play_chain
+
+        return play_chain(
             self._graph,
             self._steps,
+            backend=backend,
+            max_frames=max_frames,
             layout=layout,
             theme=theme,
             width=width,
