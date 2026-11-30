@@ -435,7 +435,21 @@ storylines.get_node_df().select("label", "degree")
 ```
 
 The quotient shows the main plot (block 1) at the center of the novel, linked to every other
-storyline, while Myriel's household (block 0) connects only to it. For a closer look at one
+storyline, while Myriel's household (block 0) connects only to it.
+
+`plot(reduce="communities")` draws such a network directly, each community as a node sized by its
+number of members, and each edge with a width in proportion to the number of links between the two
+communities. Its
+`"by"` option takes the partition from a node attribute, and the communities have the attribute
+`hub`, the label of their best connected member, to label them by:
+
+```{python}
+miserables.plot(reduce={"to": "communities", "by": "cmty_leiden"}, label_by="hub", seed=1)
+```
+
+Without `"by"`, it finds the communities itself, with `cmty_louvain()`, which makes it a quick
+first look at a graph too large to draw whole (see
+[Static plots](plotting.qmd#summarizing-a-graph)). For a closer look at one
 community, [`subgraph()`](../reference/Graph.subgraph.qmd) extracts its members as a new graph, and
 [Selections](selections.qmd) shows how to select a community with `select_nodes()` and act on
 it.
