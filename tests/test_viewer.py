@@ -199,7 +199,8 @@ def test_the_viewers_tooltips_are_text():
     # And shown as text
     js = (Path(svg_renderer.__file__).parent / "static" / "viewer.js").read_text()
     hover = js[js.index("function hover()") : js.index("// Pointers")]
-    assert "name.textContent = k" in hover and "innerHTML" not in hover
+    # (`el()` sets an element's text, and `append()` takes a string as text)
+    assert 'line.append(el("b", undefined, k))' in hover and "innerHTML" not in hover
 
 
 def test_the_viewer_follows_the_theme(tmp_path):
