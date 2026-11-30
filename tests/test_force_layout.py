@@ -1,6 +1,6 @@
 """The force layout shared with the viewer (W2 of the visualization plan): the Rust simulation
-against the viewer's `simulation()` in `viewer.js`, run side by side from the same start, and the
-multilevel layout that runs it on ever coarser graphs."""
+against the viewer's `simulation()` in `viewer.js`, run side by side from the same start, in two
+dimensions and three, and the multilevel layout that runs it on ever coarser graphs."""
 
 import json
 import math
@@ -24,7 +24,8 @@ const out = scripts.map(({ init, ops }) => {
   for (const [op, ...args] of ops) {
     if (op === "step") {
       const r = sim.step(...args);
-      seen.push([Array.from(r.x), Array.from(r.y), r.alpha, r.settled]);
+      const cols = r.z ? [r.x, r.y, r.z] : [r.x, r.y];
+      seen.push([...cols.map((c) => Array.from(c)), r.alpha, r.settled]);
     } else sim[op](...args);
   }
   return seen;
@@ -39,9 +40,12 @@ def _viewer(scripts, tmp_path):
     start = js.index("function simulation(init) {")
     body = js[start : js.index("\n}\n", start) + 2]
     # The viewer hands its positions on in 32 bits; the comparison is of all 64
-    single = "const x = new Float32Array(n), y = new Float32Array(n);"
-    assert body.count(single) == 1
-    body = body.replace(single, single.replace("Float32", "Float64"))
+    for single in (
+        "const x = new Float32Array(n), y = new Float32Array(n);",
+        "const z = three ? new Float32Array(n) : null;",
+    ):
+        assert body.count(single) == 1
+        body = body.replace(single, single.replace("Float32", "Float64"))
     (tmp_path / "sim.cjs").write_text(body + _RUN)
     (tmp_path / "scripts.json").write_text(json.dumps(scripts))
     run = subprocess.run(
@@ -67,12 +71,12 @@ def _rust(script):
         groups=init["groups"],
         forces=init["forces"],
         alpha=init["alpha"],
+        z=init["z"],
     )
     seen = []
     for op, *args in script["ops"]:
         if op == "step":
-            x, y, alpha, settled = sim.step(*args)
-            seen.append([x, y, alpha, settled])
+            seen.append(list(sim.step(*args)))
         elif op == "pin" and args[1] is None:
             sim.pin(args[0])
         elif op == "size":
@@ -82,10 +86,11 @@ def _rust(script):
     return seen
 
 
-def _init(x, y, src, tgt, *, r=6, cluster=None, groups=0, forces=None, alpha=0.1):
+def _init(x, y, src, tgt, *, z=None, r=6, cluster=None, groups=0, forces=None, alpha=0.1):
     return {
         "x": x,
         "y": y,
+        "z": z,
         "r": r,
         "src": src,
         "tgt": tgt,
@@ -136,20 +141,31 @@ def _grid(side):
     return x, y, src, tgt
 
 
-def _scripts():
+def _depths(n):
+    """Depths for `_ring()`'s nodes, the two on one point at one depth too"""
+    z = [80 * math.sin(i / 4) for i in range(n)]
+    z[7] = z[8]
+    return z
+
+
+def _scripts(three=False):
     x, y, src, tgt = _ring()
+    z = _depths(40) if three else None
     halves = [1 + i % 2 for i in range(40)]
     settle = [["step", 1000]]
+    # The ring's places, turned, for "place"
+    again = [y, x, z[::-1]] if three else [y, x]
     scripts = {
         # From the warm start, each tick seen
-        "ring": {"init": _init(x, y, src, tgt), "ops": [["step", 1]] * 250},
-        "from scratch": {"init": _init(x, y, src, tgt, alpha=1), "ops": settle},
+        "ring": {"init": _init(x, y, src, tgt, z=z), "ops": [["step", 1]] * 250},
+        "from scratch": {"init": _init(x, y, src, tgt, z=z, alpha=1), "ops": settle},
         "every force": {
             "init": _init(
                 x,
                 y,
                 src,
                 tgt,
+                z=z,
                 r=[2 + i % 7 for i in range(40)],
                 cluster=halves,
                 groups=2,
@@ -167,33 +183,47 @@ def _scripts():
             "ops": [["step", 1]] * 40 + settle,
         },
         "pinned and held": {
-            "init": _init(x, y, src, tgt),
-            "ops": [["pin", 0, 100, 50], ["hold", True], ["step", 400], ["pin", 5, 500, 300]]
-            + [["step", 30], ["hold", False], ["pin", 0, None], ["step", 1000]],
+            "init": _init(x, y, src, tgt, z=z),
+            "ops": [["pin", 0, 100, 50, *([-40] if three else [])], ["hold", True], ["step", 400]]
+            + [["pin", 5, 500, 300, *([60] if three else [])], ["step", 30], ["hold", False]]
+            + [["pin", 0, None], ["step", 1000]],
         },
         "forces changed and placed again": {
-            "init": _init(x, y, src, tgt, cluster=halves, groups=2),
+            "init": _init(x, y, src, tgt, z=z, cluster=halves, groups=2),
             "ops": [["step", 50], ["set", {"gravity": 1, "link_distance": 20, "cluster": True}]]
             + [["heat", 0.3], ["step", 60], ["size", 12], ["set", {"collision": 0.7}]]
-            + [["place", y, x], ["heat", 0.2], ["step", 1000]],
+            + [["place", *again], ["heat", 0.2], ["step", 1000]],
         },
     }
-    # Large enough for the threads, with nodes on one point and some edges' ends too
+    # Large enough for the threads, with nodes on one point and some edges' ends too, and in 3D
+    # some level in depth alone
     x, y, src, tgt = _random(3000, 9000, seed=7)
+    z = [random.Random(i).uniform(-200, 200) for i in range(3000)] if three else None
     for i in range(0, 300, 3):
         x[i + 1], y[i + 1] = x[i], y[i]
+        if three:
+            z[i + 1] = z[i]
+            z[i + 302] = z[i + 301]
+    # In 3D, the nodes larger, as they are farther apart, for as many to collide
+    r = 12 if three else 3
     scripts["random 3000"] = {
-        "init": _init(x, y, src + [0], tgt + [1], alpha=1, r=3, forces={"collision": 0.5}),
+        "init": _init(x, y, src + [0], tgt + [1], z=z, alpha=1, r=r, forces={"collision": 0.5}),
         "ops": [["step", 1]] * 5 + [["step", 60]],
     }
+    # In 3D, on a plane, as the viewer's 2D layout is before its depths are jiggled
     x, y, src, tgt = _grid(30)
-    scripts["grid of 900"] = {"init": _init(x, y, src, tgt, alpha=1), "ops": [["step", 1]] * 30}
+    z = [0.0] * 900 if three else None
+    scripts["grid of 900"] = {
+        "init": _init(x, y, src, tgt, z=z, alpha=1, forces={"collision": 0.5} if three else None),
+        "ops": [["step", 1]] * 30,
+    }
     return scripts
 
 
 @pytest.mark.skipif(NODE is None, reason="needs node")
-def test_the_rust_simulation_gives_the_viewers_positions_to_the_bit(tmp_path):
-    scripts = _scripts()
+@pytest.mark.parametrize("three", [False, True], ids=["2D", "3D"])
+def test_the_rust_simulation_gives_the_viewers_positions_to_the_bit(three, tmp_path):
+    scripts = _scripts(three)
     viewer = _viewer(list(scripts.values()), tmp_path)
     for (name, script), theirs in zip(scripts.items(), viewer):
         ours = _rust(script)
@@ -201,10 +231,13 @@ def test_the_rust_simulation_gives_the_viewers_positions_to_the_bit(tmp_path):
         for k, (a, b) in enumerate(zip(ours, theirs)):
             # The positions, the heat and whether it has settled, all exactly
             assert a == b, f"{name}, step {k}"
-    # The runs went where they were meant to: settled, or held running
+    # The runs went where they were meant to: settled, or held running, and in 3D off the plane
     by_name = dict(zip(scripts, viewer))
-    assert by_name["from scratch"][-1][3] and by_name["every force"][-1][3]
-    assert not by_name["pinned and held"][0][3] and by_name["pinned and held"][-1][3]
+    assert by_name["from scratch"][-1][-1] and by_name["every force"][-1][-1]
+    assert not by_name["pinned and held"][0][-1] and by_name["pinned and held"][-1][-1]
+    assert len(by_name["ring"][0]) == (5 if three else 4)
+    if three:
+        assert max(map(abs, by_name["grid of 900"][-1][2])) > 1
 
 
 def test_the_rust_simulation_settles_alike_each_time():
@@ -255,8 +288,17 @@ def test_the_rust_simulation_checks_what_it_is_given():
     sim = ForceSimulation(x, y, [6], src, tgt, (0, 0, 600, 400))
     with pytest.raises(ValueError, match="node 40 is not one of the 40"):
         sim.pin(40, 1, 2)
-    with pytest.raises(ValueError, match="a pin needs both x and y"):
+    with pytest.raises(ValueError, match="a pin needs both x and y, and no z"):
         sim.pin(1, 2)
+    with pytest.raises(ValueError, match="z is for a simulation in three dimensions"):
+        sim.place(x, y, x)
+    with pytest.raises(ValueError, match="x has 40 values and z 39"):
+        ForceSimulation(x, y, [6], src, tgt, (0, 0, 600, 400), z=[0.0] * 39)
+    deep = ForceSimulation(x, y, [6], src, tgt, (0, 0, 600, 400), z=[0.0] * 40)
+    with pytest.raises(ValueError, match="a pin needs x, y and z"):
+        deep.pin(1, 2, 3)
+    with pytest.raises(ValueError, match="a simulation in three dimensions needs z"):
+        deep.place(x, y)
 
 
 def _stress(n, src, tgt, cols, pivots=40):
