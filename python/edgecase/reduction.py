@@ -1,7 +1,7 @@
 """The summaries that `Graph.plot(reduce=...)` draws of a graph too large to draw whole."""
 
 import math
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from edgecase import _core as rust
 from edgecase.svg_renderer import SVG_ELEMENTS_MAX
@@ -13,12 +13,13 @@ BLOCKS_MAX = 500
 SAMPLE_MAX = 2_000
 
 # Each kind of reduction, with its options and their defaults: a core of at most as many nodes
-# and edges as are drawn as SVG elements
+# and edges as are drawn as SVG elements. Each can draw the whole graph behind the summary, as an
+# image, with "backdrop" (see `_core.draw_backdrop()`)
 _KINDS: Dict[str, Dict[str, Any]] = {
-    "communities": {"by": None, "resolution": 1.0, "max": BLOCKS_MAX},
-    "core": {"k": None, "max": SVG_ELEMENTS_MAX},
-    "ego": {"nodes": None, "radius": 1},
-    "sample": {"by": None, "resolution": 1.0, "max": SAMPLE_MAX, "seed": 42},
+    "communities": {"by": None, "resolution": 1.0, "max": BLOCKS_MAX, "backdrop": False},
+    "core": {"k": None, "max": SVG_ELEMENTS_MAX, "backdrop": False},
+    "ego": {"nodes": None, "radius": 1, "backdrop": False},
+    "sample": {"by": None, "resolution": 1.0, "max": SAMPLE_MAX, "seed": 42, "backdrop": False},
 }
 
 
@@ -52,15 +53,43 @@ def reduce_options(reduce: Any) -> Tuple[str, Dict[str, Any]]:
 
 def reduced(graph: Any, reduce: Any) -> Tuple[Any, Dict[str, Any]]:
     """The summary graph of `graph` that `reduce` asks for, and a note of what was reduced and by
-    how much: the kind, the graph's nodes and edges, and what the summary shows of them."""
+    how much: the kind, the graph's nodes and edges, and what the summary shows of them. With
+    the option `"backdrop"`, the note has under `"backdrop"` what places the graph behind the
+    summary (see `backdrop_anchors()`)."""
     kind, options = reduce_options(reduce)
+    backdrop = options["backdrop"]
+    if not isinstance(backdrop, bool):
+        raise TypeError(f"reduce: 'backdrop' must be True or False, not {backdrop!r}")
     if kind == "core":
-        return _core(graph, options["k"], options["max"])
-    if kind == "ego":
-        return _ego(graph, options["nodes"], options["radius"])
-    if kind == "sample":
-        return _sample(graph, options["by"], options["resolution"], options["max"], options["seed"])
-    return _communities(graph, options["by"], options["resolution"], options["max"])
+        summary, note = _core(graph, options["k"], options["max"])
+    elif kind == "ego":
+        summary, note = _ego(graph, options["nodes"], options["radius"])
+    elif kind == "sample":
+        summary, note = _sample(
+            graph, options["by"], options["resolution"], options["max"], options["seed"]
+        )
+    else:
+        summary, note = _communities(graph, options["by"], options["resolution"], options["max"])
+    if backdrop:
+        note["backdrop"] = note.pop("blocks_shown", True)
+    else:
+        note.pop("blocks_shown", None)
+    return summary, note
+
+
+def backdrop_anchors(summary: Any, note: Dict[str, Any]) -> Optional[Tuple[List[int], Any]]:
+    """For `_core.draw_backdrop()`, what places the graph behind `summary` (with its note, as
+    `reduced()` gives them): for each of its nodes, the graph's node that it is, or the block that
+    it stands for, with the blocks; or None without the option `"backdrop"`."""
+    drawn = note.get("backdrop")
+    if not drawn:
+        return None
+    # In the order of the summary's nodes, which is the scene's
+    ids = list(summary.get_node_ids(limit=None))
+    if drawn is True:
+        return ids, None
+    blocks, block_of = drawn
+    return [block_of[nid] for nid in ids], blocks
 
 
 def plot_defaults(summary: Any, note: Dict[str, Any]) -> Dict[str, Any]:
@@ -298,7 +327,9 @@ def _communities(graph: Any, by: Any, resolution: Any, most: Any) -> Tuple[Any, 
     communities at `resolution`; the `most` largest of them."""
     _whole(most, "max", 1)
     members, values, resolution = _blocks(graph, by, resolution)
-    sizes, inside, hubs, links, left_out = rust.block_summary(graph._graph, members, resolution)
+    sizes, inside, hubs, links, left_out, blocks = rust.block_summary(
+        graph._graph, members, resolution
+    )
 
     # The blocks shown, the largest first (the first found of those of a size), and their places
     order = sorted(range(len(sizes)), key=lambda b: (-sizes[b], b))[:most]
@@ -334,6 +365,12 @@ def _communities(graph: Any, by: Any, resolution: Any, most: Any) -> Tuple[Any, 
         "shown": len(order),
         "shown_nodes": sum(sizes[b] for b in order),
         "left_out_edges": left_out,
+        # For a backdrop, which `reduced()` keeps only if it is asked for: the blocks, and the
+        # block of each of the summary's nodes
+        "blocks_shown": (
+            blocks,
+            {summary._resolve_node_id(name, auto_create=False): b for name, b in zip(names, order)},
+        ),
     }
     return summary, note
 
