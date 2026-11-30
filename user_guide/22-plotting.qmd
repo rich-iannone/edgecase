@@ -361,14 +361,125 @@ figure can be drawn at a view found with it.
 
 For graphs the size of the jazz network and larger, several strategies help:
 
-- draw a meaningful part of the graph, such as a k-core, an ego network, or one community, with
-  the methods of [Transforming graphs](transforming.qmd)
+- draw a summary of the graph with `reduce=`: its communities, its core, the part around a node,
+  or a sample of it (see [Summarizing a graph](#summarizing-a-graph))
+- draw a part of the graph chosen another way, such as one community or the nodes with some
+  attribute, with the methods of [Transforming graphs](transforming.qmd)
 - collapse groups of nodes into single nodes with `quotient_graph()`, so that the drawing shows how
   the groups are linked
 - color the nodes by community or size them by centrality, so that the structure stands out even
   when individual nodes can't be told apart (see [Aesthetics](aesthetics.qmd))
 - draw the graph with the viewer, `backend="viewer"`, and zoom in on the parts of interest (see
   [Interactive plots](interactive.qmd))
+
+## Summarizing a graph
+
+A drawing of a whole large graph shows its overall shape, but not the parts it is made of or how
+they are linked. `reduce=` draws a summary of the graph instead, small enough to be read, in one of
+four ways. The PGP web of trust has 10,680 users, linked by 24,340 signatures of each other's keys.
+`reduce="communities"` draws one node for each of the communities that `cmty_louvain()` finds in
+it, with an area in proportion to its number of users, and one edge for each pair of communities
+that signatures run between, with a width in proportion to their number:
+
+```{python}
+pgp = ec.pgp()
+pgp.plot(reduce="communities", seed=1)
+```
+
+The 95 communities include a few dozen large ones, closely linked to each other, and a ring of
+small ones around them, most of them linked to only one other. Each community is labeled with the
+label of its hub, its member with the most edges. The legend ends with a note of what the summary
+shows, here that it has 95 nodes standing for a graph of 10.7k nodes and 24.3k edges.
+
+For options, `reduce=` takes a dict, with the kind of summary under `"to"`. The communities' are
+`"by"`, a node attribute whose values group the nodes instead of `cmty_louvain()`, such as the
+result of another community method, `"resolution"`, passed to `cmty_louvain()`, and `"max"`, the
+most communities to draw, the largest, 500 by default. A graph with many small communities is
+clearer with fewer of them. The Enron emails, 367,662 of them between 36,692 addresses, fall into
+1,259 communities, most of them of a few addresses each, and the 40 largest hold nearly nine
+tenths of the addresses:
+
+```{python}
+ec.enron().plot(reduce={"to": "communities", "max": 40}, seed=1)
+```
+
+`reduce="core"` draws the graph's k-core: the largest part of it in which every node has at least
+`k` edges to the others, which leaves out the graph's periphery, layer by layer, and keeps its most
+closely linked part. By default, `k` is the smallest whose core has at most 20,000 nodes and edges
+in all, which for the PGP network is the 3-core, still of 2,994 users. `"k"` asks for a core of its
+own, such as the 10-core:
+
+```{python}
+pgp.plot(reduce={"to": "core", "k": 10}, show_labels=False, seed=1)
+```
+
+The 532 users of the 10-core form about a dozen tight groups, with only a few edges between the
+groups, and none at all to some of them: the core of the network is not one group but many.
+
+`reduce="ego"` draws the part of the graph around a node: those within `"radius"` edges of it,
+one by default, either way along the edges, with the node highlighted. `"nodes"` names the node, or
+a list of them, by ID or label, and by default it is the node with the most edges. In the power
+grid of the western United States, the station with the most lines and the stations within three
+lines of it, with their labels:
+
+```{python}
+ec.power_grid().plot(reduce={"to": "ego", "radius": 3}, label_by="label", seed=1)
+```
+
+Even three lines away, the part holds only 77 of the 4,941 stations, since the lines of a power grid
+mostly run between neighboring stations.
+
+`reduce="sample"` draws 2,000 of the nodes, with the edges among them. Nodes sampled at random from
+a large sparse graph would have hardly any edges among them, so the sample is drawn by community
+instead: each community keeps its share of the 2,000, at least one node, and its nodes are those
+that a random walk through it visits, which are linked to each other. The sample is colored by
+community:
+
+```{python}
+pgp.plot(reduce="sample", show_labels=False, seed=1)
+```
+
+The sample keeps the communities, and the edges within them: they hang off a dense center like
+branches. It keeps fewer of the edges between communities, and of many small communities none, so
+that they form the rows below, apart from the rest, although the whole network is connected.
+`"max"` sets the number of nodes, `"by"` and `"resolution"` choose the
+communities as for `reduce="communities"`, and `"seed"` the sampling, which is the same every time
+by default.
+
+The other arguments of `plot()` apply to the summary: a core, the part around a node and a sample
+keep the nodes' IDs and attributes, and can be colored, sized and labeled by them like the whole
+graph. A sample's nodes also have their community's number as the attribute `community`. A summary
+of communities has the attributes `nodes`, the number of nodes of each community, `edges`, the
+number of edges inside it, `hub`, the label of its hub, and `community`, its number from 0 for the
+largest (or the value of `"by"` in its place), and the edges between communities have `links`, the
+number of edges that they stand for. The summary of communities is drawn by default with
+`size_by="nodes"`, `edge_width_by="links"` and `label_by="label"`, and any of them can be given
+instead.
+
+### The graph behind the summary
+
+`"backdrop": True` draws the whole graph faintly behind the summary, to show where the summary sits
+in it. The 10-core of the PGP network, over the rest of the network:
+
+```{python}
+pgp.plot(reduce={"to": "core", "k": 10, "backdrop": True}, show_labels=False, seed=1)
+```
+
+The groups of the 10-core, which seemed apart, are linked through the rest of the network, which
+fills the space between the groups on the left and runs out to those on the right. The summary places the graph behind it: the nodes that the summary draws are where it
+has them, the members of each community spread around its node, and the others are placed one
+edge further out at a time, near the nodes they are linked to.
+
+The backdrop is one image, which adds a few hundred kilobytes to the plot, and for the part around
+a node of a large and sparse graph, such as the power grid, up to about a megabyte, for a drawing of
+long lines in every direction. It is most useful behind a core and a sample. The viewer doesn't draw
+it, so with `backend="viewer"`, `"backdrop": True` raises an error. The viewer draws the summary
+itself, and its "Copy as code" writes the `reduce=` that draws it.
+
+A summary takes a fraction of a second to make, for graphs of tens of thousands of nodes: the
+examples on this page are drawn in about a second each, at most, including the layout. A graph whose
+plot would be too large to draw, at more than 200 MB of SVG, raises an error that suggests
+`reduce=`.
 
 ## Summary
 
@@ -389,6 +500,7 @@ For graphs the size of the jazz network and larger, several strategies help:
 | `shade=` | nodes shaded as spheres rather than flat | `False` |
 | `edge_tone=` | how crossing edges show: `"over"`, or `"log"` for images and the viewer | `"auto"` |
 | `backend=` | SVG elements (`"svg"`), images (`"png"`) or the viewer (`"viewer"`) for the edges and nodes | `"auto"` |
+| `reduce=` | a summary to draw instead: `"communities"`, `"core"`, `"ego"` or `"sample"`, or a dict with options | `None` |
 | `output=` | a path to save to, as `.svg`, `.html` or `.png` | `None` |
 
 The arguments for colors and sizes, `color_by=`, `size_by=`, `edge_color_by=`, `palette=`, and
