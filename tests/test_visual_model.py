@@ -18,6 +18,7 @@ MODEL = ROOT / "src" / "scene" / "VISUAL_MODEL.md"
 SHADE, GEOMETRY, BUILDER = "src/scene/shade.rs", "src/scene/geometry.rs", "src/scene/builder.rs"
 RASTER, SVG, LABELS = "src/scene/raster.rs", "src/scene/svg.rs", "src/scene/labels.rs"
 PAYLOAD, VIEWER = "src/scene/payload.rs", "python/edgecase/static/viewer.js"
+SPACE = "src/scene/space.rs"
 
 
 def _neg(v):
@@ -143,7 +144,7 @@ SITES = {
     "LABEL_BELOW": [
         (LABELS, "let top = y + r + #;"),
         (SVG, "let ly = nodes.y[k] + nodes.r[k] + size + #;"),
-        (VIEWER, "const top = Y(k) + at(data.r, k) * v.grow + #;"),
+        (VIEWER, "const top = Y(k) + at(d.r, k) * v.grow + #;"),
     ],
     "LABEL_LINE": [(LABELS, "top + font * #]"), (VIEWER, "top + # * size")],
     "LABEL_GAP": [(LABELS, "const GAP: f64 = #;"), (VIEWER, "const LABEL_GAP = #;")],
@@ -159,6 +160,21 @@ SITES = {
         (SVG, 'stroke-width=\\"#\\" stroke-linejoin=\\"round\\" paint-order=\\"stroke\\"'),
         (SVG, 'fill=\\"{}\\" stroke=\\"{}\\" stroke-width=\\"#\\"'),
         (VIEWER, 'lineWidth: #, strokeStyle: v.bg, textAlign: "center"'),
+    ],
+    "NEAR": [
+        (SPACE, "pub const NEAR: f64 = #;"),
+        (VIEWER, "const NEAR = #;"),
+        (VIEWER, "if (ahead < # * u_eye.z)"),
+    ],
+    "FADE_MAX": [
+        (SPACE, "pub const FADE_MAX: f64 = #;"),
+        (VIEWER, "float faded(float w) { return # *"),
+        (VIEWER, "cssRgb(shown.bg), (# * step) / FADE_STEPS)"),
+    ],
+    "FADE_STEPS": [
+        (SPACE, "pub const FADE_STEPS: u8 = #;"),
+        (VIEWER, "const FADE_STEPS = #;"),
+        (VIEWER, "* # + 0.5) / #; }"),
     ],
 }
 
