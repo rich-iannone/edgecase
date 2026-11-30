@@ -1,5 +1,6 @@
 """Tests for `plot(reduce=...)`: the summary graphs it draws (`edgecase.reduction`)."""
 
+import json
 import math
 import random
 import re
@@ -8,7 +9,7 @@ from collections import Counter
 import edgecase as ec
 import pytest
 from edgecase._core import block_summary, core_nodes, walk_sample
-from edgecase.reduction import reduce_options, reduced
+from edgecase.reduction import _count, _of, reduce_options, reduced
 
 
 def _counts(graph, block_of):
@@ -301,7 +302,8 @@ class TestCore:
     def test_drawn_as_is(self):
         graph = ec.les_miserables()
         summary, _ = reduced(graph, {"to": "core", "k": 6})
-        args = {"seed": 1, "size_by": "degree", "label_by": "label"}
+        # Without the legend, which notes what the core is of the graph
+        args = {"seed": 1, "size_by": "degree", "label_by": "label", "legend": False}
         assert graph.plot(reduce={"to": "core", "k": 6}, **args).svg == summary.plot(**args).svg
 
 
@@ -348,11 +350,12 @@ class TestEgo:
         graph = ec.les_miserables()
         reduce = {"to": "ego", "nodes": "Javert"}
         summary, note = reduced(graph, reduce)
-        svg = graph.plot(reduce=reduce, seed=1).svg
-        assert svg == summary.plot(seed=1, highlight=set(note["centers"])).svg
+        args = {"seed": 1, "legend": False}
+        svg = graph.plot(reduce=reduce, **args).svg
+        assert svg == summary.plot(highlight=set(note["centers"]), **args).svg
         # Unless the call highlights something else
-        other = graph.plot(reduce=reduce, seed=1, highlight="Valjean").svg
-        assert other == summary.plot(seed=1, highlight="Valjean").svg != svg
+        other = graph.plot(reduce=reduce, highlight="Valjean", **args).svg
+        assert other == summary.plot(highlight="Valjean", **args).svg != svg
 
 
 def _shares(sizes, budget):
@@ -510,14 +513,19 @@ class TestSample:
         graph = ec.les_miserables()
         reduce = {"to": "sample", "max": 60}
         summary, _ = reduced(graph, reduce)
-        args = {"seed": 1, "label_by": "label"}
+        args = {"seed": 1, "label_by": "label", "legend": False}
         svg = graph.plot(reduce=reduce, **args).svg
         assert svg == summary.plot(color_by="community", **args).svg
         karate = ec.karate_club()
         faction = {"to": "sample", "by": "faction", "max": 20}
         assert (
-            karate.plot(reduce=faction, seed=1).svg
-            == reduced(karate, faction)[0].plot(color_by="faction", seed=1).svg
+            karate.plot(reduce=faction, seed=1, legend=False).svg
+            == reduced(karate, faction)[0].plot(color_by="faction", seed=1, legend=False).svg
+        )
+        # The legend's swatches, as for the summary, before the note
+        texts = _texts(karate.plot(reduce=faction, seed=1).svg)
+        assert texts[: texts.index("Sample")] == _texts(
+            reduced(karate, faction)[0].plot(color_by="faction", seed=1).svg
         )
 
 
@@ -558,8 +566,145 @@ class TestPlot:
         colored = graph.plot(reduce="communities", seed=1, color_by="community").svg
         assert "community" in colored
 
-    def test_copy_as_code_writes_reduce(self):
-        player = ec.karate_club().plot(
-            reduce={"to": "communities", "by": "faction"}, backend="viewer"
+    def test_copy_as_code_writes_reduce(self, tmp_path):
+        reduce = {"to": "communities", "by": "faction"}
+        arg = json.dumps(["reduce", '{"to": "communities", "by": "faction"}'])
+        player = ec.karate_club().plot(reduce=reduce, backend="viewer")
+        assert arg in player._repr_html_()
+        # And the viewer of a figure
+        ec.karate_club().plot(reduce=reduce, explore=tmp_path / "explore.html")
+        assert arg in (tmp_path / "explore.html").read_text()
+
+
+def _texts(markup):
+    return re.findall(r"<text [^>]*>([^<]*)</text>", markup)
+
+
+def _note(texts, title):
+    # The legend's note, from its title on
+    return texts[texts.index(title) :]
+
+
+class TestNote:
+    def test_communities(self):
+        graph = ec.les_miserables()
+        texts = _texts(graph.plot(reduce="communities", seed=1).svg)
+        assert _note(texts, "Communities") == [
+            "Communities",
+            "6 shown",
+            "from 77 nodes, 254 edges",
+        ]
+        graph = _planted(groups=8, size=60)
+        svg = graph.plot(reduce={"to": "communities", "by": "group", "max": 3}, seed=1).svg
+        assert _note(_texts(svg), "Groups by group") == [
+            "Groups by group",
+            "3 of 8 shown",
+            "from 165 of 340 nodes",
+        ]
+
+    def test_core(self):
+        graph = ec.les_miserables()
+        summary, note = reduced(graph, {"to": "core", "k": 6})
+        texts = _texts(graph.plot(reduce={"to": "core", "k": 6}, seed=1).svg)
+        assert _note(texts, "The 6-core") == [
+            "The 6-core",
+            f"{summary.count_nodes()} of 77 nodes",
+            f"{summary.count_edges()} of 254 edges",
+        ]
+        # The whole graph, as the core of a small one
+        texts = _texts(graph.plot(reduce="core", seed=1).svg)
+        assert _note(texts, "The 0-core") == ["The 0-core", "all 77 nodes", "all 254 edges"]
+
+    def test_ego(self):
+        graph = ec.les_miserables()
+        texts = _texts(graph.plot(reduce={"to": "ego", "nodes": "Javert"}, seed=1).svg)
+        assert _note(texts, "Around Javert") == [
+            "Around Javert",
+            "within 1 edge",
+            "18 of 77 nodes",
+            "61 of 254 edges",
+        ]
+        reduce = {"to": "ego", "nodes": ["Javert", "Fantine"], "radius": 2}
+        summary, _ = reduced(graph, reduce)
+        texts = _texts(graph.plot(reduce=reduce, seed=1).svg)
+        assert _note(texts, "Around 2 nodes")[:3] == [
+            "Around 2 nodes",
+            "within 2 edges",
+            f"{summary.count_nodes()} of 77 nodes",
+        ]
+
+    def test_sample(self):
+        graph = _planted(groups=8, size=60)
+        summary, note = reduced(graph, {"to": "sample", "max": 100})
+        texts = _texts(graph.plot(reduce={"to": "sample", "max": 100}, seed=1).svg)
+        assert _note(texts, "Sample") == [
+            "Sample",
+            "100 of 340 nodes",
+            f"{summary.count_edges()} of 1,500 edges",
+            f"from {note['blocks']} communities",
+        ]
+        # With nodes that have no value of the attribute
+        graph.set_node_attrs("half", {k: k % 4 for k in range(2, 341, 2)})
+        texts = _texts(graph.plot(reduce={"to": "sample", "by": "half", "max": 100}, seed=1).svg)
+        assert _note(texts, "Sample")[3:] == ["from 2 groups by half", "170 with no half"]
+
+    def test_counts(self):
+        assert [_count(n) for n in (0, 9_999, 10_000, 21_946, 743_828, 999_999)] == [
+            "0",
+            "9,999",
+            "10k",
+            "21.9k",
+            "744k",
+            "1M",
+        ]
+        assert _count(1_250_000) == "1.25M" and _count(2_345_678_901) == "2.35B"
+        assert _of(342, 1_000_000) == "342 of 1M"
+        assert _of(77, 77) == "all 77"
+        # In full where the short forms look alike
+        assert _of(999_999, 1_000_000) == "999,999 of 1,000,000"
+
+    def test_long_lines_are_cut(self):
+        graph = _planted(groups=4, size=30)
+        by = "a_rather_long_attribute_name"
+        graph.set_node_attrs(by, graph.get_node_attrs("group"))
+        texts = _texts(graph.plot(reduce={"to": "sample", "by": by}, seed=1).svg)
+        line = _note(texts, "Sample")[3]
+        assert len(line) == 30 and line.endswith("…")
+
+    @pytest.mark.parametrize("backend", ["svg", "png", "auto", "viewer"])
+    def test_in_every_backend(self, backend):
+        player = ec.les_miserables().plot(
+            reduce={"to": "ego", "nodes": "Javert"}, seed=1, backend=backend
         )
-        assert "reduce" in player._repr_html_()
+        markup = player._repr_html_()
+        for text in ("Around Javert", "within 1 edge", "18 of 77 nodes", "61 of 254 edges"):
+            assert f">{text}</text>" in markup
+
+    def test_in_the_image(self, tmp_path):
+        graph = ec.les_miserables()
+        for legend in (True, False):
+            graph.plot(reduce="core", seed=1, backend="png", legend=legend).save(
+                tmp_path / f"{legend}.png"
+            )
+        assert (tmp_path / "True.png").read_bytes() != (tmp_path / "False.png").read_bytes()
+
+    def test_in_the_explore_file(self, tmp_path):
+        ec.les_miserables().plot(reduce="core", seed=1, explore=tmp_path / "explore.html")
+        assert ">all 77 nodes</text>" in (tmp_path / "explore.html").read_text()
+
+    def test_not_without_a_legend(self):
+        graph = ec.les_miserables()
+        assert "The 0-core" in graph.plot(reduce="core", seed=1).svg
+        assert "The 0-core" not in graph.plot(reduce="core", seed=1, legend=False).svg
+
+    def test_after_the_swatches(self):
+        # The note comes last, so that the swatches keep their places, which the viewer counts
+        graph = _planted(groups=8, size=60)
+        player = graph.plot(reduce={"to": "sample", "by": "group"}, seed=1, backend="viewer")
+        markup = player._repr_html_()
+        keys = re.findall(r'class="ec-key" data-key="(\d+)" data-block="(\d+)"', markup)
+        assert keys == [(str(k), "0") for k in range(8)]
+        legend = markup[markup.index('class="ec-legend"') :]
+        texts = _texts(legend)
+        assert texts[0] == "group" and _note(texts, "Sample") == texts[-4:]
+        assert texts[-1] == "from 8 groups by group"
