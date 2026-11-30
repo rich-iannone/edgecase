@@ -30,6 +30,10 @@ const BUDGET_MIN = 20000;
 const ZOOM_MIN = 0.25;
 const ZOOM_MAX = 1000;
 const CANVAS_MAX = 4096; // the canvas's longer side, in pixels
+// In 3D, nodes within this share of the eye's distance from it aren't drawn, and those behind the
+// target fade toward the background in this many steps (see `SPACE`)
+const NEAR = 0.1;
+const FADE_STEPS = 16;
 // The legend folds into a button when it would take more of the box's height than this, or be
 // wider than the box
 const LEGEND_SHARE = 0.35;
@@ -78,13 +82,36 @@ export function parse(buffer) {
     if (!c) return header.constants[name] ?? null;
     return new (c.type === "f32" ? Float32Array : Uint32Array)(buffer, c.offset, c.length);
   };
-  const names = ["x", "y", "r", "fill", "border", "border_width", "border_opacity", "order",
+  const names = ["x", "y", "z", "r", "fill", "border", "border_width", "border_opacity", "order", "node_level",
     "src", "tgt", "color", "width", "opacity", "bow", "loop_size", "level", "base_width", "label_order",
     "label_color", "node_id", "node_id_hi", "base_fill", "base_border", "base_color", "base_label_order",
     "node_key", "edge_key", "cluster"];
   for (const f of header.filters ?? []) names.push(f.column);
   return { header, ...Object.fromEntries(names.map((name) => [name, column(name)])) };
 }
+
+// A 3D scene's camera (`u_space`), as `src/scene/space.rs` has it: the target, the sines and
+// cosines of the yaw and the pitch (`u_turn`), where the target is drawn and the eye's distance
+// from it, at this zoom and at zoom 1 (`u_eye`), the square root of the zoom, the layout's radius
+// (`u_depth`) and the nodes' z. `see(p)` gives where p is drawn, how much larger than in 2D a node
+// there is (-1 for a point too near the eye, or behind it, which isn't drawn) and its depth
+// toward the eye, and `faded(w)` how far toward the background what is at depth w fades, in the
+// nodes' 16 steps
+const SPACE = `
+uniform bool u_space;
+uniform vec3 u_target;
+uniform vec4 u_turn, u_eye;
+uniform float u_root, u_depth;
+uniform highp sampler2D u_zs;
+vec4 see(vec3 p) {
+  vec3 q = p - u_target;
+  float x = u_turn.y * q.x - u_turn.x * q.z, z = u_turn.x * q.x + u_turn.y * q.z;
+  float y = u_turn.w * q.y - u_turn.z * z, w = u_turn.z * q.y + u_turn.w * z;
+  float ahead = u_eye.z - w;
+  if (ahead < 0.1 * u_eye.z) return vec4(0.0, 0.0, -1.0, w);
+  return vec4(u_eye.xy + vec2(x, y) * u_eye.w / ahead, u_root * u_eye.z / ahead, w);
+}
+float faded(float w) { return 0.65 * floor(clamp(-w / u_depth, 0.0, 1.0) * 16.0 + 0.5) / 16.0; }`;
 
 const LINK_VS = `#version 300 es
 precision highp float;
@@ -102,7 +129,7 @@ out vec3 v_color;
 out vec3 v_side;             // how far in from each side of the stroke, or of the arrowhead, in pixels
 out vec3 v_head;             // on the stroke, how far in from each side of the arrowhead
 out float v_gain;
-vec4 texel(highp sampler2D t, uint i) { return texelFetch(t, ivec2(int(i & 2047u), int(i >> 11)), 0); }
+vec4 texel(highp sampler2D t, uint i) { return texelFetch(t, ivec2(int(i & 2047u), int(i >> 11)), 0); }${SPACE}
 vec2 quad(vec2 a, vec2 b, vec2 c, float k) { return mix(mix(a, b, k), mix(b, c, k), k); }
 vec2 cubic(vec2 a, vec2 b, vec2 c, vec2 d, float k) { return quad(mix(a, b, k), mix(b, c, k), mix(c, d, k), k); }
 // How far p is from the line through a and b, on c's side
@@ -117,26 +144,40 @@ const float HEAD_GROW = 3.0, HEAD_GAIN = 0.85;
 const vec4 HIDDEN = vec4(2.0, 2.0, 2.0, 1.0);
 void main() {
   vec4 sn = texel(u_nodes, a_src), tn = texel(u_nodes, a_tgt);
+  // In 3D, the ends as the camera sees them, larger by their perspective (ga, gb), and the
+  // edge faded by the depth of its middle; not drawn where an end isn't
+  float ga = 1.0, gb = 1.0, fade = 0.0;
+  if (u_space) {
+    vec4 pa = see(vec3(sn.xy, texel(u_zs, a_src).x)), pb = see(vec3(tn.xy, texel(u_zs, a_tgt).x));
+    if (pa.z < 0.0 || pb.z < 0.0) { gl_Position = HIDDEN; return; }
+    sn.xy = pa.xy;
+    tn.xy = pb.xy;
+    ga = pa.z;
+    gb = pb.z;
+    fade = faded(0.5 * (pa.w + pb.w));
+  }
   vec2 half_vp = 0.5 * u_viewport;
   // In pixels from the center, y up
   vec2 a = (sn.xy * u_scale + u_offset) * half_vp, b = (tn.xy * u_scale + u_offset) * half_vp;
-  float ra = sn.z * u_radius, rb = tn.z * u_radius;
+  float ra = sn.z * ga * u_radius, rb = tn.z * gb * u_radius;
   // A stroke thinner than a pixel is drawn a pixel wide, as faint as it is thin
   float line = a_width * u_unit;
   vec4 col = texel(u_colors, a_color);
-  float gain = col.a * a_opacity;
+  float gain = col.a * a_opacity * (1.0 - fade);
   v_gain = gain * min(line, 1.0);
   line = max(line, 1.0);
   float w = line + u_fringe;
   // The arrowhead grows with the edge's width, as the SVG's does, and zoomed in, with the nodes
   // (by the square root of the zoom), up to HEAD_GROW times, though no longer than its node is
   // across, and comes forward from the edge's faintness to HEAD_GAIN as it grows, so that the
-  // direction reads where there's room for it
+  // direction reads where there's room for it. In 3D it grows by its node's perspective too, and
+  // shrinks by it for a node farther than the target
   float base = max(a_width / 1.2, 0.6) * u_unit;
-  float zoomed = clamp(min(u_radius / u_unit, rb / (4.0 * base)), 1.0, HEAD_GROW);
+  float grown = u_space ? gb : u_radius / u_unit, least = u_space ? min(1.0, gb / u_root) : 1.0;
+  float zoomed = clamp(min(grown, rb / (4.0 * base)), least, HEAD_GROW);
   float grow = base * zoomed;
   float head_len = 8.0 * grow, head_wid = 5.0 * grow;
-  float head_gain = mix(gain, max(gain, HEAD_GAIN), (zoomed - 1.0) / (HEAD_GROW - 1.0));
+  float head_gain = mix(gain, max(gain, HEAD_GAIN), max(zoomed - 1.0, 0.0) / (HEAD_GROW - 1.0));
   // The path, as the SVG has it: a self-loop's two cubic curves above its node, p[0] to p[6],
   // or the quadratic curve p[0], p[1], p[2] between the nodes' borders
   bool loop = a_src == a_tgt;
@@ -264,7 +305,26 @@ uniform float u_unit;        // pixels per unit of the scene's radii
 out vec2 v_uv;
 flat out vec3 v_fill, v_border;
 flat out float v_r, v_fill_gain, v_bw, v_border_gain;
-vec4 texel(highp sampler2D t, uint i) { return texelFetch(t, ivec2(int(i & 2047u), int(i >> 11)), 0); }
+uniform vec3 u_bg;
+vec4 texel(highp sampler2D t, uint i) { return texelFetch(t, ivec2(int(i & 2047u), int(i >> 11)), 0); }${SPACE}
+// sRGB to OKLab and back, and a color mixed toward the background there, as color.rs mixes them
+vec3 lab(vec3 c) {
+  vec3 l = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+  vec3 lms = vec3(dot(vec3(0.4122214708, 0.5363325363, 0.0514459929), l),
+    dot(vec3(0.2119034982, 0.6806995451, 0.1073969566), l), dot(vec3(0.0883024619, 0.2817188376, 0.6299787005), l));
+  lms = sign(lms) * pow(abs(lms), vec3(1.0 / 3.0));
+  return vec3(dot(vec3(0.2104542553, 0.7936177850, -0.0040720468), lms),
+    dot(vec3(1.9779984951, -2.4285922050, 0.4505937099), lms), dot(vec3(0.0259040371, 0.7827717662, -0.8086757660), lms));
+}
+vec3 rgb(vec3 c) {
+  vec3 lms = vec3(dot(vec3(1.0, 0.3963377774, 0.2158037573), c),
+    dot(vec3(1.0, -0.1055613458, -0.0638541728), c), dot(vec3(1.0, -0.0894841775, -1.2914855480), c));
+  lms = lms * lms * lms;
+  vec3 l = clamp(vec3(dot(vec3(4.0767416621, -3.3077115913, 0.2309699292), lms),
+    dot(vec3(-1.2684380046, 2.6097574011, -0.3413193965), lms), dot(vec3(-0.0041960863, -0.7034186147, 1.7076147010), lms)), 0.0, 1.0);
+  return mix(12.92 * l, 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, l));
+}
+vec3 toward_bg(vec3 c, float t) { return t <= 0.0 ? c : rgb(mix(lab(c), lab(u_bg), t)); }
 void main() {
   vec4 nd = texel(u_nodes, a_index), st = texel(u_styles, a_index);
   // Hidden by the legend
@@ -272,18 +332,31 @@ void main() {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
+  // In 3D, where the camera sees it, larger by its perspective and faded by its depth, or not
+  // drawn where it can't see it
+  float g = 1.0, fade = 0.0;
+  if (u_space) {
+    vec4 p = see(vec3(nd.xy, texel(u_zs, a_index).x));
+    if (p.z < 0.0) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+    nd.xy = p.xy;
+    g = p.z;
+    fade = faded(p.w);
+  }
   vec4 fill = texel(u_colors, uint(nd.w)), border = texel(u_colors, uint(st.x));
   // A node or border thinner than a pixel is drawn a pixel across, as faint as it is small
-  float r = nd.z * u_unit;
+  float r = nd.z * g * u_unit;
   v_fill_gain = fill.a * (r < 0.5 ? pow(r / 0.5, 2.0) : 1.0);
   v_r = max(r, 0.5);
   // A border is at most half as wide as its node's radius, so that a small node zoomed in is a
   // node, not a ring around the arrowheads that come to it
-  float bw = min(st.y, 0.5 * nd.z) * u_unit / 2.0;
+  float bw = min(st.y, 0.5 * nd.z) * g * u_unit / 2.0;
   v_border_gain = bw <= 0.0 ? 0.0 : st.z * border.a * (bw < 0.5 ? bw / 0.5 : 1.0);
   v_bw = max(bw, 0.5);
-  v_fill = fill.rgb;
-  v_border = border.rgb;
+  v_fill = toward_bg(fill.rgb, fade);
+  v_border = toward_bg(border.rgb, fade);
   v_uv = a_quad * (v_r + v_bw + 1.0);
   vec2 c = nd.xy * u_scale + u_offset;
   gl_Position = vec4(c + v_uv / (0.5 * u_viewport), 0.0, 1.0);
@@ -465,6 +538,9 @@ function renderer(canvas, data) {
   // The last is 1 for a node hidden
   const styleTable = () => table(gl, n, (t, j, i) => t.set([at(data.border, i), at(data.border_width, i), at(data.border_opacity, i), at(data.hidden, i)], j));
   let styles = styleTable();
+  // A 3D scene's z, which the camera sees with x and y (see `SPACE`)
+  const zTable = (into) => table(gl, data.z === null ? 0 : n, (t, j, i) => t.set([at(data.z, i), 0, 0, 0], j), into);
+  let zs = zTable();
   let colors = null;
 
   // Edges: a strip per instance, along a quadratic curve (or a self-loop's two cubic ones) in
@@ -633,6 +709,18 @@ function renderer(canvas, data) {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, colors);
     gl.uniform1i(prog.u.u_colors, 1);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, zs);
+    gl.uniform1i(prog.u.u_zs, 3);
+    const s = v.space;
+    gl.uniform1i(prog.u.u_space, s ? 1 : 0);
+    if (s) {
+      gl.uniform3f(prog.u.u_target, ...s.target);
+      gl.uniform4f(prog.u.u_turn, ...s.turn);
+      gl.uniform4f(prog.u.u_eye, ...s.eye);
+      gl.uniform1f(prog.u.u_root, s.root);
+      gl.uniform1f(prog.u.u_depth, s.depth);
+    }
   }
 
   // Edges [from, to), into the density buffer (cleared first with `clear`), or onto the canvas
@@ -693,6 +781,7 @@ function renderer(canvas, data) {
     gl.uniform1i(point.u.u_styles, 2);
     gl.uniform1f(point.u.u_unit, v.radius);
     gl.uniform1i(point.u.u_shade, shade ? 1 : 0);
+    gl.uniform3f(point.u.u_bg, ...bg);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.bindVertexArray(pointVao);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
@@ -722,6 +811,7 @@ function renderer(canvas, data) {
       if (["width", "opacity", "color"].some((name) => names.includes(name))) lone = null;
       // As the simulation moves the nodes, a frame at a time, in place
       if (["x", "y", "r", "fill"].some((name) => names.includes(name))) nodes = nodeTable(nodes);
+      if (names.includes("z")) zs = zTable(zs);
       if (["border", "border_width", "border_opacity", "hidden"].some((name) => names.includes(name))) {
         gl.deleteTexture(styles);
         styles = styleTable();
@@ -731,7 +821,8 @@ function renderer(canvas, data) {
       if (names.includes("bow")) stripFor();
     },
     // `v`: the canvas's size in pixels, the scale and offset from the scene's units to clip
-    // space, and the pixels per unit of edge width and of node radius
+    // space, and the pixels per unit of edge width and of node radius; in 3D, the camera that
+    // sees the nodes' (x, y, z), `space` (see `SPACE`), and otherwise null
     draw(v, count = m) {
       ready();
       view = v;
@@ -838,7 +929,9 @@ function lasting(canvas, data, back, gone) {
 // highlighted ones, each along its curve at its middle where the edge is long enough for it.
 // Nodes that the legend hides (`data.hidden`), and edges drawn without opacity, have none. They
 // keep their size in pixels as the view zooms, in `state.size` for the nodes' and `EDGE_FONT` for
-// the edges', ringed by the background
+// the edges', ringed by the background. In 3D, `v.data` has the columns as the camera sees them,
+// a node's label is left out where `v.covers(k, box)` says that a nearer node covers it, and
+// `v.labelColor(k)` gives its color, faded with its node; with `v.none`, no labels are drawn
 const EDGE_FONT = 10;
 const LABEL_GAP = 2;
 function labelLayer(layer, data, font) {
@@ -859,7 +952,7 @@ function labelLayer(layer, data, font) {
     drawn.nodes = [];
     drawn.edges = [];
     drawn.boxes = [];
-    if (!texts || !(v.cw > 0 && v.ch > 0)) return;
+    if (!texts || v.none || !(v.cw > 0 && v.ch > 0)) return;
     ctx.setTransform(v.w / v.cw, 0, 0, v.h / v.ch, 0, 0);
     Object.assign(ctx, { lineJoin: "round", lineWidth: 3, strokeStyle: v.bg, textAlign: "center" });
     // The boxes taken, by the cells of a grid over the view that they cover
@@ -878,8 +971,10 @@ function labelLayer(layer, data, font) {
       cells(b, (key) => { const list = taken.get(key); if (list) list.push(b); else taken.set(key, [b]); });
     };
     const limit = state.limit;
-    const X = (i) => v.cw / 2 + (at(data.x, i) - v.cx) * v.px;
-    const Y = (i) => v.ch / 2 + (at(data.y, i) - v.cy) * v.px;
+    // The columns, or in 3D the nodes as the camera sees them (`v.data`)
+    const d = v.data ?? data;
+    const X = (i) => v.cw / 2 + (at(d.x, i) - v.cx) * v.px;
+    const Y = (i) => v.ch / 2 + (at(d.y, i) - v.cy) * v.px;
 
     // The nodes', under them
     if (state.show && texts.nodes) {
@@ -891,15 +986,17 @@ function labelLayer(layer, data, font) {
       }
       const placed = [];
       for (let q = 0; q < n && (limit === null || placed.length < limit); q++) {
-        const k = at(data.label_order, q);
+        const k = at(d.label_order, q);
         const text = texts.nodes[k];
-        if (!text || at(data.hidden, k) > 0) continue;
-        const top = Y(k) + at(data.r, k) * v.grow + 2;
+        if (!text || at(d.hidden, k) > 0) continue;
+        const top = Y(k) + at(d.r, k) * v.grow + 2;
         if (top > v.ch || top + 1.25 * size < 0) continue;
         if (nodeW[k] < 0) nodeW[k] = ctx.measureText(text).width;
         const x = X(k), half = nodeW[k] / 2;
         if (x + half < 0 || x - half > v.cw) continue;
         const b = [x - half, top, x + half, top + 1.25 * size];
+        // In 3D, none that a nearer node covers (see `labels::Cover`)
+        if (v.covers?.(k, b)) continue;
         if (limit !== null && !clear(b)) continue;
         take(b);
         placed.push([k, x, top + size]);
@@ -908,7 +1005,7 @@ function labelLayer(layer, data, font) {
       for (let p = placed.length - 1; p >= 0; p--) {
         const [k, x, y] = placed[p];
         ctx.strokeText(texts.nodes[k], x, y);
-        ctx.fillStyle = v.colors[at(data.label_color, k)];
+        ctx.fillStyle = v.labelColor ? v.labelColor(k) : v.colors[at(d.label_color, k)];
         ctx.fillText(texts.nodes[k], x, y);
       }
       drawn.nodes = placed.map(([k]) => k);
@@ -922,15 +1019,15 @@ function labelLayer(layer, data, font) {
       const edge = (j) => {
         const row = v.edgeRow ? v.edgeRow[j] : j;
         const text = texts.edges[row];
-        const s = at(data.src, j), t = at(data.tgt, j);
-        if (!text || s === t || at(data.opacity, j) <= 0) return;
+        const s = at(d.src, j), t = at(d.tgt, j);
+        if (!text || s === t || at(d.opacity, j) <= 0) return;
         // The middle of its curve (see `hover()`), and the curve's direction there, the chord's
-        const sx = X(s), sy = Y(s), tx = X(t), ty = Y(t), bow = at(data.bow, j);
+        const sx = X(s), sy = Y(s), tx = X(t), ty = Y(t), bow = at(d.bow, j);
         const mx = (sx + tx) / 2 - (ty - sy) * bow / 2, my = (sy + ty) / 2 + (tx - sx) * bow / 2;
         if (mx < 0 || mx > v.cw || my < 0 || my > v.ch) return;
         if (edgeW[row] < 0) edgeW[row] = ctx.measureText(text).width;
         const w = edgeW[row];
-        if (Math.hypot(tx - sx, ty - sy) < w + (at(data.r, s) + at(data.r, t)) * v.grow + 8) return;
+        if (Math.hypot(tx - sx, ty - sy) < w + (at(d.r, s) + at(d.r, t)) * v.grow + 8) return;
         // Read from left to right
         let a = Math.atan2(ty - sy, tx - sx);
         if (a > Math.PI / 2) a -= Math.PI;
@@ -968,6 +1065,36 @@ function labelLayer(layer, data, font) {
 function cssRgb(color) {
   const v = (color.match(/[\d.]+/g) ?? [255, 255, 255]).slice(0, 3).map(Number);
   return v.map((c) => c / 255);
+}
+
+// Red, green and blue (from 0 to 1) mixed toward `bg` by `t` in OKLab, as `src/scene/color.rs`
+// mixes them and `POINT_VS` fades the nodes
+const linear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+const encoded = (c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
+function oklab(rgb) {
+  const [r, g, b] = rgb.map(linear);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [
+    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+  ];
+}
+function fromOklab([L, A, B]) {
+  const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3;
+  const m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3;
+  const s = (L - 0.0894841775 * A - 1.291485548 * B) ** 3;
+  return [
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+  ].map((c) => encoded(Math.min(1, Math.max(0, c))));
+}
+function towardBg(rgb, bg, t) {
+  const a = oklab(rgb), b = oklab(bg);
+  return fromOklab(a.map((v, i) => v + (b[i] - v) * t));
 }
 
 // `--ec-side` is the width that the docked panel takes from the drawing, `--ec-legend-h` the
@@ -1126,7 +1253,12 @@ export function mount(root, buffer, options = {}) {
   canvas.tabIndex = 0;
   canvas.className = "ec-grab";
   canvas.setAttribute("role", "img");
-  canvas.setAttribute("aria-label", `Graph of ${header.nodes} nodes and ${header.edges} edges. Drag to pan; zoom with the buttons, the keys + and -, or the wheel once clicked; F for full screen; hover over a node or an edge for its details; click one to select it, with Shift to add it, Shift and drag to lasso nodes, Esc to clear; / to search the nodes; the Settings button opens the plot's controls, where the Layout tab runs a force layout, while which a node can be dragged`);
+  const moves = header.space
+    ? "Drag to turn it, and right-drag or drag with Ctrl or Command to pan, or on a touch screen drag with one finger to turn it and two to pan"
+    : "Drag to pan";
+  canvas.setAttribute("aria-label", `Graph of ${header.nodes} nodes and ${header.edges} edges. ${moves}; zoom with the buttons, the keys + and -, or the wheel once clicked; F for full screen; hover over a node or an edge for its details; click one to select it, with Shift to add it, Shift and drag to lasso nodes, Esc to clear; / to search the nodes; the Settings button opens the plot's controls, where the Layout tab runs a force layout, while which a node can be dragged`);
+  // In 3D a touch turns the camera rather than scrolling the page
+  if (header.space) canvas.style.touchAction = "none";
   root.prepend(canvas);
   // A moved view may draw as few as `BUDGET_MIN` edges at once, so past that many they go in a
   // random order, to be a fair share; `edgeRow` is each one's place in the scene's order, its row
@@ -1186,10 +1318,18 @@ export function mount(root, buffer, options = {}) {
   let labelTexts = null;
 
   // The camera: the scene point at the center, and the zoom. At zoom 1 the scene's frame fits
-  // the canvas as the SVG's viewBox fits its box
+  // the canvas as the SVG's viewBox fits its box. In 3D (`space`), the point that it turns about
+  // (its target, `cx`, `cy` and `z`), its turn (`yaw` and `pitch`, in degrees) and its zoom, as
+  // `eyeFor()` has them; what it sees is drawn as a 2D scene at the frame's middle at zoom 1
+  // (`flat()`), where it draws the target at the layout's middle
   const [vx, vy, vw, vh] = header.viewbox;
-  const home = { cx: vx + vw / 2, cy: vy + vh / 2, zoom: 1 };
+  const space = header.space ?? null;
+  const flatHome = { cx: vx + vw / 2, cy: vy + vh / 2, zoom: 1 };
+  const home = space
+    ? { cx: space.center[0], cy: space.center[1], z: space.center[2], yaw: space.yaw, pitch: space.pitch, zoom: 1 }
+    : flatHome;
   const cam = { ...home };
+  const flat = () => (space ? flatHome : cam);
   const fit = (w, h) => Math.min(w / vw, h / vh);
   function view() {
     // At most `CANVAS_MAX` pixels along either side, scaled alike, so that the drawing keeps its
@@ -1199,12 +1339,138 @@ export function mount(root, buffer, options = {}) {
     const w = Math.max(1, Math.round(cw * dpr));
     const h = Math.max(1, Math.round(ch * dpr));
     if (canvas.width !== w || canvas.height !== h) [canvas.width, canvas.height] = [w, h];
-    const unit = fit(w, h);
-    const px = unit * cam.zoom;
+    const unit = fit(w, h), c = flat();
+    const px = unit * c.zoom;
     const scale = [px / (w / 2), -px / (h / 2)];
     // Nodes grow with the square root of the zoom, so that zooming in opens up space between
     // them; edges keep their width
-    return { w, h, scale, offset: [-cam.cx * scale[0], -cam.cy * scale[1]], unit, radius: unit * Math.sqrt(cam.zoom) };
+    return {
+      w, h, scale, offset: [-c.cx * scale[0], -c.cy * scale[1]], unit, radius: unit * Math.sqrt(c.zoom),
+      space: space ? eyeFor(cam) : null,
+    };
+  }
+
+  // A 3D camera as `Space::eye()` in `src/scene/space.rs` has it: the target, the sines and
+  // cosines of the yaw and the pitch, where it draws the target and the eye's distance from it at
+  // the zoom and at zoom 1, the square root of the zoom, and the layout's radius, as `SPACE` takes
+  // them. The eye stands where a sphere of the layout's radius fills the field of view, 30 degrees
+  const focal = space ? space.radius / Math.sin(Math.PI / 12) : 0;
+  function eyeFor(c) {
+    const yaw = (c.yaw * Math.PI) / 180, pitch = (c.pitch * Math.PI) / 180;
+    return {
+      target: [c.cx, c.cy, c.z], turn: [Math.sin(yaw), Math.cos(yaw), Math.sin(pitch), Math.cos(pitch)],
+      eye: [space.center[0], space.center[1], focal / c.zoom, focal], root: Math.sqrt(c.zoom), depth: space.radius,
+    };
+  }
+  // From (x, y) across the view and the depth toward the eye to the scene's axes, as the turn
+  // takes them back (see `see()` in `SPACE`)
+  function unturned(e, x, y, w) {
+    const [sy, cy, sp, cp] = e.turn, z = -sp * y + cp * w;
+    return [cy * x + sy * z, cp * y + sp * w, -sy * x + cy * z];
+  }
+  const wrapYaw = (yaw) => (yaw >= -180 && yaw < 180 ? yaw : ((((yaw + 180) % 360) + 360) % 360) - 180);
+  // What the camera sees, for the labels, the picker, hover and the lasso: the columns of `data`
+  // with each node's x, y and r where it's drawn in the flat scene, those too near the eye or
+  // behind it hidden, with the edges to them, and each node's depth toward the eye and step of its
+  // fade (`step`, of `FADE_STEPS`). With them, the order to draw the nodes in, by level and then
+  // far to near, as the builder orders them, and the labels' priority, by level, radius as drawn,
+  // degree and index (see `labels::priority()`). Kept while the camera and the columns stay; the
+  // order is made again each time for up to `ORDER_EVERY` nodes, and the priority for up to
+  // `PRIORITY_EVERY`, and past that only where `exact` (as the camera settles), as they take
+  // longer than a frame
+  const ORDER_EVERY = 100000, PRIORITY_EVERY = 5000;
+  let seenAs = null, degree = null;
+  const levelCol = () => styled.level ?? data.node_level;
+  function seen(exact = false) {
+    const n = header.nodes, m = header.edges;
+    const from = { x: data.x, y: data.y, z: data.z, r: data.r, hidden: data.hidden, opacity: data.opacity, level: levelCol() };
+    const key = `${cam.cx} ${cam.cy} ${cam.z} ${cam.yaw} ${cam.pitch} ${cam.zoom}`;
+    const same = seenAs && seenAs.key === key && Object.keys(from).every((k) => seenAs.from[k] === from[k]);
+    if (same && (seenAs.exact || !exact)) return seenAs;
+    const e = eyeFor(cam), [tx, ty, tz] = e.target, [sy, cy, sp, cp] = e.turn, [ax, ay, dist] = e.eye;
+    const x = new Float32Array(n), y = new Float32Array(n), r = new Float32Array(n);
+    const depth = new Float32Array(n), step = new Uint8Array(n);
+    let culled = null;
+    for (let i = 0; i < n; i++) {
+      const qx = at(data.x, i) - tx, qy = at(data.y, i) - ty, qz = at(data.z, i) - tz;
+      const z = sy * qx + cy * qz, w = sp * qy + cp * z, ahead = dist - w;
+      depth[i] = w;
+      if (ahead < NEAR * dist) {
+        (culled ??= new Uint8Array(n))[i] = 1;
+        continue;
+      }
+      const s = focal / ahead;
+      x[i] = ax + (cy * qx - sy * qz) * s;
+      y[i] = ay + (cp * qy - sp * z) * s;
+      r[i] = at(data.r, i) * e.root * (dist / ahead);
+      step[i] = Math.round(Math.min(Math.max(-w / space.radius, 0), 1) * FADE_STEPS);
+    }
+    const out = Object.assign(Object.create(data), { x, y, r, depth, step, key, from });
+    if (culled) {
+      out.hidden = Float32Array.from(culled, (c, i) => (c ? 1 : at(data.hidden, i)));
+      out.opacity = Float32Array.from({ length: m }, (_, j) => (culled[at(data.src, j)] || culled[at(data.tgt, j)] ? 0 : at(data.opacity, j)));
+    }
+    const level = from.level, lv = (i) => (level === null ? 0 : at(level, i));
+    const kept = same || (seenAs && seenAs.from.level === level) ? seenAs : null;
+    // Packed into doubles, to sort as numbers: the level, the depth in 2^D steps and the index
+    if (n <= ORDER_EVERY || exact || !kept) {
+      const I = Math.max(1, Math.ceil(Math.log2(n + 1))), D = 51 - I, P = 2 ** I;
+      let lo = Infinity, hi = -Infinity;
+      for (const w of depth) [lo, hi] = [Math.min(lo, w), Math.max(hi, w)];
+      const q = hi > lo ? (2 ** D - 1) / (hi - lo) : 0;
+      const keys = Float64Array.from(depth, (w, i) => (lv(i) * 2 ** D + Math.floor((w - lo) * q)) * P + i);
+      keys.sort();
+      out.order = Uint32Array.from(keys, (k) => k % P);
+    } else {
+      out.order = kept.order;
+    }
+    if (n <= PRIORITY_EVERY || exact || !kept) {
+      if (!degree) {
+        degree = new Uint32Array(n);
+        for (let j = 0; j < m; j++) {
+          degree[at(data.src, j)]++;
+          degree[at(data.tgt, j)]++;
+        }
+      }
+      out.label_order = Uint32Array.from({ length: n }, (_, i) => i)
+        .sort((a, b) => lv(b) - lv(a) || r[b] - r[a] || degree[b] - degree[a] || a - b);
+    } else {
+      out.label_order = kept.label_order;
+    }
+    out.exact = (n <= ORDER_EVERY || exact) && (n <= PRIORITY_EVERY || exact);
+    seenAs = out;
+    return out;
+  }
+  // Whether a node drawn after node k, as the builder takes it (nearer, or as near and later),
+  // covers some of the box `b` of its label, in pixels of the canvas's box, as
+  // `labels::Cover` has it, by a grid of the nodes drawn, made when first wanted
+  function coverOf(s, v) {
+    const n = header.nodes, cell = Math.max(8 * words.state.size, 1);
+    const cols = Math.ceil(v.cw / cell) + 2, rows = Math.ceil(v.ch / cell) + 2;
+    const X = (i) => v.cw / 2 + (s.x[i] - v.cx) * v.px, Y = (i) => v.ch / 2 + (s.y[i] - v.cy) * v.px;
+    const ix = (u) => Math.min(cols - 1, Math.max(0, Math.floor(u / cell) + 1));
+    const iy = (u) => Math.min(rows - 1, Math.max(0, Math.floor(u / cell) + 1));
+    let cells = null;
+    return (k, b) => {
+      if (!cells) {
+        cells = Array.from({ length: cols * rows }, () => []);
+        for (let j = 0; j < n; j++) {
+          const rj = s.r[j] * v.grow, xj = X(j), yj = Y(j);
+          if (at(s.hidden, j) > 0 || xj + rj < -cell || xj - rj > v.cw + cell || yj + rj < -cell || yj - rj > v.ch + cell) continue;
+          for (let c = ix(xj - rj); c <= ix(xj + rj); c++) for (let q = iy(yj - rj); q <= iy(yj + rj); q++) cells[q * cols + c].push(j);
+        }
+      }
+      for (let c = ix(b[0]); c <= ix(b[2]); c++) {
+        for (let q = iy(b[1]); q <= iy(b[3]); q++) {
+          for (const j of cells[q * cols + c]) {
+            if (s.depth[j] < s.depth[k] || (s.depth[j] === s.depth[k] && j <= k)) continue;
+            const dx = Math.max(b[0] - X(j), 0, X(j) - b[2]), dy = Math.max(b[1] - Y(j), 0, Y(j) - b[3]), rj = s.r[j] * v.grow;
+            if (dx * dx + dy * dy < rj * rj) return true;
+          }
+        }
+      }
+      return false;
+    };
   }
 
   // The theme's color table, and the background, which change with the page's color scheme,
@@ -1216,11 +1482,24 @@ export function mount(root, buffer, options = {}) {
     if (shown && shown.dark === dark && shown.bg === bg && shown.ink === ink) return false;
     const table4 = dark ? header.colors.dark : header.colors.light;
     const colors = table4.map(([cr, cg, cb, ca]) => `rgba(${Math.round(cr * 255)}, ${Math.round(cg * 255)}, ${Math.round(cb * 255)}, ${ca})`);
-    shown = { dark, bg, ink, colors };
+    shown = { dark, bg, ink, colors, table4, faded: new Map() };
     r.setColors(table4, cssRgb(bg));
     return true;
   }
   applyTheme();
+  // In 3D, a label's color c of the table faded with its node by `step` (see `seen()`), as CSS
+  function fadedColor(c, step) {
+    if (!step) return shown.colors[c];
+    const key = c * (FADE_STEPS + 1) + step;
+    let css = shown.faded.get(key);
+    if (css === undefined) {
+      const [cr, cg, cb, ca] = shown.table4[c];
+      const [fr, fg, fb] = towardBg([cr, cg, cb], cssRgb(shown.bg), (0.65 * step) / FADE_STEPS).map((v) => Math.round(v * 255));
+      css = `rgba(${fr}, ${fg}, ${fb}, ${ca})`;
+      shown.faded.set(key, css);
+    }
+    return css;
+  }
   const tones = options.tone ?? { value: "auto", auto: "over" };
   const toneOf = (value) => (value === "auto" ? tones.auto : value);
   r.setTone(toneOf(tones.value));
@@ -1235,9 +1514,20 @@ export function mount(root, buffer, options = {}) {
     if (last !== null && r.density) budget.frame(now - last);
     last = now;
   };
+  // In 3D, past `PRIORITY_EVERY` nodes, the frame after the camera has kept still for `SETTLE` ms
+  // makes the order and the labels' priority again (see `seen()`), and past `ORDER_EVERY` the
+  // labels wait for it
+  let settled = false, settleTimer = 0;
   const redraw = () => {
     if (r.lost) wake();
     else hold(held);
+    if (space && header.nodes > PRIORITY_EVERY && !settled) {
+      clearTimeout(settleTimer);
+      settleTimer = setTimeout(() => {
+        settled = true;
+        redraw();
+      }, SETTLE);
+    }
     if (pending) return;
     pending = true;
     cancelAnimationFrame(refining);
@@ -1249,9 +1539,17 @@ export function mount(root, buffer, options = {}) {
       }
       pending = false;
       timed(now);
+      const exact = settled;
+      settled = false;
+      const s = space && (header.nodes <= ORDER_EVERY || exact) ? seen(exact) : null;
+      if (s && data.order !== s.order) {
+        data.order = s.order;
+        r.update(["order"]);
+      }
       r.draw(view(), budget.value);
-      drawText();
-      if (pointer) hover();
+      drawText(space ? s : undefined);
+      if (pointer && space) hoverSoon();
+      else if (pointer) hover();
       report("view", true);
       syncCamera();
       const more = (now) => {
@@ -1262,14 +1560,21 @@ export function mount(root, buffer, options = {}) {
       refining = requestAnimationFrame(more);
     });
   };
-  // The labels over the drawing, once their texts are read
-  function drawText() {
-    const cw = canvas.clientWidth, ch = canvas.clientHeight, unit = fit(cw, ch);
-    words.draw({
-      w: canvas.width, h: canvas.height, cw, ch, cx: cam.cx, cy: cam.cy, px: unit * cam.zoom,
-      grow: unit * Math.sqrt(cam.zoom), colors: shown.colors, bg: shown.bg, ink: shown.ink, edgeRow,
+  // The labels over the drawing, once their texts are read; in 3D, those of what the camera sees
+  // (`s`, see `seen()`), or none while it waits for that
+  function drawText(s) {
+    const cw = canvas.clientWidth, ch = canvas.clientHeight, unit = fit(cw, ch), c = flat();
+    const v = {
+      w: canvas.width, h: canvas.height, cw, ch, cx: c.cx, cy: c.cy, px: unit * c.zoom,
+      grow: unit * Math.sqrt(c.zoom), colors: shown.colors, bg: shown.bg, ink: shown.ink, edgeRow,
       edgeFirst: styled.edgeFirst,
-    });
+    };
+    if (space) {
+      if (s === undefined) s = seen(true);
+      Object.assign(v, { none: !s, data: s });
+      if (s) Object.assign(v, { covers: coverOf(s, v), labelColor: (k) => fadedColor(at(s.label_color, k), s.step[k]) });
+    }
+    words.draw(v);
   }
   // The drawing lets its context go when it goes out of view, or when another plot needs it (see
   // `hold()`), and a still image of its last frame stands in for it until the context is back and
@@ -1336,16 +1641,26 @@ export function mount(root, buffer, options = {}) {
     else redraw();
   });
 
-  // From a point on the page to the scene's units
+  // From a point on the page to the scene's units (in 3D, the flat scene's)
   const toScene = (ex, ey) => {
-    const b = canvas.getBoundingClientRect();
-    const px = fit(b.width, b.height) * cam.zoom;
-    return [cam.cx + (ex - b.left - b.width / 2) / px, cam.cy + (ey - b.top - b.height / 2) / px];
+    const b = canvas.getBoundingClientRect(), c = flat();
+    const px = fit(b.width, b.height) * c.zoom;
+    return [c.cx + (ex - b.left - b.width / 2) / px, c.cy + (ey - b.top - b.height / 2) / px];
   };
-  // Zoom by `f` about a point on the page, or the center
+  // Zoom by `f` about a point on the page, or the center. In 3D the camera moves toward the point
+  // of the target's plane (at its depth) under it, which stays there
   function zoomBy(f, ex, ey) {
     const b = canvas.getBoundingClientRect();
     if (ex === undefined) [ex, ey] = [b.left + b.width / 2, b.top + b.height / 2];
+    if (space) {
+      const e = eyeFor(cam), [sx, sy] = toScene(ex, ey), z0 = cam.zoom;
+      cam.zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z0 * f));
+      const k = (1 - z0 / cam.zoom) / z0;
+      const [dx, dy, dz] = unturned(e, (sx - e.eye[0]) * k, (sy - e.eye[1]) * k, 0);
+      [cam.cx, cam.cy, cam.z] = [cam.cx + dx, cam.cy + dy, cam.z + dz];
+      redraw();
+      return;
+    }
     const [wx, wy] = toScene(ex, ey);
     cam.zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, cam.zoom * f));
     const [nx, ny] = toScene(ex, ey);
@@ -1353,14 +1668,30 @@ export function mount(root, buffer, options = {}) {
     cam.cy += wy - ny;
     redraw();
   }
+  // In 3D, across the view, as the target's plane moves
   function panBy(dx, dy) {
     const b = canvas.getBoundingClientRect();
     const px = fit(b.width, b.height) * cam.zoom;
-    cam.cx -= dx / px;
-    cam.cy -= dy / px;
+    if (space) {
+      const [qx, qy, qz] = unturned(eyeFor(cam), dx / px, dy / px, 0);
+      [cam.cx, cam.cy, cam.z] = [cam.cx - qx, cam.cy - qy, cam.z - qz];
+    } else {
+      cam.cx -= dx / px;
+      cam.cy -= dy / px;
+    }
+    redraw();
+  }
+  // In 3D, a drag turns the camera, a drag across the canvas's height by `TURN_SPAN`, and goes on
+  // turning once let go, slowing (`glide()`)
+  const TURN_SPAN = 180;
+  function turnBy(dx, dy) {
+    const k = TURN_SPAN / Math.max(canvas.clientHeight, 200);
+    cam.yaw = wrapYaw(cam.yaw - dx * k);
+    cam.pitch = Math.min(90, Math.max(-90, cam.pitch - dy * k));
     redraw();
   }
   function reset() {
+    cancelAnimationFrame(flight);
     Object.assign(cam, homeView());
     redraw();
   }
@@ -1380,7 +1711,7 @@ export function mount(root, buffer, options = {}) {
   // nodes, their box as the builder fits it, with a margin of 30 pixels and above the legend's
   // band, as `fit_viewbox()` has them
   function homeView() {
-    if (!sim.moved) return home;
+    if (!sim.moved || space) return home;
     const unit = vw / header.width, margin = 30 * unit;
     const band = Math.min(header.legend_h ?? 0, 0.4 * header.height) * unit;
     const [x0, y0, x1, y1] = extent(true);
@@ -1405,8 +1736,9 @@ export function mount(root, buffer, options = {}) {
   Object.assign(tip.style, { background: look.bg ?? "", color: look.fg ?? "", fontFamily: options.font ?? "" });
   root.append(tip);
   // Made again when the controls change the drawing, and as the simulation moves the nodes, at
-  // most every `PICK_EVERY` ms while it runs
-  let pick = picker(data, isCurved(data) ? 16 : 1);
+  // most every `PICK_EVERY` ms while it runs. In 3D, made for what the camera sees when first
+  // wanted after it moves (see `under()`)
+  let pick = space ? null : picker(data, isCurved(data) ? 16 : 1);
   // The simulation of the Layout tab (see "The simulation" below): "off" until it's run, then
   // "running", "settled" or "paused"; its engine, while a step is awaited, its next frame, the
   // node dragged, whether the nodes have moved and where they were at first, and whether the
@@ -1423,28 +1755,34 @@ export function mount(root, buffer, options = {}) {
   let kept = null, keptAs = null, nodeIds = null;
   function keepNodes(tell = true) {
     const n = header.nodes, col = (c) => Float64Array.from({ length: n }, (_, i) => at(c, i));
-    kept = placedNow() ? { x: col(data.x), y: col(data.y) } : null;
+    kept = placedNow() ? { x: col(data.x), y: col(data.y), z: space ? col(data.z) : null } : null;
     keptAs = null;
     if (tell) report("view");
   }
-  function viewDigits() {
-    const px = cam.zoom * Math.max(fit(canvas.clientWidth, canvas.clientHeight), fit(header.width, header.height));
-    return Math.max(0, Math.min(10, Math.ceil(Math.log10(10 * px))));
-  }
-  // As the state has them, or with `source`, as Python source
-  function nodePlaces(x, y, d, source = false) {
+  // The digits that write a length of the scene to a tenth of a pixel where a unit is `px` pixels
+  // (at most 10), and the pixels that a unit of the scene is at the camera, here or drawn as the plot
+  const digitsAt = (px) => Math.max(0, Math.min(10, Math.ceil(Math.log10(10 * px))));
+  const pxNow = () => cam.zoom * Math.max(fit(canvas.clientWidth, canvas.clientHeight), fit(header.width, header.height));
+  const viewDigits = () => digitsAt(pxNow());
+  // As the state has them, or with `source`, as Python source; in 3D, with z
+  function nodePlaces({ x, y, z }, d, source = false) {
     nodeIds ??= Array.from({ length: header.nodes }, (_, i) => idOf(i));
     const round = (v) => Number(v.toFixed(d));
     const frame = header.viewbox.map(round);
+    const place = (i) => (space ? [round(at(x, i)), round(at(y, i)), round(at(z, i))] : [round(at(x, i)), round(at(y, i))]);
     if (source) {
-      const parts = nodeIds.map((id, i) => `${id}: [${round(at(x, i))}, ${round(at(y, i))}]`);
+      const parts = nodeIds.map((id, i) => `${id}: [${place(i).join(", ")}]`);
       return { positions: `{${parts.join(", ")}}`, frame: `[${frame.join(", ")}]` };
     }
     const positions = {};
-    nodeIds.forEach((id, i) => { positions[id] = [round(at(x, i)), round(at(y, i))]; });
+    nodeIds.forEach((id, i) => { positions[id] = place(i); });
     return { positions, frame };
   }
   function repick() {
+    if (space) {
+      pick = null;
+      return;
+    }
     let frame = header.viewbox;
     if (sim.moved) {
       const [x0, y0, x1, y1] = extent(false), least = 1e-3 * Math.max(vw, vh);
@@ -1467,48 +1805,69 @@ export function mount(root, buffer, options = {}) {
       hover();
     });
   }
-  // What is drawn under a point on the page
+  // What is drawn under a point on the page. In 3D the picker has what the camera sees in the
+  // canvas's box (and a margin), with the edges cut to it
   function under(ex, ey) {
     const b = canvas.getBoundingClientRect();
     if (!(b.width > 0)) return null;
-    if (sim.stale && (sim.status !== "running" || performance.now() - sim.picked > PICK_EVERY)) repick();
-    const unit = fit(b.width, b.height);
+    const unit = fit(b.width, b.height), c = flat();
+    if (space) {
+      const s = seen(true), box = `${b.width} ${b.height}`;
+      if (!pick || pick.of !== s || pick.box !== box) {
+        const w = b.width / unit, h = b.height / unit, margin = (HIT + 2) / unit;
+        pick = picker(s, isCurved(data) ? 16 : 1, [c.cx - w / 2 - margin, c.cy - h / 2 - margin, w + 2 * margin, h + 2 * margin], true);
+        Object.assign(pick, { of: s, box });
+      }
+    } else if (sim.stale && (sim.status !== "running" || performance.now() - sim.picked > PICK_EVERY)) {
+      repick();
+    }
     const [x, y] = toScene(ex, ey);
-    return pick(x, y, { px: unit * cam.zoom, radius: unit * Math.sqrt(cam.zoom), unit, thin: b.width / Math.max(canvas.width, 1) });
+    return pick(x, y, { px: unit * c.zoom, radius: unit * Math.sqrt(c.zoom), unit, thin: b.width / Math.max(canvas.width, 1) });
+  }
+  // In 3D, hover waits for the camera to keep still for `SETTLE` ms, as the picker is made for
+  // what it sees
+  let hoverWait = 0;
+  function hoverSoon() {
+    outline.removeAttribute("d");
+    tip.classList.remove("ec-on");
+    clearTimeout(hoverWait);
+    hoverWait = setTimeout(hover, SETTLE);
   }
   function hover() {
-    const b = canvas.getBoundingClientRect();
-    const unit = fit(b.width, b.height), px = unit * cam.zoom, grow = unit * Math.sqrt(cam.zoom);
+    const b = canvas.getBoundingClientRect(), c = flat();
+    const unit = fit(b.width, b.height), px = unit * c.zoom, grow = unit * Math.sqrt(c.zoom);
     const thin = b.width / Math.max(canvas.width, 1);
     hovered = pointer && down.size === 0 ? under(...pointer) : null;
+    // In 3D, where the camera draws them
+    const d = space ? seen(true) : data;
     if (!hovered) {
       outline.removeAttribute("d");
       tip.classList.remove("ec-on");
       return;
     }
     // The outline: a ring around the node, or the edge drawn over itself
-    const X = (sx) => (b.width / 2 + (sx - cam.cx) * px).toFixed(1);
-    const Y = (sy) => (b.height / 2 + (sy - cam.cy) * px).toFixed(1);
+    const X = (sx) => (b.width / 2 + (sx - c.cx) * px).toFixed(1);
+    const Y = (sy) => (b.height / 2 + (sy - c.cy) * px).toFixed(1);
     let key;
     if (hovered.node !== undefined) {
       const i = hovered.node;
-      const ring = Math.max(at(data.r, i) * grow, thin / 2) + 2.5;
-      const cx = b.width / 2 + (at(data.x, i) - cam.cx) * px;
-      outline.setAttribute("d", `M${(cx - ring).toFixed(1)} ${Y(at(data.y, i))}a${ring} ${ring} 0 1 0 ${2 * ring} 0a${ring} ${ring} 0 1 0 ${-2 * ring} 0`);
+      const ring = Math.max(at(d.r, i) * grow, thin / 2) + 2.5;
+      const cx = b.width / 2 + (at(d.x, i) - c.cx) * px;
+      outline.setAttribute("d", `M${(cx - ring).toFixed(1)} ${Y(at(d.y, i))}a${ring} ${ring} 0 1 0 ${2 * ring} 0a${ring} ${ring} 0 1 0 ${-2 * ring} 0`);
       outline.setAttribute("stroke-width", "1.5");
       key = `n${i}`;
     } else {
-      const j = hovered.edge, s = at(data.src, j), t = at(data.tgt, j);
-      const sx = at(data.x, s), sy = at(data.y, s), tx = at(data.x, t), ty = at(data.y, t);
+      const j = hovered.edge, s = at(d.src, j), t = at(d.tgt, j);
+      const sx = at(d.x, s), sy = at(d.y, s), tx = at(d.x, t), ty = at(d.y, t);
       if (s === t) {
-        const p = loopPoints(+X(sx), +Y(sy), at(data.r, s) * grow, at(data.loop_size, j)).map((c) => c.toFixed(1));
+        const p = loopPoints(+X(sx), +Y(sy), at(d.r, s) * grow, at(d.loop_size, j)).map((c) => c.toFixed(1));
         outline.setAttribute("d", `M${p[0]} ${p[1]}C${p.slice(2, 8).join(" ")}C${p.slice(8).join(" ")}`);
       } else {
-        const bow = at(data.bow, j);
+        const bow = at(d.bow, j);
         const cx = (sx + tx) / 2 - (ty - sy) * bow, cy = (sy + ty) / 2 + (tx - sx) * bow;
         outline.setAttribute("d", `M${X(sx)} ${Y(sy)}Q${X(cx)} ${Y(cy)} ${X(tx)} ${Y(ty)}`);
       }
-      outline.setAttribute("stroke-width", String(Math.max(at(data.width, j) * unit, 1) + 1));
+      outline.setAttribute("stroke-width", String(Math.max(at(d.width, j) * unit, 1) + 1));
       key = `e${j}`;
     }
     if (tips === undefined) {
@@ -1602,6 +1961,7 @@ export function mount(root, buffer, options = {}) {
           const c = at(color, j);
           return l ? (!sel.edge_colors || c === sel.edge ? sel.accent : c) : sel.edge;
         }),
+        level,
         edgeLevel,
         edgeFirst: [...chosen.edges],
       });
@@ -1676,10 +2036,10 @@ export function mount(root, buffer, options = {}) {
     if (!take || loop.length < 3) return false;
     let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
     for (const [x, y] of loop) [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)];
-    const nodes = new Set(chosen.nodes);
+    const nodes = new Set(chosen.nodes), d = space ? seen(true) : data;
     for (let i = 0; i < header.nodes; i++) {
-      const x = at(data.x, i), y = at(data.y, i);
-      if (x < x0 || x > x1 || y < y0 || y > y1 || at(data.hidden, i) > 0) continue;
+      const x = at(d.x, i), y = at(d.y, i);
+      if (x < x0 || x > x1 || y < y0 || y > y1 || at(d.hidden, i) > 0) continue;
       let inside = false;
       for (let a = 0, z = loop.length - 1; a < loop.length; z = a++) {
         const [xa, ya] = loop[a], [xz, yz] = loop[z];
@@ -1693,18 +2053,20 @@ export function mount(root, buffer, options = {}) {
   function setLasso(on) {
     lassoOn = on;
     lassoButton.setAttribute("aria-pressed", String(on));
-    // A touch draws the loop rather than scrolling the page
+    // A touch draws the loop rather than scrolling the page (as in 3D it turns the camera)
     canvas.style.cursor = on ? "crosshair" : "";
-    canvas.style.touchAction = on ? "none" : "";
+    canvas.style.touchAction = on || space ? "none" : "";
   }
 
-  // Flies to node i, close enough to draw it at least 8 pixels across
+  // Flies to node i, close enough to draw it at least 8 pixels across; in 3D, turning about it.
+  // `flight` is the frame of that, or of the camera's turning on (see `glide()`)
   let flight = 0;
   function flyTo(i) {
     cancelAnimationFrame(flight);
     const unit = fit(canvas.clientWidth, canvas.clientHeight), size = at(data.r, i) * unit;
     const zoom = size > 0 ? Math.min(ZOOM_MAX, Math.max(cam.zoom, (8 / size) ** 2)) : cam.zoom;
     const from = { ...cam }, to = { cx: at(data.x, i), cy: at(data.y, i), zoom };
+    if (space) to.z = at(data.z, i);
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
       Object.assign(cam, to);
       redraw();
@@ -1715,25 +2077,46 @@ export function mount(root, buffer, options = {}) {
       const u = Math.min(1, (now - t0) / 450), e = u < 0.5 ? 4 * u ** 3 : 1 - (2 - 2 * u) ** 3 / 2;
       cam.cx = from.cx + (to.cx - from.cx) * e;
       cam.cy = from.cy + (to.cy - from.cy) * e;
+      if (space) cam.z = from.z + (to.z - from.z) * e;
       cam.zoom = from.zoom * (to.zoom / from.zoom) ** e;
       redraw();
       if (u < 1) flight = requestAnimationFrame(step);
     };
     flight = requestAnimationFrame(step);
   }
+  // The camera turning on from a drag let go at `speed` (pixels a ms, across and down), slowing
+  // by e every `GLIDE` ms, and not where motion is reduced
+  const GLIDE = 325;
+  function glide(speed) {
+    cancelAnimationFrame(flight);
+    if (Math.hypot(...speed) < 0.05 || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    let t = performance.now();
+    const step = (now) => {
+      const dt = Math.min(now - t, 50);
+      t = now;
+      turnBy(speed[0] * dt, speed[1] * dt);
+      speed = speed.map((v) => v * Math.exp(-dt / GLIDE));
+      if (Math.hypot(...speed) >= 0.01) flight = requestAnimationFrame(step);
+    };
+    flight = requestAnimationFrame(step);
+  }
 
   // Pointers: one drags, two pinch. A touch scrolls the page unless two fingers are down. The
   // wheel zooms once the plot has been clicked (`active`), until the pointer leaves it. A press
-  // that doesn't move is a click, or a tap
+  // that doesn't move is a click, or a tap. In 3D a drag turns the camera, and pans with the right
+  // button or with Ctrl or Command (`press.pan`), and one finger turns it; `spin` is how fast a
+  // drag turning it last moved, and when
   const down = new Map();
   let pinch = null, active = false;
-  let tap = null, press = null;
+  let tap = null, press = null, spin = null;
+  if (space) canvas.addEventListener("contextmenu", (e) => e.preventDefault());
   canvas.addEventListener("pointerdown", (e) => {
-    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (e.pointerType === "mouse" && e.button !== 0 && !(space && e.button === 2)) return;
     cancelAnimationFrame(flight);
     down.set(e.pointerId, [e.clientX, e.clientY]);
     tap = down.size === 1 ? [e.clientX, e.clientY] : null;
-    press = down.size === 1 ? { x: e.clientX, y: e.clientY, add: e.shiftKey || e.metaKey || e.ctrlKey, moved: false } : null;
+    press = down.size === 1 ? { x: e.clientX, y: e.clientY, add: e.shiftKey || e.metaKey || e.ctrlKey, moved: false, right: e.button === 2, pan: e.button === 2 || e.metaKey || e.ctrlKey } : null;
+    spin = null;
     if (lasso) lassoEnd(false);
     if (sel && down.size === 1 && (e.shiftKey || lassoOn)) {
       const b = canvas.getBoundingClientRect();
@@ -1746,7 +2129,7 @@ export function mount(root, buffer, options = {}) {
       if (hit?.node !== undefined) grab(hit.node, e);
     }
     hoverAt();
-    if (e.pointerType !== "touch" || down.size === 2 || lasso) canvas.setPointerCapture(e.pointerId);
+    if (e.pointerType !== "touch" || down.size === 2 || lasso || space) canvas.setPointerCapture(e.pointerId);
     if (e.pointerType !== "touch" && !lasso) canvas.className = "ec-grabbing";
     active = true;
     pinch = null;
@@ -1756,7 +2139,9 @@ export function mount(root, buffer, options = {}) {
     pinch = null;
     canvas.className = "ec-grab";
     if (sim.drag?.id === e.pointerId) letDrop();
-    const click = e.type === "pointerup" && press && !press.moved;
+    const click = e.type === "pointerup" && press && !press.moved && !press.right;
+    if (spin && e.type === "pointerup" && down.size === 0 && performance.now() - spin.t < 80) glide(spin.speed);
+    spin = null;
     if (lasso) {
       if (!lassoEnd(e.type === "pointerup") && click) clickAt(e.clientX, e.clientY, press.add);
     } else if (click) {
@@ -1788,9 +2173,21 @@ export function mount(root, buffer, options = {}) {
       dragTo(e.clientX, e.clientY);
       return;
     }
-    if (down.size === 1 && e.pointerType !== "touch") {
+    if (down.size === 1 && space && !press?.pan) {
+      const dx = e.clientX - last[0], dy = e.clientY - last[1], now = performance.now();
+      if (spin) {
+        // Smoothed over the last few moves
+        const dt = Math.max(now - spin.t, 1), k = Math.min(dt / 50, 1);
+        spin.speed = spin.speed.map((v, a) => v + ((a ? dy : dx) / dt - v) * k);
+        spin.t = now;
+      } else {
+        spin = { speed: [0, 0], t: now };
+      }
+      turnBy(dx, dy);
+    } else if (down.size === 1 && (e.pointerType !== "touch" || space)) {
       panBy(e.clientX - last[0], e.clientY - last[1]);
     } else if (down.size === 2) {
+      spin = null;
       down.set(e.pointerId, [e.clientX, e.clientY]);
       const [[x1, y1], [x2, y2]] = [...down.values()];
       const now = { d: Math.hypot(x2 - x1, y2 - y1), x: (x1 + x2) / 2, y: (y1 + y2) / 2 };
@@ -2083,9 +2480,11 @@ export function mount(root, buffer, options = {}) {
   }
   // Warm at first, then from where it was, or `alpha` (and warm again once settled)
   function runSim(alpha) {
+    // In 2D only, for now
+    if (space) return;
     if (!sim.engine) {
       // The nodes' own columns, which the steps take the place of, kept to be restored
-      sim.start ??= { x: data.x, y: data.y };
+      sim.start ??= { x: data.x, y: data.y, z: data.z };
       const n = header.nodes, own = (col) => (typeof col === "number" ? new Float32Array(n).fill(col) : col.slice());
       sim.engine = engine({
         n, m: header.edges, frame: header.viewbox, x: own(data.x), y: own(data.y), r: cloned(data.r),
@@ -2114,8 +2513,9 @@ export function mount(root, buffer, options = {}) {
     if (sim.start) {
       data.x = sim.start.x;
       data.y = sim.start.y;
+      data.z = sim.start.z;
       sim.start = null;
-      r.update(["x", "y"]);
+      r.update(["x", "y", "z"]);
     }
     repick();
     setStatus("off");
@@ -2364,8 +2764,9 @@ export function mount(root, buffer, options = {}) {
       // The labels' font follows the node size, as `plot()`'s does
       if (info) words.state.size = v("node_size") === style.node_size ? info.font_size : Math.max(8, Math.min(13, 0.7 * v("node_size")));
       set("r", v("node_size") === style.node_size ? orig.r : times(orig.r, n, v("node_size") / style.node_size));
+      // In 3D the nodes are drawn in the order of what the camera sees (see `seen()`)
       for (const name of ["fill", "border", "border_width", "border_opacity", "order", "label_color", "label_order", "color", "hidden"]) {
-        set(name, styled[name]);
+        if (!(space && name === "order")) set(name, styled[name]);
       }
       if (level === null) {
         set("width", k === 1 ? orig.width : times(orig.width, m, k));
@@ -2393,7 +2794,7 @@ export function mount(root, buffer, options = {}) {
       // The grids of the picker hold the nodes' sizes and the edges' curves, and the simulation
       // the sizes, for its collisions
       if (changed.includes("r") || changed.includes("bow")) repick();
-      else pick.refresh();
+      else pick?.refresh();
       if (changed.includes("r")) sim.engine?.send("size", cloned(data.r));
       redraw();
     }
@@ -2435,7 +2836,9 @@ export function mount(root, buffer, options = {}) {
       run.restore.addEventListener("click", restoreSim);
       run.state = el("span", "ec-state");
       run.state.setAttribute("role", "status");
-      bar.append(run.button, run.restore, run.state, el("p", "ec-note", "Drag a node to move it while it runs"));
+      // The simulation lays out in 2D, so not for a 3D plot yet
+      run.button.disabled = Boolean(space);
+      bar.append(run.button, run.restore, run.state, el("p", "ec-note", space ? "The simulation runs in 2D for now" : "Drag a node to move it while it runs"));
       return bar;
     }
     function syncRun() {
@@ -2451,19 +2854,28 @@ export function mount(root, buffer, options = {}) {
     // The camera as `view=` writes it: the center to a tenth of a pixel, on screen and in the
     // figure that `plot()` draws at it, and the zoom to 4 digits, which keeps the figure's edges
     // within a pixel of where they are; and the View tab's camera, with "Capture view"
+    // In 3D, with the target's z and the turn, to a tenth of a pixel where it moves the layout's
+    // edge most
     function viewParts() {
       const d = viewDigits(), round = (v) => Number(v.toFixed(d));
-      return { x: round(cam.cx), y: round(cam.cy), zoom: Number(cam.zoom.toPrecision(4)), hx: round(home.cx), hy: round(home.cy), d };
+      const v = { x: round(cam.cx), y: round(cam.cy), zoom: Number(cam.zoom.toPrecision(4)), hx: round(home.cx), hy: round(home.cy), d };
+      if (!space) return v;
+      const a = digitsAt((pxNow() * space.radius * Math.PI) / 180), turn = (t) => Number(t.toFixed(a));
+      return { ...v, z: round(cam.z), hz: round(home.z), yaw: turn(cam.yaw), pitch: turn(cam.pitch) };
     }
     // Leaving out the center where it is the frame's, as `plot()` takes it then, and with the
     // nodes where they are (see `nodePlaces()`), once they aren't where the layout puts them
     function viewSource() {
-      const v = viewParts();
+      const v = viewParts(), turn = space ? [`"yaw": ${v.yaw}`, `"pitch": ${v.pitch}`] : [];
       if (placedNow()) {
-        const { positions, frame } = nodePlaces(data.x, data.y, v.d, true);
-        return `{"x": ${v.x}, "y": ${v.y}, "zoom": ${v.zoom}, "positions": ${positions}, "frame": ${frame}}`;
+        const { positions, frame } = nodePlaces(data, v.d, true);
+        const keys = [`"x": ${v.x}`, `"y": ${v.y}`, ...(space ? [`"z": ${v.z}`] : []), `"zoom": ${v.zoom}`, ...turn];
+        return `{${keys.join(", ")}, "positions": ${positions}, "frame": ${frame}}`;
       }
-      const keys = [v.x === v.hx ? null : `"x": ${v.x}`, v.y === v.hy ? null : `"y": ${v.y}`, `"zoom": ${v.zoom}`];
+      const keys = [
+        v.x === v.hx ? null : `"x": ${v.x}`, v.y === v.hy ? null : `"y": ${v.y}`, space && v.z !== v.hz ? `"z": ${v.z}` : null,
+        `"zoom": ${v.zoom}`, ...turn,
+      ];
       return `{${keys.filter(Boolean).join(", ")}}`;
     }
     const camera = { out: null, status: null };
@@ -2487,7 +2899,9 @@ export function mount(root, buffer, options = {}) {
     function syncCamera() {
       if (!shownOpen || !camera.out) return;
       const v = viewParts();
-      camera.out.textContent = `x ${v.x}, y ${v.y}, zoom ${v.zoom}`;
+      camera.out.textContent = space
+        ? `x ${v.x}, y ${v.y}, z ${v.z}, zoom ${v.zoom}, yaw ${v.yaw}, pitch ${v.pitch}`
+        : `x ${v.x}, y ${v.y}, zoom ${v.zoom}`;
     }
 
     // The panel: tabs of fields, and a footer
@@ -3082,8 +3496,9 @@ export function mount(root, buffer, options = {}) {
 
   // The state that a host follows and sets (see `GraphElement`): the selection, as the nodes'
   // IDs and the edges' ends (numbers, or strings past 2^53); the view, the camera's center (in
-  // the scene's units, the SVG's viewBox's) and its zoom, and where the nodes are once they
-  // aren't where the layout put them (see `kept`); and the filters narrowed. A change is
+  // the scene's units, the SVG's viewBox's) and its zoom, in 3D its target, zoom and turn (`z`,
+  // `yaw` and `pitch` too), and where the nodes are once they aren't where the layout put them
+  // (see `kept`); and the filters narrowed. A change is
   // told as an "ec-change" event of `{ name, value }`, the view's and the filters' once they
   // have kept still for `SETTLE` ms, as a drag moves them by the frame. One set from outside is
   // told only where the viewer can't take it as given, as it holds what it holds then
@@ -3094,10 +3509,12 @@ export function mount(root, buffer, options = {}) {
       return { nodes: ids.map(asId), edges: pairs.map((p) => p.map(asId)) };
     },
     view() {
-      const camera = { x: cam.cx, y: cam.cy, zoom: cam.zoom };
+      const camera = space
+        ? { x: cam.cx, y: cam.cy, z: cam.z, yaw: cam.yaw, pitch: cam.pitch, zoom: cam.zoom }
+        : { x: cam.cx, y: cam.cy, zoom: cam.zoom };
       if (!kept) return camera;
       const d = viewDigits();
-      if (keptAs?.d !== d) keptAs = { d, ...nodePlaces(kept.x, kept.y, d) };
+      if (keptAs?.d !== d) keptAs = { d, ...nodePlaces(kept, d) };
       return { ...camera, positions: keptAs.positions, frame: keptAs.frame };
     },
     filters: () => [
@@ -3136,6 +3553,10 @@ export function mount(root, buffer, options = {}) {
       if (Math.abs(scale - 1) < 1e-6) scale = 1;
       if (!v) Object.assign(cam, homeView());
       else Object.assign(cam, { cx: num(v.x, cam.cx), cy: num(v.y, cam.cy), zoom: Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, num(v.zoom, cam.zoom / scale) * scale)) });
+      // In 3D, the yaw from -180 to 180 and the pitch at most 90 either way, as `plot()` has them
+      if (v && space) {
+        Object.assign(cam, { z: num(v.z, cam.z), yaw: wrapYaw(num(v.yaw, cam.yaw)), pitch: Math.min(90, Math.max(-90, num(v.pitch, cam.pitch))) });
+      }
       redraw();
     },
     // The Filter tab's ranges and the legend's values
@@ -3146,31 +3567,31 @@ export function mount(root, buffer, options = {}) {
       relook();
     },
   };
-  // The nodes at `positions` (by their IDs, as the view has them), unless they are where the
-  // state has them, to the tenth of a pixel it writes them to; the simulation stopped, to start
-  // from there when it runs again, and "Restore positions" puts them where the payload has them
+  // The nodes at `positions` (by their IDs, as the view has them, and in 3D with z), unless they
+  // are where the state has them, to the tenth of a pixel it writes them to; the simulation
+  // stopped, to start from there when it runs again, and "Restore positions" puts them where the
+  // payload has them
   function placeNodes(positions) {
     indexOf ??= new Map(Array.from({ length: header.nodes }, (_, i) => [idOf(i), i]));
     const n = header.nodes, col = (c) => Float32Array.from({ length: n }, (_, i) => at(c, i));
-    const now = kept ?? { x: data.x, y: data.y };
+    const now = kept ?? data, axes = space ? ["x", "y", "z"] : ["x", "y"];
     const near = (keptAs && kept ? 0.5 * 10 ** -keptAs.d : 0) + 1e-5 * Math.max(Math.abs(vx), Math.abs(vy), vw, vh);
     const given = [];
     for (const [id, p] of Object.entries(positions)) {
       const i = indexOf.get(String(id));
-      if (i === undefined || !Array.isArray(p) || p.length !== 2) continue;
-      const [px, py] = p.map(Number);
-      if (Number.isFinite(px) && Number.isFinite(py)) given.push([i, px, py]);
+      if (i === undefined || !Array.isArray(p) || p.length !== axes.length) continue;
+      const q = p.map(Number);
+      if (q.every(Number.isFinite)) given.push([i, q]);
     }
-    if (given.every(([i, px, py]) => Math.abs(px - at(now.x, i)) <= near && Math.abs(py - at(now.y, i)) <= near)) return;
-    const x = col(data.x), y = col(data.y);
-    for (const [i, px, py] of given) [x[i], y[i]] = [px, py];
+    if (given.every(([i, q]) => axes.every((a, k) => Math.abs(q[k] - at(now[a], i)) <= near))) return;
+    const cols = axes.map((a) => col(data[a]));
+    for (const [i, q] of given) cols.forEach((c, k) => { c[i] = q[k]; });
     sim.engine?.stop();
     cancelAnimationFrame(sim.frame);
-    sim.start ??= { x: data.x, y: data.y };
+    sim.start ??= { x: data.x, y: data.y, z: data.z };
     Object.assign(sim, { engine: null, frame: 0, busy: false, drag: null, moved: true, ticks: 0, alpha: 0 });
-    data.x = x;
-    data.y = y;
-    r.update(["x", "y"]);
+    axes.forEach((a, k) => { data[a] = cols[k]; });
+    r.update(axes);
     repick();
     setStatus("off");
     keepNodes(false);
@@ -3357,12 +3778,14 @@ function grid(frame, cols, rows, count, visit) {
 // view zooms, in `LOOP_PIECES`, each in the box of the largest it's drawn. Nodes hidden and edges
 // drawn without opacity aren't picked. `pick.refresh()` takes in new colors, widths, opacities
 // and drawing order of the nodes, which don't move anything in the grids. The grids are over
-// `frame`, the scene's, or where the simulation has moved the nodes, the box they are in
+// `frame`, the scene's, or where the simulation has moved the nodes, the box they are in. With
+// `clip` (in 3D, for what the camera sees, drawn at zoom 1), they hold only what is drawn in
+// `frame`, the edges cut to it, and the self-loops as drawn
 const LOOP_PIECES = 16;
-function picker(data, segments, frame = data.header.viewbox) {
+function picker(data, segments, frame = data.header.viewbox, clip = false) {
   const { header } = data;
   const n = header.nodes, m = header.edges;
-  const [, , vw, vh] = frame;
+  const [fx, fy, vw, vh] = frame;
   const pts = new Float64Array(2 * (Math.max(segments, LOOP_PIECES) + 1));
   // Edge j's curve, into `pts`, with its node's radius `f` times the scene's for a self-loop; the
   // pieces it's in, 0 for one that isn't drawn
@@ -3392,6 +3815,22 @@ function picker(data, segments, frame = data.header.viewbox) {
     }
     return segments;
   }
+  // The share of the piece from (x0, y0) to (x1, y1) that is in the frame, from `cut[0]` to
+  // `cut[1]` of its length; false for none
+  const cut = [0, 1];
+  function within(x0, y0, x1, y1) {
+    [cut[0], cut[1]] = [0, 1];
+    const edge = (p, q) => {
+      if (p === 0) return q >= 0;
+      const t = q / p;
+      if (p < 0) cut[0] = Math.max(cut[0], t);
+      else cut[1] = Math.min(cut[1], t);
+      return cut[0] <= cut[1];
+    };
+    const dx = x1 - x0, dy = y1 - y0;
+    return edge(-dx, x0 - fx) && edge(dx, fx + vw - x0) && edge(-dy, y0 - fy) && edge(dy, fy + vh - y0);
+  }
+  const outside = (x0, y0, x1, y1) => x1 < fx || x0 > fx + vw || y1 < fy || y0 > fy + vh;
   const side = (size) => [
     Math.max(1, Math.min(1024, Math.ceil(vw / size))),
     Math.max(1, Math.min(1024, Math.ceil(vh / size))),
@@ -3408,7 +3847,8 @@ function picker(data, segments, frame = data.header.viewbox) {
     // A few nodes to a cell
     const [cols, rows] = side(1.5 * Math.sqrt((vw * vh) / Math.max(n, 1)));
     nodes = grid(frame, cols, rows, n, (i, add) => {
-      const x = at(data.x, i), y = at(data.y, i);
+      const x = at(data.x, i), y = at(data.y, i), r = at(data.r, i);
+      if (clip && (at(data.hidden, i) > 0 || outside(x - r, y - r, x + r, y + r))) return;
       add(x, y, x, y);
     });
   }
@@ -3420,31 +3860,43 @@ function picker(data, segments, frame = data.header.viewbox) {
   }
   function edgeGrid() {
     // Cells about as wide as half the average edge is long, so that an edge is in a few
-    let length = 0;
+    let length = 0, counted = 0;
     widest();
+    const drawn = (j) => !clip || at(data.opacity, j) > 0;
     for (let j = 0; j < m; j++) {
-      if (at(data.src, j) === at(data.tgt, j)) continue;
+      if (at(data.src, j) === at(data.tgt, j) || !drawn(j)) continue;
       const count = curve(j);
+      let part = 0;
       for (let k = 0; k < count; k++) {
-        length += Math.hypot(pts[2 * k + 2] - pts[2 * k], pts[2 * k + 3] - pts[2 * k + 1]);
+        const x0 = pts[2 * k], y0 = pts[2 * k + 1], x1 = pts[2 * k + 2], y1 = pts[2 * k + 3];
+        if (!clip || within(x0, y0, x1, y1)) part += Math.hypot(x1 - x0, y1 - y0) * (clip ? cut[1] - cut[0] : 1);
       }
+      length += part;
+      counted += !clip || part > 0;
     }
-    const size = Math.max(length / (2 * Math.max(m, 1)), Math.sqrt(vw * vh) / 1024);
+    const size = Math.max(length / (2 * Math.max(counted, 1)), Math.sqrt(vw * vh) / 1024);
     const [cols, rows] = side(size);
     const cell = Math.min(vw / cols, vh / rows) || 1;
     // The smallest zoom draws the nodes the largest, twice the scene's radii
-    const largest = 1 / Math.sqrt(ZOOM_MIN);
+    const largest = clip ? 1 : 1 / Math.sqrt(ZOOM_MIN);
     edges = grid(frame, cols, rows, m, (j, add) => {
       const s = at(data.src, j);
+      if (!drawn(j)) return;
       if (s === at(data.tgt, j)) {
         if (!curve(j, largest)) return;
         const xs = pts.filter((_, k) => k % 2 === 0), ys = pts.filter((_, k) => k % 2 === 1);
-        add(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(at(data.y, s), ...ys));
+        const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(at(data.y, s), ...ys)];
+        if (!clip || !outside(...box)) add(...box);
         return;
       }
       const count = curve(j);
       for (let k = 0; k < count; k++) {
-        const x0 = pts[2 * k], y0 = pts[2 * k + 1], x1 = pts[2 * k + 2], y1 = pts[2 * k + 3];
+        let x0 = pts[2 * k], y0 = pts[2 * k + 1], x1 = pts[2 * k + 2], y1 = pts[2 * k + 3];
+        if (clip) {
+          if (!within(x0, y0, x1, y1)) continue;
+          const dx = x1 - x0, dy = y1 - y0;
+          [x0, y0, x1, y1] = [x0 + dx * cut[0], y0 + dy * cut[0], x0 + dx * cut[1], y0 + dy * cut[1]];
+        }
         const parts = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / cell));
         for (let p = 0; p < parts; p++) {
           const a = p / parts, b = (p + 1) / parts;
@@ -4041,15 +4493,15 @@ const fromBase64 = (text) => {
   return Uint8Array.fromBase64 ? Uint8Array.fromBase64(text) : Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 };
 
-// The plots as each comes near the view (within `NEAR` of it) or goes from it: `f(true)` or
-// `f(false)`, at first and then on each change, with one observer for them all
-const NEAR = "25%";
+// The plots as each comes near the view (within `SIGHT_MARGIN` of it) or goes from it: `f(true)`
+// or `f(false)`, at first and then on each change, with one observer for them all
+const SIGHT_MARGIN = "25%";
 let sight = null;
 const sighted = new WeakMap();
 function inSight(el, f) {
   sight ??= new IntersectionObserver((entries) => {
     for (const e of entries) sighted.get(e.target)?.(e.isIntersecting);
-  }, { rootMargin: NEAR });
+  }, { rootMargin: SIGHT_MARGIN });
   sighted.set(el, f);
   sight.observe(el);
 }
