@@ -692,6 +692,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(algorithms::contraction::block_summary, m)?)?;
     m.add_function(wrap_pyfunction!(algorithms::contraction::core_nodes, m)?)?;
     m.add_function(wrap_pyfunction!(algorithms::contraction::ego_nodes, m)?)?;
+    m.add_function(wrap_pyfunction!(algorithms::contraction::walk_sample, m)?)?;
     m.add_function(wrap_pyfunction!(algorithms::graph_ops::graph_union, m)?)?;
     m.add_function(wrap_pyfunction!(
         algorithms::graph_ops::graph_intersection,
