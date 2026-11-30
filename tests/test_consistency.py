@@ -586,8 +586,11 @@ class TestPlotTraversalBfsTree:
         import json
         import re
 
+        from edgecase.svg_renderer import _TRAVERSAL_FIELDS, _unpack_frames
+
         html = player._repr_html_()
         steps = json.loads(re.search(r"var STEPS=(\[.*?\]);", html, re.S).group(1))
+        steps = _unpack_frames(steps, _TRAVERSAL_FIELDS)
         return sorted(tuple(e) for e in steps[-1]["tree_edges"])
 
     def _graph(self):
