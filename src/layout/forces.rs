@@ -14,8 +14,8 @@
 //! tick, and below `ALPHA_MIN` with a target of 0, the layout has settled.
 //!
 //! The code is the same in any number of dimensions `D`, its tree a quadtree in two and an
-//! octree in three. In two, a run here and one in the viewer from the same start give the same
-//! positions to the bit: the arithmetic is the viewer's, step for step, in 64-bit floats. The
+//! octree in three. In either, a run here and one in the viewer from the same start give the
+//! same positions to the bit: the arithmetic is the viewer's, step for step, in 64-bit floats. The
 //! links and collisions move one node after another, each move seen by the next, so they run in
 //! order (a multilevel layout runs the links across threads instead, see `Simulation::gather`);
 //! repulsion, gravity and the moves are worked out for each node alone, across threads from
@@ -1154,39 +1154,66 @@ pub(crate) fn forces_from(base: Forces, forces: Option<&Bound<'_, PyDict>>) -> P
 }
 
 /// The viewer's simulation (`simulation(init)` in `viewer.js`), in its scene's units, with its
-/// methods: a 2D `Simulation` whose units are 10 over the nodes' mean spacing, the square root
-/// of the area of their box (or else the frame's) over their count, about the frame's center.
-/// Its runs give the viewer's positions to the bit
+/// methods: a `Simulation` of two dimensions, or of three with `z`, whose units are 10 over the
+/// nodes' mean spacing, about the frame's center (and 0 in depth). The spacing is the square root
+/// of the area of their box in x and y (or else the frame's) over their count, or in three
+/// dimensions that root over the cube root of their count (`cube_root()`). Its runs give the
+/// viewer's positions to the bit
 #[pyclass(module = "edgecase._core")]
 pub struct ForceSimulation {
-    sim: Simulation<2>,
+    sim: Either,
     scale: f64,
-    origin: [f64; 2],
+    origin: [f64; 3],
 }
 
-impl ForceSimulation {
-    fn to_sim(&self, x: f64, y: f64) -> [f64; 2] {
-        to_sim(self.origin, self.scale, x, y)
+/// The simulation in two dimensions or three
+enum Either {
+    Flat(Simulation<2>),
+    Deep(Simulation<3>),
+}
+
+/// `$body` with `$s` the simulation, of whichever dimensions
+macro_rules! either {
+    ($sim:expr, $s:ident => $body:expr) => {
+        match $sim {
+            Either::Flat($s) => $body,
+            Either::Deep($s) => $body,
+        }
+    };
+}
+
+/// The cube root of `n`, as the viewer works it out: by Newton's method from the power of 2 at or
+/// above it, in arithmetic that rounds alike everywhere, as a platform's `cbrt` needn't
+fn cube_root(n: f64) -> f64 {
+    let mut root = 1.0;
+    while root * root * root < n {
+        root *= 2.0;
     }
-}
-
-/// A point of the scene in the simulation's units
-fn to_sim(origin: [f64; 2], scale: f64, x: f64, y: f64) -> [f64; 2] {
-    [(x - origin[0]) * scale, (y - origin[1]) * scale]
-}
-
-/// The points at `x`, `y` in the simulation's units
-fn sim_positions(origin: [f64; 2], scale: f64, x: &[f64], y: &[f64]) -> PyResult<Vec<[f64; 2]>> {
-    if x.len() != y.len() {
-        return Err(PyValueError::new_err(format!(
-            "x has {} values and y {}",
-            x.len(),
-            y.len()
-        )));
+    for _ in 0..8 {
+        root = (2.0 * root + n / (root * root)) / 3.0;
     }
-    Ok(x.iter()
-        .zip(y)
-        .map(|(&x, &y)| to_sim(origin, scale, x, y))
+    root
+}
+
+/// The points at `x`, `y` (and `z`) in the simulation's units
+fn sim_positions<const D: usize>(
+    origin: [f64; 3],
+    scale: f64,
+    cols: [&[f64]; D],
+) -> PyResult<Vec<[f64; D]>> {
+    let names = ["x", "y", "z"];
+    for d in 1..D {
+        if cols[d].len() != cols[0].len() {
+            return Err(PyValueError::new_err(format!(
+                "x has {} values and {} {}",
+                cols[0].len(),
+                names[d],
+                cols[d].len()
+            )));
+        }
+    }
+    Ok((0..cols[0].len())
+        .map(|i| std::array::from_fn(|d| (cols[d][i] - origin[d]) * scale))
         .collect())
 }
 
@@ -1201,13 +1228,24 @@ fn sim_radii(scale: f64, r: &[f64], n: usize) -> PyResult<Vec<f64>> {
     }
 }
 
+impl ForceSimulation {
+    fn len(&self) -> usize {
+        either!(&self.sim, s => s.positions().len())
+    }
+
+    fn three(&self) -> bool {
+        matches!(self.sim, Either::Deep(_))
+    }
+}
+
 #[pymethods]
 impl ForceSimulation {
-    /// The nodes at `x`, `y`, of radii `r` (one, or one a node), joined by the edges from
-    /// `src` to `tgt`, in the frame `(x, y, width, height)`, in the groups of `cluster` (each
-    /// node's, 0 for none, `groups` in all), with the viewer's `forces` and the heat `alpha`
+    /// The nodes at `x`, `y` (and `z`, in three dimensions), of radii `r` (one, or one a node),
+    /// joined by the edges from `src` to `tgt`, in the frame `(x, y, width, height)`, in the
+    /// groups of `cluster` (each node's, 0 for none, `groups` in all), with the viewer's `forces`
+    /// and the heat `alpha`
     #[new]
-    #[pyo3(signature = (x, y, r, src, tgt, frame, cluster=None, groups=0, forces=None, alpha=0.1))]
+    #[pyo3(signature = (x, y, r, src, tgt, frame, cluster=None, groups=0, forces=None, alpha=0.1, z=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         x: Vec<f64>,
@@ -1220,6 +1258,7 @@ impl ForceSimulation {
         groups: usize,
         forces: Option<&Bound<'_, PyDict>>,
         alpha: f64,
+        z: Option<Vec<f64>>,
     ) -> PyResult<Self> {
         let n = x.len();
         if src.len() != tgt.len() {
@@ -1250,7 +1289,7 @@ impl ForceSimulation {
         let forces = forces_from(Forces::default(), forces)?;
 
         let (fx0, fy0, fw, fh) = frame;
-        let origin = [fx0 + fw / 2.0, fy0 + fh / 2.0];
+        let origin = [fx0 + fw / 2.0, fy0 + fh / 2.0, 0.0];
         let (mut x0, mut y0) = (f64::INFINITY, f64::INFINITY);
         let (mut x1, mut y1) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
         for (&x, &y) in x.iter().zip(&y) {
@@ -1264,7 +1303,11 @@ impl ForceSimulation {
         } else {
             fw * fh
         };
-        let spacing = (area / n.max(1) as f64).sqrt();
+        let count = n.max(1) as f64;
+        let spacing = match z {
+            Some(_) => area.sqrt() / cube_root(count),
+            None => (area / count).sqrt(),
+        };
         let scale = 10.0
             / if spacing == 0.0 || spacing.is_nan() {
                 1.0
@@ -1272,91 +1315,140 @@ impl ForceSimulation {
                 spacing
             };
 
-        let sim = Simulation::new(
-            sim_positions(origin, scale, &x, &y)?,
-            sim_radii(scale, &r, n)?,
-            src.into_iter().zip(tgt),
-            cluster.map(|c| (c, groups)),
-            forces,
-            alpha,
-        );
+        let radius = sim_radii(scale, &r, n)?;
+        let edges = src.into_iter().zip(tgt);
+        let cluster = cluster.map(|c| (c, groups));
+        let sim = match &z {
+            Some(z) => Either::Deep(Simulation::new(
+                sim_positions(origin, scale, [&x, &y, z])?,
+                radius,
+                edges,
+                cluster,
+                forces,
+                alpha,
+            )),
+            None => Either::Flat(Simulation::new(
+                sim_positions(origin, scale, [&x, &y])?,
+                radius,
+                edges,
+                cluster,
+                forces,
+                alpha,
+            )),
+        };
         Ok(Self { sim, scale, origin })
     }
 
     /// The forces of `forces` changed, the rest kept
     fn set(&mut self, forces: &Bound<'_, PyDict>) -> PyResult<()> {
-        let f = forces_from(self.sim.forces(), Some(forces))?;
-        self.sim.set_forces(f);
+        either!(&mut self.sim, s => {
+            let f = forces_from(s.forces(), Some(forces))?;
+            s.set_forces(f);
+        });
         Ok(())
     }
 
     /// Up to the heat `alpha`
     fn heat(&mut self, alpha: f64) {
-        self.sim.heat(alpha);
+        either!(&mut self.sim, s => s.heat(alpha));
     }
 
     /// The drag's heat as the target, or none
     fn hold(&mut self, on: bool) {
-        self.sim.hold(on);
+        either!(&mut self.sim, s => s.hold(on));
     }
 
-    /// Node `i` pinned at `(x, y)`, or let go with `x=None`
-    #[pyo3(signature = (i, x=None, y=None))]
-    fn pin(&mut self, i: usize, x: Option<f64>, y: Option<f64>) -> PyResult<()> {
-        let n = self.sim.positions().len();
+    /// Node `i` pinned at `(x, y)` (or `(x, y, z)`), or let go with `x=None`
+    #[pyo3(signature = (i, x=None, y=None, z=None))]
+    fn pin(&mut self, i: usize, x: Option<f64>, y: Option<f64>, z: Option<f64>) -> PyResult<()> {
+        let n = self.len();
         if i >= n {
             return Err(PyValueError::new_err(format!(
                 "node {i} is not one of the {n}"
             )));
         }
-        let at = match (x, y) {
-            (Some(x), Some(y)) => Some(self.to_sim(x, y)),
-            (None, _) => None,
-            (Some(_), None) => return Err(PyValueError::new_err("a pin needs both x and y")),
-        };
-        self.sim.pin(i, at);
+        let (origin, scale) = (self.origin, self.scale);
+        let at = |p: [f64; 3]| std::array::from_fn(|d| (p[d] - origin[d]) * scale);
+        match (&mut self.sim, x, y, z) {
+            (Either::Flat(s), None, _, _) => s.pin(i, None),
+            (Either::Deep(s), None, _, _) => s.pin(i, None),
+            (Either::Flat(s), Some(x), Some(y), None) => {
+                let p: [f64; 3] = at([x, y, 0.0]);
+                s.pin(i, Some([p[0], p[1]]));
+            }
+            (Either::Deep(s), Some(x), Some(y), Some(z)) => s.pin(i, Some(at([x, y, z]))),
+            (Either::Flat(_), ..) => {
+                return Err(PyValueError::new_err("a pin needs both x and y, and no z"))
+            }
+            (Either::Deep(_), ..) => return Err(PyValueError::new_err("a pin needs x, y and z")),
+        }
         Ok(())
     }
 
-    /// The nodes put at `x`, `y`, at rest
-    fn place(&mut self, x: Vec<f64>, y: Vec<f64>) -> PyResult<()> {
-        let n = self.sim.positions().len();
+    /// The nodes put at `x`, `y` (and `z`), at rest
+    #[pyo3(signature = (x, y, z=None))]
+    fn place(&mut self, x: Vec<f64>, y: Vec<f64>, z: Option<Vec<f64>>) -> PyResult<()> {
+        let n = self.len();
         if x.len() != n {
             return Err(PyValueError::new_err(format!(
                 "x has {} values for {n} nodes",
                 x.len()
             )));
         }
-        let pos = sim_positions(self.origin, self.scale, &x, &y)?;
-        self.sim.place(pos);
+        let (origin, scale) = (self.origin, self.scale);
+        match (&mut self.sim, z) {
+            (Either::Flat(s), None) => s.place(sim_positions(origin, scale, [&x, &y])?),
+            (Either::Deep(s), Some(z)) => s.place(sim_positions(origin, scale, [&x, &y, &z])?),
+            (Either::Flat(_), Some(_)) => {
+                return Err(PyValueError::new_err(
+                    "z is for a simulation in three dimensions",
+                ))
+            }
+            (Either::Deep(_), None) => {
+                return Err(PyValueError::new_err(
+                    "a simulation in three dimensions needs z",
+                ))
+            }
+        }
         Ok(())
     }
 
     /// The nodes' radii, one or one a node
     fn size(&mut self, r: Vec<f64>) -> PyResult<()> {
-        let radius = sim_radii(self.scale, &r, self.sim.positions().len())?;
-        self.sim.set_radii(radius);
+        let radius = sim_radii(self.scale, &r, self.len())?;
+        either!(&mut self.sim, s => s.set_radii(radius));
         Ok(())
     }
 
     /// Up to `ticks` ticks, stopping once settled: the positions in the scene's units, the heat
-    /// and whether it has settled
+    /// and whether it has settled, as `(x, y, alpha, settled)`, or in three dimensions
+    /// `(x, y, z, alpha, settled)`
     #[pyo3(signature = (ticks=1))]
-    fn step(&mut self, py: Python<'_>, ticks: usize) -> (Vec<f64>, Vec<f64>, f64, bool) {
-        let sim = &mut self.sim;
-        let settled = py.allow_threads(|| sim.step(ticks));
-        let (x, y) = self
-            .sim
-            .positions()
-            .iter()
-            .map(|p| {
-                (
-                    p[0] / self.scale + self.origin[0],
-                    p[1] / self.scale + self.origin[1],
-                )
-            })
-            .unzip();
-        (x, y, self.sim.alpha(), settled)
+    fn step(&mut self, py: Python<'_>, ticks: usize) -> PyResult<PyObject> {
+        let (origin, scale) = (self.origin, self.scale);
+        let three = self.three();
+        let (cols, alpha, settled) = either!(&mut self.sim, s => {
+            let settled = py.allow_threads(|| s.step(ticks));
+            let mut cols = vec![Vec::with_capacity(s.positions().len()); if three { 3 } else { 2 }];
+            for p in s.positions() {
+                for (d, col) in cols.iter_mut().enumerate() {
+                    col.push(p[d] / scale + origin[d]);
+                }
+            }
+            (cols, s.alpha(), settled)
+        });
+        let mut cols = cols.into_iter();
+        let (x, y) = (cols.next().unwrap(), cols.next().unwrap());
+        Ok(match cols.next() {
+            Some(z) => (x, y, z, alpha, settled)
+                .into_pyobject(py)?
+                .into_any()
+                .unbind(),
+            None => (x, y, alpha, settled)
+                .into_pyobject(py)?
+                .into_any()
+                .unbind(),
+        })
     }
 }
 
