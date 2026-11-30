@@ -81,6 +81,69 @@ def plot_defaults(summary: Any, note: Dict[str, Any]) -> Dict[str, Any]:
     return {}
 
 
+def legend_note(graph: Any, note: Dict[str, Any]) -> Dict[str, Any]:
+    """The block of the legend that says what of `graph` the summary shows, from its note (as
+    `reduced()` gives it): its title and its lines."""
+    nodes, edges = note["nodes"], note["edges"]
+    kind = note["to"]
+    if kind == "communities":
+        title = "Communities" if note["by"] is None else f"Groups by {note['by']}"
+        blocks, shown = note["blocks"], note["shown"]
+        lines = [f"{_count(blocks)} shown" if shown == blocks else f"{_of(shown, blocks)} shown"]
+        if note["shown_nodes"] == nodes:
+            lines.append(f"from {_count(nodes)} nodes, {_count(edges)} edges")
+        else:
+            lines.append(f"from {_of(note['shown_nodes'], nodes)} nodes")
+        return {"kind": "note", "title": title, "lines": lines}
+    lines = [
+        f"{_of(note['shown_nodes'], nodes)} nodes",
+        f"{_of(note['shown_edges'], edges)} edges",
+    ]
+    if kind == "core":
+        title = f"The {note['k']}-core"
+    elif kind == "ego":
+        centers = note["centers"]
+        if len(centers) == 1:
+            title = f"Around {graph.get_label_from_id(centers[0]) or centers[0]}"
+        else:
+            title = f"Around {len(centers):,} nodes"
+        radius = note["radius"]
+        lines.insert(0, f"within {radius} edge{'' if radius == 1 else 's'}")
+    else:
+        title = "Sample"
+        blocks = note["blocks"]
+        if note["by"] is None:
+            lines.append(f"from {_count(blocks)} communit{'y' if blocks == 1 else 'ies'}")
+        else:
+            lines.append(f"from {_count(blocks)} group{'' if blocks == 1 else 's'} by {note['by']}")
+            if note["left_out_nodes"]:
+                lines.append(f"{_count(note['left_out_nodes'])} with no {note['by']}")
+    return {"kind": "note", "title": title, "lines": lines}
+
+
+def _count(n: int) -> str:
+    """`n` for the legend: in full below 10,000, and to three figures above, as 21.9k or 1M."""
+    if n < 10_000:
+        return f"{n:,}"
+    # Rounded first, so that 999,999 is 1M rather than 1e+03k
+    n = round(n, 3 - len(str(n)))
+    for size, unit in ((10**9, "B"), (10**6, "M"), (10**3, "k")):
+        if n >= size:
+            return f"{n / size:g}{unit}"
+    return f"{n:,}"
+
+
+def _of(part: int, whole: int) -> str:
+    """`part` of `whole`, as "342 of 1M" (or "all 1M"), in full where the short forms would look
+    alike."""
+    short, total = _count(part), _count(whole)
+    if part == whole:
+        return f"all {total}"
+    if short == total:
+        return f"{part:,} of {whole:,}"
+    return f"{short} of {total}"
+
+
 def _whole(value: Any, name: str, least: int) -> None:
     """Raise unless `value` is a whole number of `least` or more."""
     if isinstance(value, bool) or not isinstance(value, int) or value < least:
