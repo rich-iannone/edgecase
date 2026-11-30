@@ -1211,6 +1211,53 @@ html.ec-expanded-page, html.ec-expanded-page body { overflow: hidden !important;
 .ec-viewer .ec-panel .ec-copy { padding: 6px 10px; font-weight: 600; background: color-mix(in srgb, currentColor 12%, transparent); }
 .ec-viewer .ec-status { opacity: 0.8; }
 .ec-viewer .ec-code { width: 100%; min-height: 6em; box-sizing: border-box; padding: 6px; font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: inherit; background: transparent; border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: 6px; resize: vertical; }
+.ec-viewer .ec-tip .ec-tip-note { font-size: 11px; opacity: 0.75; }
+.ec-viewer .ec-tip .ec-tip-note:not(:first-child) { margin-top: 2px; }
+.ec-player [hidden] { display: none !important; }
+.ec-player > .ec-viewer:not(:fullscreen, .ec-expanded) { border-radius: 0; }
+.ec-player > .ec-viewer::after { display: none; }
+.ec-player-steps > ec-graph { border-bottom: 1px solid var(--ecp-border); }
+.ec-player .ec-p-panel { padding: 12px 16px; border-bottom: 1px solid var(--ecp-border); box-sizing: border-box; overflow: hidden; }
+.ec-player .ec-p-badge { display: block; width: fit-content; padding: 2px 8px; border-radius: 3px; font-size: 11px; font-weight: 600; margin-bottom: 6px; background: var(--ecp-badge-bg); color: var(--ecp-accent); }
+.ec-player .ec-p-code { margin: 0; padding: 8px 12px; background: var(--ecp-code-bg); border-radius: 6px; font-size: 12.5px; line-height: 1.5; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: inherit; max-width: 100%; box-sizing: border-box; }
+.ec-player .ec-p-code code { color: inherit; background: none; padding: 0; font-size: inherit; }
+.ec-player .ec-kw { color: var(--ecp-kw); }
+.ec-player .ec-fn { color: var(--ecp-fn); }
+.ec-player .ec-str { color: var(--ecp-str); }
+.ec-player .ec-num, .ec-player .ec-bool { color: var(--ecp-num); }
+.ec-player .ec-cmt { color: var(--ecp-cmt); font-style: italic; }
+.ec-player .ec-p-narr { margin-top: 8px; font-size: 13px; color: var(--ecp-narr); font-style: italic; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.ec-player .ec-p-note { margin: 0; font-size: 14px; line-height: 1.6; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.ec-player .ec-p-delta { margin-top: 6px; font-size: 11.5px; line-height: 1.6; color: var(--ecp-narr); }
+.ec-player .ec-p-chip { display: inline-block; padding: 1px 7px; border-radius: 3px; font-size: 10.5px; font-weight: 500; margin-right: 4px; margin-bottom: 2px; }
+.ec-player .ec-p-add { background: var(--ecp-add-bg); color: var(--ecp-add); }
+.ec-player .ec-p-rm { background: var(--ecp-rm-bg); color: var(--ecp-rm); }
+.ec-player .ec-p-attr { background: var(--ecp-attr-bg); color: var(--ecp-attr); }
+.ec-player .ec-p-sel { background: var(--ecp-sel-bg); color: var(--ecp-sel); }
+.ec-player .ec-p-timeline { display: flex; height: 6px; gap: 1px; padding: 0 16px; background: var(--ecp-ctrl-bg); cursor: pointer; position: relative; }
+.ec-player .ec-p-timeline.ec-p-dense { gap: 0; }
+.ec-player .ec-p-seg { flex: 1 1 0; min-width: 0; border-radius: 1px; opacity: 0.45; transition: opacity 0.15s ease, height 0.15s ease, margin-top 0.15s ease; height: 4px; margin-top: 1px; }
+.ec-player .ec-p-seg:hover { opacity: 0.75; }
+.ec-player .ec-p-seg.ec-on { opacity: 1; height: 6px; margin-top: 0; }
+.ec-player .ec-p-bracket { position: absolute; bottom: 0; height: 2px; border-radius: 1px; opacity: 0.6; pointer-events: none; }
+.ec-player .ec-p-bar { display: flex; align-items: center; gap: 8px; }
+.ec-player .ec-p-bar button { border: none; padding: 0; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; font-size: 14px; font-family: inherit; }
+.ec-player .ec-p-bar input[type=range] { flex: 1; min-width: 0; accent-color: var(--ecp-accent); }
+.ec-player .ec-p-speed { border: 1px solid var(--ecp-border); border-radius: 4px; padding: 2px 4px; background: transparent; color: inherit; font-family: inherit; cursor: pointer; }
+.ec-player-steps .ec-p-bar { padding: 10px 16px; background: var(--ecp-ctrl-bg); }
+.ec-player-steps .ec-p-bar button { width: 30px; height: 28px; border-radius: 4px; color: #fff; background: var(--ecp-accent); }
+.ec-player-steps .ec-p-bar button:hover { opacity: 0.85; }
+.ec-player-steps .ec-p-bar .ec-p-replay { background: var(--ecp-replay); }
+.ec-player-steps .ec-p-counter { font-size: 12.5px; min-width: 80px; text-align: right; white-space: nowrap; }
+.ec-player-steps .ec-p-speed { font-size: 11.5px; }
+.ec-player-traversal .ec-p-bar, .ec-player-chain .ec-p-bar { padding: 8px 10px; font-size: 13px; }
+.ec-player-traversal .ec-p-bar button, .ec-player-chain .ec-p-bar button { width: 32px; height: 32px; flex: none; border-radius: 6px; color: var(--ecp-btn-fg); background: var(--ecp-btn-bg); }
+.ec-player-traversal .ec-p-counter, .ec-player-chain .ec-p-counter { min-width: 90px; text-align: center; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ec-player-traversal .ec-p-speed, .ec-player-chain .ec-p-speed { border-color: var(--ecp-btn-bg); font-size: 12px; }
+.ec-player .ec-p-pills { display: flex; gap: 6px; padding: 8px 10px 2px; flex-wrap: wrap; align-items: center; }
+.ec-player .ec-p-pill { padding: 3px 10px; border-radius: 12px; font: inherit; font-size: 11px; cursor: pointer; white-space: nowrap; color: inherit; background: transparent; border: 1px solid var(--ecp-btn-bg); transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease; }
+.ec-player .ec-p-pill.ec-on { background: var(--ecp-accent); color: #fff; border-color: var(--ecp-accent); }
+.ec-player .ec-p-caption { font-size: 11px; opacity: 0.7; padding: 0 10px 8px; }
 `;
 
 // The theme, "light" or "dark", or a CSS variable that holds it: the automatic theme's, whose
@@ -1218,6 +1265,23 @@ html.ec-expanded-page, html.ec-expanded-page body { overflow: hidden !important;
 function themeOf(root, theme) {
   const name = /^var\((--[\w-]+)\)$/.exec(theme ?? "");
   return name ? getComputedStyle(root).getPropertyValue(name[1]).trim() : theme;
+}
+
+// The document or the shadow root that `root` is in (as marimo shows a widget in one), whose
+// focus and full screen are the plot's, and which needs the style as well as the page
+function addStyle(root) {
+  const found = root.getRootNode();
+  const tree = found instanceof ShadowRoot ? found : document;
+  for (const at of new Set([document, tree])) {
+    if (at.getElementById("ec-viewer-style")) continue;
+    const style = document.createElement("style");
+    style.id = "ec-viewer-style";
+    style.textContent = STYLE;
+    // Before the plots' own styles, as in the page's head
+    if (at === document) document.head.appendChild(style);
+    else at.prepend(style);
+  }
+  return tree;
 }
 
 // options:
@@ -1241,19 +1305,7 @@ export function mount(root, buffer, options = {}) {
   const { header } = data;
   // The nodes that the legend hides, none at first
   data.hidden = 0;
-  // The document or the shadow root that `root` is in (as marimo shows a widget in one), whose
-  // focus and full screen are the plot's, and which needs the style as well as the page
-  const found = root.getRootNode();
-  const tree = found instanceof ShadowRoot ? found : document;
-  for (const at of new Set([document, tree])) {
-    if (at.getElementById("ec-viewer-style")) continue;
-    const style = document.createElement("style");
-    style.id = "ec-viewer-style";
-    style.textContent = STYLE;
-    // Before the plots' own styles, as in the page's head
-    if (at === document) document.head.appendChild(style);
-    else at.prepend(style);
-  }
+  const tree = addStyle(root);
   root.classList.add("ec-viewer");
   const canvas = document.createElement("canvas");
   canvas.tabIndex = 0;
@@ -1264,7 +1316,10 @@ export function mount(root, buffer, options = {}) {
     const moves = space
       ? "Drag to turn it, and right-drag or drag with Ctrl or Command to pan, or on a touch screen drag with one finger to turn it and two to pan"
       : "Drag to pan";
-    canvas.setAttribute("aria-label", `Graph of ${header.nodes} nodes and ${header.edges} edges. ${moves}; zoom with the buttons, the keys + and -, or the wheel once clicked; F for full screen; hover over a node or an edge for its details; click one to select it, with Shift to add it, Shift and drag to lasso nodes, Esc to clear; / to search the nodes; the Settings button opens the plot's controls, where the Layout tab runs a force layout, while which a node can be dragged, and switches between 2D and 3D`);
+    const rest = options.player
+      ? "the arrow keys go to the frame before and the next, Space plays or pauses the frames, and Home and End go to the first and the last"
+      : "click one to select it, with Shift to add it, Shift and drag to lasso nodes, Esc to clear; / to search the nodes; the Settings button opens the plot's controls, where the Layout tab runs a force layout, while which a node can be dragged, and switches between 2D and 3D";
+    canvas.setAttribute("aria-label", `Graph of ${header.nodes} nodes and ${header.edges} edges. ${moves}; zoom with the buttons, the keys + and -, or the wheel once clicked; F for full screen; hover over a node or an edge for its details; ${rest}`);
   };
   // In 3D a touch turns the camera rather than scrolling the page
   if (header.space) canvas.style.touchAction = "none";
@@ -1279,8 +1334,8 @@ export function mount(root, buffer, options = {}) {
   // as `highlight_edges=[(u, v)]` takes them. And the legend's swatches turned off (their places
   // plus 1, as the payload's "node_key" and "edge_key" count them), whose nodes and edges are
   // hidden, with the edges of the nodes hidden. Without a selection, the payload's own
-  // highlighting is drawn
-  const sel = header.select;
+  // highlighting is drawn. A player's frames are drawn instead (see `player()`), without one
+  const sel = options.player ? null : header.select;
   const chosen = { nodes: new Set(), edges: new Set() };
   // The state last told to the host, as JSON, and the timers of the changes settling (see `report()`)
   const told = {}, settling = {};
@@ -1807,6 +1862,9 @@ export function mount(root, buffer, options = {}) {
   // none), and the element whose tooltip is shown
   let pointer = null, hovered = null, tips, reading = null, filled = "";
   let queued = false;
+  // A player's: `tip(hovered, rows)`, the rows of the tooltip of what is hovered over, given the
+  // payload's own (see `hover()`)
+  const hooks = { tip: null };
   function hoverAt(ex, ey) {
     pointer = ex === undefined ? null : [ex, ey];
     if (queued) return;
@@ -1888,18 +1946,19 @@ export function mount(root, buffer, options = {}) {
       });
       return;
     }
-    if (!tips) return;
-    // Its rows, as text, since the values are the graph's own
+    if (!tips && !hooks.tip) return;
+    // Its rows, as text, since the values are the graph's own, and then what a player adds (see
+    // `hooks`): a row [key, null] is the key alone, and [null, text] the text alone, as a note
     if (key !== filled) {
       filled = key;
-      const rows = hovered.node !== undefined
+      let rows = !tips ? [] : hovered.node !== undefined
         ? tipRow(tips.nodes, hovered.node)
         : tipRow(tips.edges, edgeRow ? edgeRow[hovered.edge] : hovered.edge);
+      if (hooks.tip) rows = hooks.tip(hovered, rows);
       tip.replaceChildren(...rows.map(([k, v]) => {
-        const line = document.createElement("div");
-        const name = document.createElement("b");
-        name.textContent = k;
-        line.append(name, `: ${v}`);
+        const line = el("div", k === null ? "ec-tip-note" : undefined);
+        if (k !== null) line.append(el("b", undefined, k));
+        if (v !== null) line.append(k === null ? v : `: ${v}`);
         return line;
       }));
     }
@@ -1921,14 +1980,15 @@ export function mount(root, buffer, options = {}) {
   const idOf = (i) => String((BigInt(at(data.node_id_hi, i)) << 32n) | BigInt(at(data.node_id, i)));
   function relook() {
     const n = header.nodes, m = header.edges;
-    let hidden = 0, edgeHidden = null;
+    // Those that a player's frame hides as well (see `setLook()`)
+    let hidden = orig.hidden, edgeHidden = null;
     const active = filters.filter(narrowed);
     if (off.size || active.length) {
       const nodeTests = active.filter((q) => q.col.of === "nodes").map(within);
       const edgeTests = active.filter((q) => q.col.of === "edges").map(within);
       hidden = new Float32Array(n);
       for (let i = 0; i < n; i++) {
-        if ((off.size && off.has(at(data.node_key, i))) || !nodeTests.every((t) => t(i))) hidden[i] = 1;
+        if (at(orig.hidden, i) > 0 || (off.size && off.has(at(data.node_key, i))) || !nodeTests.every((t) => t(i))) hidden[i] = 1;
       }
       edgeHidden = new Uint8Array(m);
       for (let j = 0; j < m; j++) {
@@ -2253,7 +2313,7 @@ export function mount(root, buffer, options = {}) {
       "+": () => zoomBy(1.5), "=": () => zoomBy(1.5), "-": () => zoomBy(1 / 1.5), "0": reset,
       ArrowLeft: () => panBy(40, 0), ArrowRight: () => panBy(-40, 0),
       ArrowUp: () => panBy(0, 40), ArrowDown: () => panBy(0, -40),
-      f: toggleFull, F: toggleFull, c: () => capture(), C: () => capture(),
+      f: toggleFull, F: toggleFull, ...(options.player ? {} : { c: () => capture(), C: () => capture() }),
     };
     if (keys[e.key] && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
@@ -2286,6 +2346,8 @@ export function mount(root, buffer, options = {}) {
     fullButton,
     panelButton,
   );
+  // A player's plot has neither the controls nor "Capture view", as its frames draw it
+  if (options.player) panelButton.hidden = true;
   (sel ? lassoButton : fullButton).classList.add("ec-apart");
   root.append(controls);
   const search = sel ? searchPill() : null;
@@ -2764,7 +2826,8 @@ export function mount(root, buffer, options = {}) {
   // Where the buttons would reach down to the legend, the camera leaves them (the View tab and
   // `C` still capture)
   function fitButtons() {
-    cameraButton.hidden = false;
+    cameraButton.hidden = Boolean(options.player);
+    if (options.player) return;
     const band = legend && !root.classList.contains("ec-legend-off") ? parseFloat(root.style.getPropertyValue("--ec-legend-h")) || 0 : 0;
     cameraButton.hidden = controls.offsetTop + controls.offsetHeight > root.clientHeight - band;
   }
@@ -3733,8 +3796,30 @@ export function mount(root, buffer, options = {}) {
     return name;
   };
 
+  // For a player (see `player()`): its frame's columns, which stand for the payload's own; colors
+  // added to the table, in each theme, given as RGBA from 0 to 1, the first one's index back; and
+  // the tooltip shown again, for a frame that changes what it says
+  function setLook(cols) {
+    Object.assign(orig, cols);
+    relook();
+  }
+  function addColors(light, dark) {
+    const first = header.colors.light.length;
+    header.colors.light.push(...light);
+    header.colors.dark.push(...dark);
+    shown = null;
+    applyTheme();
+    redraw();
+    return first;
+  }
+  function retip() {
+    filled = null;
+    if (pointer) hover();
+  }
+
   return {
     camera: cam, redraw, reset, renderer: r, data, labels: words, controls: { ...panelControls, open: setOpen },
+    player: { setLook, addColors, retip, hooks, idOf, edgeRow },
     selection: { nodes: () => [...chosen.nodes], edges: () => [...chosen.edges], choose, clickAt, setLasso },
     legend: { off: () => [...off], toggle: toggleKey },
     filters: filterControls,
@@ -4730,6 +4815,497 @@ function hold(h) {
 }
 const letGo = (h) => holders.delete(h);
 
+// The players at scale (see `player.py`): a player's chrome around its <ec-graph>, as the SVG
+// player has it, and each frame's states drawn through the viewer's columns (see `setLook()`)
+const PLAYER_ICONS = {
+  prev: '<rect x="1" y="1.5" width="2" height="9"/><path d="M11 1.5v9L4 6z"/>',
+  next: '<path d="M1 1.5v9L8 6z"/><rect x="9" y="1.5" width="2" height="9"/>',
+  play: '<path d="M2.5 1v10L11 6z"/>',
+  pause: '<rect x="2" y="1.5" width="3" height="9"/><rect x="7" y="1.5" width="3" height="9"/>',
+};
+const playerIcon = (name) => `<svg viewBox="0 0 12 12" width="12" height="12" fill="currentColor" aria-hidden="true">${PLAYER_ICONS[name]}</svg>`;
+
+// A step's Python code, highlighted as the SVG player's `hlPy()` does it, as text and spans
+const PY_TOKENS = /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(#[^\n]*)|(\b(?:import|from|as|def|class|return|if|elif|else|for|in|while|with|try|except|raise|pass|break|continue|and|or|not|is|lambda|yield|global|nonlocal|assert|del)\b)|(\b(?:True|False|None)\b)|(\b\d+\.?\d*\b)|([a-zA-Z_]\w*(?=\s*\())/g;
+const PY_CLASSES = ["ec-str", "ec-cmt", "ec-kw", "ec-bool", "ec-num", "ec-fn"];
+function highlighted(code) {
+  const out = [];
+  let last = 0;
+  for (const m of code.matchAll(PY_TOKENS)) {
+    if (m.index > last) out.push(code.slice(last, m.index));
+    out.push(el("span", PY_CLASSES[m.slice(1).findIndex((v) => v !== undefined)], m[0]));
+    last = m.index + m[0].length;
+  }
+  if (last < code.length) out.push(code.slice(last));
+  return out;
+}
+
+// "#rgb" or "#rrggbb" as RGB from 0 to 1
+function hexRgb(hex) {
+  let h = hex.slice(1);
+  if (h.length < 6) h = [...h].map((c) => c + c).join("");
+  return [0, 2, 4].map((k) => parseInt(h.slice(k, k + 2), 16) / 255);
+}
+
+// The states of frame k, nodes then edges, a byte each (see `player.py`): from the keyframe before
+// it through the changes since, or on from the frame before where that's nearer
+function frameStates(P) {
+  const size = P.nodes.length + P.edges.length / 2;
+  const bytes = [];
+  let cur = null, last = -1;
+  function varint(b, pos) {
+    let v = 0, mul = 1, c;
+    do {
+      c = b[pos++];
+      v += (c & 127) * mul;
+      mul *= 128;
+    } while (c & 128);
+    return [v, pos];
+  }
+  function apply(k) {
+    const b = (bytes[k] ??= fromBase64(P.states[k]));
+    let pos = 1, i, step;
+    if (b[0] === 0) {
+      for (i = 0; pos < b.length; i += step) {
+        [step, pos] = varint(b, pos);
+        cur.fill(b[pos++], i, i + step);
+      }
+    } else {
+      for (i = -1; pos < b.length;) {
+        [step, pos] = varint(b, pos);
+        i += step + 1;
+        cur[i] = b[pos++];
+      }
+    }
+  }
+  return (k) => {
+    if (k === last) return cur;
+    let from = last + 1;
+    const key = P.keys.findLast((q) => q <= k);
+    if (!cur || k < last || key > last) {
+      cur ??= new Uint8Array(size);
+      from = key;
+    }
+    for (let q = from; q <= k; q++) apply(q);
+    last = k;
+    return cur;
+  };
+}
+
+// What the viewer draws for each state (see `_steps_styles()` in `player.py`), as columns for
+// `setLook()`: the payload's nodes and edges matched to the scene's, the states' colors added to
+// the viewer's table, and for each frame's states the columns, those the same as the frame
+// before's being the same arrays (which the viewer doesn't upload again). A state without a style,
+// or of no opacity, hides its node or edge, and a hidden node its edges. Glows and rings are
+// borders, as the viewer draws no more around a node
+function frameLook(P, viewer) {
+  const { data, player: api } = viewer;
+  const n = data.header.nodes, m = data.header.edges, N = P.nodes.length;
+  const place = new Map((P.ids ?? P.nodes).map((id, p) => [String(id), p]));
+  const nodeAt = Int32Array.from({ length: n }, (_, i) => place.get(api.idOf(i)) ?? -1);
+  // The scene's edges by their ends, either way round, taking the payload's in turn, as parallel
+  // edges that the payload has as one all take it
+  const pairs = new Map();
+  for (let e = 0; e < P.edges.length / 2; e++) {
+    const key = P.edges[2 * e] * N + P.edges[2 * e + 1];
+    if (!pairs.has(key)) pairs.set(key, []);
+    pairs.get(key).push(e);
+  }
+  const used = new Map();
+  const edgeAt = Int32Array.from({ length: m }, (_, j) => {
+    const a = nodeAt[at(data.src, j)], b = nodeAt[at(data.tgt, j)];
+    if (a < 0 || b < 0) return -1;
+    const key = pairs.has(a * N + b) ? a * N + b : b * N + a;
+    const list = pairs.get(key);
+    if (!list) return -1;
+    const k = used.get(key) ?? 0;
+    used.set(key, k + 1);
+    return list[Math.min(k, list.length - 1)];
+  });
+  const num = (col, i, none) => (col === null ? none : at(col, i));
+  const base = { r: data.r, width: data.width, border: data.border, bw: data.border_width, bo: data.border_opacity, label: data.label_color };
+
+  const light = [], dark = [];
+  const both = (v) => (Array.isArray(v) ? v : [v, v]);
+  const color = (pair, alpha) => {
+    const [a, b] = both(alpha);
+    light.push([...hexRgb(pair[0]), a]);
+    dark.push([...hexRgb(pair[1]), b]);
+    return light.length - 1;
+  };
+  const nodeStyle = (s) => {
+    if (!s || Math.max(...both(s.opacity)) <= 0) return null;
+    const out = { fill: color(s.fill, s.opacity), label: color(s.label_fill ?? P.ink, s.label), r: s.r ?? 1, border: null, bw: 0, bo: 0 };
+    if (s.stroke) Object.assign(out, { border: color(s.stroke, 1), bw: 2, bo: 1 });
+    else if (s.ring) Object.assign(out, { border: color(s.ring[0], 1), bw: 2, bo: s.ring[1] });
+    else if (s.glow) Object.assign(out, { border: color(s.glow[0], 1), bw: 3, bo: s.glow[1] });
+    return out;
+  };
+  const edgeStyle = (s) => {
+    const o = s ? both(s.opacity).map((v) => v * (s.line ?? 1)) : [0];
+    if (Math.max(...o) <= 0) return null;
+    return { color: color(s.color, o), width: s.width, min: s.min_width ?? 0 };
+  };
+  const nodeStyles = Array.from({ length: 256 }, (_, c) => nodeStyle(P.styles.nodes[c]));
+  const edgeStyles = Array.from({ length: 256 }, (_, c) => edgeStyle(P.styles.edges[c]));
+  // States 128 to 255, t of the way along the metric's ramp, each channel rounded
+  const metric = P.styles.metric;
+  if (metric) {
+    const ends = [metric.from, metric.to].map((pair) => pair.map((hex) => hexRgb(hex).map((c) => Math.round(c * 255))));
+    const hex = (t, th) => `#${ends[0][th].map((c, q) => Math.round(c + (ends[1][th][q] - c) * t).toString(16).padStart(2, "0")).join("")}`;
+    for (let c = 128; c < 256; c++) {
+      const t = (c - 128) / 127, pair = [hex(t, 0), hex(t, 1)];
+      nodeStyles[c] = { fill: color(pair, 1), label: color(P.ink, 1), r: metric.r[0] + (metric.r[1] - metric.r[0]) * t, border: null, bw: 0, bo: 0 };
+      edgeStyles[c] = { color: color(pair, metric.line), width: metric.width[0] + (metric.width[1] - metric.width[0]) * t, min: 0 };
+    }
+  }
+  const first = api.addColors(light, dark);
+
+  const same = (a, b) => b !== undefined && a.length === b.length && a.every((v, i) => v === b[i]);
+  let before = {};
+  function cols(states) {
+    const fill = new Uint32Array(n), border = new Uint32Array(n), label = new Uint32Array(n);
+    const bw = new Float32Array(n), bo = new Float32Array(n), r = new Float32Array(n), hidden = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const p = nodeAt[i], s = p < 0 ? null : nodeStyles[states[p]];
+      r[i] = at(base.r, i) * (s ? s.r : 1);
+      if (!s) {
+        hidden[i] = 1;
+        continue;
+      }
+      fill[i] = first + s.fill;
+      label[i] = first + s.label;
+      if (s.border === null) {
+        border[i] = num(base.border, i, 0);
+        bw[i] = num(base.bw, i, 0);
+        bo[i] = num(base.bo, i, 0);
+      } else {
+        [border[i], bw[i], bo[i]] = [first + s.border, s.bw, s.bo];
+      }
+    }
+    const edgeColor = new Uint32Array(m), width = new Float32Array(m), opacity = new Float32Array(m);
+    for (let j = 0; j < m; j++) {
+      const e = edgeAt[j], s = e < 0 ? null : edgeStyles[states[N + e]];
+      width[j] = at(base.width, j);
+      if (!s || hidden[at(data.src, j)] || hidden[at(data.tgt, j)]) continue;
+      edgeColor[j] = first + s.color;
+      width[j] = Math.max(width[j] * s.width, s.min);
+      opacity[j] = 1;
+    }
+    const now = { fill, border, border_width: bw, border_opacity: bo, r, hidden, label_color: base.label === null ? null : label, color: edgeColor, width, opacity };
+    for (const name in now) {
+      if (now[name] !== null && same(now[name], before[name])) now[name] = before[name];
+    }
+    before = now;
+    return now;
+  }
+  return { cols, nodeAt, edgeAt };
+}
+
+// The chrome of a player, `P` its frames (see `player.py`), around `plot`, its <ec-graph>, in the
+// player's box (a parent of class "ec-player", or one made for it): for `play()`, the step's code
+// and narration, a timeline of the steps and the controls; for `plot_traversal()`, the controls
+// and a caption; for `record_traversal().plot()`, a pill for each step and the controls. Its keys,
+// those of the SVG player, are the box's (and the page's, with the pointer over the box). It gives
+// `attach(viewer)`, which draws the frames in the viewer once it has mounted
+function player(plot, P) {
+  const kind = P.player, steps = kind === "steps", F = P.frames.length;
+  let box = plot.parentElement;
+  if (!box?.classList.contains("ec-player")) {
+    box = el("div", "ec-player");
+    plot.before(box);
+    box.append(plot);
+  }
+  box.classList.add(`ec-player-${kind}`);
+  addStyle(plot);
+  const fmt = (v) => v.toLocaleString("en-US");
+  let k = 0, timer = null, viewer = null, look = null, states = null;
+  const statesOf = (f) => (states ??= frameStates(P))(f);
+  const button = (className, title, text) => {
+    const b = el("button", className, text);
+    b.type = "button";
+    b.title = title;
+    b.setAttribute("aria-label", title);
+    return b;
+  };
+  const parts = [];
+
+  // The step's panel and the timeline
+  let panel, badge, code, codeText, narr, note, delta, timeline, segs = [], brackets = [];
+  if (steps) {
+    panel = el("div", "ec-p-panel");
+    badge = el("span", "ec-p-badge");
+    code = el("pre", "ec-p-code");
+    codeText = el("code");
+    code.append(codeText);
+    narr = el("div", "ec-p-narr");
+    note = el("p", "ec-p-note");
+    delta = el("div", "ec-p-delta");
+    panel.append(badge, code, narr, note, delta);
+    timeline = el("div", F > 150 ? "ec-p-timeline ec-p-dense" : "ec-p-timeline");
+    const tone = (meta) => P.timeline[meta.kind] ?? P.timeline[""];
+    const firsts = new Map();
+    segs = P.frames.map((meta, f) => {
+      const seg = el("div", "ec-p-seg");
+      const [a, b] = meta.span ?? [P.at[f], P.at[f]];
+      seg.style.flexGrow = String(b - a + 1);
+      seg.style.background = tone(meta);
+      seg.title = (a === b ? "" : `Steps ${fmt(a + 1)}\u2013${fmt(b + 1)}: `) + `${meta.kind}: ${meta.method}()`;
+      seg.addEventListener("click", () => {
+        stop();
+        show(f);
+      });
+      if (meta.group !== undefined && !firsts.has(meta.group)) firsts.set(meta.group, f);
+      return seg;
+    });
+    timeline.append(...segs);
+    if (P.sampled) timeline.title = `${fmt(P.steps)} steps, shown in ${fmt(F)} frames`;
+    // A bracket under the frames of each group, those of a step that has many
+    for (const [group, f] of firsts) {
+      let to = f;
+      while (to + 1 < F && P.frames[to + 1].group === group) to++;
+      const b = el("div", "ec-p-bracket");
+      b.style.background = tone(P.frames[f]);
+      timeline.append(b);
+      brackets.push({ group, from: f, to, el: b });
+    }
+    if (brackets.length) {
+      new ResizeObserver(() => {
+        for (const b of brackets) {
+          const a = segs[b.from], z = segs[b.to];
+          b.el.style.left = `${a.offsetLeft}px`;
+          b.el.style.width = `${z.offsetLeft + z.offsetWidth - a.offsetLeft}px`;
+        }
+      }).observe(timeline);
+    }
+    parts.push(panel, timeline);
+  }
+  function fill(meta) {
+    badge.textContent = meta.badge;
+    const annotate = meta.kind === "annotate";
+    code.hidden = narr.hidden = annotate;
+    note.hidden = !annotate;
+    if (annotate) {
+      note.textContent = note.title = meta.narration;
+    } else {
+      codeText.replaceChildren(...highlighted(meta.code));
+      code.title = meta.code;
+      narr.textContent = narr.title = meta.narration;
+    }
+    const chips = meta.chips ?? [];
+    delta.replaceChildren(...chips.flatMap(([type, text], i) => [...(i ? [" "] : []), el("span", `ec-p-chip ec-p-${type}`, text)]));
+  }
+  // The panel is as tall as the tallest frame's needs, at its width, so that the controls don't
+  // move as the frames change
+  let fitWidth = -1;
+  function fitPanel() {
+    if (!panel.clientWidth) return;
+    panel.style.height = "auto";
+    let tallest = 0;
+    const seen = new Set();
+    for (const meta of P.frames) {
+      const key = JSON.stringify([meta.kind, meta.badge, meta.code, meta.narration, meta.chips]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      fill(meta);
+      tallest = Math.max(tallest, panel.offsetHeight);
+    }
+    panel.style.height = `${tallest}px`;
+    fill(P.frames[k]);
+  }
+
+  // The pills, for the chain
+  let pills = [];
+  if (kind === "chain") {
+    const row = el("div", "ec-p-pills");
+    pills = P.frames.map((meta, f) => {
+      const [a, b] = meta.span ?? [P.at[f], P.at[f]];
+      const pill = button("ec-p-pill", (a === b ? "" : `Steps ${fmt(a + 1)}\u2013${fmt(b + 1)}: `) + meta.op, meta.short);
+      pill.addEventListener("click", () => {
+        stop();
+        show(f);
+      });
+      return pill;
+    });
+    row.append(...pills);
+    parts.push(row);
+  }
+
+  // The controls
+  const bar = el("div", "ec-p-bar");
+  const playButton = button(undefined, "Play / Pause (Space)");
+  const range = el("input");
+  Object.assign(range, { type: "range", min: "0", max: String(F - 1), step: "1", value: "0" });
+  range.setAttribute("aria-label", "Step");
+  const counter = el("span", "ec-p-counter");
+  const speed = el("select", "ec-p-speed");
+  speed.title = "Playback speed";
+  speed.setAttribute("aria-label", "Playback speed");
+  for (const [label, ms] of P.speeds) {
+    const o = el("option", undefined, label);
+    o.value = String(ms);
+    o.selected = ms === P.speed;
+    speed.append(o);
+  }
+  let prevButton = null, nextButton = null, replayButton = null;
+  if (steps) {
+    prevButton = button(undefined, "Previous step (\u2190)");
+    prevButton.innerHTML = playerIcon("prev");
+    nextButton = button(undefined, "Next step (\u2192)");
+    nextButton.innerHTML = playerIcon("next");
+    replayButton = button("ec-p-replay", "Replay from start (Home)", "\u21ba");
+    bar.append(prevButton, playButton, nextButton, replayButton);
+  } else {
+    bar.append(playButton);
+  }
+  bar.append(range, counter, speed);
+  parts.push(bar);
+  if (kind === "traversal" && P.label) parts.push(el("div", "ec-p-caption", P.label));
+  plot.after(...parts);
+
+  const setPlaying = (on) => {
+    if (steps) playButton.innerHTML = playerIcon(on ? "pause" : "play");
+    else playButton.textContent = on ? "\u25ae\u25ae" : "\u25b6";
+  };
+  function counted(f) {
+    const [a, b] = P.frames[f].span ?? [P.at[f], P.at[f]];
+    // The traversal's frame k is after k visits, "Step k"
+    const off = steps || kind === "chain" ? 1 : 0, total = fmt(P.steps - 1 + off);
+    return a === b ? `Step ${fmt(a + off)} / ${total}` : `Steps ${fmt(a + off)}\u2013${fmt(b + off)} / ${total}`;
+  }
+  function show(f) {
+    k = f;
+    const meta = P.frames[k];
+    range.value = String(k);
+    counter.textContent = counted(k);
+    if (steps) {
+      fill(meta);
+      segs.forEach((s, q) => s.classList.toggle("ec-on", q === k));
+      for (const b of brackets) b.el.style.opacity = b.group === meta.group ? "1" : "0.4";
+      const end = k >= F - 1;
+      replayButton.hidden = !(end && timer === null);
+      nextButton.hidden = end;
+    }
+    pills.forEach((p, q) => p.classList.toggle("ec-on", q === k));
+    draw();
+  }
+  function draw() {
+    if (!look) return;
+    viewer.player.setLook(look.cols(statesOf(k)));
+    viewer.player.retip();
+  }
+  const tick = () => (k < F - 1 ? show(k + 1) : stop());
+  function stop() {
+    if (timer !== null) clearInterval(timer);
+    timer = null;
+    setPlaying(false);
+    if (steps) {
+      replayButton.hidden = k < F - 1;
+      nextButton.hidden = k >= F - 1;
+    }
+  }
+  function start() {
+    if (k >= F - 1) show(0);
+    setPlaying(true);
+    if (steps) {
+      replayButton.hidden = true;
+      nextButton.hidden = false;
+    }
+    timer = setInterval(tick, Number(speed.value));
+  }
+  const go = (f) => {
+    stop();
+    show(Math.max(0, Math.min(F - 1, f)));
+  };
+  playButton.addEventListener("click", () => (timer === null ? start() : stop()));
+  prevButton?.addEventListener("click", () => go(k - 1));
+  nextButton?.addEventListener("click", () => go(k + 1));
+  replayButton?.addEventListener("click", () => go(0));
+  range.addEventListener("input", () => go(Number(range.value)));
+  speed.addEventListener("change", () => {
+    if (timer === null) return;
+    clearInterval(timer);
+    timer = setInterval(tick, Number(speed.value));
+  });
+
+  // The keys, within the box (before the viewer's own, whose arrows would pan), and from the page
+  // while the pointer is over the box
+  const actions = { ArrowLeft: () => go(k - 1), ArrowRight: () => go(k + 1), " ": () => playButton.click(), Home: () => go(0), End: () => go(F - 1) };
+  function onKey(e) {
+    const tag = e.target.tagName;
+    if (e.ctrlKey || e.metaKey || e.altKey || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    const act = actions[e.key];
+    if (!act || (e.key === " " && tag === "BUTTON")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    act();
+  }
+  box.addEventListener("keydown", onKey, true);
+  document.addEventListener("keydown", (e) => {
+    if (box.isConnected && (e.target === document.body || e.target === document.documentElement) && box.matches(":hover")) onKey(e);
+  });
+
+  // The tooltips' notes: the node's or the edge's state in the frame, with a node's place in the
+  // visit order and a value that the step gives it; `play()`'s nodes and edges by label
+  const ranks = new Map();
+  const rankOf = (key, order) => {
+    if (!ranks.has(key)) {
+      const r = new Map();
+      order.forEach((p, q) => (r.has(p) ? null : r.set(p, q)));
+      ranks.set(key, r);
+    }
+    return ranks.get(key);
+  };
+  const valuesOf = new WeakMap();
+  function tipRows(hovered, rows) {
+    const meta = P.frames[k], now = statesOf(k);
+    const words = (text) => (text ? [[null, text]] : []);
+    if (hovered.node !== undefined) {
+      const p = look.nodeAt[hovered.node];
+      if (p < 0) return rows;
+      const c = now[p];
+      let text = P.tips?.nodes[c] ?? null;
+      if (c >= 128 && meta.values) {
+        if (!valuesOf.has(meta)) valuesOf.set(meta, new Map(meta.values.nodes.map((q, i) => [q, meta.values.v[i]])));
+        const v = valuesOf.get(meta).get(p);
+        if (v !== undefined) text = `${meta.values.name} = ${v.toFixed(3)}`;
+      }
+      if (text && (c === 3 || c === 4)) {
+        let rank, visits;
+        if (steps && meta.group !== undefined && P.groups[meta.group]?.order) [rank, visits] = [rankOf(meta.group, P.groups[meta.group].order).get(p), meta.visits];
+        else if (kind === "traversal") [rank, visits] = [rankOf("", P.order).get(p), P.at[k]];
+        if (rank !== undefined && rank < visits) text += ` (#${rank + 1})`;
+      }
+      return [...(steps ? [[P.nodes[p], null]] : rows), ...words(text)];
+    }
+    const e = look.edgeAt[hovered.edge];
+    if (e < 0) return rows;
+    const head = steps ? [[`${P.nodes[P.edges[2 * e]]} \u2192 ${P.nodes[P.edges[2 * e + 1]]}`, null]] : rows;
+    return [...head, ...words(P.tips?.edges[now[P.nodes.length + e]])];
+  }
+
+  show(0);
+  stop();
+  if (steps) {
+    new ResizeObserver(() => {
+      if (panel.clientWidth !== fitWidth) {
+        fitWidth = panel.clientWidth;
+        fitPanel();
+      }
+    }).observe(box);
+  }
+  if (P.auto_play) start();
+  return {
+    attach(v) {
+      if (!v || viewer) return;
+      viewer = v;
+      look = frameLook(P, v);
+      v.player.hooks.tip = tipRows;
+      draw();
+    },
+  };
+}
+
 // <ec-graph>, a plot (see `emit_viewer()` in `svg_renderer.py`): it holds the payload, the
 // tooltips and the labels' texts in scripts, with the options as JSON, and mounts the viewer once
 // it first comes near the view, as its `viewer` (what `mount()` returns). Defined once on a page,
@@ -4745,13 +5321,19 @@ class GraphElement extends HTMLElement {
   connectedCallback() {
     if (this.#seen) return;
     this.#seen = true;
-    const watch = () => inSight(this, (on) => {
-      if (!on || this.viewer !== undefined) return;
-      const payload = fromBase64(this.querySelector("script.ec-payload").textContent);
-      this.viewer = mount(this, payload.buffer, JSON.parse(this.querySelector("script.ec-options").textContent));
-      for (const [name, value] of Object.entries(this.#wanted)) this.viewer?.state.set(name, value);
-      this.#wanted = {};
-    });
+    const watch = () => {
+      // A player's chrome comes at once, and its frames are drawn once the viewer mounts
+      const frames = this.querySelector("script.ec-frames");
+      if (frames && !this.player) this.player = player(this, JSON.parse(frames.textContent));
+      inSight(this, (on) => {
+        if (!on || this.viewer !== undefined) return;
+        const payload = fromBase64(this.querySelector("script.ec-payload").textContent);
+        this.viewer = mount(this, payload.buffer, JSON.parse(this.querySelector("script.ec-options").textContent));
+        this.player?.attach(this.viewer);
+        for (const [name, value] of Object.entries(this.#wanted)) this.viewer?.state.set(name, value);
+        this.#wanted = {};
+      });
+    };
     // Its scripts come after it, so while the page is loading they may not be in yet
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", watch, { once: true });
     else watch();
