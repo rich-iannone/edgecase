@@ -13,6 +13,7 @@ mod payload;
 mod pyfmt;
 mod raster;
 mod shade;
+mod space;
 mod svg;
 mod tips;
 
@@ -219,6 +220,8 @@ pub struct Scene {
     labels: Option<Labels>,
     edges: Edges,
     edge_labels: Option<Vec<Option<String>>>,
+    /// A 3D scene's layout and home turn, which its nodes' positions are projected from
+    space: Option<space::Space>,
 }
 
 #[pymethods]
@@ -274,6 +277,17 @@ impl Scene {
             labels: None,
             edges: Edges::default(),
             edge_labels: None,
+            space: None,
+        }
+    }
+
+    /// 3 for a scene drawn from 3D positions, projected, and 2 otherwise
+    #[getter]
+    fn dim(&self) -> u8 {
+        if self.space.is_some() {
+            3
+        } else {
+            2
         }
     }
 
