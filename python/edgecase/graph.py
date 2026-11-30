@@ -963,14 +963,7 @@ class Graph:
 
         # Build sub-steps
         sub_steps = []
-        visited_so_far: set = set()
         for i, lbl in enumerate(labels):
-            visited_so_far.add(lbl)
-            frontier = set()
-            for v in visited_so_far:
-                for nb in adjacency.get(v, []):
-                    if nb not in visited_so_far:
-                        frontier.add(nb)
             parent = parent_of.get(lbl)
             if parent is None:
                 sub_code = f"visit {lbl}"
