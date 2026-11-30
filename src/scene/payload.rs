@@ -38,6 +38,13 @@
 // are drawn ("limit", null for all) and what that is when `max_labels=` doesn't say ("auto"), and
 // the columns "label_order", the nodes in order of priority (see `labels.rs`), and "label_color".
 // Their texts aren't in the payload (see `Scene.label_texts`).
+//
+// A 3D scene, which the viewer projects itself, has "space": the middle of the layout's box
+// ("center"), the radius about it that holds every node, and the home turn ("yaw" and "pitch", in
+// degrees); and the nodes' positions in the layout, with "z", for "x" and "y". Their "r",
+// "border_width", "fill", "border" and "label_color", and the edges' "opacity", are as they are
+// before the perspective grows them and the depth fades them, and "node_level" has each node's
+// level with highlighting. The viewer orders the nodes by their depth, so there is no "order".
 use super::{css, Scene};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -85,17 +92,33 @@ pub fn payload(scene: &Scene) -> PyResult<Vec<u8>> {
     let (nodes, edges) = (&scene.nodes, &scene.edges);
     let n = nodes.ids.len();
     let m = edges.src.len();
-    let mut columns: Vec<(&str, Column)> = vec![
-        ("x", f32s(&nodes.x)),
-        ("y", f32s(&nodes.y)),
-        ("r", f32s(&nodes.r)),
-        ("fill", u32s(&nodes.fill)),
-        ("border", u32s(&nodes.border)),
-        ("border_width", f32s(&nodes.border_width)),
-        ("border_opacity", f32s(&nodes.border_opacity)),
-    ];
+    let unseen = scene.unseen.as_ref();
+    let mut columns: Vec<(&str, Column)> = match unseen {
+        Some(u) => vec![
+            ("x", f32s(&u.x)),
+            ("y", f32s(&u.y)),
+            ("z", f32s(&u.z)),
+            ("r", f32s(&u.r)),
+            ("fill", u32s(&u.fill)),
+            ("border", u32s(&u.border)),
+            ("border_width", f32s(&u.border_width)),
+        ],
+        None => vec![
+            ("x", f32s(&nodes.x)),
+            ("y", f32s(&nodes.y)),
+            ("r", f32s(&nodes.r)),
+            ("fill", u32s(&nodes.fill)),
+            ("border", u32s(&nodes.border)),
+            ("border_width", f32s(&nodes.border_width)),
+        ],
+    };
+    columns.push(("border_opacity", f32s(&nodes.border_opacity)));
+    if let Some(level) = unseen.and_then(|u| u.level.as_ref()) {
+        let level: Vec<usize> = level.iter().map(|&l| l as usize).collect();
+        columns.push(("node_level", u32s(&level)));
+    }
     // The order in which the nodes are drawn, the highlighted ones last, unless it's theirs
-    if nodes.order.iter().enumerate().any(|(i, &k)| i != k) {
+    if unseen.is_none() && nodes.order.iter().enumerate().any(|(i, &k)| i != k) {
         columns.push(("order", u32s(&nodes.order)));
     }
     // The edges in the order in which they are drawn, the highlighted ones last. How far each
@@ -108,13 +131,20 @@ pub fn payload(scene: &Scene) -> PyResult<Vec<u8>> {
         ("tgt", u32s(&in_order(&edges.tgt, order))),
         ("color", u32s(&in_order(&edges.color, order))),
         ("width", f32s(&in_order(&edges.width, order))),
-        ("opacity", f32s(&in_order(&edges.opacity, order))),
+        (
+            "opacity",
+            f32s(&in_order(
+                unseen.map_or(&edges.opacity, |u| &u.opacity),
+                order,
+            )),
+        ),
         ("bow", f32s(&bow)),
         ("loop_size", f32s(&in_order(&edges.loop_size, order))),
     ]);
     if let Some(labels) = &scene.labels {
         columns.push(("label_order", u32s(&labels.order)));
-        columns.push(("label_color", u32s(&labels.colors)));
+        let colors = unseen.map_or(&labels.colors, |u| &u.label_color);
+        columns.push(("label_color", u32s(colors)));
     }
     let controls = scene.controls.as_ref();
     if let Some((level, base_width)) = controls.and_then(|c| c.highlight.as_ref()) {
@@ -246,6 +276,12 @@ pub fn payload(scene: &Scene) -> PyResult<Vec<u8>> {
                 "integer": f.integer,
                 "missing": f.values.iter().filter(|v| v.is_nan()).count(),
             })).collect::<Vec<_>>()),
+            "space": scene.space.as_ref().filter(|_| unseen.is_some()).map(|s| json!({
+                "center": s.center,
+                "radius": s.radius,
+                "yaw": s.yaw,
+                "pitch": s.pitch,
+            })),
             "cluster": cluster.map(|(name, of)| json!({
                 "name": name,
                 "count": of.iter().max(),
