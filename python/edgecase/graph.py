@@ -4617,24 +4617,34 @@ class Graph:
             whole. `"communities"` draws a node for each of the communities that `cmty_louvain()`
             finds (with its fixed seed), its area in proportion to its number of nodes, and an
             edge between two communities that edges run between, its width in proportion to their
-            number. A directed graph is
-            taken as undirected to find them, and its summary keeps the edges' directions. For
-            options, pass a dict with the kind under `"to"`: `"by"`, a node attribute whose
-            values group the nodes instead (nodes without a value are left out, with their
-            edges); `"resolution"`, for `cmty_louvain()` (by default `1.0`); and `"max"`, the most
-            groups to draw, the largest (by default `500`). The summary's nodes are labeled with
-            their value of `"by"`, or with the label of the community's hub, its node with the
-            most edges, and have the attributes `nodes`, `edges` (the edges inside),
-            `hub` and the value of `"by"` (or the community's number, from 0 for the largest, as
-            `community`), and its edges have `links`. The other arguments apply to the summary,
-            and by default it is drawn with `size_by="nodes"`, `edge_width_by="links"` and
-            `label_by="label"`. The sizes and widths of `size_by=` and `edge_width_by=` are then
-            in proportion to their values, from half the base size for the smallest (or less) to
+            number. A directed graph is taken as undirected to find them, and its summary keeps
+            the edges' directions. `"core"` draws the graph's k-core, the largest part in which
+            each node has `k` edges or more to the others (the graph taken as undirected), for
+            the smallest `k` whose core has at most 20,000 nodes and edges in all. Where none
+            does, it draws the largest core if that has at most 20,000 nodes, and raises if not.
+            `"ego"` draws the nodes within one edge of the node with the most edges, either way
+            along them, with that node highlighted. For options, pass a dict with the kind under
+            `"to"`. Those of `"communities"` are `"by"`, a node attribute whose values group the
+            nodes instead (nodes without a value are left out, with their edges); `"resolution"`,
+            for `cmty_louvain()` (by default `1.0`); and `"max"`, the most groups to draw, the
+            largest (by default `500`). Those of `"core"` are `"k"`, to draw that core, and
+            `"max"`, the most nodes and edges to choose `k` by (by default `20000`). Those of
+            `"ego"` are `"nodes"`, the node, or a list of them, to draw the nodes around (as IDs
+            or labels), and `"radius"`, the most edges away (by default `1`). The summary of
+            communities is labeled with their value of `"by"`, or with the label of the
+            community's hub, its node with the most edges, and has the attributes `nodes`,
+            `edges` (the edges inside), `hub` and the value of `"by"` (or the community's number,
+            from 0 for the largest, as `community`), and its edges have `links`. A core and the
+            nodes around others keep their IDs and attributes. The other arguments apply to the
+            summary. That of communities is drawn by default with `size_by="nodes"`,
+            `edge_width_by="links"` and `label_by="label"`, and its sizes and widths are then in
+            proportion to their values, from half the base size for the smallest (or less) to
             twice it for the largest, and from half the base width to two and a half times it,
             rather than spread over the values' range, and the automatic base size is cut where
-            the nodes would cover more than an eighth of the plot. An unknown kind or option, or one out of range, raises
-            `ValueError`, and anything but a string or a dict `TypeError`. Default is `None`,
-            for the whole graph.
+            the nodes would cover more than an eighth of the plot. `"ego"` highlights the nodes
+            it draws around, unless `highlight=` is given. An unknown kind or option, or one out
+            of range, raises `ValueError`, as does a `"k"` of no core, and anything but a string
+            or a dict `TypeError`. Default is `None`, for the whole graph.
 
         Returns
         -------
@@ -4666,12 +4676,14 @@ class Graph:
             `output=` has an extension other than `.html`, `.svg` or `.png`, `explore=` is given
             with `backend="viewer"` or names a file other than an `.html` one, `forces=` has an
             unknown key or a value out of range (see `forces=`), `reduce=` is of an unknown
-            kind or has an unknown option or one out of range, or the graph is so
+            kind, has an unknown option or one out of range, names a core or a node the graph
+            doesn't have, or finds no core small enough, or the graph is so
             large that its SVG would pass 200 MB (with `backend="svg"`, or for the `.svg` of a
             plot that `backend="auto"` drew as images or that the viewer draws).
         TypeError
             If `explore=` is other than `True`, `False` or a path, `forces=` is not a dict,
-            or its `"cluster_by"` not a string, or `reduce=` is neither a string nor a dict.
+            or its `"cluster_by"` not a string, or `reduce=` is neither a string nor a dict, or
+            its `"by"` not a string or its `"nodes"` neither a node nor a list of them.
 
         Warns
         -----
@@ -4783,6 +4795,13 @@ class Graph:
         ec.les_miserables().plot(reduce="communities", seed=1)
         ```
 
+        `reduce="ego"` draws the part of it around one character, here those within one edge of
+        Javert, and highlights him:
+
+        ```{python}
+        ec.les_miserables().plot(reduce={"to": "ego", "nodes": "Javert"}, label_by="label", seed=1)
+        ```
+
         Curved edges and the dark theme give a different look:
 
         ```{python}
@@ -4797,18 +4816,19 @@ class Graph:
 
         # The call, for the viewer to write out as code with what its controls change
         call = plot_call(self.plot, locals()) if backend == "viewer" or explore else None
-        graph = self
+        graph, proportional = self, False
         if reduce is not None:
-            from edgecase.reduction import PLOT_DEFAULTS, reduced
+            from edgecase.reduction import plot_defaults, reduced
 
             # The summary, drawn by the kind's defaults for the arguments the call leaves out
-            # (the edges' only where it has edges, which have the attribute)
             graph, note = reduced(self, reduce)
-            defaults = PLOT_DEFAULTS[note["to"]]
+            defaults = plot_defaults(graph, note)
             size_by = size_by or defaults.get("size_by")
-            if graph.count_edges():
-                edge_width_by = edge_width_by or defaults.get("edge_width_by")
+            edge_width_by = edge_width_by or defaults.get("edge_width_by")
             label_by = label_by or defaults.get("label_by")
+            if highlight is None:
+                highlight = defaults.get("highlight")
+            proportional = defaults.get("proportional", False)
         return render_plot(
             graph,
             call=call,
@@ -4846,7 +4866,7 @@ class Graph:
             shade=shade,
             backend=backend,
             explore=explore,
-            proportional=reduce is not None,
+            proportional=proportional,
         )
 
     def play(
