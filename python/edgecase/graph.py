@@ -4316,11 +4316,11 @@ class Graph:
         has a stored attribute of that name; any other name that no node has raises a
         `ValueError`. The force and random layouts start from random positions, so pass
         `seed=` for a reproducible picture. An output of more than 10 MB comes with a warning,
-        which with the images can still happen when there are many labels, and plotting a part of
-        the graph, such as what `k_core()` or `ego_graph()` returns, makes it smaller. Much larger
-        graphs are best drawn by the viewer, with `backend="viewer"`, or summed up with
-        `reduce=`, which draws the graph's communities as nodes and the edges between them as
-        edges.
+        which with the images can still happen when there are many labels, and plotting less of
+        the graph, with `reduce=`, makes it smaller. Much larger graphs are best drawn by the
+        viewer, with `backend="viewer"`, or summed up with `reduce=`, which draws the graph's
+        communities as nodes and the edges between them as edges, its k-core, the nodes around
+        one, or a sample of them.
 
         Parameters
         ----------
@@ -4547,7 +4547,8 @@ class Graph:
             Whether to show a legend at the right of the plot for the colors of `color_by=` and
             `edge_color_by=`: swatches for groups, or a color bar for a color scale. A legend for
             more groups than the palette has colors (or more than 12) is left out, since its
-            colors would repeat. Default is `True`.
+            colors would repeat. With `reduce=`, it also notes what the summary shows of the
+            graph. Default is `True`.
         edge_tone
             How edges that cross show: `"over"`, each over the ones under it as SVG strokes stack
             up, so that a dense part of a large graph goes solid, or `"log"`, by the density of
@@ -4653,9 +4654,11 @@ class Graph:
             rather than spread over the values' range, and the automatic base size is cut where
             the nodes would cover more than an eighth of the plot. `"ego"` highlights the nodes it
             draws around, unless `highlight=` is given, and a sample is drawn by default with
-            `color_by="community"`, or with the attribute of `"by"`. An unknown kind or option, or
-            one out of range, raises `ValueError`, as does a `"k"` of no core, and anything but a
-            string or a dict `TypeError`. Default is `None`, for the whole graph.
+            `color_by="community"`, or with the attribute of `"by"`. The legend ends with a note
+            of what the summary shows of the graph, such as how many of its nodes and edges,
+            unless `legend=False`. An unknown kind or option, or one out of range, raises
+            `ValueError`, as does a `"k"` of no core, and anything but a string or a dict
+            `TypeError`. Default is `None`, for the whole graph.
 
         Returns
         -------
@@ -4836,12 +4839,14 @@ class Graph:
 
         # The call, for the viewer to write out as code with what its controls change
         call = plot_call(self.plot, locals()) if backend == "viewer" or explore else None
-        graph, proportional = self, False
+        graph, proportional, noted = self, False, None
         if reduce is not None:
-            from edgecase.reduction import plot_defaults, reduced
+            from edgecase.reduction import legend_note, plot_defaults, reduced
 
-            # The summary, drawn by the kind's defaults for the arguments the call leaves out
+            # The summary, drawn by the kind's defaults for the arguments the call leaves out, and
+            # the legend's note of what it shows of the graph
             graph, note = reduced(self, reduce)
+            noted = legend_note(self, note)
             defaults = plot_defaults(graph, note)
             size_by = size_by or defaults.get("size_by")
             color_by = color_by or defaults.get("color_by")
@@ -4888,6 +4893,7 @@ class Graph:
             backend=backend,
             explore=explore,
             proportional=proportional,
+            legend_note=noted,
         )
 
     def play(
