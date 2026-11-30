@@ -137,6 +137,29 @@ With `highlight=`, each node and edge has a level: 0 (muted), 1 (soft) or 2 (acc
   middle with a halo of the background 3 wide, and otherwise beside the edge's middle. The
   viewer draws them along the edge, turned with it, and leaves out those that would overlap.
 
+## In 3D
+
+A plot with `dim=3` is drawn from (x, y, z) positions by a camera (`space.rs`); the viewer doesn't
+draw 3D yet.
+
+- The camera targets the middle of the layout's box from a turn (yaw about the vertical, then
+  pitch about the horizontal; home is 15° and 20°), at `focal = R / sin 15°` over the zoom, where
+  `R` is the radius of the sphere about the middle that holds every node (`Space`, `Eye`).
+- A point at depth `w` toward the eye is drawn at its turned (x, y) times `focal / (d − w)`, `d`
+  being the eye's distance, and its node's radius grows by `√zoom · d / (d − w)`; within
+  `NEAR` (0.1) of `d` of the eye, or behind it, it isn't drawn (`Eye::see()`).
+- Behind the target, nodes, edges (by their middles) and the nodes' labels fade toward the
+  background by `FADE_MAX · min(−w / R, 1)`, with `FADE_MAX` 0.65, in 16 steps (`Eye::fade_step()`).
+- Painter's order: edges far to near by their middles, then nodes far to near, each within its
+  highlight level; the labels are drawn over them all, as in 2D.
+- Arrowheads grow with the node they point at, by `grow` (zoom and perspective):
+  `zoomed = clamp(min(grow, r_tgt / (4·base)), min(1, grow / √zoom), 3)`, so that those pointing
+  at far nodes shrink by their perspective (`builder.rs` head widths). Self-loops are drawn at
+  their node's radius as drawn. Edge widths, edge labels and the font stay as in 2D.
+- Node labels are taken in order of level, radius as drawn (so that of nodes of one size the
+  nearer come first), degree and index, and a label is left out where the disc of a node drawn
+  after its own crosses its box, however many are drawn (`labels::Cover`).
+
 ## Differences by design
 
 - The publisher routes edges around nodes (`edge_routing=`); the viewer doesn't, nor does a
