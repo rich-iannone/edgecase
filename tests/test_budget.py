@@ -1,0 +1,68 @@
+"""The budgets of a plot at the top of the M tier (VISUALIZATION_PLAN.md §8, W9).
+
+A sparse random graph of 20,000 nodes is plotted with the defaults, as a notebook would show it,
+and its time, bytes and elements are held to ceilings: a docs figure's 1 MB gzipped and 20,000
+elements, a notebook output's 10 MB raw, and twice the notebook's 5 s, for slower CI runners and
+the tests that run beside it.
+"""
+
+import gzip
+import random
+import re
+import time
+
+import edgecase as ec
+import pytest
+
+NODES = 20_000
+EDGES = 50_000
+SECONDS_MAX = 10.0
+GZIPPED_MAX = 1_000_000
+RAW_MAX = 10_000_000
+ELEMENTS_MAX = 20_000
+
+
+def random_graph(n: int, m: int) -> ec.Graph:
+    """A graph of `m` distinct edges between random pairs of `n` node IDs, with no self-loops."""
+    rng = random.Random(1)
+    pairs = set()
+    while len(pairs) < m:
+        a, b = rng.randrange(n), rng.randrange(n)
+        if a != b:
+            pairs.add((min(a, b), max(a, b)))
+    return ec.Graph.from_edges(sorted(pairs))
+
+
+@pytest.fixture(scope="module")
+def shown():
+    """The graph, its plot's HTML as a notebook gets it, and the seconds that took."""
+    graph = random_graph(NODES, EDGES)
+    start = time.perf_counter()
+    html = graph.plot()._repr_html_()
+    return graph, html, time.perf_counter() - start
+
+
+def test_graph(shown):
+    graph, _, _ = shown
+    assert graph.count_edges() == EDGES
+    # the nodes that no edge reaches aren't in the graph
+    assert graph.count_nodes() > 0.99 * NODES
+
+
+def test_time(shown):
+    *_, seconds = shown
+    assert seconds <= SECONDS_MAX, f"plot() took {seconds:.1f} s"
+
+
+def test_bytes(shown):
+    _, html, _ = shown
+    raw = len(html.encode())
+    gzipped = len(gzip.compress(html.encode()))
+    assert raw <= RAW_MAX, f"{raw / 1e6:.2f} MB raw"
+    assert gzipped <= GZIPPED_MAX, f"{gzipped / 1e6:.2f} MB gzipped"
+
+
+def test_elements(shown):
+    _, html, _ = shown
+    elements = len(re.findall(r"<[a-zA-Z]", html))
+    assert elements <= ELEMENTS_MAX, f"{elements:,} elements"
