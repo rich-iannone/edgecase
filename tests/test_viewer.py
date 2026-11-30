@@ -251,7 +251,8 @@ def test_the_viewer_has_smaller_nodes(monkeypatch):
     # And no limit to its size, but a warning past what a notebook should hold
     monkeypatch.setattr(svg_renderer, "PLOT_BYTES_MAX", 1000)
     monkeypatch.setattr(svg_renderer, "NOTEBOOK_BYTES_MAX", 1000)
-    with pytest.warns(UserWarning, match="backend='png' makes it smaller") as caught:
+    smaller = "backend='png' makes it smaller, as does plotting less of the graph with reduce="
+    with pytest.warns(UserWarning, match=smaller) as caught:
         plot = ec.karate_club().plot(seed=1, backend="viewer")
     assert caught[0].filename == __file__
     # Its SVG is too large for it
