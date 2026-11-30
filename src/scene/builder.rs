@@ -9,7 +9,7 @@ use super::geometry::{fit_viewbox, py_max, py_min};
 use super::labels;
 use super::space::{Eye, Space, FADE_MAX, FADE_STEPS};
 use super::tips::{Cell, Tips};
-use super::{Base, Controls, Edges, Filter, Labels, Nodes, Scene, Selection};
+use super::{Base, Controls, Edges, Filter, Labels, Nodes, Scene, Selection, Unseen};
 use crate::graph::Graph;
 use crate::layout::routing::route_edges;
 use pyo3::exceptions::{PyKeyError, PyTypeError, PyValueError};
@@ -1831,8 +1831,10 @@ impl SceneBuilder {
         let mut edge_color = Vec::with_capacity(m);
         let mut edge_width = Vec::with_capacity(m);
         let mut edge_opacity = Vec::with_capacity(m);
-        // For the viewer, each edge's color before highlighting changed it
+        // For the viewer, each edge's color before highlighting changed it, and in 3D its
+        // opacity before its depth faded it
         let mut edge_base = Vec::new();
+        let mut unfaded_opacity = Vec::new();
         for i in 0..m {
             let (a, b) = (self.src[i], self.tgt[i]);
             let mut c = edge_default;
@@ -1889,6 +1891,9 @@ impl SceneBuilder {
             }
             // In 3D, an edge fades by the depth of its middle, in the nodes' steps, so that the
             // edges of a step share their style
+            if viewer && eye.is_some() {
+                unfaded_opacity.push(opacity);
+            }
             if let Some(eye) = &eye {
                 let step = eye.fade_step((depth[a] + depth[b]) / 2.0) as f64;
                 opacity *= 1.0 - FADE_MAX * step / FADE_STEPS as f64;
@@ -1956,6 +1961,11 @@ impl SceneBuilder {
         let mut border = Vec::with_capacity(n);
         let mut border_width = Vec::with_capacity(n);
         let mut border_opacity = Vec::with_capacity(n);
+        // For the viewer in 3D, the nodes' colors and border widths before their depth faded
+        // and grew them
+        let unseen = viewer && space.is_some();
+        let (mut plain_fill, mut plain_border, mut plain_width) =
+            (Vec::new(), Vec::new(), Vec::new());
         for k in 0..n {
             let mut c = enc.node_color[k];
             let (mut bo, mut bw) = (0.3, 1.5);
@@ -1988,6 +1998,10 @@ impl SceneBuilder {
                 Some(r) => r,
                 None => darker(&mut pairs, &mut darkened, c)?,
             };
+            if unseen {
+                plain_fill.push(c);
+                plain_border.push(edge);
+            }
             let step = eye.map_or(0, |eye| eye.fade_step(depth[k]));
             let (c, edge) = (fade(&mut pairs, c, step)?, fade(&mut pairs, edge, step)?);
             fill.push(table.index(&pairs, c));
@@ -1995,6 +2009,9 @@ impl SceneBuilder {
             // Borders are at most half as wide as the nodes' radii, as the viewer's are, and grow
             // with them
             bw = py_min(bw, 0.5 * enc.radii[k]);
+            if unseen {
+                plain_width.push(bw);
+            }
             if space.is_some() {
                 bw *= grow[k];
             } else if let Some((_, _, zoom)) = camera {
@@ -2011,8 +2028,12 @@ impl SceneBuilder {
             node_order.sort_by_key(|&k| node_level[k]);
         }
         let mut label_colors = Vec::with_capacity(n);
+        let mut plain_label = Vec::new();
         for k in 0..n {
             let muted = levels.is_some_and(|(node_level, _)| node_level[k] == 0);
+            if unseen {
+                plain_label.push(if muted { muted_label } else { label });
+            }
             // In 3D, faded with their nodes
             let step = eye
                 .filter(|_| show_labels)
@@ -2110,8 +2131,26 @@ impl SceneBuilder {
             }
         }
 
-        // For the viewer's selection, the colors it draws with, after those the scene uses
+        // For the viewer's selection, the colors it draws with, after those the scene uses, as
+        // are a 3D scene's colors unfaded
         let main = table.colors.len();
+        let unseen = unseen.then(|| {
+            let index = |cs: &[usize], table: &mut Table| -> Vec<usize> {
+                cs.iter().map(|&c| table.index(&pairs, c)).collect()
+            };
+            Unseen {
+                x: at3.iter().map(|p| p[0]).collect(),
+                y: at3.iter().map(|p| p[1]).collect(),
+                z: at3.iter().map(|p| p[2]).collect(),
+                r: enc.radii.clone(),
+                border_width: plain_width,
+                fill: index(&plain_fill, &mut table),
+                border: index(&plain_border, &mut table),
+                label_color: index(&plain_label, &mut table),
+                opacity: unfaded_opacity,
+                level: levels.map(|(node_level, _)| node_level.clone()),
+            }
+        });
         let selection = if viewer {
             let accent_border = darker(&mut pairs, &mut darkened, accent)?;
             let muted_border = darker(&mut pairs, &mut darkened, muted_node)?;
@@ -2287,6 +2326,7 @@ impl SceneBuilder {
             },
             edge_labels,
             space,
+            unseen,
         })
     }
 }
