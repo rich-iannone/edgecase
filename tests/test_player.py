@@ -561,33 +561,6 @@ class TestTips:
 # --- The players in the viewer -------------------------------------------------------------------
 
 
-@pytest.fixture
-def viewer(monkeypatch):
-    """The plotting methods' players from the viewer's builders, with `viewer.max_frames` the
-    most frames they show."""
-
-    class Viewer:
-        max_frames = pl.MAX_FRAMES
-
-    def steps(graph, steps, full_steps=None, baseline=None, **kw):
-        return pl.render_steps_viewer(
-            graph, steps, full_steps, baseline, max_frames=Viewer.max_frames, **kw
-        )
-
-    def traversal(graph, visit_order, tree_edges=None, algorithm="", **kw):
-        return pl.render_traversal_viewer(
-            graph, visit_order, tree_edges, algorithm, max_frames=Viewer.max_frames, **kw
-        )
-
-    def chain(graph, chain_steps, **kw):
-        return pl.render_chain_viewer(graph, chain_steps, max_frames=Viewer.max_frames, **kw)
-
-    monkeypatch.setattr(sr, "render_steps", steps)
-    monkeypatch.setattr(sr, "render_traversal", traversal)
-    monkeypatch.setattr(sr, "render_traversal_chain", chain)
-    return Viewer
-
-
 def frames_in(html):
     """The player's frames, as the page has them, and the viewer's options."""
     found = re.search(r'<script type="application/json" class="ec-frames">(.*?)</script>', html)
@@ -596,10 +569,10 @@ def frames_in(html):
 
 
 class TestViewer:
-    def test_steps(self, viewer):
+    def test_steps(self):
         g = path("abcd")
         g.note("a < b, at first").bfs("a")
-        html = g.play(theme="light", speed=1.5).as_raw_html()
+        html = g.play(theme="light", speed=1.5, backend="viewer").as_raw_html()
         assert "<ec-graph" in html and html.count('class="ec-player"') == 1
         assert "--ecp-accent:#4e79a7" in html and "--ecp-badge-bg:" in html
         # Escaped, so that no "</script>" in a step ends the script early
@@ -611,19 +584,18 @@ class TestViewer:
         assert p["auto_play"] is False and all(v.startswith("#") for v in p["timeline"].values())
         assert any(m["narration"].startswith("a < b, at first") for m in p["frames"])
 
-    def test_steps_dark(self, viewer):
-        html = path("abc").bfs("a").play(theme="dark").as_raw_html()
+    def test_steps_dark(self):
+        html = path("abc").bfs("a").play(theme="dark", backend="viewer").as_raw_html()
         assert "--ecp-accent:#60a5fa" in html
 
-    def test_sampled(self, viewer):
+    def test_sampled(self):
         g = rand(60, 150)
         for source in ("0", "1", "2"):
             g.bfs(source)
-        viewer.max_frames = 10
-        p, _ = frames_in(g.play().as_raw_html())
+        p, _ = frames_in(g.play(backend="viewer", max_frames=10).as_raw_html())
         assert p["sampled"] and len(p["frames"]) == 10 and p["steps"] > 10
 
-    def test_stored_layout(self, viewer, monkeypatch):
+    def test_stored_layout(self, monkeypatch):
         scenes = []
         build = pl.build_scene
         monkeypatch.setattr(
@@ -632,7 +604,7 @@ class TestViewer:
         m = ec.metro()
         m.shortest_path("Westgate", "Airport")
         m.delete_node("Market")
-        p, _ = frames_in(m.play(layout="pos").as_raw_html())
+        p, _ = frames_in(m.play(layout="pos", backend="viewer").as_raw_html())
         # Each node that any step shows, Market among them though the graph has lost it
         assert "Market" in p["nodes"]
         ((union, kw),) = scenes
@@ -644,10 +616,10 @@ class TestViewer:
             assert union.get_node(nid).attributes["xy"] == pytest.approx([x, -y])
         assert len(union.get_node(union.get_id_from_label("Market")).attributes["xy"]) == 2
 
-    def test_checks(self, viewer):
+    def test_checks(self):
         g = path("abc").bfs("a")
         with pytest.raises(ValueError, match="speed"):
-            g.play(speed=0)
+            g.play(speed=0, backend="viewer")
         with pytest.raises(ValueError, match="node_size"):
             pl.render_steps_viewer(g, [], node_size=-1)
 
@@ -656,26 +628,204 @@ class TestViewer:
         html = pl.render_steps_viewer(ec.Graph(), []).as_raw_html()
         assert "<ec-graph" not in html and "No steps recorded" in html
 
-    def test_traversal(self, viewer):
-        html = ec.karate_club().plot_traversal(source=1, theme="light").as_raw_html()
+    def test_traversal(self):
+        karate = ec.karate_club()
+        html = karate.plot_traversal(source=1, theme="light", backend="viewer").as_raw_html()
         p, options = frames_in(html)
         assert options["player"] is True and "--ecp-accent:#2563eb" in html
         assert p["player"] == "traversal" and p["label"] == "BFS traversal — 34 nodes"
         assert p["speed"] == 600 and [ms for _, ms in p["speeds"]] == [1200, 600, 250, 100]
         assert p["tips"]["nodes"][str(pl.N_VISITED)] == "Visited"
 
-    def test_traversal_sampled(self, viewer):
+    def test_traversal_sampled(self):
         g = rand(200, 600)
-        viewer.max_frames = 20
-        p, _ = frames_in(g.plot_traversal(source=g.get_id_from_label("0")).as_raw_html())
+        player = g.plot_traversal(source=g.get_id_from_label("0"), backend="viewer", max_frames=20)
+        p, _ = frames_in(player.as_raw_html())
         assert p["sampled"] and len(p["frames"]) == 20
         assert p["label"] == "BFS traversal — 200 nodes"
 
-    def test_chain(self, viewer):
+    def test_chain(self):
         g = path("abcd")
         r = g.record_traversal().select_nodes_by_id([g.get_id_from_label("a")]).trav_out()
-        html = r.plot().as_raw_html()
+        html = r.plot(backend="viewer").as_raw_html()
         p, options = frames_in(html)
         assert p["player"] == "chain" and p["speed"] == 800
         assert [m["short"] for m in p["frames"]] == ["select", "trav_out"]
         assert options["player"] is True
+
+
+@pytest.fixture
+def picked(monkeypatch):
+    """The player each plotting method picks, and the arguments it has, without drawing it."""
+    calls = []
+
+    def stand_in(name, backend):
+        def made(*args, **kwargs):
+            calls.append((name, kwargs))
+            return backend
+
+        return made
+
+    for name in ("render_steps_viewer", "render_traversal_viewer", "render_chain_viewer"):
+        monkeypatch.setattr(pl, name, stand_in(name, "viewer"))
+    for name in ("render_steps", "render_traversal", "render_traversal_chain"):
+        monkeypatch.setattr(sr, name, stand_in(name, "svg"))
+    return calls
+
+
+def ring(n):
+    labels = [str(i) for i in range(n)]
+    return ec.Graph().add_nodes(labels).add_edges(list(zip(labels, labels[1:] + labels[:1])))
+
+
+def unid(markup):
+    """`markup` without the IDs that make each player's own."""
+    return re.sub(r"\b(?:stv|tv|tc)\d+", "uid", markup)
+
+
+def chain_of(g):
+    return g.record_traversal().select_nodes_by_id(g.get_node_ids(limit=1)).trav_out()
+
+
+class TestBackend:
+    def test_auto_by_nodes(self, picked):
+        for n, backend in ((pl.AUTO_NODES, "svg"), (pl.AUTO_NODES + 1, "viewer")):
+            g = ring(n)
+            assert g.play() == backend
+            assert g.plot_traversal(source=g.get_node_ids(limit=1)[0]) == backend
+            assert chain_of(g).plot() == backend
+
+    def test_auto_by_edges(self, picked):
+        for m, backend in ((pl.AUTO_EDGES, "svg"), (pl.AUTO_EDGES + 1, "viewer")):
+            g = rand(100, m)
+            assert g.play() == backend
+            assert g.plot_traversal(source=g.get_id_from_label("0")) == backend
+            assert chain_of(g).plot() == backend
+
+    def test_auto_by_every_step(self, picked):
+        # Fewer nodes than the most at the end, but the SVG player draws each that a step shows
+        g = ring(300)
+        for label in range(100):
+            g.delete_node(str(label))
+        g.add_nodes([f"n{i}" for i in range(201)])
+        assert g.count_nodes() == 401
+        assert g.play() == "viewer" and g.steps[-1:].play() == "viewer"
+        # The traversals are of the graph as it is
+        assert g.plot_traversal(source=g.get_node_ids(limit=1)[0]) == "svg"
+
+    def test_chosen(self, picked):
+        small, large = ring(5), ring(pl.AUTO_NODES + 1)
+        assert small.play(backend="viewer") == "viewer" and large.play(backend="svg") == "svg"
+        assert small.steps.play(backend="viewer") == "viewer"
+        source = small.get_node_ids(limit=1)[0]
+        assert small.plot_traversal(source=source, backend="viewer") == "viewer"
+        assert large.plot_traversal(source=source, backend="svg") == "svg"
+        assert chain_of(small).plot(backend="viewer") == "viewer"
+        assert chain_of(large).plot(backend="svg") == "svg"
+
+    def test_max_frames(self, picked):
+        g = ring(5)
+        g.play(backend="viewer", max_frames=7)
+        g.steps.play(backend="viewer", max_frames=8)
+        g.plot_traversal(source=g.get_node_ids(limit=1)[0], backend="viewer", max_frames=9)
+        chain_of(g).plot(backend="viewer", max_frames=10)
+        assert [kw["max_frames"] for _, kw in picked] == [7, 8, 9, 10]
+        # The SVG players have every step, and aren't given it
+        g.play(backend="svg", max_frames=7)
+        assert "max_frames" not in picked[-1][1]
+        # All of the graph's steps, for a part of them
+        g.steps[-1:].play(backend="viewer")
+        name, kw = picked[-1]
+        assert name == "render_steps_viewer" and len(kw["steps"]) == 1
+        assert len(kw["full_steps"]) == len(g.steps)
+
+    def test_checks(self, picked):
+        g = ring(5)
+        source = g.get_node_ids(limit=1)[0]
+        methods = (
+            g.play,
+            g.steps.play,
+            lambda **kw: g.plot_traversal(source=source, **kw),
+            chain_of(g).plot,
+        )
+        for method in methods:
+            for backend in ("png", "SVG", None, ["svg"]):
+                with pytest.raises(ValueError, match="Unknown backend .*'auto', 'svg', 'viewer'"):
+                    method(backend=backend)
+            for backend in ("auto", "svg"):
+                with pytest.raises(ValueError, match="max_frames must be at least 2"):
+                    method(backend=backend, max_frames=1)
+                with pytest.raises(TypeError, match="max_frames must be an integer"):
+                    method(backend=backend, max_frames=10.0)
+        assert picked == []
+
+
+class TestViewerPlayer:
+    def test_save(self, tmp_path):
+        g = path("abcd").bfs("a")
+        player = g.play(backend="viewer", seed=1)
+        player.save(tmp_path / "p.html")
+        page = (tmp_path / "p.html").read_text()
+        assert 'class="ec-frames"' in page and pl._runtime_js() in page
+        # The SVG is the SVG player's, which a .svg file is too
+        svg = g.play(backend="svg", seed=1)
+        assert unid(player.svg) == unid(svg.svg) and "<ec-graph" not in player.svg
+        player.save(tmp_path / "p.svg")
+        svg.save(tmp_path / "s.svg")
+        saved = unid((tmp_path / "s.svg").read_text())
+        assert unid((tmp_path / "p.svg").read_text()) == saved
+        g.play(backend="viewer", seed=1, output=str(tmp_path / "o.svg"))
+        assert unid((tmp_path / "o.svg").read_text()) == saved
+        with pytest.raises(ValueError, match="Only a plot"):
+            player.save(tmp_path / "p.png")
+
+    def test_svg_of_each(self):
+        g = path("abcd")
+        source = g.get_id_from_label("a")
+        traversal = g.plot_traversal(source=source, backend="viewer", seed=1)
+        svg = g.plot_traversal(source=source, backend="svg", seed=1)
+        assert unid(traversal.svg) == unid(svg.svg)
+        chain = chain_of(g)
+        drawn = [chain.plot(backend=backend, seed=1).svg for backend in ("viewer", "svg")]
+        assert unid(drawn[0]) == unid(drawn[1])
+
+    def test_sizes(self, monkeypatch):
+        g = path("abcd").bfs("a")
+        monkeypatch.setattr(pl, "NOTEBOOK_BYTES_MAX", 1_000)
+        with pytest.warns(UserWarning, match="past the 0 MB a notebook output") as caught:
+            player = g.play(backend="viewer")
+        assert caught[0].filename == __file__
+        with pytest.warns(UserWarning, match="which the viewer shows more readily"):
+            assert player.svg.startswith("<svg")
+        # Too large an SVG is never drawn
+        monkeypatch.setattr(pl, "PLOT_BYTES_MAX", 100)
+        drawn = []
+        monkeypatch.setattr(sr, "render_steps", lambda *a, **kw: drawn.append(a))
+        with pytest.warns(UserWarning):
+            player = g.play(backend="viewer")
+        with pytest.raises(ValueError, match="for 4 nodes and 3 edges.*Save it as .html instead"):
+            player.svg
+        assert drawn == []
+
+    def test_widget(self, monkeypatch):
+        pytest.importorskip("anywidget")
+        player = path("abcd").bfs("a").play(backend="viewer")
+        monkeypatch.setattr(sr, "_widget_host", lambda: False)
+        assert player._repr_mimebundle_() is None
+        assert 'class="ec-frames"' in player._repr_html_()
+        monkeypatch.setattr(sr, "_widget_host", lambda: True)
+        data, _ = player._repr_mimebundle_()
+        widget = player.widget
+        assert data["application/vnd.jupyter.widget-view+json"]["model_id"] == widget.model_id
+        assert widget._esm == pl._runtime_js()
+        assert widget.html == player.as_raw_html(runtime="none")
+        assert 'class="ec-frames"' in widget.html and player._display_() is widget
+        # The SVG player is no widget
+        assert path("ab").bfs("a").play(backend="svg").widget is None
+
+    def test_long_code(self):
+        g = path("ab")
+        g.note("x" * 5_000)
+        p, _ = frames_in(g.play(backend="viewer").as_raw_html())
+        (code,) = [m["code"] for m in p["frames"] if "x" * 10 in m["code"]]
+        assert len(code) == pl.CODE_MAX and code.endswith("…")
