@@ -148,6 +148,25 @@ struct Base {
     label_order: Vec<usize>,
 }
 
+/// For the viewer of a 3D scene, which projects it itself: the nodes' positions in the layout,
+/// and what the scene has as the home camera sees it, as it is unseen: the nodes' radii and
+/// border widths before their perspective grows them, the fills, borders and label colors before
+/// their depth fades them (indexes that run on into the selection's `extra`, as its own do), the
+/// edges' opacities likewise, and with highlighting, the nodes' levels, which the labels'
+/// priority takes
+struct Unseen {
+    x: Vec<f64>,
+    y: Vec<f64>,
+    z: Vec<f64>,
+    r: Vec<f64>,
+    border_width: Vec<f64>,
+    fill: Vec<usize>,
+    border: Vec<usize>,
+    label_color: Vec<usize>,
+    opacity: Vec<f64>,
+    level: Option<Vec<u8>>,
+}
+
 fn check_len(column: &str, len: usize, n: usize, of: &str) -> PyResult<()> {
     if len == n {
         Ok(())
@@ -222,6 +241,7 @@ pub struct Scene {
     edge_labels: Option<Vec<Option<String>>>,
     /// A 3D scene's layout and home turn, which its nodes' positions are projected from
     space: Option<space::Space>,
+    unseen: Option<Unseen>,
 }
 
 #[pymethods]
@@ -278,6 +298,7 @@ impl Scene {
             edges: Edges::default(),
             edge_labels: None,
             space: None,
+            unseen: None,
         }
     }
 
@@ -289,6 +310,16 @@ impl Scene {
         } else {
             2
         }
+    }
+
+    /// A 3D scene's space: the middle of its layout's box, the radius about it that holds every
+    /// node, and the home turn, the yaw and the pitch in degrees. None in 2D
+    #[getter]
+    fn space(&self) -> Option<((f64, f64, f64), f64, f64, f64)> {
+        self.space.as_ref().map(|s| {
+            let [x, y, z] = s.center;
+            ((x, y, z), s.radius, s.yaw, s.pitch)
+        })
     }
 
     /// For the viewer, the legend's swatches in the order it draws them: each one's attribute,
