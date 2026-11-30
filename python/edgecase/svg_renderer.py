@@ -2473,13 +2473,15 @@ def _viewer_html(
     shade: bool,
     stable: bool = False,
     unit: Optional[float] = None,
+    player: Optional[str] = None,
 ) -> Tuple[str, Dict[str, float], Dict[str, Any]]:
     """The viewer's HTML for `scene`, built from the `plot()` arguments `options` (see
     `emit_viewer()`), with `auto_tone` the tone that `edge_tone="auto"` is; the view that fits
     the graph; and the state that it starts with, as `StepPlayer` keeps it, the view (with the
     positions that `plot()` was given, and their frame) and the filters. `stable` gives it an
     ID that is the same on each run, and `unit` is the force layout's (see
-    `_force_directed_layout()`), for the simulation."""
+    `_force_directed_layout()`), for the simulation, and `player` a player's frames (see
+    `emit_viewer()`)."""
     # Overlap removal lays the nodes out for their size, but not those the view places
     view = options.get("view")
     placed = view is not None and view.get("positions") is not None
@@ -2508,7 +2510,9 @@ def _viewer_html(
     camera = state["view"] and {k: state["view"][k] for k in keys}
     shown = {**state, "view": camera, "placed": placed}
     forces = _check_forces(options.get("forces"))
-    html_str = emit_viewer(scene, colors, css_width, call, moves, look, shown, stable, forces, unit)
+    html_str = emit_viewer(
+        scene, colors, css_width, call, moves, look, shown, stable, forces, unit, player
+    )
     return html_str, home, state
 
 
@@ -3403,6 +3407,7 @@ def emit_viewer(
     stable: bool = False,
     forces: Optional[Dict[str, Any]] = None,
     unit: Optional[float] = None,
+    player: Optional[str] = None,
 ) -> str:
     """The HTML that shows `scene` in the viewer (`static/viewer.js`), in the colors of
     `colors`'s theme: an `<ec-graph>` element, in which WebGL draws its edges and nodes, from
@@ -3434,7 +3439,11 @@ def emit_viewer(
     In the automatic theme, the viewer reads its theme from a variable of `colors` (one that
     holds "light" or "dark"), so that it follows the page by the same rules as the legend's
     colors, and a saved file is in the light theme, as for SVG. Its own colors are variables
-    that its theme control can switch (see `_Colors.scoped()`)."""
+    that its theme control can switch (see `_Colors.scoped()`).
+
+    `player` is a player's frames, as JSON (see `player.py`), which the viewer plays in the
+    player's chrome: the plot is then as wide as the player's box, `scene`'s shape, without its
+    panel."""
     global _viewer_counter
     payload = scene.payload()
     _viewer_counter += 1
@@ -3446,12 +3455,15 @@ def emit_viewer(
     th = chrome.theme
     # Centered and scaled down, keeping its shape, where the page is narrower, as the SVG is.
     # With a CSS width, it keeps its height instead
-    if css_width is None:
+    if player is not None:
+        size = f"width:100%;aspect-ratio:{scene.width:g}/{scene.height:g}"
+    elif css_width is None:
         size = f"width:{scene.width:g}px;aspect-ratio:{scene.width:g}/{scene.height:g}"
     else:
         size = f"width:{css_width};height:{scene.height:g}px"
+    margin = "0" if player is not None else "1em auto"
     box = (
-        f"display:block;position:relative;{size};max-width:100%;margin:1em auto;--ec-bg:{th.bg};"
+        f"display:block;position:relative;{size};max-width:100%;margin:{margin};--ec-bg:{th.bg};"
         f"background:{th.bg};color:{th.label_color};color-scheme:{chrome.scheme()}"
     )
     # The legend, over the drawing and fixed as it pans and zooms
@@ -3500,8 +3512,12 @@ def emit_viewer(
             "keys": keys,
             "state": state or {"view": None, "filters": []},
             "forces": {"start": forces or PLOT_FORCES, "default": PLOT_FORCES, "unit": unit},
+            **({"player": True} if player is not None else {}),
         }
     ).replace("<", "\\u003c")
+    if player is not None:
+        frames = player.replace("<", "\\u003c")
+        texts += f'<script type="application/json" class="ec-frames">{frames}</script>\n'
     return f"""<ec-graph id="{root_id}" style="{box}">
 <style>{chrome.scoped("#" + root_id, colors)}</style>
 {legend}
