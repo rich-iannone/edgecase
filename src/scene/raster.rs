@@ -69,6 +69,9 @@ pub struct Style {
     /// What goes over them, as premultiplied RGBA from 0 to 255 (see `overlay::draw()`), of the
     /// image's size
     pub overlay: Option<Vec<u8>>,
+    /// What goes under the edges: each pixel's opacity from 0 to 255, of the image's size, and
+    /// the color it shows in, with an alpha that multiplies it (see `backdrop.rs`)
+    pub under: Option<(Vec<u8>, [f32; 4])>,
 }
 
 /// A drawn raster: its size, and its pixels, row by row
@@ -267,7 +270,7 @@ impl View {
         }
     }
 
-    fn pt(&self, (x, y): (f64, f64)) -> [f32; 2] {
+    pub fn pt(&self, (x, y): (f64, f64)) -> [f32; 2] {
         [(x * self.s + self.ox) as f32, (y * self.s + self.oy) as f32]
     }
 
@@ -516,62 +519,65 @@ fn add_ink(ink: &mut Ink, a: f32, color: &Rgb) {
 
 /// The edge pieces' ink in a band of rows, from row `y0`
 fn draw_segs(band: &mut [Ink], y0: usize, width: usize, segs: &[Seg], colors: &[Rgb]) {
-    let rows = band.len() / width;
-    let (band_top, band_bottom) = (y0 as f32, (y0 + rows) as f32);
     for seg in segs {
-        let reach = seg.hw + 0.5;
-        let [ax, ay] = seg.a;
-        let [bx, by] = seg.b;
-        let (top, bottom) = (ay.min(by) - reach, ay.max(by) + reach);
-        if bottom < band_top || top > band_bottom {
+        stroke(band, y0, width, seg, &colors[seg.color as usize]);
+    }
+}
+
+/// A piece's ink in a band of rows, from row `y0`, in `color`
+fn stroke(band: &mut [Ink], y0: usize, width: usize, seg: &Seg, color: &Rgb) {
+    let rows = band.len() / width;
+    let reach = seg.hw + 0.5;
+    let [ax, ay] = seg.a;
+    let [bx, by] = seg.b;
+    let (top, bottom) = (ay.min(by) - reach, ay.max(by) + reach);
+    if bottom < y0 as f32 || top > (y0 + rows) as f32 {
+        return;
+    }
+    let (dx, dy) = (bx - ax, by - ay);
+    let len2 = dx * dx + dy * dy;
+    let inv = if len2 > 1e-12 { 1.0 / len2 } else { 0.0 };
+    // The rows whose pixel centers are within reach
+    let j0 = ((top - 0.5).ceil() as isize).max(y0 as isize) as usize;
+    let j1 = ((bottom - 0.5).floor() as isize).min((y0 + rows) as isize - 1);
+    if j1 < j0 as isize {
+        return;
+    }
+    for j in j0..=j1 as usize {
+        let py = j as f32 + 0.5;
+        // The span of the piece within reach of this row, and so the pixels within reach
+        let (mut t0, mut t1) = if dy.abs() > 1e-6 {
+            let (u, v) = ((py - reach - ay) / dy, (py + reach - ay) / dy);
+            (u.min(v), u.max(v))
+        } else {
+            (0.0, 1.0)
+        };
+        t0 = t0.max(0.0);
+        t1 = t1.min(1.0);
+        if t1 < t0 {
             continue;
         }
-        let (dx, dy) = (bx - ax, by - ay);
-        let len2 = dx * dx + dy * dy;
-        let inv = if len2 > 1e-12 { 1.0 / len2 } else { 0.0 };
-        let color = &colors[seg.color as usize];
-        // The rows whose pixel centers are within reach
-        let j0 = ((top - 0.5).ceil() as isize).max(y0 as isize) as usize;
-        let j1 = ((bottom - 0.5).floor() as isize).min((y0 + rows) as isize - 1);
-        if j1 < j0 as isize {
+        let (xa, xb) = (ax + t0 * dx, ax + t1 * dx);
+        let i0 = ((xa.min(xb) - reach - 0.5).ceil() as isize).max(0) as usize;
+        let i1 = ((xa.max(xb) + reach - 0.5).floor() as isize).min(width as isize - 1);
+        if i1 < i0 as isize {
             continue;
         }
-        for j in j0..=j1 as usize {
-            let py = j as f32 + 0.5;
-            // The span of the piece within reach of this row, and so the pixels within reach
-            let (mut t0, mut t1) = if dy.abs() > 1e-6 {
-                let (u, v) = ((py - reach - ay) / dy, (py + reach - ay) / dy);
-                (u.min(v), u.max(v))
-            } else {
-                (0.0, 1.0)
-            };
-            t0 = t0.max(0.0);
-            t1 = t1.min(1.0);
-            if t1 < t0 {
+        let row = &mut band[(j - y0) * width..(j - y0 + 1) * width];
+        for (i, ink) in row.iter_mut().enumerate().take(i1 as usize + 1).skip(i0) {
+            let px = i as f32 + 0.5;
+            let t = ((px - ax) * dx + (py - ay) * dy) * inv;
+            if (t < 0.0 && !seg.round_a) || (t >= 1.0 && !seg.round_b) {
                 continue;
             }
-            let (xa, xb) = (ax + t0 * dx, ax + t1 * dx);
-            let i0 = ((xa.min(xb) - reach - 0.5).ceil() as isize).max(0) as usize;
-            let i1 = ((xa.max(xb) + reach - 0.5).floor() as isize).min(width as isize - 1);
-            if i1 < i0 as isize {
-                continue;
+            let t = t.clamp(0.0, 1.0);
+            let (ex, ey) = (px - ax - t * dx, py - ay - t * dy);
+            let mut c = (reach - (ex * ex + ey * ey).sqrt()).min(1.0);
+            if let Some(head) = &seg.head {
+                c *= 1.0 - tri_cover(head, px, py);
             }
-            let row = &mut band[(j - y0) * width..(j - y0 + 1) * width];
-            for (i, ink) in row.iter_mut().enumerate().take(i1 as usize + 1).skip(i0) {
-                let px = i as f32 + 0.5;
-                let t = ((px - ax) * dx + (py - ay) * dy) * inv;
-                if (t < 0.0 && !seg.round_a) || (t >= 1.0 && !seg.round_b) {
-                    continue;
-                }
-                let t = t.clamp(0.0, 1.0);
-                let (ex, ey) = (px - ax - t * dx, py - ay - t * dy);
-                let mut c = (reach - (ex * ex + ey * ey).sqrt()).min(1.0);
-                if let Some(head) = &seg.head {
-                    c *= 1.0 - tri_cover(head, px, py);
-                }
-                if c > 0.0 {
-                    add_ink(ink, c * seg.gain, color);
-                }
+            if c > 0.0 {
+                add_ink(ink, c * seg.gain, color);
             }
         }
     }
@@ -785,7 +791,8 @@ pub fn draw(scene: &Scene, style: &Style) -> Image {
         });
     let tone = ToneMap::new(style.tone, shapes.lone, &ink);
 
-    // The ink becomes premultiplied color, then the nodes go over it, and the overlay over them
+    // The ink becomes premultiplied color, over what goes under it; then the nodes go over it,
+    // and the overlay over them
     let mut pixels = ink;
     pixels
         .par_chunks_mut(w * BAND)
@@ -796,6 +803,14 @@ pub fn draw(scene: &Scene, style: &Style) -> Image {
                 if d > 0.0 {
                     let a = tone.alpha(d);
                     *px = [px[1] / d * a, px[2] / d * a, px[3] / d * a, a];
+                }
+            }
+            if let Some((under, [r, g, b, alpha])) = &style.under {
+                for (px, &u) in band.iter_mut().zip(&under[k * BAND * w..]) {
+                    if u > 0 {
+                        let a = u as f32 / 255.0 * alpha * (1.0 - px[3]);
+                        *px = [px[0] + r * a, px[1] + g * a, px[2] + b * a, px[3] + a];
+                    }
                 }
             }
             draw_discs(band, k * BAND, w, &shapes.discs, colors, style.shade);
@@ -854,6 +869,90 @@ pub fn draw(scene: &Scene, style: &Style) -> Image {
         color,
         palette: Vec::new(),
     }
+}
+
+/// A backdrop (see `backdrop.rs`) in an image of `width` × `height` pixels: `lines`, from
+/// `(x1, y1)` to `(x2, y2)` in pixels, `line_width` wide and each hiding `line_opacity` of what's
+/// behind it, drawn as density in the tone of the logarithm, and `dots`, of `dot_radius`, over
+/// them. Each pixel's opacity, from 0 to 255, row by row; those of the columns and rows from
+/// `clip` on are 0.
+pub fn backdrop(
+    (width, height): (u32, u32),
+    clip: (u32, u32),
+    lines: &[[f32; 4]],
+    (line_width, line_opacity): (f32, f32),
+    dots: &[[f32; 2]],
+    (dot_radius, dot_opacity): (f32, f32),
+) -> Vec<u8> {
+    let w = width as usize;
+    let white = [[1.0f32; 3]];
+    // As `shapes()` draws a stroke thinner than a pixel
+    let (hw, gain) = if line_width < 1.0 {
+        (0.5, line_opacity * line_width.max(0.0))
+    } else {
+        (line_width / 2.0, line_opacity)
+    };
+    let mut ink: Vec<Ink> = vec![[0.0; 4]; w * height as usize];
+    ink.par_chunks_mut(w * BAND)
+        .enumerate()
+        .for_each(|(k, band)| {
+            for &[x1, y1, x2, y2] in lines {
+                let seg = Seg {
+                    a: [x1, y1],
+                    b: [x2, y2],
+                    hw,
+                    gain,
+                    color: 0,
+                    round_a: true,
+                    round_b: true,
+                    head: None,
+                };
+                stroke(band, k * BAND, w, &seg, &white[0]);
+            }
+        });
+    let (cw, ch) = (clip.0 as usize, clip.1 as usize);
+    let clipped = |i: usize| i % w >= cw || i / w >= ch;
+    ink.par_iter_mut().enumerate().for_each(|(i, px)| {
+        if clipped(i) {
+            *px = [0.0; 4];
+        }
+    });
+    let tone = ToneMap::new(Tone::Log, -(-gain.min(0.999)).ln_1p(), &ink);
+    let discs: Vec<Disc> = dots
+        .iter()
+        .map(|&[x, y]| Disc {
+            x,
+            y,
+            r: dot_radius,
+            fill: 0,
+            fill_opacity: dot_opacity,
+            bw: 0.0,
+            border: 0,
+            border_opacity: 0.0,
+        })
+        .collect();
+    let mut pixels = ink;
+    pixels
+        .par_chunks_mut(w * BAND)
+        .enumerate()
+        .for_each(|(k, band)| {
+            for px in band.iter_mut() {
+                let a = if px[0] > 0.0 { tone.alpha(px[0]) } else { 0.0 };
+                *px = [a; 4];
+            }
+            draw_discs(band, k * BAND, w, &discs, &white, false);
+        });
+    pixels
+        .par_iter()
+        .enumerate()
+        .map(|(i, px)| {
+            if clipped(i) {
+                0
+            } else {
+                (px[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1006,5 +1105,32 @@ mod tests {
                 assert!(map.alpha(4.0) < 0.9, "{tone:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_backdrop_is_the_opacity_of_its_lines_and_dots() {
+        // A line across a 40 by 20 image, 2 pixels wide, and a dot under it; the image clipped
+        // at 30 by 15
+        let lines = [[0.0, 5.0, 40.0, 5.0]];
+        let alpha = backdrop(
+            (40, 20),
+            (30, 15),
+            &lines,
+            (2.0, 0.4),
+            &[[10.0, 12.0]],
+            (2.0, 0.5),
+        );
+        let at = |x: usize, y: usize| alpha[y * 40 + x];
+        // A lone line shows at its opacity, as a lone edge does
+        assert!(at(10, 5).abs_diff(102) <= 2, "{}", at(10, 5));
+        assert!(at(10, 12).abs_diff(128) <= 2, "{}", at(10, 12));
+        assert_eq!(at(10, 9), 0);
+        // Nothing past the clip
+        assert_eq!(at(35, 5), 0);
+        assert!((0..40).all(|x| (15..20).all(|y| at(x, y) == 0)));
+        // A line thinner than a pixel shows as a fainter one of a pixel
+        let thin = backdrop((40, 20), (40, 20), &lines, (0.5, 0.4), &[], (0.0, 0.0));
+        let row: u32 = (0..20).map(|y| thin[y * 40 + 10] as u32).sum();
+        assert!(row.abs_diff(51) <= 3, "{row}");
     }
 }
