@@ -415,14 +415,19 @@ def test_the_png_backend_has_smaller_nodes_and_no_size_limit(monkeypatch):
     monkeypatch.setattr(svg_renderer, "PLOT_BYTES_MAX", 1000)
     with pytest.raises(ValueError, match=r"past its limit of 0 MB\. Plot it with backend='png'"):
         ec.karate_club().plot(backend="svg")
+    # Or less of it
+    with pytest.raises(ValueError, match="less of it with reduce=, such as reduce='communities'"):
+        ec.karate_club().plot(backend="svg")
     ec.karate_club().plot(backend="png")
 
 
 def test_the_warning_suggests_the_png_backend(monkeypatch):
     monkeypatch.setattr(svg_renderer, "NOTEBOOK_BYTES_MAX", 1000)
-    with pytest.warns(UserWarning, match="backend='png' makes it smaller"):
+    with pytest.warns(UserWarning, match="backend='png' makes it smaller, as does plotting less"):
         ec.karate_club().plot(seed=1, backend="svg")
-    with pytest.warns(UserWarning, match=r"MB a notebook output .*\. Plotting a part"):
+    # Or less of it
+    reduce = r"Plotting less of the graph with reduce= makes it smaller, such as reduce='comm"
+    with pytest.warns(UserWarning, match=r"MB a notebook output .*\. " + reduce):
         ec.karate_club().plot(seed=1, backend="png")
 
 
