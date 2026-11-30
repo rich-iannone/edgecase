@@ -19,6 +19,8 @@ pub struct Style<'a> {
     /// To shade the nodes as spheres (see `shade.rs`): for each color of the table, the id of
     /// its gradient and the colors of its highlight and its far side
     pub shade: Option<&'a [(String, String, String)]>,
+    /// Markup drawn over the background and under the rest
+    pub under: Option<&'a str>,
 }
 
 /// The SVG's parts, a line each
@@ -134,6 +136,9 @@ pub fn draw(scene: &Scene, style: &Style<'_>) -> String {
         F1(h),
         style.bg
     );
+    if let Some(under) = style.under {
+        out.push(under);
+    }
     if style.raster.is_none() {
         draw_gradients(scene, style, &mut out);
     }
