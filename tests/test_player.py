@@ -6,7 +6,9 @@ what the merged frames say.
 """
 
 import base64
+import json
 import random
+import re
 
 import edgecase as ec
 import edgecase.player as pl
@@ -535,3 +537,145 @@ class TestChain:
         assert p["steps"] == 10 and p["at"] == [0, 3, 6, 9]
         assert [m.get("span") for m in p["frames"]] == [None, [1, 3], [4, 6], [7, 9]]
         assert p["frames"][1]["op"] == "trav_out()"
+
+
+class TestTips:
+    def test_traversal(self, capture):
+        p = capture.traversal(path("abc"), source=1)
+        assert p["tips"]["nodes"][pl.N_FRONTIER] == "Frontier"
+        assert p["tips"]["edges"][pl.E_TREE] == "Tree edge"
+
+    def test_chain(self, capture):
+        g = path("abcd")
+        r = g.record_traversal().select_nodes_by_id([g.get_id_from_label("a")])
+        r.trav_out().trav_out_edge().select_edges_by_node([g.get_id_from_label("b")])
+        p = capture.chain(r)
+        assert p["tips"]["nodes"][pl.N_RELATED] == "At a selected edge"
+        assert p["tips"]["edges"][pl.E_RELATED] == "At a selected node"
+        # The pills' text: selections as "select", and long names cut
+        shorts = [m["short"] for m in p["frames"]]
+        assert shorts[:3] == ["select", "trav_out", "trav_out_edge"]
+        assert len(shorts[3]) == 16 and shorts[3].endswith("..")
+
+
+# --- The players in the viewer -------------------------------------------------------------------
+
+
+@pytest.fixture
+def viewer(monkeypatch):
+    """The plotting methods' players from the viewer's builders, with `viewer.max_frames` the
+    most frames they show."""
+
+    class Viewer:
+        max_frames = pl.MAX_FRAMES
+
+    def steps(graph, steps, full_steps=None, baseline=None, **kw):
+        return pl.render_steps_viewer(
+            graph, steps, full_steps, baseline, max_frames=Viewer.max_frames, **kw
+        )
+
+    def traversal(graph, visit_order, tree_edges=None, algorithm="", **kw):
+        return pl.render_traversal_viewer(
+            graph, visit_order, tree_edges, algorithm, max_frames=Viewer.max_frames, **kw
+        )
+
+    def chain(graph, chain_steps, **kw):
+        return pl.render_chain_viewer(graph, chain_steps, max_frames=Viewer.max_frames, **kw)
+
+    monkeypatch.setattr(sr, "render_steps", steps)
+    monkeypatch.setattr(sr, "render_traversal", traversal)
+    monkeypatch.setattr(sr, "render_traversal_chain", chain)
+    return Viewer
+
+
+def frames_in(html):
+    """The player's frames, as the page has them, and the viewer's options."""
+    found = re.search(r'<script type="application/json" class="ec-frames">(.*?)</script>', html)
+    options = re.search(r'<script type="application/json" class="ec-options">(.*?)</script>', html)
+    return json.loads(found.group(1)), json.loads(options.group(1))
+
+
+class TestViewer:
+    def test_steps(self, viewer):
+        g = path("abcd")
+        g.note("a < b, at first").bfs("a")
+        html = g.play(theme="light", speed=1.5).as_raw_html()
+        assert "<ec-graph" in html and html.count('class="ec-player"') == 1
+        assert "--ecp-accent:#4e79a7" in html and "--ecp-badge-bg:" in html
+        # Escaped, so that no "</script>" in a step ends the script early
+        assert "a \\u003c b" in html
+        p, options = frames_in(html)
+        assert options["player"] is True
+        assert p["player"] == "steps" and len(p["ids"]) == len(p["nodes"])
+        assert p["speed"] == 800 and [label for label, _ in p["speeds"]][2] == "1.5×"
+        assert p["auto_play"] is False and all(v.startswith("#") for v in p["timeline"].values())
+        assert any(m["narration"].startswith("a < b, at first") for m in p["frames"])
+
+    def test_steps_dark(self, viewer):
+        html = path("abc").bfs("a").play(theme="dark").as_raw_html()
+        assert "--ecp-accent:#60a5fa" in html
+
+    def test_sampled(self, viewer):
+        g = rand(60, 150)
+        for source in ("0", "1", "2"):
+            g.bfs(source)
+        viewer.max_frames = 10
+        p, _ = frames_in(g.play().as_raw_html())
+        assert p["sampled"] and len(p["frames"]) == 10 and p["steps"] > 10
+
+    def test_stored_layout(self, viewer, monkeypatch):
+        scenes = []
+        build = pl.build_scene
+        monkeypatch.setattr(
+            pl, "build_scene", lambda graph, **kw: scenes.append((graph, kw)) or build(graph, **kw)
+        )
+        m = ec.metro()
+        m.shortest_path("Westgate", "Airport")
+        m.delete_node("Market")
+        p, _ = frames_in(m.play(layout="pos").as_raw_html())
+        # Each node that any step shows, Market among them though the graph has lost it
+        assert "Market" in p["nodes"]
+        ((union, kw),) = scenes
+        assert kw["layout"] == "xy" and kw["label_by"] == "label"
+        placed, _ = sr._stored_layout(m, m.get_node_ids(limit=None), "pos", 700.0, 500.0, dim=2)
+        for label in ("Westgate", "Airport"):
+            x, y = placed[str(m.get_id_from_label(label))]
+            nid = union.get_id_from_label(label)
+            assert union.get_node(nid).attributes["xy"] == pytest.approx([x, -y])
+        assert len(union.get_node(union.get_id_from_label("Market")).attributes["xy"]) == 2
+
+    def test_checks(self, viewer):
+        g = path("abc").bfs("a")
+        with pytest.raises(ValueError, match="speed"):
+            g.play(speed=0)
+        with pytest.raises(ValueError, match="node_size"):
+            pl.render_steps_viewer(g, [], node_size=-1)
+
+    def test_no_steps(self):
+        # Nothing to lay out: the SVG player says so
+        html = pl.render_steps_viewer(ec.Graph(), []).as_raw_html()
+        assert "<ec-graph" not in html and "No steps recorded" in html
+
+    def test_traversal(self, viewer):
+        html = ec.karate_club().plot_traversal(source=1, theme="light").as_raw_html()
+        p, options = frames_in(html)
+        assert options["player"] is True and "--ecp-accent:#2563eb" in html
+        assert p["player"] == "traversal" and p["label"] == "BFS traversal — 34 nodes"
+        assert p["speed"] == 600 and [ms for _, ms in p["speeds"]] == [1200, 600, 250, 100]
+        assert p["tips"]["nodes"][str(pl.N_VISITED)] == "Visited"
+
+    def test_traversal_sampled(self, viewer):
+        g = rand(200, 600)
+        viewer.max_frames = 20
+        p, _ = frames_in(g.plot_traversal(source=g.get_id_from_label("0")).as_raw_html())
+        assert p["sampled"] and len(p["frames"]) == 20
+        assert p["label"] == "BFS traversal — 200 nodes"
+
+    def test_chain(self, viewer):
+        g = path("abcd")
+        r = g.record_traversal().select_nodes_by_id([g.get_id_from_label("a")]).trav_out()
+        html = r.plot().as_raw_html()
+        p, options = frames_in(html)
+        assert p["player"] == "chain" and p["speed"] == 800
+        assert [m["short"] for m in p["frames"]] == ["select", "trav_out"]
+        assert options["player"] is True
