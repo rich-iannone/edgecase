@@ -198,13 +198,45 @@ Quarto copies the file to the site with the page. A page under `freeze:` keeps o
 though, so the file has to stay in the source folder, with `_freeze`, for the button to work
 in a site that is rendered again without running the page.
 
+## In 3D
+
+A plot with `dim=3` (see [Static plots](plotting.qmd#in-3d)) is drawn by the viewer as the SVG
+draws it, in perspective, and its camera turns about the middle of the graph. The 115 college
+football teams of the 2000 season, linked by the games they played, colored by conference:
+
+```{python}
+ec.football().plot(dim=3, color_by="conference", show_labels=False, seed=1, backend="viewer")
+```
+
+A drag turns the camera: across, about the vertical, and up and down, to look at the graph from
+above or below, half a turn for a drag across the plot's height. Let go while moving, it goes on
+turning and slows to a stop. A right-drag, or a drag with Ctrl or ⌘ held, pans; the wheel (once the
+plot has been clicked), the buttons, the keys and a double click zoom, the camera moving in toward
+the point under the pointer; and `0` turns it back to its home view. On a touch screen, one finger
+turns it, and two pan and pinch. The nodes are drawn far to near, so a click, or the hover once the
+camera keeps still, takes the nearest one under the pointer, and the search turns the camera about
+the node it flies to. The labels are chosen for what the camera sees, the nearer first, and
+none is drawn where a nearer node covers it.
+
+The Layout tab runs the force layout in 3D, and a node dragged while it runs moves across the
+screen at its depth. Its Dimensions switch takes any plot between 2D and 3D: into 3D, the nodes
+start on the plane they were drawn on, and the layout lifts them off it as it runs; into 2D, they
+stay where the camera shows them, flattened. "Copy as code" then writes
+`dim=`, leaving out what a 3D plot can't take, such as `layout="circular"` or `node_overlap=` and
+`edge_routing=` other than their defaults.
+
+"Capture view" writes the camera with its turn: `view=` has `"z"`, the depth of the point it turns
+about, beside `"x"` and `"y"`, and `"yaw"` and `"pitch"`, in degrees, beside `"zoom"`, and the
+nodes' `"positions"` are each `[x, y, z]`. The SVG and the PNG image draw that view as the viewer
+shows it.
+
 ## The widget and its state
 
 In a notebook with a running kernel, as in JupyterLab, Jupyter Notebook, VS Code, Colab or marimo,
 the viewer is a widget, which tells Python what is done in it, and does what Python tells it. The
 plot's `selection` is what is selected in the viewer, as a dict of `"nodes"` (their IDs) and
 `"edges"` (the `(u, v)` ends of each edge), `view` is where it looks, as a dict of `"x"`, `"y"` and
-`"zoom"`, and `filters` is a list of the filters, each with its `"attr"`, its `"of"` (`"nodes"` or
+`"zoom"` (and in 3D `"z"`, `"yaw"` and `"pitch"`), and `filters` is a list of the filters, each with its `"attr"`, its `"of"` (`"nodes"` or
 `"edges"`), and its `"range"` (the Filter tab's) or its `"values"` (the legend's), as `plot()` takes
 them. Each follows the viewer as it changes, the view and the filters once they keep still, and
 setting one changes the viewer: the nodes and edges selected, the view panned and zoomed (`None`
@@ -412,6 +444,7 @@ saved with `save()` to an HTML file that keeps all the controls.
 | select nodes and edges | a click, Shift and a click, the lasso, or the search (`/`) |
 | hide and show parts of the graph | the legend's swatches, the Filter tab, or `filters=` |
 | run the layout | the Layout tab, then "Capture view" for the positions |
+| turn a graph in 3D | `plot(dim=3, backend="viewer")`, or the Layout tab's Dimensions, then a drag |
 | draw a summary of a large graph | `reduce=`, such as `reduce="communities"` |
 | draw what the viewer shows as a figure | "Copy as code", "Capture view", `view=` and `filters=`, with `backend="svg"` or `"png"` |
 | keep the viewer by a figure | `explore=True` |
