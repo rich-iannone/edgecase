@@ -26,7 +26,18 @@ import warnings
 import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 if TYPE_CHECKING:
     from edgecase._core import Scene
@@ -3746,60 +3757,137 @@ def _infer_tree_edges(
     return tree_edges
 
 
+# The players' frames carry only what changed since the frame before, under "~": for each field
+# that changed, `["=", value]` (the whole value), `["+", items]` (items appended to a list),
+# `["s", added, removed]` (a set, edges by their two ends) or `["d", entries]` (keys set in a
+# dict). The page rebuilds the whole values once, with `_UNPACK_FRAMES_JS`, so that the frames
+# grow with what each step changes rather than with the graph at every step. `fields` names the
+# fields at the top of a frame (`""`) and in its sub-objects (such as `"traverse"`).
+_UNPACK_FRAMES_JS = r"""function unpackFrames(F,fields){
+    var last={};
+    function key(x){ return typeof x==='string'?x:x.join('\0'); }
+    F.forEach(function(s){
+      for(var at in fields){
+        var o=at?s[at]:s;
+        if(!o) continue;
+        var d=o['~']||{};
+        delete o['~'];
+        fields[at].forEach(function(f){
+          var op=d[f],k=at+'.'+f,v=last[k];
+          if(op){
+            if(op[0]==='=') v=op[1];
+            else if(op[0]==='+') v=v.concat(op[1]);
+            else if(op[0]==='d') v=Object.assign({},v,op[1]);
+            else {
+              var out=new Set(op[2].map(key));
+              v=v.filter(function(x){ return !out.has(key(x)); }).concat(op[1]);
+            }
+          }
+          o[f]=last[k]=v;
+        });
+      }
+    });
+  }"""
+
+_VISIT_FIELDS = ["visited", "frontier", "tree_edges", "step_labels"]
+_STEP_FIELDS = {"": ["nodes", "edges"], "traverse": _VISIT_FIELDS}
+_TRAVERSAL_FIELDS = {"": _VISIT_FIELDS}
+
+
+def _unpack_frames(frames: List[Dict[str, Any]], fields: Dict[str, List[str]]) -> List[Dict]:
+    """Rebuild the players' frames as `_UNPACK_FRAMES_JS` does in the page (for the tests)."""
+    import copy
+
+    frames = copy.deepcopy(frames)
+    last: Dict[str, Any] = {}
+
+    def key(x):
+        return x if isinstance(x, str) else tuple(x)
+
+    for s in frames:
+        for at, names in fields.items():
+            o = s.get(at) if at else s
+            if not o:
+                continue
+            d = o.pop("~", {})
+            for f in names:
+                op, k = d.get(f), f"{at}.{f}"
+                v = last.get(k)
+                if op:
+                    if op[0] == "=":
+                        v = op[1]
+                    elif op[0] == "+":
+                        v = v + op[1]
+                    elif op[0] == "d":
+                        v = {**v, **op[1]}
+                    else:
+                        out = {key(x) for x in op[2]}
+                        v = [x for x in v if key(x) not in out] + op[1]
+                o[f] = last[k] = v
+    return frames
+
+
+def _visit_frames(
+    visit_order: List[str],
+    tree_edge_for: Dict[str, Tuple[str, str]],
+    adjacency: Dict[str, List[str]],
+    frontier: Sequence[str] = (),
+) -> Iterator[Tuple[str, Optional[List[str]], Dict[str, list]]]:
+    """For each node of a visit order: the node, the tree edge reaching it (or None) and what
+    the visit changes (as `"~"` ops, see `_UNPACK_FRAMES_JS`): the visited nodes, in visit order,
+    and their numbers from 1; the frontier, the unvisited neighbors of every node visited so far;
+    and the tree edges so far. The first visit's ops are relative to a traversal with nothing
+    visited and `frontier` on the frontier."""
+    visited: set = set()
+    frontier = set(frontier)
+    for i, nid in enumerate(visit_order):
+        ops: Dict[str, list] = {"step_labels": ["d", {nid: i + 1}]}
+        if nid not in visited:
+            visited.add(nid)
+            ops["visited"] = ["+", [nid]]
+        added = []
+        for nb in dict.fromkeys(adjacency.get(nid, [])):
+            if nb not in visited and nb not in frontier:
+                added.append(nb)
+        removed = [nid] if nid in frontier else []
+        frontier.difference_update(removed)
+        frontier.update(added)
+        if added or removed:
+            ops["frontier"] = ["s", added, removed]
+        edge = None
+        if nid in tree_edge_for:
+            edge = list(tree_edge_for[nid])
+            ops["tree_edges"] = ["+", [edge]]
+        yield nid, edge, ops
+
+
 def _build_traversal_steps(
     visit_order: List[str],
     tree_edges: List[Tuple[str, str]],
     adjacency: Dict[str, List[str]],
 ) -> List[Dict[str, Any]]:
-    """Precompute traversal step data for the JS state machine."""
-    steps: List[Dict[str, Any]] = []
-    visited_set: set = set()
-    tree_edges_so_far: List[List[str]] = []
-    step_labels: Dict[str, int] = {}
-
+    """Precompute traversal step data for the JS state machine, each frame with what changed
+    since the one before (see `_UNPACK_FRAMES_JS`)."""
     tree_edge_for_node: Dict[str, Tuple[str, str]] = {}
     for src, tgt in tree_edges:
         tree_edge_for_node[tgt] = (src, tgt)
 
     # Step 0: all unvisited, start node is frontier
-    steps.append(
+    steps: List[Dict[str, Any]] = [
         {
             "current": None,
             "current_edge": None,
-            "visited": [],
-            "frontier": [visit_order[0]] if visit_order else [],
-            "tree_edges": [],
-            "step_labels": {},
+            "~": {
+                "visited": ["=", []],
+                "frontier": ["=", [visit_order[0]] if visit_order else []],
+                "tree_edges": ["=", []],
+                "step_labels": ["=", {}],
+            },
         }
-    )
-
-    for i, nid in enumerate(visit_order):
-        visited_set.add(nid)
-        step_labels[nid] = i + 1
-
-        current_edge = None
-        if nid in tree_edge_for_node:
-            te = tree_edge_for_node[nid]
-            current_edge = [te[0], te[1]]
-            tree_edges_so_far.append(current_edge)
-
-        frontier: set = set()
-        for v in visited_set:
-            for nb in adjacency.get(v, []):
-                if nb not in visited_set:
-                    frontier.add(nb)
-
-        steps.append(
-            {
-                "current": nid,
-                "current_edge": current_edge,
-                "visited": list(step_labels),  # in visit order
-                "frontier": sorted(frontier),
-                "tree_edges": [list(e) for e in tree_edges_so_far],
-                "step_labels": dict(step_labels),
-            }
-        )
-
+    ]
+    start = steps[0]["~"]["frontier"][1]
+    for nid, edge, ops in _visit_frames(visit_order, tree_edge_for_node, adjacency, start):
+        steps.append({"current": nid, "current_edge": edge, "~": ops})
     return steps
 
 
@@ -4341,6 +4429,8 @@ def _generate_traversal_html_wrapper(
 (function(){{
   var U='{uid}';
   var STEPS={steps_json};
+  {_UNPACK_FRAMES_JS}
+  unpackFrames(STEPS,{json.dumps(_TRAVERSAL_FIELDS)});
   var NCOLORS={node_colors_json};
   var SIDS={safe_ids_json};
   var EKS={edge_keys_json};
@@ -5913,11 +6003,13 @@ def render_steps(
         id_to_label[str(nid)] = label
         label_to_id[label] = str(nid)
 
-    # For deleted nodes not in graph, use label as its own ID
+    # Deleted nodes, no longer in the graph, get a key of their own, one that no node ID can be
+    # (the label itself could be one: deleting the node labelled "4" from a graph whose node 4 is
+    # labelled "5" took the place of that node)
     for label in all_nodes:
         if label not in label_to_id:
-            label_to_id[label] = label
-            id_to_label[label] = label
+            label_to_id[label] = f"~{label}"
+            id_to_label[f"~{label}"] = label
 
     # All label-IDs for layout (sorted for deterministic order)
     all_label_ids = sorted(label_to_id[lbl] for lbl in all_nodes)
@@ -6191,26 +6283,16 @@ def render_steps(
 
             own_note = step.narration if step.narration != auto_narrate(step) else None
 
-            visited_so_far: set = set()
-            visit_order: list = []
-            tree_edges_so_far: list = []
-            for j, sub in enumerate(step.sub_steps):
-                lbl = sub.delta.nodes_added[0]
-                visited_so_far.add(lbl)
-                visit_order.append(lbl)
-
-                current_edge = None
-                if lbl in tree_edge_for:
-                    te = tree_edge_for[lbl]
-                    current_edge = [te[0], te[1]]
-                    tree_edges_so_far.append(current_edge)
-
-                frontier = set()
-                for v in visited_so_far:
-                    for nb in adj.get(v, []):
-                        if nb not in visited_so_far:
-                            frontier.add(nb)
-
+            # Each frame with what its visit changes, the first with the whole of it
+            visits = _visit_frames(visit_labels, tree_edge_for, adj)
+            for j, (sub, (lbl, current_edge, ops)) in enumerate(zip(step.sub_steps, visits)):
+                if j == 0:
+                    ops = {
+                        "visited": ["=", ops["visited"][1]],
+                        "frontier": ["=", ops["frontier"][1] if "frontier" in ops else []],
+                        "tree_edges": ["=", ops["tree_edges"][1] if "tree_edges" in ops else []],
+                        "step_labels": ["=", ops["step_labels"][1]],
+                    }
                 step_data.append(
                     {
                         "kind": "traverse",
@@ -6231,13 +6313,10 @@ def render_steps(
                         },
                         "traverse": {
                             "current": lbl,
-                            "visited": sorted(visited_so_far),
-                            "frontier": sorted(frontier),
-                            "tree_edges": [list(e) for e in tree_edges_so_far],
                             "current_edge": current_edge,
                             "step_num": j + 1,
                             "total": len(step.sub_steps),
-                            "step_labels": {v: k + 1 for k, v in enumerate(visit_order)},
+                            "~": ops,
                         },
                     }
                 )
@@ -6317,6 +6396,29 @@ def render_steps(
     if step_frames:
         step_data[0]["lf"] = step_frames[0]
         step_data[-1]["lf"] = step_frames[-1]
+
+    # Each frame's nodes and edges as what changed since the frame before (the frames of a step
+    # share its lists), the first frame's whole
+    prev = None
+    for sd in step_data:
+        nodes, edges = sd.pop("nodes"), sd.pop("edges")
+        if prev is None:
+            sd["~"] = {"nodes": ["=", nodes], "edges": ["=", [list(e) for e in edges]]}
+        elif nodes is not prev[0] or edges is not prev[1]:
+            ops = {}
+            was, now = set(prev[0]), set(nodes)
+            if was != now:
+                ops["nodes"] = ["s", [v for v in nodes if v not in was], sorted(was - now)]
+            was, now = set(map(tuple, prev[1])), set(map(tuple, edges))
+            if was != now:
+                ops["edges"] = [
+                    "s",
+                    [list(e) for e in edges if tuple(e) not in was],
+                    [list(e) for e in sorted(was - now)],
+                ]
+            if ops:
+                sd["~"] = ops
+        prev = (nodes, edges)
 
     steps_json = json.dumps(step_data)
 
@@ -6919,6 +7021,8 @@ def render_steps(
 <script>
 (function(){{
   var STEPS={steps_json};
+  {_UNPACK_FRAMES_JS}
+  unpackFrames(STEPS,{json.dumps(_STEP_FIELDS)});
   var cur=0, playing=false, timer=null;
   var directed={"true" if is_directed else "false"};
   var COL_DEFAULT='{node_color}';
