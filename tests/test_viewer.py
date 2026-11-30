@@ -824,7 +824,7 @@ def test_the_viewer_captures_the_view():
     # them unless they are where it has them
     assert '"positions": ${positions}, "frame": ${frame}' in js and "function nodePlaces(" in js
     assert "const placedNow = () => sim.moved || placedGiven;" in js
-    assert js.count("keepNodes();") == 3 and "function placeNodes(positions)" in js
+    assert js.count("keepNodes();") == 4 and "function placeNodes(positions)" in js
     # The call's parameters have view=, for the code's order
     html = ec.karate_club().plot(backend="viewer", seed=1)._repr_html_()
     params = _options(html)["call"]["params"]
@@ -895,6 +895,12 @@ def test_the_viewer_has_a_layout_tab():
     assert "function runBar(" in js and "Restore positions" in js and "function grab(" in js
     assert "function simulation(init)" in js and "function engine(init, got)" in js
     assert "new Worker(" in js and "function workerMain(" in js
+    # The switch between 2D and 3D, which runs the simulation in the dimensions switched to and
+    # writes dim=, leaving out what dim=3 refuses (see test_parity.py)
+    assert 'name: "dim", tab: "Layout"' in js and 'c.name === "dim"' in js
+    assert "function setDim(three)" in js and "function setSpace(s, to)" in js
+    assert "z: space ? own(data.z) : null" in js
+    assert 'if (byName.dim.value === "3" && byName.dim.start === "2")' in js
 
 
 NODE = shutil.which("node")
