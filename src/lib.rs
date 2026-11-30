@@ -690,6 +690,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m
     )?)?;
     m.add_function(wrap_pyfunction!(algorithms::contraction::block_summary, m)?)?;
+    m.add_class::<algorithms::contraction::Blocks>()?;
     m.add_function(wrap_pyfunction!(algorithms::contraction::core_nodes, m)?)?;
     m.add_function(wrap_pyfunction!(algorithms::contraction::ego_nodes, m)?)?;
     m.add_function(wrap_pyfunction!(algorithms::contraction::walk_sample, m)?)?;
@@ -1150,6 +1151,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m
     )?)?;
     m.add_class::<scene::Scene>()?;
+    m.add_class::<scene::Backdrop>()?;
+    m.add_function(wrap_pyfunction!(scene::draw_backdrop, m)?)?;
     m.add_function(wrap_pyfunction!(scene::fit_viewbox, m)?)?;
     m.add_function(wrap_pyfunction!(scene::shade_stops, m)?)?;
     m.add_class::<scene::SceneBuilder>()?;
