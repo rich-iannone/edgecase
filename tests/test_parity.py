@@ -334,3 +334,70 @@ def test_the_layout_tab_starts_with_the_forces_and_writes_them(page, tmp_path):
     page.evaluate(SET, ["gravity", 0.05])
     page.evaluate(SET, ["link_distance", 10])
     assert "forces=" not in page.evaluate(CODE)
+
+
+LAYOUT = "() => document.querySelector('ec-graph').viewer.layout.state()"
+SETTLED = "() => document.querySelector('ec-graph').viewer.layout.state().status === 'settled'"
+CAPTURE = "() => document.querySelector('ec-graph').viewer.controls.code(true)"
+DEPTHS = "() => Array.from(document.querySelector('ec-graph').viewer.data.z ?? [])"
+
+
+class _Called:
+    """A graph that gives the arguments that its plot() is called with"""
+
+    def plot(self, **kw):
+        return kw
+
+
+def _run(code, graph):
+    """The arguments of the copied `code`, and its plot drawn as SVG"""
+    args = eval(code, {"g": _Called()})
+    graph.plot(**args | {"backend": "svg"})
+    return args
+
+
+def test_the_layout_tab_switches_between_2d_and_3d(page, tmp_path):
+    # Not a drawing either: the Layout tab's switch runs the simulation in the dimensions switched
+    # to, from where the nodes are, and "Copy as code" writes dim=, which runs, as does the code
+    # of "Capture view" with the nodes in those dimensions
+    graph = ec.karate_club()
+    kw = {"seed": 1, "color_by": "faction", "show_labels": False}
+    graph.plot(backend="viewer", **kw).save(str(tmp_path / "v.html"))
+    page.goto((tmp_path / "v.html").as_uri())
+    page.wait_for_function(DRAWN, arg=False, timeout=30_000)
+    assert page.evaluate(CONTROLS)["dim"] == "2" and page.evaluate(DEPTHS) == []
+    page.evaluate(SET, ["dim", "3"])
+    assert page.evaluate(LAYOUT)["dim"] == 3 and page.evaluate(LAYOUT)["status"] == "running"
+    page.wait_for_function(SETTLED, timeout=30_000)
+    # Off the plane they started on, by about 200 for 560 across
+    depths = page.evaluate(DEPTHS)
+    assert len(depths) == 34 and max(depths) - min(depths) > 50
+    args = _run(page.evaluate(CODE), graph)
+    assert args["dim"] == 3 and "view" not in args
+    args = _run(page.evaluate(CAPTURE), graph)
+    assert args["dim"] == 3 and {"yaw", "pitch"} <= set(args["view"])
+    assert {len(p) for p in args["view"]["positions"].values()} == {3}
+    # Back in 2D, as they were seen, and paused there; then restored
+    page.evaluate(SET, ["dim", "2"])
+    assert page.evaluate(LAYOUT)["dim"] == 2 and page.evaluate(DEPTHS) == []
+    assert "dim" not in _run(page.evaluate(CODE), graph)
+    args = _run(page.evaluate(CAPTURE), graph)
+    assert {len(p) for p in args["view"]["positions"].values()} == {2}
+    # A plot in 3D, switched to 2D, writes dim=2, and restored is in 3D again, with its own dim=3
+    graph.plot(backend="viewer", dim=3, **kw).save(str(tmp_path / "v.html"))
+    page.goto((tmp_path / "v.html").as_uri())
+    page.wait_for_function(DRAWN, arg=False, timeout=30_000)
+    page.evaluate(SET, ["dim", "2"])
+    assert _run(page.evaluate(CODE), graph)["dim"] == 2
+    page.evaluate("() => document.querySelector('ec-graph').viewer.layout.restore()")
+    assert page.evaluate(LAYOUT)["dim"] == 3 and len(page.evaluate(DEPTHS)) == 34
+    assert page.evaluate(CONTROLS)["dim"] == "3" and _run(page.evaluate(CODE), graph)["dim"] == 3
+    # Into 3D, the code leaves out what dim=3 can't take
+    kw = {"layout": "circular", "node_overlap": "remove", "edge_routing": "around"}
+    graph.plot(backend="viewer", **kw).save(str(tmp_path / "v.html"))
+    page.goto((tmp_path / "v.html").as_uri())
+    page.wait_for_function(DRAWN, arg=False, timeout=30_000)
+    assert set(kw) <= set(_run(page.evaluate(CODE), graph))
+    page.evaluate(SET, ["dim", "3"])
+    args = _run(page.evaluate(CODE), graph)
+    assert args["dim"] == 3 and not set(kw) & set(args)
