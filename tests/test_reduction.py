@@ -7,7 +7,7 @@ from collections import Counter
 
 import edgecase as ec
 import pytest
-from edgecase._core import block_summary, core_nodes
+from edgecase._core import block_summary, core_nodes, walk_sample
 from edgecase.reduction import reduce_options, reduced
 
 
@@ -185,6 +185,13 @@ class TestCommunities:
             ({"to": "ego", "nodes": 2.5}, TypeError, "'nodes'"),
             ({"to": "ego", "nodes": []}, TypeError, "'nodes'"),
             ({"to": "ego", "nodes": [1, None]}, TypeError, "'nodes'"),
+            ({"to": "sample", "k": 2}, ValueError, "unknown option 'k' for 'sample'"),
+            ({"to": "sample", "max": 0}, ValueError, "'max'"),
+            ({"to": "sample", "seed": -1}, ValueError, "'seed'"),
+            ({"to": "sample", "seed": 1.5}, ValueError, "'seed'"),
+            ({"to": "sample", "resolution": -1}, ValueError, "'resolution'"),
+            ({"to": "sample", "by": 3}, TypeError, "'by'"),
+            ({"to": "sample", "by": "nope"}, ValueError, "no node has a value of 'nope'"),
         ],
     )
     def test_bad_reduce_raises(self, reduce, error, match):
@@ -198,9 +205,13 @@ class TestCommunities:
         )
         assert reduce_options("core") == ("core", {"k": None, "max": 20_000})
         assert reduce_options({"to": "ego", "radius": 2}) == ("ego", {"nodes": None, "radius": 2})
+        assert reduce_options("sample") == (
+            "sample",
+            {"by": None, "resolution": 1.0, "max": 2000, "seed": 42},
+        )
 
     def test_unknown_kind_names_the_kinds(self):
-        with pytest.raises(ValueError, match="use 'communities', 'core', 'ego'"):
+        with pytest.raises(ValueError, match="use 'communities', 'core', 'ego', 'sample'"):
             reduced(ec.karate_club(), "bundles")
 
 
@@ -342,6 +353,172 @@ class TestEgo:
         # Unless the call highlights something else
         other = graph.plot(reduce=reduce, seed=1, highlight="Valjean").svg
         assert other == summary.plot(seed=1, highlight="Valjean").svg != svg
+
+
+def _shares(sizes, budget):
+    """Each block's share of `budget`, by hand: one for each block, then the rest by the largest
+    remainders, the first block first on a tie; the whole sizes where they fit."""
+    if sum(sizes) <= budget:
+        return list(sizes)
+    share = [1 if len(sizes) <= budget else 0 for _ in sizes]
+    rest = budget - sum(share)
+    left = [n - f for n, f in zip(sizes, share)]
+    pool = sum(left)
+    for b, n in enumerate(left):
+        share[b] += rest * n // pool
+    given = sum(share) - (budget - rest)
+    ranked = sorted(range(len(sizes)), key=lambda b: -((rest * left[b]) % pool))
+    for b in ranked[: rest - given]:
+        share[b] += 1
+    return share
+
+
+def _planted(groups=8, size=60, seed=0):
+    """Groups of nodes with dense insides and a few edges between them, the group of each as
+    `group`, the sizes uneven."""
+    rng = random.Random(seed)
+    sizes = [size - 5 * g for g in range(groups)]
+    graph = ec.Graph().add_nodes(range(sum(sizes)))
+    ids = list(range(1, sum(sizes) + 1))
+    group = dict(zip(ids, [g for g, n in enumerate(sizes) for _ in range(n)]))
+    pairs = set()
+    while len(pairs) < 1500:
+        a = rng.choice(ids)
+        same = [b for b in ids if group[b] == group[a]] if rng.random() < 0.85 else ids
+        b = rng.choice(same)
+        if a != b:
+            pairs.add(tuple(sorted((a, b))))
+    graph.add_edges(sorted(pairs))
+    graph.set_node_attrs("group", group)
+    return graph
+
+
+def _grid(side):
+    """A `side` by `side` grid, its nodes all of the one `group`."""
+    graph = ec.Graph().add_nodes(range(side * side))
+    graph.add_edges(
+        [(k, k + 1) for k in range(1, side * side) if k % side]
+        + [(k, k + side) for k in range(1, side * (side - 1) + 1)]
+    )
+    graph.set_node_attrs("group", dict.fromkeys(range(1, side * side + 1), 0))
+    return graph
+
+
+class TestSample:
+    @pytest.mark.parametrize("budget", [5, 8, 50, 200, 339])
+    def test_each_block_keeps_its_share(self, budget):
+        graph = _planted()
+        summary, note = reduced(graph, {"to": "sample", "by": "group", "max": budget})
+        # The groups are numbered in the order of the node IDs, as the blocks are
+        got = Counter(summary.get_node_attrs("group").values())
+        assert [got[g] for g in range(8)] == _shares([60 - 5 * g for g in range(8)], budget)
+        assert note["shown_nodes"] == budget and note["blocks"] == 8
+
+    def test_every_block_shows(self):
+        graph = _planted()
+        summary, _ = reduced(graph, {"to": "sample", "by": "group", "max": 8})
+        assert sorted(summary.get_node_attrs("group").values()) == list(range(8))
+
+    def test_more_blocks_than_nodes(self):
+        # 150 paths of 4 nodes, each its own block
+        graph = ec.Graph().add_nodes(range(600))
+        graph.add_edges([(k, k + 1) for k in range(1, 600) if k % 4])
+        graph.set_node_attrs("group", {k: (k - 1) // 4 for k in range(1, 601)})
+        summary, note = reduced(graph, {"to": "sample", "by": "group", "max": 100})
+        assert note["shown_nodes"] == 100 and note["blocks"] == 150
+        assert max(Counter(summary.get_node_attrs("group").values()).values()) == 1
+
+    def test_all_the_nodes_where_they_fit(self):
+        graph = ec.les_miserables()
+        summary, note = reduced(graph, "sample")
+        assert summary.get_node_ids(limit=None) == graph.get_node_ids(limit=None)
+        assert summary.get_edges_as_tuples() == graph.get_edges_as_tuples()
+        assert note["shown_nodes"] == 77 and note["shown_edges"] == 254
+        assert note["left_out_nodes"] == 0
+
+    @pytest.mark.parametrize("seed", range(3))
+    def test_the_edges_are_those_among_the_nodes(self, seed):
+        graph = _planted(seed=seed)
+        summary, _ = reduced(graph, {"to": "sample", "max": 60, "seed": seed})
+        ids = summary.get_node_ids(limit=None)
+        assert summary.get_edges_as_tuples() == graph.subgraph(ids).get_edges_as_tuples()
+
+    def test_the_walk_keeps_edges(self):
+        # 100 of a grid's 2,500 nodes at random would keep about 8 of its 4,900 edges
+        graph = _grid(50)
+        _, note = reduced(graph, {"to": "sample", "by": "group", "max": 100})
+        assert note["shown_nodes"] == 100 and note["shown_edges"] >= 80
+
+    def test_a_block_with_no_edges_inside(self):
+        # A grid with a leaf on each of 20 of its nodes, the leaves a block of their own: its
+        # walk has no edge to take, and jumps
+        graph = _grid(10)
+        graph.add_nodes(range(100, 120))
+        graph.add_edges([(k, k + 100) for k in range(1, 21)])
+        graph.set_node_attrs("group", {k: 1 for k in range(101, 121)})
+        summary, _ = reduced(graph, {"to": "sample", "by": "group", "max": 30})
+        got = Counter(summary.get_node_attrs("group").values())
+        assert [got[0], got[1]] == _shares([100, 20], 30) == [24, 6]
+
+    def test_community_numbers_are_those_of_communities(self):
+        graph = ec.les_miserables()
+        summary, _ = reduced(graph, {"to": "sample", "max": 40})
+        partition = graph.cmty_louvain(return_dict=True)
+        sizes = Counter(partition.values())
+        rank = {b: r for r, b in enumerate(sorted(sizes, key=lambda b: (-sizes[b], b)))}
+        assert summary.get_node_attrs("community") == {
+            nid: rank[partition[nid]] for nid in summary.get_node_ids(limit=None)
+        }
+        hubs, _ = reduced(graph, "communities")
+        assert hubs.get_node_df()["nodes"].to_list() == sorted(sizes.values(), reverse=True)
+
+    def test_the_seed(self):
+        graph = _planted()
+
+        def nodes(seed):
+            summary, _ = reduced(graph, {"to": "sample", "max": 100, "seed": seed})
+            return summary.get_node_ids(limit=None)
+
+        assert nodes(1) == nodes(1) != nodes(2)
+
+    def test_keeps_ids_and_attributes(self):
+        graph = ec.les_miserables()
+        summary, _ = reduced(graph, {"to": "sample", "max": 30})
+        weights = graph.get_edge_attrs("weight")
+        assert summary.get_edge_attrs("weight") == {
+            eid: weights[eid] for eid, _, _ in summary.get_edges_as_tuples()
+        }
+        labels = summary.get_node_df()
+        assert all(
+            graph.get_label_from_id(nid) == label
+            for nid, label in zip(labels["id"], labels["label"])
+        )
+
+    def test_nodes_without_a_value_are_left_out(self):
+        graph = _directed()
+        summary, note = reduced(graph, {"to": "sample", "by": "team"})
+        assert summary.is_directed()
+        assert sorted(summary.get_node_df()["label"].to_list()) == ["a", "b", "c", "d"]
+        assert note["left_out_nodes"] == 1 and note["shown_edges"] == 5
+        ids, ranks, blocks, left_out = walk_sample(
+            graph._graph, ([1, 2, 3, 4], [0, 0, 1, 1]), 1.0, 2
+        )
+        assert (len(ids), blocks, left_out) == (2, 2, 1)
+        assert ranks == [0, 1] and ids[0] in (1, 2) and ids[1] in (3, 4)
+
+    def test_drawn_by_community(self):
+        graph = ec.les_miserables()
+        reduce = {"to": "sample", "max": 60}
+        summary, _ = reduced(graph, reduce)
+        args = {"seed": 1, "label_by": "label"}
+        svg = graph.plot(reduce=reduce, **args).svg
+        assert svg == summary.plot(color_by="community", **args).svg
+        karate = ec.karate_club()
+        faction = {"to": "sample", "by": "faction", "max": 20}
+        assert (
+            karate.plot(reduce=faction, seed=1).svg
+            == reduced(karate, faction)[0].plot(color_by="faction", seed=1).svg
+        )
 
 
 class TestPlot:
