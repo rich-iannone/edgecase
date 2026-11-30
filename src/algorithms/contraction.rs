@@ -345,17 +345,7 @@ pub fn block_summary(
     members: Option<(Vec<u64>, Vec<usize>)>,
     resolution: f64,
 ) -> PyResult<(Vec<u64>, Vec<u64>, Vec<u64>, Vec<(usize, usize, u64)>, u64)> {
-    let (ids, blocks) = match members {
-        Some((ids, blocks)) => {
-            if ids.len() != blocks.len() {
-                return Err(pyo3::exceptions::PyValueError::new_err(
-                    "members: as many blocks as node IDs",
-                ));
-            }
-            (ids, blocks)
-        }
-        None => crate::algorithms::community_detection::louvain_partition(graph, resolution, 42),
-    };
+    let (ids, blocks) = blocks_of(graph, members, resolution)?;
     let k = blocks.iter().max().map_or(0, |&b| b + 1);
     let directed = graph.is_directed();
     let edges = graph.get_edges_internal();
@@ -403,6 +393,178 @@ pub fn block_summary(
         let hubs = hubs.into_iter().map(|h| h.0).collect();
         Ok((sizes, inside, hubs, links, left_out))
     })
+}
+
+/// The blocks of `block_summary()` and `walk_sample()`: `members` as given, `(node IDs, block of
+/// each)`, or else the communities that `Graph.cmty_louvain()` finds at `resolution`.
+fn blocks_of(
+    graph: &Graph,
+    members: Option<(Vec<u64>, Vec<usize>)>,
+    resolution: f64,
+) -> PyResult<(Vec<u64>, Vec<usize>)> {
+    match members {
+        Some((ids, blocks)) => {
+            if ids.len() != blocks.len() {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "members: as many blocks as node IDs",
+                ));
+            }
+            Ok((ids, blocks))
+        }
+        None => Ok(crate::algorithms::community_detection::louvain_partition(
+            graph, resolution, 42,
+        )),
+    }
+}
+
+/// How often the walk of `walk_sample()` jumps to a node of its block at random, rather than
+/// taking an edge
+const WALK_JUMP: f64 = 0.05;
+
+/// Each part's share of `budget`, in proportion to its `size` by the largest remainders (the
+/// first part first on a tie), after one for each part where `floor` is set, if those are no
+/// more than `budget`. Each part's whole `size` where they all fit.
+fn shares(size: &[usize], floor: &[bool], budget: usize) -> Vec<usize> {
+    let total: usize = size.iter().sum();
+    if total <= budget {
+        return size.to_vec();
+    }
+    let mut share = vec![0usize; size.len()];
+    if floor.iter().filter(|&&f| f).count() <= budget {
+        for (s, &f) in floor.iter().enumerate() {
+            share[s] = usize::from(f);
+        }
+    }
+    let rest = budget - share.iter().sum::<usize>();
+    let left: Vec<usize> = size.iter().zip(&share).map(|(&n, &f)| n - f).collect();
+    let pool: usize = left.iter().sum();
+    let mut remainders: Vec<(u128, usize)> = Vec::with_capacity(size.len());
+    let mut given = 0;
+    for (s, &n) in left.iter().enumerate() {
+        let exact = rest as u128 * n as u128;
+        let whole = (exact / pool as u128) as usize;
+        share[s] += whole;
+        given += whole;
+        remainders.push((exact % pool as u128, s));
+    }
+    remainders.sort_unstable_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
+    for &(_, s) in remainders.iter().take(rest - given) {
+        share[s] += 1;
+    }
+    share
+}
+
+/// What `plot(reduce="sample")` draws of a graph: at most `budget` of its nodes, sampled in
+/// strata, the blocks of `block_summary()`, for the subgraph they induce.
+///
+/// Each block keeps its share of the budget, in proportion to its size (by the largest
+/// remainders), after one node for each block, so that every block shows, if there are no more
+/// blocks than `budget`. Its nodes are those that a random walk (from `seed`) visits, taking the
+/// block's edges, the graph taken as undirected, and jumping to a node of the block at random
+/// with the odds of `WALK_JUMP`, or where it has no edge to take. A walk keeps the edges among the nodes it samples, where
+/// sampling edges or nodes at random leaves a sparse graph's sample with hardly any. Nodes
+/// outside the blocks are left out.
+///
+/// Returns the node IDs sampled, sorted, with the block of each, the blocks numbered from 0 for
+/// the largest (the first numbered of those of a size); and the number of blocks and of nodes
+/// left out.
+#[pyfunction]
+#[pyo3(signature = (graph, members=None, resolution=1.0, budget=2000, seed=42))]
+#[allow(clippy::type_complexity)]
+pub fn walk_sample(
+    py: Python<'_>,
+    graph: &Graph,
+    members: Option<(Vec<u64>, Vec<usize>)>,
+    resolution: f64,
+    budget: usize,
+    seed: u64,
+) -> PyResult<(Vec<u64>, Vec<usize>, usize, usize)> {
+    use rand::{Rng, SeedableRng};
+
+    let (ids, blocks) = blocks_of(graph, members, resolution)?;
+    let k = blocks.iter().max().map_or(0, |&b| b + 1);
+    let (all, place, starts, ends) = undirected_adjacency(graph);
+    Ok(py.allow_threads(|| {
+        let mut block = vec![usize::MAX; all.len()];
+        for (id, &b) in ids.iter().zip(&blocks) {
+            if let Some(&v) = place.get(id) {
+                block[v] = b;
+            }
+        }
+        // The nodes of each block, in the order of their IDs
+        let mut size = vec![0usize; k];
+        for &b in block.iter().filter(|&&b| b != usize::MAX) {
+            size[b] += 1;
+        }
+        let mut first = vec![0usize; k + 1];
+        for b in 0..k {
+            first[b + 1] = first[b] + size[b];
+        }
+        let mut fill = first.clone();
+        let mut members = vec![0usize; first[k]];
+        for (v, &b) in block.iter().enumerate() {
+            if b != usize::MAX {
+                members[fill[b]] = v;
+                fill[b] += 1;
+            }
+        }
+        let left_out = all.len() - first[k];
+
+        let share = shares(&size, &vec![true; k], budget);
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
+        let mut taken = vec![false; all.len()];
+        for b in 0..k {
+            let pool = &members[first[b]..first[b + 1]];
+            if share[b] == size[b] {
+                for &v in pool {
+                    taken[v] = true;
+                }
+                continue;
+            }
+            let mut count = 0;
+            let mut at = pool[rng.gen_range(0..pool.len())];
+            // Past this many steps, the block's nodes are taken in a random order instead
+            let mut steps = 100 * share[b];
+            while count < share[b] {
+                if !taken[at] {
+                    taken[at] = true;
+                    count += 1;
+                    continue;
+                }
+                if steps == 0 {
+                    at = pool[rng.gen_range(0..pool.len())];
+                    continue;
+                }
+                steps -= 1;
+                let near = &ends[starts[at]..starts[at + 1]];
+                if near.is_empty() || rng.gen::<f64>() < WALK_JUMP {
+                    at = pool[rng.gen_range(0..pool.len())];
+                } else {
+                    let next = near[rng.gen_range(0..near.len())];
+                    if block[next] == b {
+                        at = next;
+                    }
+                }
+            }
+        }
+
+        // The blocks by size, the largest first
+        let mut order: Vec<usize> = (0..k).collect();
+        order.sort_by_key(|&b| (std::cmp::Reverse(size[b]), b));
+        let mut rank = vec![0usize; k];
+        for (r, &b) in order.iter().enumerate() {
+            rank[b] = r;
+        }
+        let kept: Vec<u64> = (0..all.len())
+            .filter(|&v| taken[v])
+            .map(|v| all[v])
+            .collect();
+        let ranks = (0..all.len())
+            .filter(|&v| taken[v])
+            .map(|v| rank[block[v]])
+            .collect();
+        (kept, ranks, k, left_out)
+    }))
 }
 
 /// The node IDs of `graph`, sorted, and the place of each in that order, with its edges as an
@@ -861,5 +1023,19 @@ mod tests {
         let (ids, _, starts, ends) = undirected_adjacency(&graph);
         assert_eq!(ids, vec![1, 2, 3, 4, 5]);
         assert_eq!(coreness_of(&starts, &ends), vec![2, 2, 2, 1, 1]);
+    }
+
+    #[test]
+    fn test_shares() {
+        let all = [true; 3];
+        // Whole where they fit
+        assert_eq!(shares(&[5, 3, 1], &all, 9), vec![5, 3, 1]);
+        // One each, then the other 3 in proportion to the 6, 1 and 0 left
+        assert_eq!(shares(&[7, 2, 1], &all, 6), vec![4, 1, 1]);
+        // A tie goes to the first
+        assert_eq!(shares(&[4, 4, 4], &all, 4), vec![2, 1, 1]);
+        // No floors where there are more parts than the budget
+        assert_eq!(shares(&[7, 2, 1], &all, 2), vec![2, 0, 0]);
+        assert_eq!(shares(&[7, 2, 1], &[false, true, false], 3), vec![2, 1, 0]);
     }
 }
