@@ -4351,9 +4351,11 @@ class Graph:
             be `"auto"` or `"allow"` and `edge_routing=` `"auto"` or `"straight"`. If `None`
             (default), it is `3` for a `layout=` attribute of `(x, y, z)` positions (or such
             positions in `view=`) and `2` otherwise; `dim=2` draws such positions from above, by
-            their `x` and `y`. `dim=3` with `"circular"` or positions in 2D raises `ValueError`,
-            as does `dim=3` with `backend="viewer"` or `explore=`, which the viewer doesn't draw
-            yet, or with the `"backdrop"` of `reduce=`.
+            their `x` and `y`. The viewer draws a 3D plot in the same way, turning about the
+            middle as it is dragged (right-drag, or Ctrl or Command and a drag, pans, and the
+            wheel zooms toward the pointer), and its "Capture view" writes the turn into
+            `view=`. `dim=3` with `"circular"`, positions in 2D or the `"backdrop"` of `reduce=`
+            raises `ValueError`.
         color_by
             Node attribute to map to colors (e.g., `"community"`, `"type"` or `"pagerank"`). How
             values become colors is set by `color_scale=`: by default, an attribute holding
