@@ -352,9 +352,12 @@ browser with WebGL 2. The plot's `svg` property and `.svg` file hold the SVG ele
 `.png` file is an image as for the other backends.
 
 Even so, a drawing of a very large graph shows mostly its overall texture, such as dense cores, long
-chains, and loosely attached periphery. The strategies of
-[Static plots](plotting.qmd#larger-graphs), such as drawing a k-core or a single community, are
-often the better way to see the detail.
+chains, and loosely attached periphery. A summary of the graph, drawn with `reduce=` (see
+[Static plots](plotting.qmd#summarizing-a-graph)), such as its communities or its k-core, is often
+the better way to see the detail, and the viewer draws it as it draws a graph, with the summary's
+nodes to select, filter and search for. Its "Copy as code" writes the `reduce=` with the rest of the
+call. The faint graph behind the summary, `"backdrop": True`, is for figures only: the viewer
+doesn't draw it, and raises an error if it is asked to.
 
 Each plot is an `<ec-graph>` element, and the viewer's code (about 100 kB) is its runtime, which a
 page needs only once. A plot carries it unless told otherwise, so that a saved file or a lone
@@ -409,6 +412,7 @@ saved with `save()` to an HTML file that keeps all the controls.
 | select nodes and edges | a click, Shift and a click, the lasso, or the search (`/`) |
 | hide and show parts of the graph | the legend's swatches, the Filter tab, or `filters=` |
 | run the layout | the Layout tab, then "Capture view" for the positions |
+| draw a summary of a large graph | `reduce=`, such as `reduce="communities"` |
 | draw what the viewer shows as a figure | "Copy as code", "Capture view", `view=` and `filters=`, with `backend="svg"` or `"png"` |
 | keep the viewer by a figure | `explore=True` |
 | read and set the viewer's state | the plot's `selection`, `view` and `filters`, `on_change()`, and `widget` |
