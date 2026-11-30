@@ -1,5 +1,6 @@
 // The scene that `plot()` draws: its nodes, edges and labels as typed columns, filled from
 // Python once it has read the attributes and worked out the encodings, and the SVG they make
+mod backdrop;
 mod builder;
 mod color;
 mod css;
@@ -15,6 +16,7 @@ mod shade;
 mod svg;
 mod tips;
 
+pub use backdrop::{draw_backdrop, Backdrop};
 pub use builder::SceneBuilder;
 pub use highlight::{edge_ends, marked_edges, marked_nodes};
 pub use shade::shade_stops;
@@ -438,9 +440,11 @@ impl Scene {
     /// place of the edges and the nodes, between which the edge labels go. `shade` shades the
     /// nodes as spheres (see `shade.rs`), unless they are images: for each color of the table,
     /// the id of its gradient and its highlight's and far side's colors (from `shade_stops()`).
+    /// `under` is markup drawn over the background and under the rest, such as a backdrop's
+    /// (see `backdrop.rs`).
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (
-        colors, bg, label_color, font_family, legend=None, raster=None, shade=None
+        colors, bg, label_color, font_family, legend=None, raster=None, shade=None, under=None
     ))]
     fn svg(
         &self,
@@ -452,6 +456,7 @@ impl Scene {
         legend: Option<String>,
         raster: Option<(String, String)>,
         shade: Option<Vec<(String, String, String)>>,
+        under: Option<String>,
     ) -> PyResult<String> {
         check_len(
             "colors",
@@ -475,6 +480,7 @@ impl Scene {
             legend: legend.as_deref(),
             raster: raster.as_ref().map(|(e, n)| (e.as_str(), n.as_str())),
             shade: shade.as_deref(),
+            under: under.as_deref(),
         };
         Ok(py.allow_threads(|| svg::draw(self, &style)))
     }
@@ -488,11 +494,12 @@ impl Scene {
     /// more, otherwise the nearest that the quantizer finds, which makes it two to three times
     /// smaller. Labels and the legend aren't drawn, but `overlay` is an SVG of the frame's size
     /// drawn over the rest, such as `svg()` makes of them, its text in the system's fonts.
-    /// `shade` shades the nodes as spheres, as `svg()` does.
+    /// `shade` shades the nodes as spheres, as `svg()` does. `under` is a backdrop drawn at the
+    /// same scale (see `backdrop.rs`), and its color, drawn under the edges.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (
         colors, bg=None, scale=2.0, tone="log", edges=true, nodes=true, palette=false,
-        overlay=None, shade=false
+        overlay=None, shade=false, under=None
     ))]
     fn png<'py>(
         &self,
@@ -506,6 +513,7 @@ impl Scene {
         palette: bool,
         overlay: Option<String>,
         shade: bool,
+        under: Option<(PyRef<'py, Backdrop>, String)>,
     ) -> PyResult<Bound<'py, PyBytes>> {
         check_len(
             "colors",
@@ -541,6 +549,17 @@ impl Scene {
                 Some(svg) => {
                     let (width, height) = self.raster_size(scale)?;
                     Some(py.allow_threads(|| overlay::draw(&svg, width, height))?)
+                }
+                None => None,
+            },
+            under: match under {
+                Some((backdrop, color)) => {
+                    if backdrop.size() != self.raster_size(scale)? {
+                        return Err(PyValueError::new_err(
+                            "under: the backdrop is drawn at another size or scale",
+                        ));
+                    }
+                    Some((backdrop.alpha.clone(), css::parse(&color)?))
                 }
                 None => None,
             },
@@ -592,6 +611,7 @@ impl Scene {
             nodes: false,
             shade: false,
             overlay: None,
+            under: None,
         };
         self.raster(py, &style, true)
     }
