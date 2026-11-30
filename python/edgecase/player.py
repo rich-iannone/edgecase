@@ -21,12 +21,15 @@ the state of its run's last frame, and says so (see `_runs()`).
 """
 
 import base64
+import functools
 import json
 import math
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+import warnings
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from edgecase import svg_renderer
 from edgecase.svg_renderer import (
     ACCENT_COLOR,
     DARK,
@@ -35,17 +38,22 @@ from edgecase.svg_renderer import (
     LAYOUTS,
     LIGHT,
     MUTED_NODE_COLOR,
+    NOTEBOOK_BYTES_MAX,
+    PLOT_BYTES_MAX,
     _check_style,
     _Colors,
     _graph_edges,
+    _least_svg_bytes,
     _mix,
     _pack_step_frames,
     _panel_style,
     _random_layout,
     _replay,
+    _runtime_js,
     _step_frames,
     _stored_layout,
     _traversal_frames,
+    _user_stacklevel,
     _viewer_html,
     build_scene,
     render_steps,
@@ -662,6 +670,15 @@ def _group_state(value, firsts: Dict[Any, int]) -> int:
     return N_GROUP + firsts.setdefault(value, len(firsts)) % len(_GROUP_COLORS)
 
 
+# The most characters of a step's code that the panel gets, which shows it on one line: a step
+# that adds a large graph's edges has them all in its code
+CODE_MAX = 1_000
+
+
+def _short_code(code: str) -> str:
+    return code if len(code) <= CODE_MAX else code[: CODE_MAX - 1] + "…"
+
+
 class _StepStates:
     """The states of `play()`'s frames, as its SVG player's `applyStep()` draws them."""
 
@@ -763,7 +780,7 @@ class _StepStates:
         out = {
             "kind": frame["kind"],
             "method": frame["method"],
-            "code": frame["code"],
+            "code": _short_code(frame["code"]),
             "narration": frame["narration"],
         }
         if tv:
@@ -855,7 +872,9 @@ def steps_payload(
     groups: Dict[str, Dict[str, Any]] = {}
     for f in frames:
         if "group" in f:
-            g = groups.setdefault(str(f["group"]["id"]), {"code": f["group"]["parent_code"]})
+            g = groups.setdefault(
+                str(f["group"]["id"]), {"code": _short_code(f["group"]["parent_code"])}
+            )
             if "traverse" in f:
                 g.setdefault("order", []).append(index.nodes.get(f["traverse"]["current"], -1))
     out["groups"] = groups
@@ -1069,10 +1088,12 @@ def _in_viewer(
     seed: Optional[int],
     accent: Tuple[str, str],
     output: Optional[str],
+    svg_player: Callable[[], Any],
     label_by: str = "label",
 ):
     """The player of `payload` in the viewer, `graph` laid out as `plot(backend="viewer")` lays
-    it out, labelled by `label_by`, and the chrome around it in a box like the SVG player's."""
+    it out, labelled by `label_by`, and the chrome around it in a box like the SVG player's. Its
+    SVG is that of `svg_player()`, the SVG player of the same steps, made when first wanted."""
     kept: Dict[str, Any] = {}
     scene = build_scene(
         graph,
@@ -1109,8 +1130,42 @@ def _in_viewer(
         f"line-height:1.4;{_chrome(colors, accent)};{_panel_style(colors.theme, colors)}"
     )
     html = f'<div class="ec-player" style="{box}">\n{html}\n</div>'
+    # With the runtime, as a notebook has it
+    total = len(html) + len(_runtime_js())
+    if total > NOTEBOOK_BYTES_MAX:
+        warnings.warn(
+            f"The player is {total / 1e6:,.0f} MB, past the {NOTEBOOK_BYTES_MAX / 1e6:.0f} MB a "
+            "notebook output should stay within. Playing a part of the graph makes it smaller",
+            stacklevel=_user_stacklevel(),
+        )
+    n, m = graph.count_nodes(), graph.count_edges()
+
+    def vector() -> Tuple[str, Optional[str]]:
+        # The SVG player's SVG, and the one for files
+        least = _least_svg_bytes(n, m)
+        if least > PLOT_BYTES_MAX:
+            raise ValueError(
+                f"The player's SVG would take at least {least / 1e6:,.0f} MB for {n:,} nodes and "
+                f"{m:,} edges, past plot()'s limit of {PLOT_BYTES_MAX / 1e6:.0f} MB. Save it as "
+                ".html instead"
+            )
+        drawn = svg_player()
+        svg = drawn.svg
+        if len(svg) > NOTEBOOK_BYTES_MAX:
+            warnings.warn(
+                f"The SVG is {len(svg) / 1e6:,.0f} MB, which the viewer shows more readily. A "
+                ".html file of the player is smaller",
+                stacklevel=_user_stacklevel(),
+            )
+        return svg, drawn._for_files[0] if drawn._for_files else None
+
     empty = f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"/>'
-    return colors.finish(empty, html, output, viewer=True, home=home, state=state)
+    result = colors.finish(empty, html, None, viewer=True, home=home, state=state)
+    # The SVG player's, already its theme's, which `finish()` would give its own variables
+    result._make_svg = vector
+    if output:
+        result.save(output)
+    return result
 
 
 def _check_size(node_size, edge_width) -> None:
@@ -1155,6 +1210,26 @@ def render_steps_viewer(
     if not payload["nodes"]:
         # Nothing to lay out: the SVG player says so
         return render_steps(graph, [], theme=theme, width=width, height=height, output=output)
+    svg_player = functools.partial(
+        render_steps,
+        graph,
+        list(steps),
+        full_steps,
+        baseline,
+        layout=layout,
+        theme=theme,
+        width=width,
+        height=height,
+        node_size=node_size,
+        edge_width=edge_width,
+        show_labels=show_labels,
+        auto_play=auto_play,
+        speed=speed,
+        layout_mode=layout_mode,
+        seed=seed,
+        highlight=highlight,
+        highlight_edges=highlight_edges,
+    )
     colors = _Colors(theme)
     labels = payload["nodes"]
     n = len(labels)
@@ -1209,6 +1284,7 @@ def render_steps_viewer(
         seed,
         ("#4e79a7", "#60a5fa"),
         output,
+        svg_player,
     )
 
 
@@ -1248,6 +1324,22 @@ def render_traversal_viewer(
             graph, visit_order, tree_edges, algorithm, theme=theme, output=output
         )
     payload = traversal_payload(graph, visit_order, tree_edges, algorithm, max_frames)
+    svg_player = functools.partial(
+        render_traversal,
+        graph,
+        visit_order,
+        tree_edges,
+        algorithm,
+        layout=layout,
+        theme=theme,
+        width=width,
+        height=height,
+        node_size=node_size,
+        edge_width=edge_width,
+        node_overlap=node_overlap,
+        show_labels=show_labels,
+        seed=seed,
+    )
     colors = _Colors(theme)
     node_size, edge_width = _traversal_sizes(
         len(payload["nodes"]), width, height, node_size, edge_width
@@ -1272,6 +1364,7 @@ def render_traversal_viewer(
         seed,
         ("#2563eb", "#60a5fa"),
         output,
+        svg_player,
     )
 
 
@@ -1297,6 +1390,20 @@ def render_chain_viewer(
     if not graph.count_nodes() or not chain_steps:
         return render_traversal_chain(graph, chain_steps, theme=theme, output=output)
     payload = chain_payload(graph, chain_steps, max_frames)
+    svg_player = functools.partial(
+        render_traversal_chain,
+        graph,
+        list(chain_steps),
+        layout=layout,
+        theme=theme,
+        width=width,
+        height=height,
+        node_size=node_size,
+        edge_width=edge_width,
+        node_overlap=node_overlap,
+        show_labels=show_labels,
+        seed=seed,
+    )
     colors = _Colors(theme)
     node_size, edge_width = _traversal_sizes(
         len(payload["nodes"]), width, height, node_size, edge_width
@@ -1317,6 +1424,70 @@ def render_chain_viewer(
         seed,
         ("#2563eb", "#60a5fa"),
         output,
+        svg_player,
         # By ID, as the SVG player labels them, and as the chain selects them
         "id",
     )
+
+
+# What the players draw in: `"auto"` is the SVG player up to the S tier's size, and the viewer
+# past it (see `pick_backend()`)
+BACKENDS = ("auto", "svg", "viewer")
+AUTO_NODES = 500
+AUTO_EDGES = 3_000
+
+
+def pick_backend(backend: str, max_frames: int, size: Callable[[], Tuple[int, int]]) -> str:
+    """`"svg"` or `"viewer"`, for `backend=`: `"auto"` by `size()`, the nodes and edges that the
+    player draws, the SVG player while they're within `AUTO_NODES` and `AUTO_EDGES`."""
+    if not isinstance(backend, str) or backend not in BACKENDS:
+        raise ValueError(
+            f"Unknown backend {backend!r}; use one of {', '.join(map(repr, BACKENDS))}"
+        )
+    _check_budget(max_frames)
+    if backend != "auto":
+        return backend
+    n, m = size()
+    return "svg" if n <= AUTO_NODES and m <= AUTO_EDGES else "viewer"
+
+
+def play(backend: str = "auto", max_frames: int = MAX_FRAMES, **options):
+    """`play()`'s player, `render_steps()`'s or `render_steps_viewer()`'s of `options` by
+    `backend=`: `"auto"` by every node and edge that any step shows, as the SVG player draws each
+    of them."""
+
+    def size() -> Tuple[int, int]:
+        # As `_replay()` gathers them, without the graph at each step
+        full_steps = options.get("full_steps")
+        nodes, edges = (set(part) for part in options.get("baseline") or ([], []))
+        for step in options["steps"] if full_steps is None else full_steps:
+            nodes.update(step.delta.nodes_added)
+            edges.update((src, tgt) for src, tgt in step.delta.edges_added)
+        return len(nodes), len(edges)
+
+    if pick_backend(backend, max_frames, size) == "viewer":
+        return render_steps_viewer(max_frames=max_frames, **options)
+    return svg_renderer.render_steps(**options)
+
+
+def _graph_size(graph) -> Callable[[], Tuple[int, int]]:
+    return lambda: (graph.count_nodes(), graph.count_edges())
+
+
+def play_traversal(graph, backend: str = "auto", max_frames: int = MAX_FRAMES, **options):
+    """`plot_traversal()`'s player, `render_traversal()`'s or `render_traversal_viewer()`'s of
+    `options` by `backend=`: `"auto"` by the graph's nodes and edges."""
+    if pick_backend(backend, max_frames, _graph_size(graph)) == "viewer":
+        return render_traversal_viewer(graph, max_frames=max_frames, **options)
+    return svg_renderer.render_traversal(graph, **options)
+
+
+def play_chain(
+    graph, chain_steps: list, backend: str = "auto", max_frames: int = MAX_FRAMES, **options
+):
+    """`record_traversal().plot()`'s player, `render_traversal_chain()`'s or
+    `render_chain_viewer()`'s of `chain_steps` and `options` by `backend=`: `"auto"` by the
+    graph's nodes and edges."""
+    if pick_backend(backend, max_frames, _graph_size(graph)) == "viewer":
+        return render_chain_viewer(graph, chain_steps, max_frames=max_frames, **options)
+    return svg_renderer.render_traversal_chain(graph, chain_steps, **options)
