@@ -180,7 +180,14 @@ class StepList(list):
         backend: str = "auto",
         max_frames: int = 500,
     ):
-        """Replay this subset of steps as an interactive visualization."""
+        """Replay this subset of steps as an interactive visualization.
+
+        The graph at each frame is rebuilt from the whole log, with only these steps shown, so
+        a filtered log replays its steps on top of everything done before them. The options are
+        those of `Graph.play()`: `backend="auto"` draws the player as SVG while the log shows at
+        most 500 nodes and 3,000 edges, and with the viewer past either, and `max_frames=` is
+        the most frames the viewer shows.
+        """
 
         graph = self._graph_ref() if self._graph_ref else None
         if graph is None:
