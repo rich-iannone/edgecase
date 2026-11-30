@@ -4640,7 +4640,15 @@ class Graph:
             them, to draw the nodes around (as IDs or labels), and `"radius"`, the most edges away
             (by default `1`). Those of `"sample"` are `"by"` and `"resolution"`, for the strata's
             groups as for `"communities"`; `"max"`, the most nodes (by default `2000`); and
-            `"seed"`, for the sampling (by default `42`). The summary of communities is labeled
+            `"seed"`, for the sampling (by default `42`). Each kind also takes `"backdrop"`, which
+            with `True` draws the whole graph faintly behind the summary, as one image under its
+            edges (by default `False`). The summary places it: the nodes of a core, of the part
+            around nodes or of a sample are where the summary has them, and those of each
+            community spread around its node; the rest are placed one edge further out at a
+            time, each at the mean of its neighbors placed before it, give or take a small random
+            step from a fixed seed. Nodes that no path joins to those the summary places are left
+            out. The viewer doesn't draw it, nor does an Explore button's, and `backend="auto"`
+            chooses between SVG and images without it. The summary of communities is labeled
             with their value of `"by"`, or with the label of the community's hub, its node with
             the most edges, and has the attributes `nodes`, `edges` (the edges inside), `hub` and
             the value of `"by"` (or the community's number, from 0 for the largest, as
@@ -4691,13 +4699,15 @@ class Graph:
             with `backend="viewer"` or names a file other than an `.html` one, `forces=` has an
             unknown key or a value out of range (see `forces=`), `reduce=` is of an unknown
             kind, has an unknown option or one out of range, names a core, a node or (as `"by"`)
-            an attribute the graph doesn't have, or finds no core small enough, or the graph is so
-            large that its SVG would pass 200 MB (with `backend="svg"`, or for the `.svg` of a
-            plot that `backend="auto"` drew as images or that the viewer draws).
+            an attribute the graph doesn't have, finds no core small enough, or asks for
+            `"backdrop"` with `backend="viewer"`, or the graph is so large that its SVG would
+            pass 200 MB (with `backend="svg"`, or for the `.svg` of a plot that `backend="auto"`
+            drew as images or that the viewer draws).
         TypeError
             If `explore=` is other than `True`, `False` or a path, `forces=` is not a dict,
             or its `"cluster_by"` not a string, or `reduce=` is neither a string nor a dict, or
-            its `"by"` not a string or its `"nodes"` neither a node nor a list of them.
+            its `"by"` not a string, its `"nodes"` neither a node nor a list of them or its
+            `"backdrop"` neither `True` nor `False`.
 
         Warns
         -----
@@ -4839,14 +4849,28 @@ class Graph:
 
         # The call, for the viewer to write out as code with what its controls change
         call = plot_call(self.plot, locals()) if backend == "viewer" or explore else None
-        graph, proportional, noted = self, False, None
+        graph, proportional, noted, backdrop = self, False, None, None
         if reduce is not None:
-            from edgecase.reduction import legend_note, plot_defaults, reduced
+            from edgecase.reduction import (
+                backdrop_anchors,
+                legend_note,
+                plot_defaults,
+                reduce_options,
+                reduced,
+            )
 
+            if backend == "viewer" and reduce_options(reduce)[1]["backdrop"] is True:
+                raise ValueError(
+                    "reduce: 'backdrop' draws the graph behind the summary as an image, in a "
+                    "figure (backend='auto', 'svg' or 'png'); the viewer doesn't draw it"
+                )
             # The summary, drawn by the kind's defaults for the arguments the call leaves out, and
-            # the legend's note of what it shows of the graph
+            # the legend's note of what it shows of the graph, and what places the graph behind it
             graph, note = reduced(self, reduce)
             noted = legend_note(self, note)
+            anchors = backdrop_anchors(graph, note)
+            if anchors is not None:
+                backdrop = (self, *anchors)
             defaults = plot_defaults(graph, note)
             size_by = size_by or defaults.get("size_by")
             color_by = color_by or defaults.get("color_by")
@@ -4894,6 +4918,7 @@ class Graph:
             explore=explore,
             proportional=proportional,
             legend_note=noted,
+            backdrop=backdrop,
         )
 
     def play(
