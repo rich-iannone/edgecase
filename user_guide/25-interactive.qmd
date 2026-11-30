@@ -435,6 +435,12 @@ the subject of [The step log](step-log.qmd). Both kinds of player are `StepPlaye
 the result of `plot()`, so they display themselves in notebooks and rendered documents and can be
 saved with `save()` to an HTML file that keeps all the controls.
 
+A step player of more than 500 nodes or 3,000 edges is drawn with the viewer, with the same
+controls around a drawing that zooms, pans and shows tooltips as the plots above do, and that
+plays graphs of tens of thousands of nodes (see
+[The step log](step-log.qmd#larger-graphs)). In a notebook it is a widget, whose `view` and
+`filters` work as a plot's, though a player shows no selection.
+
 ## Summary
 
 | To | Use |
@@ -451,4 +457,4 @@ saved with `save()` to an HTML file that keeps all the controls.
 | read and set the viewer's state | the plot's `selection`, `view` and `filters`, `on_change()`, and `widget` |
 | put the viewer in an app | `edgecase.shiny`, `edgecase.streamlit`, `edgecase.panel` or `edgecase.solara` |
 | put several plots on a page | `runtime_tags()`, `write_runtime()`, `set_runtime()` and `as_raw_html(runtime="none")` |
-| replay a process | `plot_traversal()`, `record_traversal()` or `play()` |
+| replay a process | `plot_traversal()`, `record_traversal()` or `play()`, with the viewer past 500 nodes (`backend=`) |
