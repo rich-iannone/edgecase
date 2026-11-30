@@ -1785,6 +1785,8 @@ _LEGEND_ROW = 17.0
 _LEGEND_PAD = 12.0
 _LEGEND_RAMP = 90.0
 _LEGEND_MAX_CHARS = 22
+# The longest line of a note, such as what a reduction drew of the graph
+_LEGEND_NOTE_CHARS = 30
 
 
 def _fmt_num(v: float) -> str:
@@ -1792,8 +1794,8 @@ def _fmt_num(v: float) -> str:
     return str(int(r)) if float(r).is_integer() and abs(r) < 1e15 else f"{r:g}"
 
 
-def _legend_text(text: str) -> str:
-    return text if len(text) <= _LEGEND_MAX_CHARS else text[: _LEGEND_MAX_CHARS - 1] + "…"
+def _legend_text(text: str, most: int = _LEGEND_MAX_CHARS) -> str:
+    return text if len(text) <= most else text[: most - 1] + "…"
 
 
 def _text_width(text: str, size: float = _LEGEND_FONT) -> float:
@@ -1807,7 +1809,8 @@ def _legend_layout(blocks: List[Dict[str, Any]]) -> Tuple[List[Tuple[Any, ...]],
     A `"swatches"` block lists `(shape, (light, dark), text)` items, the shape being `"node"` (a
     dot) or `"edge"` (a line). A `"ramp"` block draws its `scale` as a bar, labelled with the
     values its `ends` stand for (and the midpoint of a diverging scale), and a gray dot for nodes
-    without a value when it is `missing` one.
+    without a value when it is `missing` one. A `"note"` block, such as `plot(reduce=)`'s of
+    what it drew of the graph, has `lines` of text.
 
     The marks are `("text", x, y, text, weight)`, `("node", y, (light, dark))` (a dot with a
     border), `("dot", y, (light, dark))` (one without), `("edge", y, (light, dark))` and
@@ -1829,6 +1832,12 @@ def _legend_layout(blocks: List[Dict[str, Any]]) -> Tuple[List[Tuple[Any, ...]],
                 label = _legend_text(label)
                 marks.append(("text", text_x, y, label, ""))
                 widest = max(widest, text_x + _text_width(label))
+                y += _LEGEND_ROW
+        elif block["kind"] == "note":
+            for line in block["lines"]:
+                line = _legend_text(line, _LEGEND_NOTE_CHARS)
+                marks.append(("text", 0, y, line, ""))
+                widest = max(widest, _text_width(line))
                 y += _LEGEND_ROW
         else:
             lo, hi, mid = block["ends"]
@@ -1876,6 +1885,10 @@ def _legend_row(
                 label = _legend_text(label)
                 marks = [(shape, 0.0, pair, 0.0), ("text", text_x, 0.0, label, "")]
                 items.append((text_x + _text_width(label), marks))
+        elif block["kind"] == "note":
+            for line in block["lines"]:
+                line = _legend_text(line, _LEGEND_NOTE_CHARS)
+                items.append((_text_width(line), [("text", 0.0, 0.0, line, "")]))
         else:
             lo, hi, mid = (None if v is None else _fmt_num(v) for v in block["ends"])
             marks, x = [("text", 0.0, 0.0, lo, "")], _text_width(lo) + 6
@@ -2143,8 +2156,7 @@ def _check_svg_size(n: int, n_edges: int, plotted: bool = False) -> None:
         )
     raise ValueError(
         f"plot() would write {size}, past its limit of {limit}. Plot it with backend='png' "
-        "instead, or a part of the graph, such as what k_core(), ego_graph() or subgraph() "
-        "returns"
+        "instead, or less of it with reduce=, such as reduce='communities' or reduce='sample'"
     )
 
 
@@ -2270,8 +2282,8 @@ def render_plot(
             warnings.warn(
                 f"The plot is {total / 1e6:,.0f} MB, past the "
                 f"{NOTEBOOK_BYTES_MAX / 1e6:.0f} MB a notebook output should stay within. "
-                "backend='png' makes it smaller, as does plotting a part of the graph, such as "
-                "what k_core() or ego_graph() returns",
+                "backend='png' makes it smaller, as does plotting less of the graph with "
+                "reduce=, such as reduce='communities' or reduce='sample'",
                 stacklevel=3,
             )
         # The SVG is drawn when it's first wanted. The image's edges are in the viewer's tone
@@ -2300,14 +2312,14 @@ def render_plot(
     )
     if len(html_str) > NOTEBOOK_BYTES_MAX:
         smaller = (
-            "backend='png' makes it smaller, as does plotting a part of the graph"
+            "backend='png' makes it smaller, as does plotting less of the graph with reduce="
             if backend == "svg"
-            else "Plotting a part of the graph makes it smaller"
+            else "Plotting less of the graph with reduce= makes it smaller"
         )
         warnings.warn(
             f"The plot is {len(html_str) / 1e6:,.0f} MB, past the "
             f"{NOTEBOOK_BYTES_MAX / 1e6:.0f} MB a notebook output should stay within. "
-            f"{smaller}, such as what k_core() or ego_graph() returns",
+            f"{smaller}, such as reduce='communities' or reduce='sample'",
             stacklevel=3,
         )
     file = None
@@ -2604,6 +2616,7 @@ def build_scene(
     fits: Optional[Callable[[Scene], bool]] = None,
     keep: Optional[Dict[str, Any]] = None,
     proportional: bool = False,
+    legend_note: Optional[Dict[str, Any]] = None,
 ) -> Scene:
     """The scene for `plot()` of `graph`, which takes the same arguments: the layout, and the
     colors, sizes, highlighting, shapes, labels, tooltips and legend that the arguments give.
@@ -2626,7 +2639,9 @@ def build_scene(
 
     With `proportional`, as for counts, the nodes' areas and the edges' widths are in proportion
     to the values of `size_by` and `edge_width_by` from 0, rather than spread over their range,
-    so that a value twice another's draws twice as large.
+    so that a value twice another's draws twice as large. `legend_note`, a `"note"` block of the
+    legend (see `_legend_layout()`), such as `plot(reduce=)`'s of what it drew of the graph, comes
+    after the legend's other blocks, unless `legend` is false.
 
     `keep`, a dict, is given the scene's `"positions"`, the nodes' `(x, y)` by their IDs, after
     the overlap removal, and its `"node_size"`, the base radius, for the viewer of a figure to
@@ -2754,6 +2769,9 @@ def build_scene(
             )
 
         legend_blocks = encoded(size)
+        # The note after the blocks, so that it doesn't change their places, which the viewer's
+        # swatches count
+        note = [legend_note] if legend and legend_note else []
         # Sizes in proportion to counts grow the nodes of a size alike to the largest, which
         # can crowd the plot. The automatic size is then cut until they cover PROPORTIONAL_COVER
         # of it at most, as radii grow with the size
@@ -2762,7 +2780,7 @@ def build_scene(
             if cover > PROPORTIONAL_COVER:
                 size *= math.sqrt(PROPORTIONAL_COVER / cover)
                 legend_blocks = encoded(size)
-        return size, legend_blocks
+        return size, list(legend_blocks) + note
 
     # The space that overlap removal keeps between nodes
     overlap_pad = 0.0
