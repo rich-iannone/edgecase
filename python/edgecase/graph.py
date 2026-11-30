@@ -4976,6 +4976,8 @@ class Graph:
         seed: Optional[int] = None,
         highlight=None,
         highlight_edges=None,
+        backend: str = "auto",
+        max_frames: int = 500,
     ):
         """
         Replay the step log as an interactive step-through visualization.
@@ -5078,6 +5080,18 @@ class Graph:
             Edges to pick out on the final frame, along with their endpoints, as with `plot()`: an
             edge ID, a list of edge IDs or `(u, v)` pairs, a dict keyed by edge IDs,
             `"selection"`, or the name of an edge attribute. Default is `None`.
+        backend
+            What the player draws the graph with: `"svg"`, an SVG element for each node and edge,
+            or `"viewer"`, the viewer's WebGL, with the same controls, which plays far larger
+            graphs (see `plot()`). The viewer lays out every node and edge that any step shows
+            once, so nothing moves between frames. `"auto"`, the default, is `"svg"` while the
+            steps show at most 500 nodes and 3,000 edges, and `"viewer"` past either. Any other
+            value raises `ValueError`.
+        max_frames
+            The most frames that the viewer shows, an integer of at least 2. Default is `500`.
+            Past it, runs of consecutive steps show as one frame each, in the state of the run's last
+            step, and the narration says which steps a frame stands for. The SVG player shows
+            every step.
 
         Returns
         -------
@@ -5088,9 +5102,12 @@ class Graph:
         Raises
         ------
         ValueError
-            If `layout=`, `theme=` or `layout_mode=` is unknown, `speed=` isn't a positive number,
-            `highlight=` or `highlight_edges=` names a node, edge or attribute the graph doesn't
-            have, or `output=` has an extension other than `.html` or `.svg`.
+            If `layout=`, `theme=`, `layout_mode=` or `backend=` is unknown, `speed=` isn't a
+            positive number, `max_frames=` is less than 2, `highlight=` or `highlight_edges=`
+            names a node, edge or attribute the graph doesn't have, or `output=` has an
+            extension other than `.html` or `.svg`.
+        TypeError
+            If `max_frames=` isn't an integer.
 
         See Also
         --------
@@ -5174,9 +5191,11 @@ class Graph:
                 code=f"G.note({self._pending_note!r})",
             )
 
-        from edgecase.svg_renderer import render_steps
+        from edgecase.player import play
 
-        return render_steps(
+        return play(
+            backend=backend,
+            max_frames=max_frames,
             graph=self,
             steps=steps or list(self._steps),
             baseline=self._steps.baseline,
@@ -5211,6 +5230,8 @@ class Graph:
         show_labels: bool = True,
         output: Optional[str] = None,
         seed: Optional[int] = None,
+        backend: str = "auto",
+        max_frames: int = 500,
     ):
         """
         Render an interactive traversal visualization with a step-through slider.
@@ -5285,6 +5306,16 @@ class Graph:
         seed
             Integer seed for the `"force"` and `"random"` layouts. The same seed on the same graph
             gives the same positions. If `None` (default), positions differ between calls.
+        backend
+            What the player draws the graph with: `"svg"`, an SVG element for each node and edge,
+            or `"viewer"`, the viewer's WebGL, with the same controls, which plays far larger
+            graphs (see `plot()`). `"auto"`, the default, is `"svg"` for a graph of at most 500
+            nodes and 3,000 edges, and `"viewer"` past either. Any other value raises
+            `ValueError`.
+        max_frames
+            The most frames that the viewer shows, an integer of at least 2. Default is `500`.
+            Past it, runs of consecutive visits show as one frame each, in the state of the run's
+            last visit. The SVG player shows every visit.
 
         Returns
         -------
@@ -5295,8 +5326,11 @@ class Graph:
         Raises
         ------
         ValueError
-            If neither `visit_order=` nor `source=` is provided, or `output=` has an extension
-            other than `.html` or `.svg`.
+            If neither `visit_order=` nor `source=` is provided, `backend=` is unknown,
+            `max_frames=` is less than 2, or `output=` has an extension other than `.html` or
+            `.svg`.
+        TypeError
+            If `max_frames=` isn't an integer.
 
         See Also
         --------
@@ -5374,10 +5408,12 @@ class Graph:
         if tree_edges is not None:
             tree_edges = [(str(s), str(t)) for s, t in tree_edges]
 
-        from edgecase.svg_renderer import render_traversal
+        from edgecase.player import play_traversal
 
-        return render_traversal(
+        return play_traversal(
             self,
+            backend=backend,
+            max_frames=max_frames,
             visit_order=visit_order,
             tree_edges=tree_edges,
             algorithm=algorithm,
