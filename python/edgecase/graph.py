@@ -4376,7 +4376,12 @@ class Graph:
             `cross_community_color=`. When set, this takes precedence over the edge coloring done
             by `color_by=`. Values that are all color strings are drawn as they are, as with
             `color_by=`. Like `color_by=`, it also accepts `"label"`, `"degree"` and `"id"`, and
-            a name that no node or edge has raises `ValueError`. Default is `None`.
+            `"source"` or `"target"` colors each edge as the node at that end is colored by
+            `color_by=` (its stored source or target, in an undirected graph too), with no
+            legend of its own: the nodes' legend stands for the edges as well, and a group
+            turned off hides them. These names are taken only when no edge or node has an
+            attribute of the name, and a name that no node or edge has raises `ValueError`.
+            Default is `None`.
         size_by
             Numeric node attribute to map to node radius, or `"degree"`. Values are min-max
             scaled so that radii range from half to twice the base `node_size=`. Nodes with a
