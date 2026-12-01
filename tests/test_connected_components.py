@@ -1,4 +1,5 @@
 import random
+import time
 
 import edgecase as ec
 import networkx as nx
@@ -97,6 +98,41 @@ class TestWeaklyConnectedComponents:
         wccs = g.weakly_connected_components()
 
         assert len(wccs) == 1
+
+
+class TestWeakComponentsAgree:
+    """Weak components follow edges either way, gathering the predecessors in one pass."""
+
+    @pytest.mark.parametrize("seed", range(10))
+    def test_match_networkx(self, seed):
+        G = nx.gnp_random_graph(40, 0.04, seed=seed, directed=True)
+        g = ec.Graph.from_edges(list(G.edges), directed=True)
+        got = sorted(
+            sorted(int(g.get_label_from_id(v)) for v in c) for c in g.weakly_connected_components()
+        )
+        # Only the nodes of edges are in the graph
+        want = sorted(sorted(c) for c in nx.weakly_connected_components(G) if len(c) > 1)
+        assert got == want
+        assert g.count_weakly_connected_components() == len(got)
+
+    def test_in_the_order_of_their_first_nodes(self):
+        g = ec.Graph(directed=True)
+        g.add_nodes([str(i) for i in range(6)])
+        g.add_edge("5", "0")
+        g.add_edge("3", "1")
+        g.add_edge("4", "2")
+        ids = g.get_node_ids()
+        firsts = [min(c, key=ids.index) for c in g.weakly_connected_components()]
+        assert firsts == sorted(firsts, key=ids.index)
+
+    def test_a_long_directed_path(self):
+        """Each node's predecessors were found by a scan of every edge, which took minutes here."""
+        n = 200_000
+        g = ec.Graph.from_edges([(i + 1, i) for i in range(n - 1)], directed=True)
+        start = time.perf_counter()
+        assert g.count_weakly_connected_components() == 1
+        assert len(g.weakly_connected_components()[0]) == n
+        assert time.perf_counter() - start < 5
 
 
 class TestStronglyConnectedComponents:
