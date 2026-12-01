@@ -1226,6 +1226,7 @@ reference:
         - to_cytoscape
         - from_parquet
         - to_parquet
+        - from_csv
         - from_pajek
         - to_pajek
         - from_leda
