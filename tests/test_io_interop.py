@@ -1208,7 +1208,12 @@ class TestParquet:
             ("z", {"size": 3}),
             ("w", {}),
         ]
-        assert edges_of(h) == [("x", "y", 1.5, {}), ("y", "w", None, {})]
+        # the edge IDs aren't positive integers, so they're kept as `file_id`; the node IDs are
+        # the labels, as there's no `label` column, so they aren't
+        assert edges_of(h) == [
+            ("x", "y", 1.5, {"file_id": "e"}),
+            ("y", "w", None, {"file_id": "f"}),
+        ]
         assert ec.from_parquet(None, tmp / "e.parquet", directed=True).is_directed()
 
     def test_foreign_ids(self, tmp):
@@ -1219,6 +1224,8 @@ class TestParquet:
         assert [label for label, _ in nodes_of(h)] == ["a", "1", "c"]
         assert pairs(h) == [("1", "a"), ("1", "c")]
         assert not h.is_weighted()
+        # with the file's IDs kept
+        assert [attrs for _, attrs in nodes_of(h)] == [{"file_id": i} for i in range(3)]
 
         # positive integer IDs are kept, also for nodes that only the edges name; edge IDs are
         # kept only when they're distinct
@@ -1230,6 +1237,41 @@ class TestParquet:
         assert sorted(h.get_node_ids(limit=None)) == [10, 20, 30]
         assert h.get_label_from_id(30) == "30"
         assert self.ids(h)[1] == [1, 2]
+        assert all("file_id" not in attrs for _, attrs in nodes_of(h))
+        assert [attrs for *_, attrs in edges_of(h)] == [{"file_id": 5}, {"file_id": 5}]
+
+    def test_file_ids(self, tmp):
+        # IDs that a node table can't use are kept, with their types, unless the table has a
+        # `file_id` column of its own
+        pl.DataFrame({"id": ["n1", "n2"], "label": ["a", "b"]}).write_parquet(tmp / "n.parquet")
+        pl.DataFrame({"source": ["n1"], "target": ["n2"], "id": [0]}).write_parquet(
+            tmp / "e.parquet"
+        )
+        h = ec.from_parquet(tmp / "n.parquet", tmp / "e.parquet")
+        assert nodes_of(h) == [("a", {"file_id": "n1"}), ("b", {"file_id": "n2"})]
+        assert edges_of(h) == [("a", "b", None, {"file_id": 0})]
+
+        pl.DataFrame({"id": [0, 1], "label": ["a", "b"], "file_id": ["x", None]}).write_parquet(
+            tmp / "n.parquet"
+        )
+        pl.DataFrame({"source": [0], "target": [1], "id": [0], "file_id": [7]}).write_parquet(
+            tmp / "e.parquet"
+        )
+        h = ec.from_parquet(tmp / "n.parquet", tmp / "e.parquet")
+        assert nodes_of(h) == [("a", {"file_id": "x"}), ("b", {})]
+        assert edges_of(h) == [("a", "b", None, {"file_id": 7})]
+
+        # a node that only the edges name has no `file_id`
+        pl.DataFrame({"id": [0], "label": ["a"]}).write_parquet(tmp / "n.parquet")
+        pl.DataFrame({"source": [0], "target": [9]}).write_parquet(tmp / "e.parquet")
+        h = ec.from_parquet(tmp / "n.parquet", tmp / "e.parquet")
+        assert nodes_of(h) == [("a", {"file_id": 0}), ("9", {})]
+
+        # and `to_parquet()` writes it as a column, which reads back as it was
+        ec.to_parquet(h, tmp / "n2.parquet", tmp / "e2.parquet")
+        assert pl.read_parquet(tmp / "n2.parquet")["file_id"].to_list() == [0, None]
+        again = ec.from_parquet(tmp / "n2.parquet", tmp / "e2.parquet")
+        assert nodes_of(again) == nodes_of(h)
 
     def test_reads_the_data_frames(self, tmp):
         g = rich_graph()
@@ -1265,6 +1307,127 @@ class TestParquet:
         h = self.read(tmp)
         assert not h.is_directed() and h.is_weighted() and h.get_graph_name() is None
         assert isinstance(h.get_node("B").attributes["meta"], str)
+
+
+class TestCsv:
+    def test_cosmograph_export(self, tmp):
+        # The columns Cosmograph exports: IDs from 0, a 3D layout, and columns of its own
+        (tmp / "n.csv").write_text(
+            "rowid,id,size,label,author,layout_x,layout_y,layout_z\n"
+            "0,29239,50.07,huggingartists/enya,huggingartists,3486,6040,6156\n"
+            "1,0,25,bluepen/noob-XL,bluepen,4300,3704,3448.5\n"
+            "2,5,106.6,SG161222/RealVisXL,,4128,3928,3546\n"
+        )
+        (tmp / "e.csv").write_text(
+            'source,target,id,color\n29239,0,12137,"rgb(97,209,127)"\n5,0,0,"rgb(1,2,3)"\n'
+        )
+        h = ec.from_csv(tmp / "n.csv", tmp / "e.csv", directed=True)
+        assert h.is_directed() and not h.is_weighted()
+        assert nodes_of(h) == [
+            (
+                "huggingartists/enya",
+                {
+                    "rowid": 0,
+                    "size": 50.07,
+                    "author": "huggingartists",
+                    "pos": [3486.0, 6040.0, 6156.0],
+                    "file_id": 29239,
+                },
+            ),
+            (
+                "bluepen/noob-XL",
+                {
+                    "rowid": 1,
+                    "size": 25.0,
+                    "author": "bluepen",
+                    "pos": [4300.0, 3704.0, 3448.5],
+                    "file_id": 0,
+                },
+            ),
+            (
+                "SG161222/RealVisXL",
+                {"rowid": 2, "size": 106.6, "pos": [4128.0, 3928.0, 3546.0], "file_id": 5},
+            ),
+        ]
+        assert edges_of(h) == [
+            (
+                "huggingartists/enya",
+                "bluepen/noob-XL",
+                None,
+                {"color": "rgb(97,209,127)", "file_id": 12137},
+            ),
+            ("SG161222/RealVisXL", "bluepen/noob-XL", None, {"color": "rgb(1,2,3)", "file_id": 0}),
+        ]
+        assert h.get_node("bluepen/noob-XL").attributes["pos"] == [4300, 3704, 3448.5]
+
+    def test_matches_from_parquet(self, tmp):
+        nodes = pl.DataFrame(
+            {
+                "id": [3, 1, 2],
+                "label": ["c", "a", "b"],
+                "group": ["x", "y", None],
+                "layout_x": [0.0, 1.5, 2.0],
+                "layout_y": [1.0, 2.0, 3.0],
+            }
+        )
+        edges = pl.DataFrame(
+            {"source": [1, 2], "target": [2, 3], "weight": [0.5, None], "id": [7, 8]}
+        )
+        nodes.write_csv(tmp / "n.csv")
+        edges.write_csv(tmp / "e.csv")
+        nodes.write_parquet(tmp / "n.parquet")
+        edges.write_parquet(tmp / "e.parquet")
+        h = ec.from_csv(tmp / "n.csv", tmp / "e.csv")
+        assert nodes_of(h) == nodes_of(ec.from_parquet(tmp / "n.parquet", tmp / "e.parquet"))
+        assert edges_of(h) == edges_of(ec.from_parquet(tmp / "n.parquet", tmp / "e.parquet"))
+        assert sorted(h.get_node_ids(limit=None)) == [1, 2, 3]
+        assert sorted(e for e, _, _ in h._graph.edges()) == [7, 8]
+        assert h.is_weighted() and not h.is_directed() and h.get_graph_name() is None
+
+    def test_column_types(self, tmp):
+        # A column's type comes from all its values, not only its first rows
+        rows = ["id,count,score,tag"] + [f"{i},{i},{i},{i}" for i in range(1, 300)]
+        rows.append("300,300,0.5,word")
+        (tmp / "n.csv").write_text("\n".join(rows) + "\n")
+        h = ec.from_csv(tmp / "n.csv", None)
+        last = h.get_node(300).attributes
+        assert last == {"count": 300, "score": 0.5, "tag": "word"}
+        assert h.get_node(1).attributes == {"count": 1, "score": 1.0, "tag": "1"}
+
+    def test_text_and_separators(self, tmp):
+        text = "source,target,weight\na,b,0.5\nb,c,2.0\n"
+        h = ec.from_csv(None, text)
+        assert edges_of(h) == [("a", "b", 0.5, {}), ("b", "c", 2.0, {})]
+        assert edges_of(ec.from_csv(None, text.encode())) == edges_of(h)
+        (tmp / "e.tsv").write_text(text.replace(",", "\t"))
+        assert edges_of(ec.from_csv(None, tmp / "e.tsv", separator="\t")) == edges_of(h)
+        assert edges_of(ec.from_csv(None, str(tmp / "e.tsv"), separator="\t")) == edges_of(h)
+        assert not ec.from_csv(None, text, weighted=False).is_weighted()
+        nodes = ec.from_csv("label,kind\na,x\nb,y\n", None)
+        assert nodes_of(nodes) == [("a", {"kind": "x"}), ("b", {"kind": "y"})]
+        assert ec.from_csv(None, text, graph_name="g").get_graph_name() == "g"
+
+    def test_read_is_a_single_step(self, tmp, monkeypatch):
+        monkeypatch.chdir(tmp)
+        ec.karate_club().get_edge_df().write_csv("e.csv")
+        h = ec.from_csv(None, "e.csv")
+        assert len(h.steps) == 1
+        step = h.steps[-1]
+        assert step.kind == KIND_BUILD_NODES and step.method == "from_csv"
+        assert step.code == "from_csv(None, 'e.csv')"
+        assert len(step.delta.nodes_added) == 34 and len(step.delta.edges_added) == 78
+
+    def test_bad_tables(self, tmp):
+        with pytest.raises(ValueError, match="node table, an edge table, or both"):
+            ec.from_csv(None, None)
+        with pytest.raises(ValueError, match="'id' or a 'label' column"):
+            ec.from_csv("name\na\n", None)
+        with pytest.raises(ValueError, match="'source' and 'target' columns"):
+            ec.from_csv(None, "from,to\na,b\n")
+        with pytest.raises(ValueError, match="needs a 'source' and a 'target'"):
+            ec.from_csv(None, "source,target\na,\n")
+        with pytest.raises(FileNotFoundError):
+            ec.from_csv(None, tmp / "missing.csv")
 
 
 def test_exports():
