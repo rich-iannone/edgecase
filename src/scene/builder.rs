@@ -292,6 +292,8 @@ enum EdgeColors {
         colors: Vec<usize>,
         cross: usize,
     },
+    /// As the node at an end is colored: its target if true, else its source
+    End(bool),
 }
 
 /// The encodings, from `encode()`
@@ -318,6 +320,8 @@ enum EdgeColorBy {
     Edges(Values),
     /// By a node attribute
     Nodes(Values),
+    /// As the node at an end is colored, for `"target"` (true) or `"source"`
+    End(bool),
 }
 
 /// What `plot()` draws of a graph, read from it once: the nodes and edges, and the values of
@@ -537,14 +541,7 @@ impl SceneBuilder {
                 .map(|s| Some(PyString::new(py, s).into_any().unbind()))
                 .collect());
         }
-        let mut has = false;
-        for attrs in self.node_attrs.iter().flatten() {
-            if attrs.bind(py).contains(key)? {
-                has = true;
-                break;
-            }
-        }
-        if has {
+        if self.node_has(py, key)? {
             return self
                 .node_attrs
                 .iter()
@@ -574,10 +571,24 @@ impl SceneBuilder {
                 .collect();
         }
         let key = key.repr()?;
+        let options = if param == "edge_color_by" {
+            "'id', 'label', 'degree', 'source' and 'target'"
+        } else {
+            "'id', 'label' and 'degree'"
+        };
         Err(PyValueError::new_err(format!(
-            "{param}={key}: no node has an attribute {key} (built-in options are 'id', 'label' \
-             and 'degree')"
+            "{param}={key}: no node has an attribute {key} (built-in options are {options})"
         )))
+    }
+
+    /// Whether some node has a stored attribute `key`
+    fn node_has(&self, py: Python<'_>, key: &Bound<PyAny>) -> PyResult<bool> {
+        for attrs in self.node_attrs.iter().flatten() {
+            if attrs.bind(py).contains(key)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Each edge's value of the edge attribute `key` (or its weight, for `"weight"`), or None
@@ -667,13 +678,22 @@ impl SceneBuilder {
         for (place, key) in keys.iter().enumerate() {
             let place = place as u32 + 1;
             match (*key, &enc.edge_colors) {
-                (Key::Nodes(g), _) => {
+                (Key::Nodes(g), colors) => {
                     let Some(groups) = &enc.node_groups else {
                         continue;
                     };
                     for (k, &of) in groups.of.iter().enumerate() {
                         if of == g && node_key[k] == 0 {
                             node_key[k] = place;
+                        }
+                    }
+                    // An edge colored as an end is of that end's group
+                    if let EdgeColors::End(target) = colors {
+                        for (i, &(s, t)) in self.tip_ends.iter().enumerate() {
+                            let end = if *target { t } else { s };
+                            if groups.of[end] == g && edge_key[i] == 0 {
+                                edge_key[i] = place;
+                            }
                         }
                     }
                 }
@@ -888,13 +908,16 @@ impl SceneBuilder {
         }
         b.read_edges(py, &graph);
         // edge_color_by= names an edge attribute, or else a node attribute whose groups the
-        // edges take on
+        // edges take on, or, with neither of the name, an end whose color the edges take
         if let Some(key) = edge_color_by
             .as_ref()
             .filter(|k| k.is_truthy().unwrap_or(false))
         {
             b.edge_color = match b.edge_values(py, key)? {
                 Some(values) => EdgeColorBy::Edges(values),
+                None if !b.node_has(py, key)? && (key.eq("source")? || key.eq("target")?) => {
+                    EdgeColorBy::End(key.eq("target")?)
+                }
                 None => EdgeColorBy::Nodes(b.node_values(py, Some(key), "edge_color_by")?),
             };
         }
@@ -1113,6 +1136,8 @@ impl SceneBuilder {
         // The edges' colors: by an edge attribute's values, or by the groups of the ends
         let edge_colors = match &self.edge_color {
             EdgeColorBy::Off => EdgeColors::Plain,
+            // The nodes' colors, and their legend, with no block of the edges' own
+            EdgeColorBy::End(target) => EdgeColors::End(*target),
             EdgeColorBy::Edges(values) => {
                 let nums = numbers(py, values)?;
                 let scale = pick_scale(py, values, &nums, None, "edge_color_by")?;
@@ -1859,6 +1884,10 @@ impl SceneBuilder {
                     if color_by_on && enc.node_groups.as_ref().is_some_and(|g| g.same(a, b)) {
                         c = enc.node_color[a];
                     }
+                }
+                EdgeColors::End(target) => {
+                    let (s, t) = self.tip_ends[i];
+                    c = enc.node_color[if *target { t } else { s }];
                 }
             }
             let mut w = enc.widths[i];
