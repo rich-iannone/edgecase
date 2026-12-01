@@ -153,6 +153,15 @@ class TestCharts:
         g = ec.Graph.from_edges([(0, i) for i in range(1, 2_000)])
         assert {"degree": "1,999, the most", "nodes": "1 (<0.1%)"} in tips(g.plot_profile().svg)
 
+    def test_a_large_share(self):
+        """A part of the graph never reads as all of it."""
+        g = ec.Graph.from_edges([(i, i + 1) for i in range(2_000)] + [("a", "b")])
+        assert "2 components · largest >99.9%" in texts(g.plot_profile().svg)
+        g = ec.Graph.from_edges([(i, i + 1) for i in range(500)] + [("a", "b")])
+        assert "2 components · largest 99.6%" in texts(g.plot_profile().svg)
+        g = ec.Graph.from_edges([(i, i + 1) for i in range(300)] + [("a", "b")])
+        assert "2 components · largest 99%" in texts(g.plot_profile().svg)
+
     def test_cores_binned_where_too_many(self):
         """A bar each for the core numbers 0 to 120 would be under 3 pixels wide, and one for
         each two still is, so threes share one."""
@@ -240,6 +249,103 @@ class TestArguments:
     def test_size(self):
         svg = ec.karate_club().plot_profile(width=500, height=200).svg
         assert 'width="500" height="200" viewBox="0 0 500 200"' in svg
+
+
+# The datasets' pages (their docstrings' Examples): how each is profiled, the three headlines, and
+# the other counts that the page quotes: the nodes of degree 1 (`"one"`) and of 100 or more
+# (`"hundred"`), the components of 2 nodes (`"pairs"`), and the nodes of core number up to the
+# given one (`"shallow"`)
+PAGES = [
+    (
+        "power_grid",
+        lambda g: g,
+        ["mean 2.67 · max 19", "1 component · all 4,941 nodes", "the 5-core has 12 nodes"],
+        {"one": 1_226, "shallow": (2, 4_710)},
+    ),
+    (
+        "ca_grqc",
+        lambda g: g.simplify(),
+        [
+            "mean 5.53 · max 81 · 1 isolated",
+            "355 components · largest 79%",
+            "the 43-core has 44 nodes",
+        ],
+        {"pairs": 177},
+    ),
+    (
+        "internet",
+        lambda g: g,
+        ["mean 3.88 · max 1,458", "1 component · all 6,474 nodes", "the 12-core has 21 nodes"],
+        {"one": 2_384},
+    ),
+    (
+        "gnutella",
+        lambda g: g,
+        ["mean 6.59 · max 97", "2 components · largest >99.9%", "the 10-core has 268 nodes"],
+        {"shallow": (9, 6_301 - 268), "pairs": 1},
+    ),
+    (
+        "wiki_vote",
+        lambda g: g,
+        ["mean 29.1 · max 1,167", "24 components · largest 99%", "the 56-core has 313 nodes"],
+        {"one": 2_315, "hundred": 561, "pairs": 20, "shallow": (1, 2_329)},
+    ),
+    (
+        "pgp",
+        lambda g: g,
+        ["mean 4.56 · max 206", "1 component · all 10,680 nodes", "the 31-core has 41 nodes"],
+        {"one": 4_229, "hundred": 6, "shallow": (1, 5_246)},
+    ),
+    (
+        "physics",
+        lambda g: g.simplify(),
+        [
+            "mean 19.7 · max 491 · 2 isolated",
+            "278 components · largest 93%",
+            "the 238-core has 239 nodes",
+        ],
+        {"hundred": 428, "shallow": (98, 12_008 - 239)},
+    ),
+    (
+        "condmat",
+        lambda g: g.simplify(),
+        ["mean 8.08 · max 279", "567 components · largest 92%", "the 25-core has 26 nodes"],
+        {"pairs": 287},
+    ),
+    (
+        "enron",
+        lambda g: g.to_undirected(),
+        ["mean 10 · max 1,383", "1,065 components · largest 92%", "the 43-core has 275 nodes"],
+        {"pairs": 727},
+    ),
+]
+
+
+@pytest.mark.parametrize("name, prepare, headlines, quoted", PAGES, ids=[p[0] for p in PAGES])
+def test_the_dataset_pages(name, prepare, headlines, quoted):
+    g = prepare(getattr(ec, name)())
+    shown = texts(g.plot_profile().svg)
+    assert [shown[shown.index(title) + 1] for title in TITLES if title in shown] == headlines
+    degrees, components, cores = profile_counts(g)
+    found = {
+        "one": degrees[1],
+        "hundred": sum(degrees[100:]),
+        "pairs": dict(components).get(2, 0),
+    }
+    for fact, value in quoted.items():
+        if fact == "shallow":
+            k, value = value
+            assert sum(cores[: k + 1]) == value
+        else:
+            assert found[fact] == value, fact
+
+
+TITLES = [
+    "Nodes of degree ≥ k",
+    "Components by size",
+    "Weak components by size",
+    "Nodes by core number",
+]
 
 
 def test_a_large_graph_is_small():
