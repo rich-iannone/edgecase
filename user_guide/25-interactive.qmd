@@ -11,6 +11,16 @@ import great_docs as gd
 gd.enable_tbl_preview(n_head=8, n_tail=3)
 ```
 
+```{python}
+#| echo: false
+# The viewer's code, once for all of the page's plots (see the end of "Large graphs")
+import edgecase as ec
+from IPython.display import HTML
+
+ec.set_runtime("none")
+HTML(ec.runtime_tags())
+```
+
 A static drawing is the right choice for a report, but exploring a network is a different activity.
 It calls for zooming in on a cluster, picking out a node to see what it is, hiding part of the graph,
 and letting the layout move. `plot(backend="viewer")` draws a plot with the *viewer*, which does all
@@ -368,20 +378,21 @@ describes. The plot works there as in a saved file, without telling the server w
 The viewer draws the edges as the images of a large static plot do, showing their density where
 many cross, in the tone that `backend="auto"` would draw them in unless `edge_tone=` says otherwise
 (see [Static plots](plotting.qmd#larger-graphs)), with the log tone opaque at the densest point in
-view, and the nodes can be as small as a pixel. Zooming in on the core of the wiki-vote network, of
-103,689 edges, pulls apart edges that the whole view runs together:
+view, and the nodes can be as small as a pixel. Zooming in on the core of the PGP web of trust, of
+10,680 people and 24,340 signatures of one another's keys, pulls apart edges that the whole view
+runs together:
 
 ```{python}
-ec.wiki_vote().plot(show_labels=False, seed=1, backend="viewer")
+ec.pgp().plot(show_labels=False, seed=1, backend="viewer")
 ```
 
 The viewer draws arrowheads and self-loops as the SVG does, but doesn't route edges around nodes,
 and zoomed in, its arrowheads grow with the nodes, up to three times their size, and darken, so
 that the edges' directions stand out. The legend is drawn over it as SVG. The HTML holds the
-drawing's data, the labels and the tooltips, compressed, about 2.8 MB for the wiki-vote network,
-and the viewer's code, and the viewer stays quick with hundreds of thousands of edges, in any
-browser with WebGL 2. The plot's `svg` property and `.svg` file hold the SVG elements, and its
-`.png` file is an image as for the other backends.
+drawing's data, the labels and the tooltips, compressed, about 1 MB for the web of trust, and the
+viewer's code, and the viewer stays quick with hundreds of thousands of edges, in any browser with
+WebGL 2. The plot's `svg` property and `.svg` file hold the SVG elements, and its `.png` file is an
+image as for the other backends.
 
 Even so, a drawing of a very large graph shows mostly its overall texture, such as dense cores, long
 chains, and loosely attached periphery. A summary of the graph, drawn with `reduce=` (see
