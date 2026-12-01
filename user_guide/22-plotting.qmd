@@ -396,6 +396,8 @@ For graphs the size of the jazz network and larger, several strategies help:
 
 - draw a summary of the graph with `reduce=`: its communities, its core, the part around a node,
   or a sample of it (see [Summarizing a graph](#summarizing-a-graph))
+- chart its degrees, components and cores instead of drawing it, with `plot_profile()` (see
+  [A profile of the graph](#a-profile-of-the-graph))
 - draw a part of the graph chosen another way, such as one community or the nodes with some
   attribute, with the methods of [Transforming graphs](transforming.qmd)
 - collapse groups of nodes into single nodes with `quotient_graph()`, so that the drawing shows how
@@ -520,6 +522,49 @@ A summary takes a fraction of a second to make, for graphs of tens of thousands 
 examples on this page are drawn in about a second each, at most, including the layout. A graph whose
 plot would be too large to draw, at more than 200 MB of SVG, raises an error that suggests
 `reduce=`.
+
+## A profile of the graph
+
+Some of what a reader wants to know of a large graph can't be seen in any drawing of it: how many
+nodes have few edges and how many have many, whether it holds together or falls into pieces, and how
+deep its core runs. `plot_profile()` charts these instead, in three small charts side by side. For
+the PGP network:
+
+```{python}
+pgp.plot_profile()
+```
+
+The first chart counts the nodes of each degree k or more, on log axes, so that a heavy tail of
+degrees shows as a long slope rather than as a few points squeezed against the axis. Its headline
+gives the mean and the largest degree, here 4.56 and 206: 4,229 of the 10,680 users, two fifths of
+them, have one edge, and six have a hundred or more. The second chart counts the components of each
+size, and the PGP network is in one piece, which the chart says rather than drawing it. The third
+counts the nodes of each core number, the deepest core in the accent color: about half the users
+are in no core deeper than the 1-core, the 3-core and the 10-core drawn in
+[Summarizing a graph](#summarizing-a-graph) hold 2,994 and 532 of them, and the deepest is the
+31-core, of 41.
+
+The Enron emails fall into pieces:
+
+```{python}
+ec.enron().plot_profile()
+```
+
+Of the 1,065 components, the largest holds 92% of the addresses, and of the 2,996 addresses outside
+it, most are in pairs, of which there are 727; the largest of the others has 20. Every edge of the
+Enron graph runs both ways, so that every degree and every core number is even, and only every
+other core number has a bar.
+
+Each mark has a tooltip with its numbers. That of a bar gives the number of nodes in the core of its
+core number, which is the size of what `reduce={"to": "core", "k": k}` draws, as the profile takes
+the graph as `reduce=` does: as undirected, with each edge counted whichever way it runs, so that
+a pair of edges both ways counts as two, and without its self-loops. A directed graph's components are its weak components. Where there are too many core
+numbers for a bar each, a bar stands for several in a row.
+
+The profile is a few hundred elements and some tens of kilobytes, however large the graph is, and
+takes a hundredth of a second or so. It takes `width=` and `height=`, 720 and 240 by default, `theme=` and
+`output=`, as `plot()` does, and returns the same kind of object, which can be saved as `.svg` or
+`.html`.
 
 ## Summary
 
