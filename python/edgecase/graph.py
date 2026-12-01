@@ -7790,13 +7790,13 @@ class Graph:
         ### Large graphs
 
         A layout run on the whole graph from random positions tends to fold a large graph over
-        itself, as the spring layout does to this grid of 900 nodes on the left. The force
+        itself, as the spring layout does to this grid of 400 nodes on the left. The force
         layout's coarse levels set the shape first, and the grid comes out flat on the right:
 
         ::: {layout-ncol="2"}
 
         ```{python}
-        grid = ec.Graph().add_grid_graph([30, 30])
+        grid = ec.Graph().add_grid_graph([20, 20])
 
         grid.layout_spring(seed=1).plot(
             layout="pos", node_size=2, width=360, height=360, legend=False
