@@ -4360,11 +4360,14 @@ class Graph:
             value to dark for the highest, and any other attribute (strings, whole numbers such as
             community numbers, booleans) is taken as groups. Each group gets a color of `palette=`,
             in the sorted order of the values, and edges whose two endpoints share a group are
-            drawn in that group's color. Nodes lacking a value are gray, with groups or on a color
-            scale. An attribute whose values are all color strings (hex, CSS color names, `rgb()`
-            or `hsl()`), such as those `colorize_node_attrs()` writes, is drawn in those colors as
-            they are, the same in both themes and with no legend; `color_scale="categorical"`
-            gives it the palette's colors instead. Default is `None` (all nodes share one color).
+            drawn in that group's color. With more groups than the palette has colors, the colors go
+            in the order of the groups' sizes instead (the largest first, ties in the sorted order),
+            and the groups past them repeat the colors in that order. Nodes lacking a value are
+            gray, with groups or on a color scale. An attribute whose values are all color strings
+            (hex, CSS color names, `rgb()` or `hsl()`), such as those `colorize_node_attrs()`
+            writes, is drawn in those colors as they are, the same in both themes and with no
+            legend; `color_scale="categorical"` gives it the palette's colors instead. Default is
+            `None` (all nodes share one color).
         edge_color_by
             What to color edges by. The name of an edge attribute colors each edge by its value:
             fractional numbers get a sequential color scale (and edges are drawn more opaque,
@@ -4568,18 +4571,20 @@ class Graph:
             there is one, and the edges' if not), and either `"range"`, a `(low, high)` range of
             a numeric attribute's values to show, or `"values"`, a list of the values to show of
             an attribute that the legend has swatches for (`color_by=` or `edge_color_by=`),
-            whose other swatches are drawn faint, as the viewer's are when clicked off. A node
-            that a filter hides takes its edges with it. The viewer starts with them, in its
-            Filter tab and its legend, and its "Copy as code" writes them out. A filter of a range
-            whose attribute has no numbers to filter by, or of values that the legend has no
-            swatches for, raises `ValueError`, and one that isn't such a dict `TypeError` or
-            `ValueError`. Default is `None`, for no filters.
+            whose other swatches are drawn faint, as the viewer's are when clicked off (the values
+            past the ones the legend lists count one by one too). A node that a filter hides takes
+            its edges with it. The viewer starts with them, in its Filter tab and its legend, and
+            its "Copy as code" writes them out. A filter of a range whose attribute has no numbers
+            to filter by, or of values that the legend has no swatches for, raises `ValueError`, and
+            one that isn't such a dict `TypeError` or `ValueError`. Default is `None`, for no
+            filters.
         legend
             Whether to show a legend at the right of the plot for the colors of `color_by=` and
-            `edge_color_by=`: swatches for groups, or a color bar for a color scale. A legend for
-            more groups than the palette has colors (or more than 12) is left out, since its
-            colors would repeat. With `reduce=`, it also notes what the summary shows of the
-            graph. Default is `True`.
+            `edge_color_by=`: swatches for groups, or a color bar for a color scale. With more
+            groups than the palette has colors (or more than 12), it lists the largest, one for each
+            color, and then how many more there are (as "and 34,456 more"); in the viewer, that line
+            turns all of the rest off or on at once. With `reduce=`, it also notes what the summary
+            shows of the graph. Default is `True`.
         edge_tone
             How edges that cross show: `"over"`, each over the ones under it as SVG strokes stack
             up, so that a dense part of a large graph goes solid, or `"log"`, by the density of
