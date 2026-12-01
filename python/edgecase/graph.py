@@ -5566,6 +5566,9 @@ class Graph:
         ```{python}
         ec.enron().plot_profile()
         ```
+
+        [Static plots](../user-guide/plotting.qmd#a-profile-of-the-graph) profiles the PGP web of
+        trust, whose cores it compares with those that `plot(reduce="core")` draws.
         """
         from edgecase.profile import plot_profile
 
