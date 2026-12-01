@@ -5468,6 +5468,109 @@ class Graph:
             seed=seed,
         )
 
+    def plot_profile(
+        self,
+        width: int = 720,
+        height: int = 240,
+        theme: Optional[str] = None,
+        output: Optional[str] = None,
+    ):
+        """
+        Draw a profile of the graph: three small charts of its degrees, components and cores.
+
+        A drawing of a graph of thousands of nodes shows little more than a tangle, while a few
+        counts say a lot about its structure: whether a few nodes have most of the edges, whether
+        the graph is in one piece, and how deep its densest part goes. The profile charts those
+        counts side by side, in the same colors and themes as `plot()`:
+
+        - **Nodes of degree ≥ k**: for each degree k, how many nodes have at least k edges, on log
+          axes. A straight line falling slowly is a heavy tail, where a few hubs have far more
+          edges than the rest; a line that drops off sharply is a graph whose nodes all have
+          about the same degree. The headline gives the mean and the largest degree, and the
+          number of isolated nodes (those without edges, which a log axis can't show). The node
+          of the largest degree is marked in the accent color.
+        - **Components by size**: how many connected components have each size, on log axes, the
+          largest in the accent color. The headline gives the number of components, and the
+          share of the nodes in the largest. A directed graph's components are its weakly
+          connected ones.
+        - **Nodes by core number**: how many nodes have each core number, as bars. A node's core
+          number is the largest k of a k-core that it is in, the largest subgraph in which each
+          node has at least k edges to the others. The headline gives the deepest core and its
+          size, and its bar is in the accent color. Where a bar for each core number would be
+          too narrow, consecutive core numbers share one.
+
+        Each chart's marks show their counts as tooltips on hover. The figure is the same size
+        whatever the size of the graph: its counts are computed in time linear in the number of
+        edges, and the charts draw at most a mark per pixel or so.
+
+        All three charts take the graph as undirected: a node's degree counts each of its edges,
+        whichever way it runs, and a parallel edge as often as it runs, while self-loops are left
+        out. These are the cores that `plot(reduce="core")` draws, so the core that the profile
+        shows to have a given size is the one that `reduce={"to": "core", "k": ...}` draws.
+        `coreness()` differs on graphs with self-loops, which it counts, and on directed graphs,
+        whose cores it finds by out-degree.
+
+        Parameters
+        ----------
+        width
+            The figure's width in pixels, an integer of at least `480`. Default is `720`.
+        height
+            The figure's height in pixels, an integer of at least `160`. Default is `240`.
+        theme
+            Color theme: `"auto"`, `"light"` or `"dark"`. `"auto"` follows the color scheme of
+            the page showing the figure, or else the system's (see `plot()`). If `None`
+            (default), the figure is `"auto"` on screen and light in saved files. Any other
+            value raises `ValueError`.
+        output
+            Optional file path to save to. A path ending in `.html` saves the figure with its
+            tooltips, and one ending in `.svg` only the SVG; any other extension raises
+            `ValueError`. Default is `None` (nothing is saved).
+
+        Returns
+        -------
+        StepPlayer
+            The figure, which shows itself in a notebook and can be saved with `save()`.
+
+        Raises
+        ------
+        TypeError
+            If `width=` or `height=` isn't an integer.
+        ValueError
+            If `width=` or `height=` is too small, `theme=` is unknown, or `output=` has an
+            extension other than `.html` or `.svg`.
+
+        See Also
+        --------
+        plot : Draw the graph itself, or with `reduce=`, a summary of it.
+        degree_distribution : The number of nodes of each degree.
+        weakly_connected_components : The nodes of each component.
+        coreness : The core number of each node.
+
+        Examples
+        --------
+        The karate club's 34 members are all in one component. Two of them, the instructor and
+        the club's administrator, have the most ties, 16 and 17, and the deepest core is the
+        4-core of 10 members:
+
+        ```{python}
+        import edgecase as ec
+
+        ec.karate_club().plot_profile()
+        ```
+
+        The Enron email network has 36,692 addresses, too many to draw usefully. Its profile
+        shows a heavy tail of degrees, up to an address with 2,766 edges (to and from 1,383
+        others), a giant component of 92% of the addresses among over a thousand small ones,
+        and cores 86 deep:
+
+        ```{python}
+        ec.enron().plot_profile()
+        ```
+        """
+        from edgecase.profile import plot_profile
+
+        return plot_profile(self, width=width, height=height, theme=theme, output=output)
+
     def record_traversal(self):
         """
         Create a traversal recorder for step-by-step visualization.
