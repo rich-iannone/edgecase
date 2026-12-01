@@ -440,10 +440,11 @@ ec.enron().plot(reduce={"to": "communities", "max": 40}, seed=1)
 `k` edges to the others, which leaves out the graph's periphery, layer by layer, and keeps its most
 closely linked part. By default, `k` is the smallest whose core has at most 20,000 nodes and edges
 in all, which for the PGP network is the 3-core, still of 2,994 users. `"k"` asks for a core of its
-own, such as the 10-core:
+own, such as the 10-core, drawn here with straight edges, as dense as it is (see
+[Larger graphs](#larger-graphs)):
 
 ```{python}
-pgp.plot(reduce={"to": "core", "k": 10}, show_labels=False, seed=1)
+pgp.plot(reduce={"to": "core", "k": 10}, show_labels=False, edge_routing="straight", seed=1)
 ```
 
 The 532 users of the 10-core form about a dozen tight groups, with only a few edges between the
@@ -495,13 +496,19 @@ instead.
 in it. The 10-core of the PGP network, over the rest of the network:
 
 ```{python}
-pgp.plot(reduce={"to": "core", "k": 10, "backdrop": True}, show_labels=False, seed=1)
+pgp.plot(
+    reduce={"to": "core", "k": 10, "backdrop": True},
+    show_labels=False,
+    edge_routing="straight",
+    seed=1,
+)
 ```
 
 The groups of the 10-core, which seemed apart, are linked through the rest of the network, which
-fills the space between the groups on the left and runs out to those on the right. The summary places the graph behind it: the nodes that the summary draws are where it
-has them, the members of each community spread around its node, and the others are placed one
-edge further out at a time, near the nodes they are linked to.
+fills the space between the groups on the left and runs out to those on the right. The summary
+places the graph behind it: the nodes that the summary draws are where it has them, the members of
+each community spread around its node, and the others are placed one edge further out at a time,
+near the nodes they are linked to.
 
 The backdrop is one image, which adds a few hundred kilobytes to the plot, and for the part around
 a node of a large and sparse graph, such as the power grid, up to about a megabyte, for a drawing of
