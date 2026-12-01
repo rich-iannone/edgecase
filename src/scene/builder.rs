@@ -24,6 +24,9 @@ use std::hash::{Hash, Hasher};
 /// An attribute's value for each node or edge, None where it has none (or holds None)
 type Values = Vec<Option<PyObject>>;
 
+/// The most groups a legend's block lists
+const LEGEND_MAX: usize = 12;
+
 /// The colors the encodings use, as (light, dark) pairs, from the Python renderer
 #[derive(FromPyObject)]
 pub struct SceneColors {
@@ -153,6 +156,27 @@ impl Groups {
             .collect())
     }
 
+    /// Each group's place among them, as the palette's `colors` go to them in turn: by value, or
+    /// with more groups than colors (or than a legend lists), by size, the largest first and ties
+    /// by value, so that the largest groups have the first colors and the legend's lines
+    fn order(&self, py: Python<'_>, colors: usize) -> PyResult<Vec<usize>> {
+        let ranks = self.ranks(py)?;
+        if ranks.len() <= colors.min(LEGEND_MAX) {
+            return Ok(ranks);
+        }
+        let mut size = vec![0usize; ranks.len()];
+        for &g in self.of.iter().flatten() {
+            size[g] += 1;
+        }
+        let mut by_size: Vec<usize> = (0..ranks.len()).collect();
+        by_size.sort_by_key(|&g| (std::cmp::Reverse(size[g]), ranks[g]));
+        let mut order = vec![0; ranks.len()];
+        for (r, g) in by_size.into_iter().enumerate() {
+            order[g] = r;
+        }
+        Ok(order)
+    }
+
     /// The groups in sorted order
     fn sorted(&self, ranks: &[usize]) -> Vec<usize> {
         let mut order = vec![0; ranks.len()];
@@ -251,15 +275,35 @@ fn py_float(v: &Bound<PyAny>) -> PyResult<f64> {
 }
 
 /// What a swatch of the legend stands for, which the viewer's legend can hide: the nodes of a
-/// group of `color_by=` (None for those without a value), the edges of a color that
-/// `edge_color_by=` gives an edge attribute's group, the edges within a group of a node
-/// attribute's, or those between groups
+/// group of `color_by=` (None for those without a value), the edges of a group of an edge
+/// attribute's, the edges within a group of a node attribute's, or those between groups
 #[derive(Clone, Copy)]
 enum Key {
     Nodes(Option<usize>),
-    EdgeColor(usize),
+    Edges(usize),
     Within(usize),
     Cross,
+}
+
+impl Key {
+    /// Whether it stands for a group, rather than for the nodes without a value or the edges
+    /// between groups
+    fn is_group(&self) -> bool {
+        !matches!(self, Key::Nodes(None) | Key::Cross)
+    }
+}
+
+/// `n` with commas between its thousands
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (k, c) in digits.chars().enumerate() {
+        if k > 0 && (digits.len() - k) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// A block of the legend
@@ -302,13 +346,16 @@ struct Encoded {
     node_color: Vec<usize>,
     node_groups: Option<Groups>,
     edge_colors: EdgeColors,
+    // The groups of an edge attribute that `edge_color_by=` takes as groups
+    edge_groups: Option<Groups>,
     widths: Vec<f64>,
     opacity: f64,
     radii: Vec<f64>,
     node_size: f64,
     edge_width: f64,
-    // What the legend's swatches stand for, in the order it draws them, and for each, its
-    // block's title, whether it stands for nodes or edges, and its value
+    // What the legend's swatches stand for, in the order it draws them, then the groups past
+    // those it lists, and for each, its block's title, whether it stands for nodes or edges,
+    // and its value
     keys: Vec<Key>,
     entries: Vec<(PyObject, &'static str, PyObject)>,
 }
@@ -673,54 +720,69 @@ impl SceneBuilder {
     /// 0 for none, else the swatch's place plus 1
     fn legend_keys(&self, keys: &[Key]) -> (Vec<u32>, Vec<u32>) {
         let enc = self.enc.as_ref().expect("encoded");
-        let mut node_key = vec![0u32; self.ids.len()];
-        let mut edge_key = vec![0u32; self.src.len()];
+        // The place of each group's swatch, the first that stands for it: the nodes', the edges'
+        // own, those within a group of the ends', and those between groups
+        let (mut nodes, mut edges, mut within) = (
+            FxHashMap::default(),
+            FxHashMap::default(),
+            FxHashMap::default(),
+        );
+        let mut cross = 0;
         for (place, key) in keys.iter().enumerate() {
             let place = place as u32 + 1;
-            match (*key, &enc.edge_colors) {
-                (Key::Nodes(g), colors) => {
-                    let Some(groups) = &enc.node_groups else {
-                        continue;
-                    };
-                    for (k, &of) in groups.of.iter().enumerate() {
-                        if of == g && node_key[k] == 0 {
-                            node_key[k] = place;
-                        }
-                    }
-                    // An edge colored as an end is of that end's group
-                    if let EdgeColors::End(target) = colors {
-                        for (i, &(s, t)) in self.tip_ends.iter().enumerate() {
-                            let end = if *target { t } else { s };
-                            if groups.of[end] == g && edge_key[i] == 0 {
-                                edge_key[i] = place;
-                            }
-                        }
+            match *key {
+                Key::Nodes(g) => {
+                    nodes.entry(g).or_insert(place);
+                }
+                Key::Edges(g) => {
+                    edges.entry(g).or_insert(place);
+                }
+                Key::Within(g) => {
+                    within.entry(g).or_insert(place);
+                }
+                Key::Cross => {
+                    if cross == 0 {
+                        cross = place;
                     }
                 }
-                (Key::EdgeColor(c), EdgeColors::Each(colors)) => {
-                    for (i, &own) in colors.iter().enumerate() {
-                        if own == Some(c) && edge_key[i] == 0 {
-                            edge_key[i] = place;
-                        }
-                    }
-                }
-                (Key::Within(_) | Key::Cross, EdgeColors::Groups { groups, .. }) => {
-                    for i in 0..self.src.len() {
-                        let (a, b) = (self.src[i], self.tgt[i]);
-                        let falls = match *key {
-                            Key::Within(g) => groups.same(a, b) && groups.of[a] == Some(g),
-                            _ => {
-                                !groups.same(a, b)
-                                    && (groups.of[a].is_some() || groups.of[b].is_some())
-                            }
-                        };
-                        if falls && edge_key[i] == 0 {
-                            edge_key[i] = place;
-                        }
-                    }
-                }
-                _ => {}
             }
+        }
+        let mut node_key = vec![0u32; self.ids.len()];
+        let mut edge_key = vec![0u32; self.src.len()];
+        if let Some(groups) = &enc.node_groups {
+            for (k, of) in groups.of.iter().enumerate() {
+                node_key[k] = nodes.get(of).copied().unwrap_or(0);
+            }
+        }
+        match &enc.edge_colors {
+            // An edge colored as an end is of that end's group
+            EdgeColors::End(target) => {
+                for (i, &(s, t)) in self.tip_ends.iter().enumerate() {
+                    edge_key[i] = node_key[if *target { t } else { s }];
+                }
+            }
+            EdgeColors::Each(_) => {
+                if let Some(groups) = &enc.edge_groups {
+                    for (i, of) in groups.of.iter().enumerate() {
+                        edge_key[i] = of.and_then(|g| edges.get(&g).copied()).unwrap_or(0);
+                    }
+                }
+            }
+            EdgeColors::Groups { groups, .. } => {
+                for i in 0..self.src.len() {
+                    let (a, b) = (self.src[i], self.tgt[i]);
+                    edge_key[i] = if groups.same(a, b) {
+                        groups.of[a]
+                            .and_then(|g| within.get(&g).copied())
+                            .unwrap_or(0)
+                    } else if groups.of[a].is_some() || groups.of[b].is_some() {
+                        cross
+                    } else {
+                        0
+                    };
+                }
+            }
+            EdgeColors::Plain => {}
         }
         (node_key, edge_key)
     }
@@ -1010,10 +1072,9 @@ impl SceneBuilder {
     }
 
     /// Map the values to colors (from `palette`, or on a numeric scale), sizes and widths, and
-    /// return the legend's blocks: those that can tell their values apart with no more than
-    /// `legend_max` items, or none for None. With `proportional`, as for counts, the sizes and
-    /// widths are in proportion to the values from 0 (a node's area, an edge's width), the
-    /// largest at the most they take, and no less than the least
+    /// return the legend's blocks (none without `legend`). With `proportional`, as for counts,
+    /// the sizes and widths are in proportion to the values from 0 (a node's area, an edge's
+    /// width), the largest at the most they take, and no less than the least
     #[pyo3(signature = (
         palette,
         color_scale,
@@ -1022,7 +1083,7 @@ impl SceneBuilder {
         node_size,
         edge_width,
         edge_opacity,
-        legend_max,
+        legend,
         proportional=false,
     ))]
     #[allow(clippy::too_many_arguments)]
@@ -1036,7 +1097,7 @@ impl SceneBuilder {
         node_size: f64,
         edge_width: f64,
         mut edge_opacity: f64,
-        legend_max: Option<usize>,
+        legend: bool,
         proportional: bool,
     ) -> PyResult<Bound<'py, PyList>> {
         let n = self.ids.len();
@@ -1081,7 +1142,7 @@ impl SceneBuilder {
                 let colors: Vec<usize> = match stored {
                     Some(stored) => stored.iter().map(|c| pairs.same(c)).collect(),
                     None => {
-                        let ranks = groups.ranks(py)?;
+                        let ranks = groups.order(py, palette.len())?;
                         let colors: Vec<usize> = ranks
                             .iter()
                             .map(|&r| pairs.same(&palette[r % palette.len()]))
@@ -1134,6 +1195,7 @@ impl SceneBuilder {
         };
 
         // The edges' colors: by an edge attribute's values, or by the groups of the ends
+        let mut edge_groups = None;
         let edge_colors = match &self.edge_color {
             EdgeColorBy::Off => EdgeColors::Plain,
             // The nodes' colors, and their legend, with no block of the edges' own
@@ -1146,14 +1208,14 @@ impl SceneBuilder {
                     let colors: Vec<usize> = match stored_colors(py, &groups) {
                         Some(stored) => stored.iter().map(|c| pairs.same(c)).collect(),
                         None => {
-                            let ranks = groups.ranks(py)?;
+                            let ranks = groups.order(py, palette.len())?;
                             let colors: Vec<usize> = ranks
                                 .iter()
                                 .map(|&r| pairs.same(&palette[r % palette.len()]))
                                 .collect();
                             let mut items = Vec::new();
                             for g in groups.sorted(&ranks) {
-                                let (key, value) = (Key::EdgeColor(colors[g]), &groups.firsts[g]);
+                                let (key, value) = (Key::Edges(g), &groups.firsts[g]);
                                 items.push((
                                     "edge",
                                     colors[g],
@@ -1169,7 +1231,9 @@ impl SceneBuilder {
                             colors
                         }
                     };
-                    EdgeColors::Each(groups.of.iter().map(|g| g.map(|g| colors[g])).collect())
+                    let each = groups.of.iter().map(|g| g.map(|g| colors[g])).collect();
+                    edge_groups = Some(groups);
+                    EdgeColors::Each(each)
                 } else {
                     let (colors, ends) =
                         self.numeric_colors(&mut pairs, &nums, &scale, None, missing)?;
@@ -1194,7 +1258,7 @@ impl SceneBuilder {
             }
             EdgeColorBy::Nodes(values) => {
                 let groups = Groups::new(py, values)?;
-                let ranks = groups.ranks(py)?;
+                let ranks = groups.order(py, palette.len())?;
                 let stored = stored_colors(py, &groups);
                 let colors: Vec<usize> = match &stored {
                     Some(stored) => stored.iter().map(|c| pairs.same(c)).collect(),
@@ -1311,33 +1375,56 @@ impl SceneBuilder {
             }
         }
 
-        // Legends are shown only for what they can tell apart: a palette's colors repeat after
-        // its length, so a categorical block with more values than that is left out
+        // Legends list what they can tell apart: a palette's colors repeat after its length, so
+        // a categorical block lists as many groups as the palette has colors (and `LEGEND_MAX`
+        // at most), the largest where there are more (see `Groups::order()`), and then how many
+        // more there are. Those past it have places too, after all the swatches, as its "rest",
+        // so that the viewer's legend and `filters=` can hide them
         let out = PyList::empty(py);
         let (mut keys, mut entries) = (Vec::new(), Vec::new());
-        if let Some(max) = legend_max {
+        let mut rests = Vec::new();
+        if legend {
             let n_colors = if color_by_on || edge_color_by_on {
                 palette.len()
             } else {
                 0
             };
+            let room = n_colors.min(LEGEND_MAX);
             for block in &blocks {
                 let dict = PyDict::new(py);
                 match block {
                     Block::Swatches { title, items } => {
-                        let count = items
-                            .iter()
-                            .filter(|(_, _, t, ..)| {
-                                !t.bind(py).eq("between groups").unwrap_or(false)
-                            })
-                            .count();
-                        if count > n_colors.min(max) {
-                            continue;
-                        }
                         dict.set_item("title", title)?;
                         dict.set_item("kind", "swatches")?;
+                        let groups = items.iter().filter(|item| item.3.is_group()).count();
+                        let more = groups.saturating_sub(room);
+                        let more_line = || {
+                            PyTuple::new(
+                                py,
+                                [
+                                    PyString::new(py, "more").into_any(),
+                                    py.None().into_bound(py),
+                                    PyString::new(py, &format!("and {} more", thousands(more)))
+                                        .into_any(),
+                                ],
+                            )
+                        };
                         let list = PyList::empty(py);
-                        for (shape, color, text, key, value) in items {
+                        let (mut seen, mut rest, mut said) = (0, Vec::new(), more == 0);
+                        for item in items {
+                            let (shape, color, text, key, value) = item;
+                            if key.is_group() {
+                                seen += 1;
+                                if seen > room {
+                                    rest.push(item);
+                                    continue;
+                                }
+                            } else if !said {
+                                // How many more, after the groups and before the nodes without
+                                // a value or the edges between groups
+                                list.append(more_line()?)?;
+                                said = true;
+                            }
                             keys.push(*key);
                             let of = if *shape == "node" { "nodes" } else { "edges" };
                             entries.push((title.clone_ref(py), of, value.clone_ref(py)));
@@ -1352,6 +1439,12 @@ impl SceneBuilder {
                                     text.bind(py).clone(),
                                 ],
                             )?)?;
+                        }
+                        if !said {
+                            list.append(more_line()?)?;
+                        }
+                        if more > 0 {
+                            rests.push((dict.clone(), title, rest));
                         }
                         dict.set_item("items", list)?;
                     }
@@ -1373,12 +1466,22 @@ impl SceneBuilder {
                 out.append(dict)?;
             }
         }
+        for (dict, title, rest) in rests {
+            let start = keys.len();
+            for (shape, _, _, key, value) in rest {
+                keys.push(*key);
+                let of = if *shape == "node" { "nodes" } else { "edges" };
+                entries.push((title.clone_ref(py), of, value.clone_ref(py)));
+            }
+            dict.set_item("rest", (start, keys.len()))?;
+        }
 
         self.enc = Some(Encoded {
             pairs,
             node_color,
             node_groups,
             edge_colors,
+            edge_groups,
             widths,
             opacity: edge_opacity,
             radii,
@@ -1726,6 +1829,7 @@ impl SceneBuilder {
             } else {
                 self.legend_keys(&enc.keys)
             };
+            let off: FxHashSet<usize> = off.iter().copied().collect();
             let is_off = |key: u32| key > 0 && off.contains(&(key as usize - 1));
             let (node_ranges, edge_ranges): (Vec<_>, Vec<_>) =
                 ranges.iter().partition(|&&(k, ..)| !columns[k].edges);
