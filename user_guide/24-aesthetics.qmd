@@ -40,10 +40,10 @@ its weakest links. Edges between two members of the same faction take the factio
 edges between the factions keep the neutral edge color, so the few ties that cross the divide stand
 out as the gray lines in the middle.
 
-The mapping is categorical: each distinct value gets the next color of the palette, in the order
-in which the values are first met among the nodes. Nodes that lack the attribute are grouped
-together and get a color of their own. Any kind of value works, including strings, integers, and
-booleans. The `role` attribute picks out the club's two leaders:
+The mapping is categorical: each distinct value gets the next color of the palette, in the sorted
+order of the values. Nodes that lack the attribute are drawn in gray, listed in the legend as "no
+value". Any kind of value works, including strings, integers, and booleans. The `role` attribute
+picks out the club's two leaders:
 
 ```{python}
 karate.plot(color_by="role", label_by="label", seed=1)
@@ -124,16 +124,29 @@ matching other figures or legends to a plot:
 colors.get_palette("Set2")
 ```
 
-Most qualitative palettes have 8 to 12 colors, and when an attribute has more distinct values than
-the palette has colors, the colors are reused from the start, so two groups can end up with the
-same color. `"Paired"` and `"Set3"` have the most colors, twelve each. For attributes with many
-values, it is usually better to color only the few largest groups and merge the rest into an
-"other" category.
+Most qualitative palettes have 8 to 12 colors (`"Paired"` and `"Set3"` have the most, twelve
+each). When an attribute has more distinct values than the palette has colors, the colors go to
+the groups in order of their size instead, so that the largest groups get distinct colors, and the
+smaller ones past them reuse the colors in the same order. The legend lists the groups that have a
+color to themselves, then how many more there are. College football's 12 conferences are two more
+than the default palette has colors:
 
-Since `color_by=` assigns colors in order of first appearance rather than in sorted order of the
-values, a sequential palette does not produce a gradient that follows the values. For ordered
-categories, choose a qualitative palette, and for numeric values, use `size_by=`, described next.
-The colorblind-safe palettes include `"Dark2"`, `"Set2"`, `"Paired"`, and the viridis family.
+```{python}
+ec.football().plot(color_by="conference", show_labels=False, seed=1)
+```
+
+The ten largest conferences are listed, and Sun Belt and the Independents, the two smallest, take
+the first two colors again. In the viewer, clicking the legend's "and 2 more" line hides or shows
+all of those groups at once, and `filters=` can still name any of them. For attributes with many
+values, such as one with a value for nearly every node, it is usually better to color only the few
+largest groups and merge the rest into an "other" category.
+
+Since the colors follow the sorted order of the values, a sequential palette makes a gradient of a
+few ordered categories, such as levels numbered 1 to 5, as long as there are no more of them than
+the palette has colors; past that, the colors go by size and the gradient is lost. Fractional
+numbers get a color scale of their own, and `size_by=`, described next, shows numeric values as
+sizes. The colorblind-safe palettes include `"Dark2"`, `"Set2"`, `"Paired"`, and the viridis
+family.
 
 ## Sizing nodes by value
 
