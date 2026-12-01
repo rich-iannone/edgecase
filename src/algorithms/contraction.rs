@@ -724,6 +724,59 @@ pub fn core_nodes(
     Ok((k, top, kept))
 }
 
+/// What `Graph.plot_profile()` draws of a graph, taken as undirected as `core_nodes()` takes it:
+/// how many nodes have each degree (their edges to other nodes) and each coreness, as lists
+/// indexed by the degree and by the coreness, and how many connected components have each size,
+/// as `(size, count)` pairs from the smallest size up.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+pub fn profile_counts(
+    py: Python<'_>,
+    graph: &Graph,
+) -> (Vec<usize>, Vec<(usize, usize)>, Vec<usize>) {
+    let (_, _, starts, ends) = undirected_adjacency(graph);
+    py.allow_threads(|| {
+        let n = starts.len() - 1;
+        let tally = |values: &mut dyn Iterator<Item = usize>| {
+            let mut counts: Vec<usize> = Vec::new();
+            for v in values {
+                if v >= counts.len() {
+                    counts.resize(v + 1, 0);
+                }
+                counts[v] += 1;
+            }
+            counts
+        };
+        let degrees = tally(&mut (0..n).map(|v| starts[v + 1] - starts[v]));
+        // Each component's size, by a search from each node that none before it reached
+        let mut sizes: rustc_hash::FxHashMap<usize, usize> = rustc_hash::FxHashMap::default();
+        let mut seen = vec![false; n];
+        let mut stack = Vec::new();
+        for root in 0..n {
+            if seen[root] {
+                continue;
+            }
+            seen[root] = true;
+            stack.push(root);
+            let mut size = 0;
+            while let Some(v) = stack.pop() {
+                size += 1;
+                for &u in &ends[starts[v]..starts[v + 1]] {
+                    if !seen[u] {
+                        seen[u] = true;
+                        stack.push(u);
+                    }
+                }
+            }
+            *sizes.entry(size).or_insert(0) += 1;
+        }
+        let mut components: Vec<(usize, usize)> = sizes.into_iter().collect();
+        components.sort_unstable();
+        let cores = tally(&mut coreness_of(&starts, &ends).into_iter());
+        (degrees, components, cores)
+    })
+}
+
 /// What `plot(reduce="ego")` draws of a graph: the node IDs within `radius` edges of `centers`,
 /// following edges either way, sorted. With no centers, the center is the node with the most
 /// edges to others (the lowest ID on a tie). Returns the centers and the node IDs.
