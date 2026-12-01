@@ -713,6 +713,22 @@ def test_the_payload_has_the_legends_keys():
     assert "node_key" not in columns and "node_key" not in header["constants"]
 
 
+def test_an_edge_colored_as_an_end_has_its_key():
+    # An edge colored as its source or target is of that node's swatch, which hides it
+    g = ec.karate_club().to_directed()
+    for end, side in [("source", "src"), ("target", "tgt")]:
+        html = g.plot(backend="viewer", seed=1, color_by="faction", edge_color_by=end)._repr_html_()
+        header, columns = _html_payload(html)
+        assert set(columns["node_key"]) == {1, 2}
+        assert list(columns["edge_key"]) == [columns["node_key"][i] for i in columns[side]]
+        assert html.count('class="ec-key"') == 2
+        # The edges' colors are the nodes' own, and a selected edge keeps its
+        assert header["select"]["edge_colors"] is True
+        assert list(columns["base_color" if "base_color" in columns else "color"]) == [
+            columns["fill"][i] for i in columns[side]
+        ]
+
+
 def _filters(header, columns):
     """The payload's filters by name, each with its values, NaN for none."""
     out = {}
