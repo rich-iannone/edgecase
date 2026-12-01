@@ -74,10 +74,15 @@ def _compact(v: float) -> str:
 
 
 def _share(part: int, whole: int) -> str:
-    """`part` of `whole` as a percentage, for a tooltip or a headline."""
+    """`part` of `whole` as a percentage, for a tooltip or a headline, which reads 0% or 100%
+    only where it is that."""
     p = 100 * part / whole
     if 0 < p < 0.1:
         return "<0.1%"
+    if 99.9 < p < 100:
+        return ">99.9%"
+    if 99.5 <= p < 100:
+        return f"{p:.1f}%"
     return f"{p:.1f}%" if p < 10 and p != round(p) else f"{p:.0f}%"
 
 
