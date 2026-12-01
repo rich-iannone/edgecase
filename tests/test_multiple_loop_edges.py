@@ -706,6 +706,22 @@ class TestRemoveSelfloops:
         assert g.has_edge("B", "C")
         assert g.count_edges() == 2
 
+    def test_undirected_degree(self):
+        """An undirected self-loop adds 2 to its node's degree, and removing it takes off both
+        (it used to leave 1 behind, so the node kept itself as a neighbor)."""
+        g = Graph(directed=False)
+        add_nodes(g, "A", "B")
+        g.add_edge("A", "B")
+        g.add_edge("A", "A")
+        g.add_edge("A", "A")
+        assert g.get_degree("A") == 5
+
+        g.remove_selfloops()
+
+        assert g.get_degree("A") == 1
+        a, b = (g.get_id_from_label(v) for v in "AB")
+        assert list(g._graph.neighbors(a)) == [b]
+
 
 class TestRemoveDuplicateEdges:
     """Tests for remove_duplicate_edges() method."""
@@ -1046,3 +1062,37 @@ class TestSimplify:
 
         assert g.is_simple()
         assert g.count_edges() == 2
+
+    def test_neighbors_keep_their_order(self):
+        """Each removed edge takes out the first of its node's entries for that neighbor, and the
+        removed edges leave the selection."""
+        g = Graph(directed=False)
+        add_nodes(g, "A", "B", "C", "D")
+        for target in "BCBDCA":
+            g.add_edge("A", target)
+        g.select_edges_by_id(list(g._graph.edge_ids()))
+
+        g.simplify()
+
+        a, b, c, d = (g.get_id_from_label(v) for v in "ABCD")
+        assert list(g._graph.neighbors(a)) == [b, d, c]
+        assert sorted(g._graph.get_selected_edge_ids()) == sorted(g._graph.edge_ids())
+
+    def test_a_large_graph_is_quick(self):
+        """Removing the edges takes one pass over them, not one each (which took 17 s on the
+        118,521 edges of `physics()`)."""
+        import random
+        import time
+
+        rng = random.Random(3)
+        edges = [(rng.randrange(2_000), rng.randrange(2_000)) for _ in range(100_000)]
+        g = Graph.from_edges(edges + edges[:50_000])
+        start = time.perf_counter()
+        loops, dupes = g._graph.simplify()
+        assert time.perf_counter() - start < 1
+        pairs = {tuple(sorted(e)) for e in edges if e[0] != e[1]}
+        assert loops == sum(s == t for s, t in edges + edges[:50_000])
+        assert dupes == 150_000 - loops - len(pairs)
+        assert g.count_edges() == len(pairs)
+        degrees = [len(g._graph.neighbors(v)) for v in g.get_node_ids(limit=None)]
+        assert sum(degrees) == 2 * len(pairs)
