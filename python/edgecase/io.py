@@ -2132,7 +2132,11 @@ def from_parquet(
       the edge IDs, and every other column an attribute.
 
     When the `id` values are positive integers, they become the node IDs, and otherwise the nodes
-    are numbered in table order. A null is an attribute that the node or edge doesn't have.
+    are numbered in table order, with the `id` values kept in a `file_id` attribute (where the
+    node table also has a `label` column, as without one they're the labels). The same goes for
+    the edges' `id` values, kept in `file_id` when they aren't distinct positive integers. A
+    `file_id` column of the table's own takes precedence. A null is an attribute that the node or
+    edge doesn't have.
 
     Parameters
     ----------
@@ -2190,20 +2194,58 @@ def from_parquet(
     node_settings = _parquet_settings(nodes_path)
     edge_settings = _parquet_settings(edges_path)
     settings = {**node_settings, **edge_settings}
+    if directed is None:
+        directed = bool(settings.get("directed", False))
+    if weighted is None and "weighted" in settings:
+        weighted = bool(settings["weighted"])
+    if graph_name is None and isinstance(settings.get("graph_name"), str):
+        graph_name = settings["graph_name"]
+    return _from_tables(
+        None if nodes_path is None else pl.read_parquet(nodes_path),
+        None if edges_path is None else pl.read_parquet(edges_path),
+        node_settings.get("json", []),
+        edge_settings.get("json", []),
+        directed,
+        weighted,
+        graph_name,
+        _code("from_parquet", nodes_path, edges_path),
+    )
 
+
+# The attribute that keeps a table's `id` values where they can't be the IDs
+_FILE_ID = "file_id"
+
+
+def _from_tables(
+    node_table: Optional[pl.DataFrame],
+    edge_table: Optional[pl.DataFrame],
+    node_json: list,
+    edge_json: list,
+    directed: bool,
+    weighted: Optional[bool],
+    graph_name: Optional[str],
+    code: str,
+) -> Graph:
+    """A graph from a node table and an edge table with the columns `to_parquet()` writes, for
+    `from_parquet()` and `from_csv()`. `node_json` and `edge_json` name the columns written as
+    JSON, and `weighted=None` is weighted when the edges have a numeric `weight` column."""
     nodes = []
-    if nodes_path is not None:
-        table = pl.read_parquet(nodes_path)
+    # The `id` values, in a `file_id` attribute, if they turn out not to be the IDs
+    node_keys = None
+    if node_table is not None:
+        table = node_table
         if "id" not in table.columns and "label" not in table.columns:
             raise ValueError("A node table needs an 'id' or a 'label' column")
         key_column = "id" if "id" in table.columns else "label"
         has_layout = "layout_x" in table.columns and "layout_y" in table.columns
-        columns = _table_columns(table, node_settings.get("json", []))
+        columns = _table_columns(table, node_json)
         keys = columns.pop("id", None)
         labels = columns.pop("label", None)
         layout = [columns.pop(name, None) for name in _LAYOUT_COLUMNS]
         if keys is None:
             keys = labels
+        elif labels is not None and _FILE_ID not in columns:
+            node_keys = keys
         for i in range(table.height):
             if keys[i] is None:
                 raise ValueError(f"Every node needs a {key_column!r} value")
@@ -2216,11 +2258,11 @@ def from_parquet(
 
     edges = []
     edge_ids = None
-    if edges_path is not None:
-        table = pl.read_parquet(edges_path)
+    if edge_table is not None:
+        table = edge_table
         if "source" not in table.columns or "target" not in table.columns:
             raise ValueError("An edge table needs 'source' and 'target' columns")
-        columns = _table_columns(table, edge_settings.get("json", []))
+        columns = _table_columns(table, edge_json)
         sources, targets = columns.pop("source"), columns.pop("target")
         ids = columns.pop("id", None)
         weights = None
@@ -2234,22 +2276,135 @@ def from_parquet(
             edges.append((_hashable(sources[i]), _hashable(targets[i]), weight, attrs))
         if ids is not None and len(set(ids)) == len(ids) and all(map(_positive_int, ids)):
             edge_ids = ids
+        elif ids is not None and _FILE_ID not in columns:
+            for (_, _, _, attrs), value in zip(edges, ids):
+                if value is not None:
+                    attrs[_FILE_ID] = value
 
-    if directed is None:
-        directed = bool(settings.get("directed", False))
     if weighted is None:
-        if "weighted" in settings:
-            weighted = bool(settings["weighted"])
-        else:
-            weighted = any(weight is not None for _, _, weight, _ in edges)
-    if graph_name is None and isinstance(settings.get("graph_name"), str):
-        graph_name = settings["graph_name"]
+        weighted = any(weight is not None for _, _, weight, _ in edges)
 
     keys_are_ids = all(_positive_int(key) for key, _, _ in nodes) and all(
         _positive_int(source) and _positive_int(target) for source, target, _, _ in edges
     )
-    code = _code("from_parquet", nodes_path, edges_path)
+    if node_keys is not None and not keys_are_ids:
+        for (_, _, attrs), value in zip(nodes, node_keys):
+            attrs[_FILE_ID] = value
     return _build_graph(nodes, edges, directed, weighted, graph_name, code, keys_are_ids, edge_ids)
+
+
+def from_csv(
+    nodes_path: Union[str, Path, bytes, None],
+    edges_path: Union[str, Path, bytes, None],
+    directed: bool = False,
+    weighted: Optional[bool] = None,
+    graph_name: Optional[str] = None,
+    separator: str = ",",
+) -> Graph:
+    """
+    Create a graph from CSV files of a node table and an edge table.
+
+    The tables are read as `from_parquet()` reads its files, with the columns named the same way,
+    which are those that Cosmograph, Graphistry and many other tools export:
+
+    - the node table needs an `id` or a `label` column. The `id` values identify the nodes (the
+      `label` values do, if there's no `id`), and `label` gives the node labels; a node without a
+      label is labeled with its `id`. `layout_x` and `layout_y` (and `layout_z`) give each node a
+      `pos` attribute, and every other column an attribute.
+    - the edge table needs `source` and `target` columns, holding `id` values of the node table.
+      A numeric `weight` column gives the weights, an `id` column of distinct positive integers
+      the edge IDs, and every other column an attribute.
+
+    When the `id` values are positive integers, they become the node IDs, and otherwise the nodes
+    are numbered in table order, with the `id` values kept in a `file_id` attribute (where the
+    node table also has a `label` column, as without one they're the labels). The same goes for
+    the edges' `id` values, kept in `file_id` when they aren't distinct positive integers. A
+    `file_id` column of the table's own takes precedence.
+
+    Each column's type is taken from all of its values: a column of whole numbers is read as
+    integers, one with a decimal point anywhere as floats, and any other as strings. An empty
+    field is an attribute that the node or edge doesn't have.
+
+    Parameters
+    ----------
+    nodes_path
+        The node table's file, or its text (a string with a line break, or bytes), or `None` to
+        create the nodes from the edges, each labeled with its `source` or `target` value.
+    edges_path
+        The edge table's file, or its text, or `None` for a graph without edges.
+    directed
+        Whether to create a directed graph. Default is `False`.
+    weighted
+        Whether the graph has weights. If `None` (default), it's weighted when the edge table has
+        a numeric `weight` column.
+    graph_name
+        Name for the graph.
+    separator
+        The character between the fields of a row. Default is `","`; use `"\\t"` for TSV files.
+
+    Returns
+    -------
+    Graph
+        A graph constructed from the tables, built as a single step.
+
+    Examples
+    --------
+    A node table of models, with their names and authors, and an edge table of which model each
+    one was made from. The IDs start at 0, so they can't be node IDs: the nodes are numbered in
+    table order, and the file's IDs are kept in `file_id`:
+
+    ```python
+    import edgecase as ec
+    import polars as pl
+
+    pl.DataFrame(
+        {
+            "id": [0, 1, 2],
+            "label": ["base-7b", "base-7b-gguf", "base-7b-chat"],
+            "author": ["lab", "quant", "lab"],
+        }
+    ).write_csv("models-nodes.csv")
+    pl.DataFrame({"source": [0, 0], "target": [1, 2]}).write_csv("models-edges.csv")
+    models = ec.from_csv("models-nodes.csv", "models-edges.csv", directed=True)
+
+    # Returns (3, 2, True)
+    models.count_nodes(), models.count_edges(), models.is_directed()
+
+    # Returns {'author': 'quant', 'file_id': 1}
+    models.get_node("base-7b-gguf").attributes
+    ```
+
+    Without a node table, the nodes come from the edges:
+
+    ```python
+    graph = ec.from_csv(None, "source,target,weight\\na,b,0.5\\nb,c,2.0\\n")
+
+    # Returns (3, 2, True)
+    graph.count_nodes(), graph.count_edges(), graph.is_weighted()
+    ```
+    """
+    if nodes_path is None and edges_path is None:
+        raise ValueError("from_csv() needs a node table, an edge table, or both")
+
+    def read(source: Union[str, Path, bytes, None]) -> Optional[pl.DataFrame]:
+        if source is None:
+            return None
+        if isinstance(source, str) and "\n" in source:
+            source = source.encode("utf-8")
+        elif isinstance(source, str):
+            source = Path(source)
+        return pl.read_csv(source, separator=separator, infer_schema_length=None)
+
+    return _from_tables(
+        read(nodes_path),
+        read(edges_path),
+        [],
+        [],
+        directed,
+        weighted,
+        graph_name,
+        _code("from_csv", nodes_path, edges_path),
+    )
 
 
 def _table_columns(table: pl.DataFrame, json_columns: list) -> dict[str, list]:
@@ -6229,6 +6384,7 @@ __all__ = [
     "from_cytoscape",
     "to_cytoscape",
     "from_parquet",
+    "from_csv",
     "to_parquet",
     "from_pajek",
     "to_pajek",
