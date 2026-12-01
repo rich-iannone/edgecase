@@ -399,6 +399,29 @@ class TestSteps:
         # A long replay comes with keyframes along the way
         assert p["keys"][0] == 0
 
+    def test_sampled_keeps_notes(self, capture):
+        g = rand(200, 600)
+        g.note("A search from node 0.")
+        g.bfs(source="0")
+        g.note("And one from node 1.")
+        g.bfs(source="1")
+        whole = capture.play(g)
+        p = capture.play(g, max_frames=50)
+        assert whole["sampled"] is False and p["sampled"] is True
+        for note in ["A search from node 0.", "And one from node 1."]:
+            # The note leads its traversal's first frame, which is merged with the frames after
+            first = [i for i, m in enumerate(whole["frames"]) if note in m["narration"]]
+            assert len(first) == 1 and first[0] not in p["at"]
+            # The frame shown for the run still says it, after the run and before its own words
+            k = next(k for k, end in enumerate(p["at"]) if end >= first[0])
+            meta = p["frames"][k]
+            assert meta["span"][0] <= first[0] < meta["span"][1]
+            assert meta["narration"] == (
+                f"Steps {meta['span'][0] + 1:,}–{meta['span'][1] + 1:,} of {p['steps']:,}, "
+                f"in one frame. {note} " + whole["frames"][meta["span"][1]]["narration"]
+            )
+            assert sum(note in m["narration"] for m in p["frames"]) == 1
+
     def test_step_frames_sources(self):
         g = path("abc").bfs("a")
         steps = list(g._steps)
