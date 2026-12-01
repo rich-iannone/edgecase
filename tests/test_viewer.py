@@ -729,6 +729,38 @@ def test_an_edge_colored_as_an_end_has_its_key():
         ]
 
 
+def test_the_groups_past_the_legend_have_their_places():
+    # More groups than colors: the legend lists the 10 largest and the nodes without a value,
+    # and the line of how many more stands for the rest, by their places after those
+    g = ec.karate_club()
+    ids = sorted(g.get_node_ids())
+    kinds = ["z"] * 10 + ["m"] * 6 + ["a"] * 3 + [f"s{k:02}" for k in range(14)]
+    g.set_node_attrs("kind", dict(zip(ids, kinds)))
+    html = g.plot(backend="viewer", seed=1, color_by="kind")._repr_html_()
+    header, columns = _html_payload(html)
+    key = r'<g class="ec-key" (data-\w+="[\d ]+") data-block="0"[^>]*aria-label="([^"]+)"'
+    keys = re.findall(key, html)
+    assert len(keys) == 12 and keys[0] == ('data-key="0"', "z")
+    assert keys[-2:] == [('data-rest="11 18"', "and 7 more"), ('data-key="10"', "no value")]
+    # Each node of the rest has its own place, after the swatches' 11
+    kind = dict(zip(ids, kinds))
+    place = {kind.get(i): k for i, k in zip(columns["node_id"], columns["node_key"])}
+    assert [place[f"s{k:02}"] for k in range(7, 14)] == list(range(12, 19))
+    assert place["z"] == 1 and place[None] == 11
+    # Their values, for filters of values, after the swatches'
+    options = _options(html)
+    assert len(options["keys"]) == 11 and options["keys"][-1]["value"] is None
+    values = [f"s{k:02}" for k in range(7, 14)]
+    assert options["rest"] == [{"attr": "kind", "of": "nodes", "values": values}]
+    # With their sources, unless they are all strings
+    g.set_node_attrs("kind", dict(zip(ids, range(34))))
+    rest = _options(g.plot(backend="viewer", seed=1, color_by="kind")._repr_html_())["rest"]
+    assert rest[0]["values"] == list(range(10, 34)) == [int(s) for s in rest[0]["sources"]]
+    # And none without more groups than colors
+    html = g.plot(backend="viewer", seed=1, color_by="faction")._repr_html_()
+    assert "rest" not in _options(html) and "data-rest" not in html
+
+
 def _filters(header, columns):
     """The payload's filters by name, each with its values, NaN for none."""
     out = {}
