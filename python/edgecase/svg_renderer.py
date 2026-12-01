@@ -3650,10 +3650,12 @@ def _generate_html_wrapper(
     height: int,
     edge_tip_table: Optional[str] = None,
     tips: bool = True,
+    hover: str = "[data-node],[data-edge],[data-e]",
 ) -> str:
     """The SVG in a page fragment that shows tooltips on hover. Elements carry theirs in
     `data-attrs`, or for edges with a `data-e` row number, in `edge_tip_table` (see
-    `edgecase._core.tooltip_table()`). Without `tips`, the fragment only places the SVG."""
+    `edgecase._core.tooltip_table()`). `hover` selects the elements with tooltips, a plot's
+    nodes and edges unless given. Without `tips`, the fragment only places the SVG."""
     # Centered in the page or cell, and scaled down (keeping its shape) where it is wider than that.
     # Quarto puts no space around cell outputs, so the margin keeps the plot off the code and text
     # around it (margin rather than padding, since the tooltip is placed from the SVG's corner)
@@ -3727,7 +3729,7 @@ def _generate_html_wrapper(
   // The element with a tooltip under the pointer: a node, an edge's hit area, or an edge drawn
   // (whose arrowhead is a part of it)
   function hovered(ev){{
-    return ev.target.closest('[data-node],[data-edge],[data-e]');
+    return ev.target.closest('{hover}');
   }}
   svg.addEventListener('mouseover',function(ev){{
     var t=hovered(ev);
