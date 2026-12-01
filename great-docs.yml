@@ -297,9 +297,10 @@ reference:
         - Graph.rescale_layout
 
     - title: Visualization
-      desc: Methods for drawing the graph, as static plots, step-through players and interactive views, the StepPlayer they return, and the viewer's runtime for a page of plots
+      desc: Methods for drawing the graph, as static plots, step-through players and interactive views, or charting its degrees, components and cores, the StepPlayer they return, and the viewer's runtime for a page of plots
       contents:
         - Graph.plot
+        - Graph.plot_profile
         - Graph.play
         - Graph.plot_traversal
         - Graph.record_traversal
