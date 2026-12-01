@@ -5118,59 +5118,77 @@ impl Graph {
     /// Get k-core decomposition (coreness for each node)
     /// k-core is maximal subgraph where all nodes have degree >= k
     /// Coreness is the highest k for which a node belongs to the k-core
+    ///
+    /// A directed graph's degree is the out-degree, as `k_core()` has it, so taking a node away
+    /// lowers the degrees of its predecessors. (It lowered its successors', which put the hub
+    /// of an out-star in the k-core of its out-degree, which `k_core()` found empty.)
+    ///
+    /// Batagelj and Zaversnik's O(m) peeling: the nodes sorted into buckets by degree, taken
+    /// from the lowest, each one's neighbors moved down a bucket while they are above it.
+    /// Taking every node of the least degree in a pass over all those left made a path of n
+    /// nodes take n/2 passes, O(n²)
     #[inline]
     pub fn get_coreness(&self) -> FxHashMap<u64, usize> {
-        let n = self.nodes.len();
-        let mut coreness: FxHashMap<u64, usize> =
-            FxHashMap::with_capacity_and_hasher(n, Default::default());
-        let mut degrees: FxHashMap<u64, usize> =
-            FxHashMap::with_capacity_and_hasher(n, Default::default());
-        for &id in self.nodes.keys() {
-            degrees.insert(id, self.degree(id));
-        }
-
-        let mut remaining: FxHashSet<u64> =
-            FxHashSet::with_capacity_and_hasher(n, Default::default());
-        remaining.extend(self.nodes.keys().copied());
-        let mut k = 0;
-
-        while !remaining.is_empty() {
-            // Find minimum degree among remaining nodes
-            let min_deg = remaining
-                .iter()
-                .map(|id| degrees.get(id).unwrap())
-                .min()
-                .copied()
-                .unwrap_or(0);
-
-            k = k.max(min_deg);
-
-            // Remove all nodes with degree <= min_deg
-            let mut to_remove = Vec::with_capacity(remaining.len());
-            for &node in &remaining {
-                if *degrees.get(&node).unwrap() <= min_deg {
-                    to_remove.push(node);
-                }
-            }
-
-            for &node in &to_remove {
-                coreness.insert(node, k);
-                remaining.remove(&node);
-
-                // Update degrees of neighbors
-                if let Some(neighbors) = self.adjacency_list.get(&node) {
-                    for &neighbor in neighbors {
-                        if remaining.contains(&neighbor) {
-                            if let Some(deg) = degrees.get_mut(&neighbor) {
-                                *deg = deg.saturating_sub(1);
-                            }
-                        }
-                    }
-                }
+        let ids: Vec<u64> = self.nodes.keys().copied().collect();
+        let n = ids.len();
+        let index: FxHashMap<u64, usize> = ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+        let mut predecessors: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
+        if self.directed {
+            for edge in &self.edges {
+                predecessors
+                    .entry(edge.target)
+                    .or_default()
+                    .push(edge.source);
             }
         }
+        let lowered = if self.directed {
+            &predecessors
+        } else {
+            &self.adjacency_list
+        };
+        let mut degree: Vec<usize> = ids.iter().map(|&id| self.degree(id)).collect();
+        let most = degree.iter().copied().max().unwrap_or(0);
 
-        coreness
+        // `start[d]` is where the nodes of degree d begin in `order`, and `at[v]` is v's place
+        let mut start = vec![0usize; most + 2];
+        for &d in &degree {
+            start[d + 1] += 1;
+        }
+        for d in 0..=most {
+            start[d + 1] += start[d];
+        }
+        let mut at = vec![0usize; n];
+        let mut order = vec![0usize; n];
+        let mut next = start.clone();
+        for v in 0..n {
+            at[v] = next[degree[v]];
+            order[at[v]] = v;
+            next[degree[v]] += 1;
+        }
+
+        for i in 0..n {
+            let u = order[i];
+            let Some(neighbors) = lowered.get(&ids[u]) else {
+                continue;
+            };
+            for neighbor in neighbors {
+                let Some(&v) = index.get(neighbor) else {
+                    continue;
+                };
+                if degree[v] > degree[u] {
+                    // v swaps with the first node of its bucket, which then begins one later
+                    let d = degree[v];
+                    let first = order[start[d]];
+                    order.swap(at[v], start[d]);
+                    at[first] = at[v];
+                    at[v] = start[d];
+                    start[d] += 1;
+                    degree[v] -= 1;
+                }
+            }
+        }
+
+        ids.into_iter().zip(degree).collect()
     }
 
     /// Get local clustering coefficient for each node
