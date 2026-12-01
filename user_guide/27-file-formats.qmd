@@ -49,11 +49,12 @@ attribute with its type, some keep only the structure, and the rest fall in betw
 | TikZ | — | `to_latex()`, `to_latex_raw()` | a drawing | LaTeX documents |
 | Cypher | `from_cypher()` | `to_cypher()` | labels, types, properties | Neo4j, Memgraph |
 | Parquet | `from_parquet()` | `to_parquet()` | everything, plus positions | Polars, pandas, DuckDB, Spark |
+| CSV | `from_csv()` | — | attributes and positions | spreadsheets, Cosmograph |
 
 Each function takes a path as a string or a `pathlib.Path`. The text formats can also be read from
 a string holding the data itself, and their writers return the text when no path is given. This
 page goes through the formats in families, with an example of each, and ends with tables of nodes
-and edges: Parquet files, and the general route for CSV files and other tabular formats.
+and edges: Parquet and CSV files, and the general route for other tabular formats.
 
 ## A graph to exchange
 
@@ -651,8 +652,30 @@ column that the endpoints refer to. Passing `None` for the node table creates th
 edges. Files without EdgeCase's metadata are read as undirected unless `directed=True` is passed,
 and as weighted when the edge table has a numeric `weight` column.
 
-For the other formats, such as CSV files, Arrow IPC files, and databases, the route goes through
-Polars and the node and edge tables. [`get_node_df()`](../reference/Graph.get_node_df.qmd) and
+When the `id` values can't be node IDs, as they aren't positive integers, the nodes are numbered in
+table order and the values are kept in a `file_id` attribute (where the node table also has a
+`label` column, as without one they become the labels). The same goes for the edges' `id` values.
+
+CSV files have [`from_csv()`](../reference/from_csv.qmd), which reads the same two tables with the
+same rules, from paths or from the text itself. The type of each column is inferred from all of its
+values, and an empty field is an attribute that the node or edge doesn't have. Cosmograph, for one,
+exports its graphs as such tables, with IDs from 0:
+
+```{python}
+models = ec.from_csv(
+    "id,label,author\n0,base-7b,lab\n1,base-7b-gguf,quant\n2,base-7b-chat,\n",
+    "source,target\n0,1\n0,2\n",
+    directed=True,
+)
+models.get_node_df()
+```
+
+There is no `to_csv()`, as a CSV column can't hold lists, such as the positions in `pos`, or the
+graph's direction. Polars writes the tables from `get_node_df()` and `get_edge_df()` as CSV once
+such columns are dropped.
+
+For the other formats, such as Arrow IPC files and databases, the route goes through Polars and
+the node and edge tables. [`get_node_df()`](../reference/Graph.get_node_df.qmd) and
 [`get_edge_df()`](../reference/Graph.get_edge_df.qmd) give the tables, which Polars can write in any
 of its formats:
 
@@ -683,9 +706,9 @@ up in the `id` column, so the edges connect the right nodes. For a weighted grap
 `weighted=True` to the constructor so that the `weight` column sets the weights, and `directed=True`
 for a directed one.
 
-The same route reads tables that were never written by EdgeCase. An edge table from a database or a
-CSV file needs only its endpoint columns renamed to `from` and `to`, and a node table, if there is
-one, its identifier column to `id`; then the edge endpoints are matched against that column.
+The same route reads tables that were never written by EdgeCase. An edge table from a database or
+a spreadsheet needs only its endpoint columns renamed to `from` and `to`, and a node table, if there
+is one, its identifier column to `id`; then the edge endpoints are matched against that column.
 
 ## Choosing a format
 
