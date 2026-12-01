@@ -2751,30 +2751,39 @@ export function mount(root, buffer, options = {}) {
   }
 
   // The legend's swatches show or hide what they stand for, or with Alt (Option) show it alone of
-  // its block, or the whole block again where it was alone
+  // its block, or the whole block again where it was alone. The line of how many more groups a
+  // block has than it lists stands for those groups, by their places from and to, and is on
+  // while any of them is
   const keys = legend && sel ? [...legend.querySelectorAll(".ec-key")] : [];
-  const place = (g) => Number(g.dataset.key) + 1;
+  const placesOf = (g) => {
+    if (g.dataset.key !== undefined) return [Number(g.dataset.key) + 1];
+    const [from, to] = g.dataset.rest.split(" ").map(Number);
+    return Array.from({ length: to - from }, (_, k) => from + k + 1);
+  };
+  const isOn = (g) => placesOf(g).some((k) => !off.has(k));
   function toggleKey(key, alone) {
-    const g = keys[key - 1];
+    const g = keys.find((k) => placesOf(k).includes(key));
     if (!g) return;
+    const mine = new Set(placesOf(g));
     if (alone) {
-      const block = keys.filter((k) => k.dataset.block === g.dataset.block).map(place);
-      const only = !off.has(key) && block.every((k) => k === key || off.has(k));
-      for (const k of block) {
-        if (only || k === key) off.delete(k);
+      const others = keys.filter((k) => k !== g && k.dataset.block === g.dataset.block);
+      const only = [...mine].every((k) => !off.has(k)) && !others.some(isOn);
+      for (const k of others.flatMap(placesOf)) {
+        if (only) off.delete(k);
         else off.add(k);
       }
-    } else if (off.has(key)) {
-      off.delete(key);
+      for (const k of mine) off.delete(k);
+    } else if (isOn(g)) {
+      for (const k of mine) off.add(k);
     } else {
-      off.add(key);
+      for (const k of mine) off.delete(k);
     }
     syncKeys();
     relook();
   }
   function syncKeys() {
     for (const k of keys) {
-      const on = !off.has(place(k));
+      const on = isOn(k);
       k.setAttribute("aria-checked", String(on));
       k.classList.toggle("ec-off", !on);
     }
@@ -2782,6 +2791,9 @@ export function mount(root, buffer, options = {}) {
   // The swatches as filters of values: for each attribute with a swatch off, the values of those
   // on, as `plot(filters=...)` takes them, and as Python source
   const keyInfo = keys.length ? options.keys ?? [] : [];
+  for (const r of keys.length ? options.rest ?? [] : []) {
+    r.values.forEach((value, k) => keyInfo.push({ attr: r.attr, of: r.of, value, source: r.sources?.[k] ?? JSON.stringify(value) }));
+  }
   function keyFilters() {
     const out = [];
     keyInfo.forEach((info, i) => {
@@ -2808,11 +2820,11 @@ export function mount(root, buffer, options = {}) {
     syncKeys();
   }
   for (const g of keys) {
-    g.addEventListener("click", (e) => toggleKey(place(g), e.altKey));
+    g.addEventListener("click", (e) => toggleKey(placesOf(g)[0], e.altKey));
     g.addEventListener("keydown", (e) => {
       if (e.key !== "Enter" && e.key !== " ") return;
       e.preventDefault();
-      toggleKey(place(g), e.altKey);
+      toggleKey(placesOf(g)[0], e.altKey);
     });
   }
   // The panel docks where the box is wide, and the drawing narrows to make room
