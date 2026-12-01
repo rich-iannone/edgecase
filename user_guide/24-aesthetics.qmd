@@ -181,6 +181,28 @@ edges colored by the known factions, which shows where the two partitions disagr
 `cross_community_color=` takes any color that SVG understands, a name such as `"crimson"` or a hex
 code such as `"#999999"`.
 
+`edge_color_by="source"` and `edge_color_by="target"` color each edge as one of its nodes is
+colored, by `color_by=`, so that an edge between two groups still takes a group's color. In the
+woodland [food web](../reference/food_web.qmd), each edge runs from a food to the species that
+eats it, and colored by its source, it shows what kind of food flows where:
+
+```{python}
+web = ec.food_web()
+web.plot(
+    layout="pos",
+    color_by="kind",
+    edge_color_by="source",
+    edge_opacity=0.8,
+    label_by="label",
+)
+```
+
+The plants feed the herbivores and the Jay, and only the Fox and the Hawk eat other predators, as
+well as the herbivores below them. The edges have no legend of their own, as the nodes' stands for them,
+and in the viewer, a group turned off in the legend takes its edges with it. In an undirected
+graph, the source and the target are the ends as the edges were added. These two names are taken
+only when no edge or node has an attribute of the name.
+
 ## Putting it together
 
 The mappings combine freely, and they work with both themes. The *Les Misérables* network, with
@@ -250,6 +272,7 @@ karate.plot(color_by="color", size_by="size", label_by="label", seed=1)
 | `palette=` | the colors used by `color_by=` and `edge_color_by=` | see `list_palettes()` |
 | `size_by=` | a numeric node attribute, or `"degree"`, to node size | half to twice `node_size=` |
 | `edge_color_by=` | a node attribute to edge colors, by endpoint group | cross-group edges get `cross_community_color=` |
+| `edge_color_by="source"`, `"target"` | edges as the node at that end is colored | the nodes' legend stands for them |
 | `edge_opacity=` | edge transparency | default `0.4` |
 | `colorize_node_attrs()` | a categorical attribute to stored `color` values | drawn as they are by `color_by="color"` |
 | `rescale_node_attrs()` | a numeric attribute to stored `size` values | written to GEXF files by `to_gexf()` |
