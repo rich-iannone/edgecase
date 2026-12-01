@@ -1049,10 +1049,101 @@ class TestLegend:
         assert 'class="ec-legend"' not in g.plot(color_by="faction", legend=False, seed=1).svg
         assert 'class="ec-legend"' not in g.plot(seed=1).svg
 
-    def test_left_out_when_colors_repeat(self):
-        """A legend can't tell apart more groups than the palette has colors."""
-        svg = ec.karate_club().plot(color_by="label", seed=1).svg
-        assert 'class="ec-legend"' not in svg
+    @staticmethod
+    def _many():
+        """The karate club with 17 kinds, more than the palette's 10 colors: "z" of 10 nodes, "m"
+        of 6, "a" of 3 and 14 of a node each, and a node of none."""
+        g = ec.karate_club()
+        ids = sorted(g.get_node_ids())
+        kinds = ["z"] * 10 + ["m"] * 6 + ["a"] * 3 + [f"s{k:02}" for k in range(14)]
+        g.set_node_attrs("kind", dict(zip(ids, kinds)))
+        return g
+
+    @staticmethod
+    def _texts(svg):
+        legend = svg[svg.index('<g class="ec-legend"') :]
+        return re.findall(r">([^<>]+)</text>", legend)
+
+    def test_many_groups_take_the_colors_by_size(self):
+        """With more groups than colors, the largest take the palette's colors in turn, ties by
+        their values, and the rest repeat them in the same order."""
+        from edgecase.colors import get_palette
+        from edgecase.svg_renderer import MISSING_COLOR
+
+        g = self._many()
+        tableau = get_palette("tableau")
+        fills = _node_fills(g.plot(color_by="kind", theme="light", seed=1).svg)
+        kind = g.get_node_attrs("kind")
+        color = {kind.get(nid): fill for nid, fill in fills.items()}
+        assert [color[k] for k in ["z", "m", "a"]] == tableau[:3]
+        assert [color[f"s{k:02}"] for k in range(14)] == tableau[3:] + tableau[:7]
+        assert color[None] == MISSING_COLOR[0]
+        # With no more groups than colors, they are in the order of their values
+        g.set_node_attrs("kind", {nid: "z" for nid, k in kind.items() if k.startswith("s")})
+        fills = _node_fills(g.plot(color_by="kind", theme="light", seed=1).svg)
+        color = {kind.get(nid): fill for nid, fill in fills.items()}
+        assert [color[k] for k in ["a", "m", "z"]] == tableau[:3]
+
+    def test_many_groups_list_the_largest(self):
+        """The legend lists as many as the palette has colors, then how many more there are,
+        and then the nodes without a value."""
+        svg = self._many().plot(color_by="kind", theme="light", seed=1).svg
+        listed = ["z", "m", "a"] + [f"s{k:02}" for k in range(7)]
+        assert self._texts(svg) == ["kind", *listed, "and 7 more", "no value"]
+        legend = svg[svg.index('<g class="ec-legend"') :]
+        assert legend.count("<circle") == 11
+        # In thousands
+        g = ec.Graph.from_edges([(k, k + 1) for k in range(1011)])
+        svg = g.plot(color_by="label", layout="circular", show_labels=False, seed=1).svg
+        assert self._texts(svg)[-1] == "and 1,002 more"
+
+    def test_many_groups_past_what_the_legend_lists(self, monkeypatch):
+        """A palette of more colors than the legend lists (12) has the largest groups listed too,
+        and their colors don't hang on whether there is a legend."""
+        from edgecase.colors import COLOR_PALETTES
+
+        palette = [f"#{k:02x}{k:02x}{k:02x}" for k in range(20)]
+        monkeypatch.setitem(COLOR_PALETTES, "grays", palette)
+        g = self._many()
+        svg = g.plot(color_by="kind", palette="grays", theme="light", seed=1).svg
+        listed = ["z", "m", "a"] + [f"s{k:02}" for k in range(9)]
+        assert self._texts(svg) == ["kind", *listed, "and 5 more", "no value"]
+        plain = g.plot(color_by="kind", palette="grays", legend=False, theme="light", seed=1).svg
+        assert _node_fills(plain) == _node_fills(svg)
+        kind = g.get_node_attrs("kind")
+        assert {_node_fills(svg)[nid] for nid, k in kind.items() if k == "z"} == {palette[0]}
+
+    def test_many_groups_of_the_edges(self):
+        """An edge attribute's groups, and the groups of the ends' values, are listed alike."""
+        from edgecase.colors import get_palette
+
+        tableau = get_palette("tableau")
+        g = self._many()
+        edges = sorted(g.get_edge_ids(limit=None))
+        kinds = {e: "big" if k < 30 else f"e{k:02}" for k, e in enumerate(edges)}
+        for e, kind in kinds.items():
+            g.set_edge_attrs("tie", kind, edge_ids=[e])
+        svg = g.plot(edge_color_by="tie", theme="light", seed=1).svg
+        listed = ["big"] + [f"e{k:02}" for k in range(30, 39)]
+        assert self._texts(svg) == ["tie", *listed, "and 39 more"]
+        strokes = _edge_strokes(svg)
+        assert {strokes[e][0] for e, kind in kinds.items() if kind == "big"} == {tableau[0]}
+        assert strokes[edges[39]][0] == tableau[0]
+        # By the kinds of the ends, those within the largest first, and those between groups
+        svg = g.plot(edge_color_by="kind", theme="light", seed=1).svg
+        listed = ["z", "m", "a"] + [f"s{k:02}" for k in range(7)]
+        assert self._texts(svg) == ["kind", *listed, "and 7 more", "between groups"]
+
+    def test_filters_reach_the_groups_past_the_legend(self):
+        """A filter of values hides the groups that the legend doesn't list, unless they are
+        among its values, and the line of how many more is faint when all of them are hidden."""
+        g = self._many()
+        kind = g.get_node_attrs("kind")
+        for values, faint in [(["z"], True), (["z", "s12"], False), (["s12"], False)]:
+            filters = [{"attr": "kind", "values": values}]
+            svg = g.plot(color_by="kind", seed=1, filters=filters).svg
+            assert {kind.get(nid) for nid in _node_fills(svg)} == set(values)
+            assert ('<g opacity="0.35"><text' in svg) is faint
 
     def test_widens_the_canvas_not_the_drawing(self):
         g = ec.karate_club()
