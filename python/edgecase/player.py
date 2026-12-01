@@ -611,14 +611,16 @@ def _scaled(values: List[float], lo: float, hi: float) -> np.ndarray:
 # --- The payloads --------------------------------------------------------------------------------
 
 
-def _merged(frame_meta: Dict[str, Any], a: int, b: int, n: int, narrate: bool) -> Dict[str, Any]:
-    """A shown frame's panel, for a run of frames a to b of n."""
+def _merged(
+    frame_meta: Dict[str, Any], a: int, b: int, n: int, narrate: bool, held: Sequence[str] = ()
+) -> Dict[str, Any]:
+    """A shown frame's panel, for a run of frames a to b of n, after the notes of the run's
+    other frames (`held`), which would be lost with them."""
     if a != b:
         frame_meta["span"] = [a, b]
         if narrate:
-            frame_meta["narration"] = (
-                f"Steps {a + 1:,}–{b + 1:,} of {n:,}, in one frame. {frame_meta['narration']}"
-            )
+            said = " ".join([*held, frame_meta["narration"]])
+            frame_meta["narration"] = f"Steps {a + 1:,}–{b + 1:,} of {n:,}, in one frame. {said}"
     return frame_meta
 
 
@@ -812,19 +814,25 @@ def _encode(
     groups: List[Optional[int]],
     max_frames: int,
     narrate: bool,
+    notes: Optional[Sequence[Optional[str]]] = None,
 ) -> Dict[str, Any]:
-    """Walk every frame and pack the states of the frames shown, with their panels."""
+    """Walk every frame and pack the states of the frames shown, with their panels. `notes`
+    are the frames' own words (a `note()`, say), which a frame shown for a run keeps."""
     runs = _runs(groups, _check_budget(max_frames))
     packed = _Frames()
     metas = []
     shown = iter(runs)
     a, b = next(shown, (None, None))
+    held: List[str] = []
     for i, frame in enumerate(frames):
         walker.apply(frame)
         if i == b:
             packed.add(walker.states(frame))
-            metas.append(_merged(walker.meta(frame), a, b, len(frames), narrate))
+            metas.append(_merged(walker.meta(frame), a, b, len(frames), narrate, held))
             a, b = next(shown, (None, None))
+            held = []
+        elif notes and notes[i]:
+            held.append(notes[i])
     return {
         "frames": metas,
         "states": packed.packed,
@@ -833,6 +841,16 @@ def _encode(
         "at": [b for _, b in runs],
         "sampled": len(runs) < len(frames),
     }
+
+
+def _own_words(step) -> Optional[str]:
+    """A step's narration where it's the user's (an annotation, or a step after a `note()`),
+    which its first frame shows."""
+    from edgecase.steps import KIND_ANNOTATE, auto_narrate
+
+    if step.kind == KIND_ANNOTATE or step.narration != auto_narrate(step):
+        return step.narration
+    return None
 
 
 def steps_payload(
@@ -848,8 +866,14 @@ def steps_payload(
     states of the frames shown and their panels, and the styles of the states."""
     _check_budget(max_frames)
     rp = _replay(graph, steps, full_steps, baseline)
-    frames, _ = _step_frames(graph, steps, rp, highlight, highlight_edges)
+    frames, sources = _step_frames(graph, steps, rp, highlight, highlight_edges)
     _pack_step_frames(frames)
+    notes = [
+        _own_words(steps[s])
+        if f["kind"] not in ("init", "done") and f.get("group", {}).get("pos", 0) == 0
+        else None
+        for f, s in zip(frames, sources)
+    ]
     directed = graph.is_directed()
     nodes = sorted(rp.all_nodes)
     edges = sorted(rp.all_edges)
@@ -865,6 +889,7 @@ def steps_payload(
             [f["group"]["id"] if "group" in f else None for f in frames],
             max_frames,
             narrate=True,
+            notes=notes,
         )
     )
     # The groups: the code of the step they're the frames of, and for traversals, the nodes in
