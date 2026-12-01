@@ -1165,6 +1165,90 @@ class TestEdgeAesthetics:
         svg = g.plot(edge_color_by="load", theme="light", seed=1).svg
         assert "linearGradient" in svg and '<g opacity="0.85">' in svg
 
+    @staticmethod
+    def _by_end(g, by, **kwargs):
+        """A plot's node fills and edge strokes, and each edge's stored ends, by their IDs."""
+        svg = g.plot(edge_color_by=by, theme="light", seed=1, **kwargs).svg
+        ends = {
+            row["id"]: (row["source"], row["target"])
+            for row in g.get_edge_df().iter_rows(named=True)
+        }
+        return svg, _node_fills(svg), _edge_strokes(svg), ends
+
+    def test_edge_color_by_an_end(self):
+        # Each edge as its source or its target is colored, by the stored ends in an undirected
+        # graph as in a directed one, with the nodes' legend and none of the edges' own
+        g = ec.karate_club()
+        directed = ec.Graph(directed=True)
+        directed.add_nodes(["a", "b", "c"]).add_edges([("a", "b"), ("b", "c"), ("c", "a")])
+        directed.set_node_attrs("team", {1: "x", 2: "y", 3: "x"})
+        for graph, by in [(g, "faction"), (directed, "team")]:
+            for end in ("source", "target"):
+                svg, fills, strokes, ends = self._by_end(graph, end, color_by=by)
+                assert len(strokes) == graph.count_edges()
+                side = end == "target"
+                assert {e: s for e, (s, _) in strokes.items()} == {
+                    e: fills[ends[e][side]] for e in strokes
+                }
+                assert len(set(fills.values())) == 2
+                # The legend's one block, the nodes', with no swatches of edges
+                legend = svg[svg.index('class="ec-legend"') :]
+                assert legend.count('font-weight="600"') == 1 and "<line " not in legend
+        # Which end, for an edge stored the other way round in an undirected graph
+        h = ec.Graph.from_edges([("b", "a")]).set_node_attrs("kind", {1: "p", 2: "q"})
+        _, fills, strokes, ends = self._by_end(h, "source", color_by="kind")
+        assert [s for s, _ in strokes.values()] == [fills[1]]
+
+    def test_edge_color_by_an_end_on_a_scale(self):
+        # Numbers color the edges on the nodes' scale; a node without a value is gray, as its
+        # edges are, and without color_by=, the edges take the nodes' one color
+        from edgecase.svg_renderer import DEFAULT_NODE_COLOR, MISSING_COLOR
+
+        g = _chain()
+        g.set_node_attrs("score", {1: 0.5, 2: 1.5, 3: 2.5, 4: 3.5, 5: 4.5})
+        _, fills, strokes, ends = self._by_end(g, "target", color_by="score")
+        assert {e: s for e, (s, _) in strokes.items()} == {e: fills[ends[e][1]] for e in strokes}
+        assert fills[6] == MISSING_COLOR[0] and len(set(fills.values())) == 6
+        _, _, strokes, _ = self._by_end(_chain(), "source")
+        assert {s for s, _ in strokes.values()} == {DEFAULT_NODE_COLOR}
+
+    def test_an_attribute_named_source_comes_first(self):
+        # An edge attribute, or else a node attribute, of the name colors the edges as it would
+        # under another name
+        g = ec.karate_club()
+        g.set_edge_attrs("source", {e: e % 2 for e in g.get_edge_ids(limit=None)})
+        _, _, strokes, _ = self._by_end(g, "source", color_by="faction")
+        assert {e % 2: s for e, (s, _) in strokes.items()} == {0: "#4e79a7", 1: "#f28e2c"}
+        g = ec.karate_club()
+        g.set_node_attrs("target", {n: "same" for n in g.get_node_ids(limit=None)})
+        _, _, strokes, _ = self._by_end(g, "target", color_by="faction")
+        assert {s for s, _ in strokes.values()} == {"#4e79a7"}
+
+    def test_edge_color_by_an_end_highlighted_and_filtered(self):
+        from edgecase.svg_renderer import LIGHT
+
+        g = ec.karate_club()
+        # A highlighted edge keeps its end's color, and the rest are muted
+        highlight_edges = [(1, 2), (1, 32)]
+        _, fills, strokes, ends = self._by_end(
+            g, "target", color_by="faction", highlight_edges=highlight_edges
+        )
+        picked = {e for e, (s, t) in ends.items() if (s, t) in highlight_edges}
+        assert {strokes[e][0] for e in picked} == {fills[2], fills[32]}
+        assert fills[2] != fills[32]
+        assert {strokes[e][0] for e in strokes if e not in picked} == {LIGHT.edge_color}
+        # A group turned off leaves out the edges colored as its nodes
+        faction = dict(zip(*g.get_node_df().select("id", "faction")))
+        _, _, strokes, ends = self._by_end(
+            g, "source", color_by="faction", filters=[{"attr": "faction", "values": [1]}]
+        )
+        assert set(strokes) == {e for e, (s, t) in ends.items() if faction[s] == faction[t] == 1}
+
+    def test_edge_color_by_an_end_in_every_backend(self):
+        g = ec.karate_club()
+        for backend in ("png", "viewer"):
+            g.plot(color_by="faction", edge_color_by="source", dim=3, backend=backend, seed=1)
+
     def test_edge_width_by(self):
         g = ec.pipeline()
         strokes = _edge_strokes(g.plot(edge_width_by="capacity", theme="light", seed=1).svg)
