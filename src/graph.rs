@@ -494,6 +494,45 @@ impl Graph {
         self.edge_index.take();
     }
 
+    /// Remove the edges with these IDs in one pass, O(m) however many there are. Each edge
+    /// takes out the first of its entries in the adjacency lists, as removing it alone would,
+    /// so the neighbors left keep their order; an undirected self-loop has two entries in its
+    /// node's list, and takes out both.
+    fn remove_edges_by_ids(&mut self, ids: &FxHashSet<u64>) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut entries: FxHashMap<u64, FxHashMap<u64, usize>> = FxHashMap::default();
+        for edge in self.edges.iter().filter(|e| ids.contains(&e.id)) {
+            *entries
+                .entry(edge.source)
+                .or_default()
+                .entry(edge.target)
+                .or_default() += 1;
+            if !self.directed {
+                *entries
+                    .entry(edge.target)
+                    .or_default()
+                    .entry(edge.source)
+                    .or_default() += 1;
+            }
+        }
+        for (node, mut counts) in entries {
+            if let Some(neighbors) = self.adjacency_list.get_mut(&node) {
+                neighbors.retain(|n| match counts.get_mut(n) {
+                    Some(left) if *left > 0 => {
+                        *left -= 1;
+                        false
+                    }
+                    _ => true,
+                });
+            }
+        }
+        self.edges.retain(|e| !ids.contains(&e.id));
+        self.selected_edges.retain(|id| !ids.contains(id));
+        self.invalidate_edge_index();
+    }
+
     /// Append an edge, keeping an already-built index up to date
     fn push_edge(&mut self, edge: Edge) {
         let position = self.edges.len();
@@ -6849,39 +6888,14 @@ impl Graph {
     /// # removed == 2
     /// ```
     pub fn remove_selfloops(&mut self) -> PyResult<usize> {
-        // Find all self-loop edge IDs
-        let loop_ids: Vec<u64> = self
+        let loop_ids: FxHashSet<u64> = self
             .edges
             .iter()
             .filter(|e| e.source == e.target)
             .map(|e| e.id)
             .collect();
-
-        let count = loop_ids.len();
-
-        // Remove from adjacency list and edges
-        for edge_id in &loop_ids {
-            if let Some(idx) = self.edges.iter().position(|e| e.id == *edge_id) {
-                let edge = &self.edges[idx];
-                let node = edge.source;
-
-                // Remove from adjacency list (self-loop appears once for undirected, once for directed)
-                if let Some(neighbors) = self.adjacency_list.get_mut(&node) {
-                    if let Some(pos) = neighbors.iter().position(|n| *n == node) {
-                        neighbors.remove(pos);
-                    }
-                }
-
-                // Remove from selection if selected
-                self.selected_edges.remove(edge_id);
-
-                // Remove edge
-                self.edges.remove(idx);
-                self.invalidate_edge_index();
-            }
-        }
-
-        Ok(count)
+        self.remove_edges_by_ids(&loop_ids);
+        Ok(loop_ids.len())
     }
 
     /// Remove duplicate edges, keeping only one edge per node pair
@@ -6981,39 +6995,9 @@ impl Graph {
             }
         }
 
-        let count = edges_to_remove.len();
-
-        // Remove edges (in reverse order to maintain indices, though we use IDs)
-        for edge_id in &edges_to_remove {
-            // Find and remove edge
-            if let Some(idx) = self.edges.iter().position(|e| e.id == *edge_id) {
-                let edge = &self.edges[idx];
-
-                // Remove from adjacency list
-                if let Some(neighbors) = self.adjacency_list.get_mut(&edge.source) {
-                    if let Some(pos) = neighbors.iter().position(|n| *n == edge.target) {
-                        neighbors.remove(pos);
-                    }
-                }
-
-                if !self.directed {
-                    if let Some(neighbors) = self.adjacency_list.get_mut(&edge.target) {
-                        if let Some(pos) = neighbors.iter().position(|n| *n == edge.source) {
-                            neighbors.remove(pos);
-                        }
-                    }
-                }
-
-                // Remove from selection if selected
-                self.selected_edges.remove(edge_id);
-
-                // Remove edge
-                self.edges.remove(idx);
-                self.invalidate_edge_index();
-            }
-        }
-
-        Ok(count)
+        let edges_to_remove: FxHashSet<u64> = edges_to_remove.into_iter().collect();
+        self.remove_edges_by_ids(&edges_to_remove);
+        Ok(edges_to_remove.len())
     }
 
     /// Simplify the graph by removing self-loops and duplicate edges
