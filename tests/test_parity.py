@@ -415,3 +415,36 @@ def test_the_layout_tab_switches_between_2d_and_3d(page, tmp_path):
     page.evaluate(SET, ["dim", "3"])
     args = _run(page.evaluate(CODE), graph)
     assert args["dim"] == 3 and not set(kw) & set(args)
+
+
+OFF = "() => document.querySelector('ec-graph').viewer.legend.off()"
+FILTERS = "() => document.querySelector('ec-graph').viewer.state.get('filters')"
+
+
+def test_the_legends_line_of_more_shows_and_hides_the_rest(page, tmp_path):
+    # Not a drawing either: with more groups than colors, the legend's line of how many more is a
+    # swatch for the groups that it doesn't list, which the filters of values name
+    graph = ec.karate_club()
+    ids = sorted(graph.get_node_ids())
+    kinds = ["z"] * 10 + ["m"] * 6 + ["a"] * 3 + [f"s{k:02}" for k in range(14)]
+    graph.set_node_attrs("kind", dict(zip(ids, kinds)))
+    kw = {"seed": 1, "color_by": "kind", "show_labels": False}
+    graph.plot(backend="viewer", **kw).save(str(tmp_path / "v.html"))
+    page.goto((tmp_path / "v.html").as_uri())
+    page.wait_for_function(DRAWN, arg=False, timeout=30_000)
+    listed = ["z", "m", "a"] + [f"s{k:02}" for k in range(7)]
+    rest = [f"s{k:02}" for k in range(7, 14)]
+    page.click(".ec-key[data-rest]")
+    assert sorted(page.evaluate(OFF)) == list(range(12, 19))
+    assert page.evaluate(FILTERS) == [{"attr": "kind", "of": "nodes", "values": listed + [None]}]
+    page.click(".ec-key[data-rest]")
+    assert page.evaluate(OFF) == []
+    # A group listed turned off, with the rest on
+    page.click('.ec-key[aria-label="m"]')
+    values = [v for v in listed if v != "m"] + [None] + rest
+    assert page.evaluate(FILTERS) == [{"attr": "kind", "of": "nodes", "values": values}]
+    # The rest alone, with Alt, which the code writes as their values
+    page.click(".ec-key[data-rest]", modifiers=["Alt"])
+    assert sorted(page.evaluate(OFF)) == list(range(1, 12))
+    args = _run(page.evaluate(CODE), graph)
+    assert args["filters"] == [{"attr": "kind", "of": "nodes", "values": rest}]
