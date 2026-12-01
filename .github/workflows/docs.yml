@@ -82,6 +82,11 @@ jobs:
           name: build-timings
           path: great-docs/_site/build-timings.json
 
+      # A page carries its plots' outputs inline. One past 2 MB gzipped fails the build, and so
+      # isn't published; this runs after the artifacts are saved, so that the site can be looked at
+      - name: Check page sizes
+        run: python scripts/check_page_sizes.py great-docs/_site
+
   publish-docs:
     name: "Publish Docs"
     runs-on: ubuntu-latest
