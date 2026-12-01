@@ -1890,7 +1890,6 @@ def _compute_edge_fans(
 # Legend
 # ---------------------------------------------------------------------------
 
-LEGEND_MAX_ITEMS = 12
 _LEGEND_FONT = 11.0
 _LEGEND_ROW = 17.0
 _LEGEND_PAD = 12.0
@@ -1918,14 +1917,17 @@ def _legend_layout(blocks: List[Dict[str, Any]]) -> Tuple[List[Tuple[Any, ...]],
     pixels, for `_svg_legend()` to draw, and its width and height.
 
     A `"swatches"` block lists `(shape, (light, dark), text)` items, the shape being `"node"` (a
-    dot) or `"edge"` (a line). A `"ramp"` block draws its `scale` as a bar, labelled with the
+    dot) or `"edge"` (a line), or `"more"` (with None for the colors) for the line of how many
+    groups it doesn't list, whose places among the swatches (from and to) are its `"rest"`. A
+    `"ramp"` block draws its `scale` as a bar, labelled with the
     values its `ends` stand for (and the midpoint of a diverging scale), and a gray dot for nodes
     without a value when it is `missing` one. A `"note"` block, such as `plot(reduce=)`'s of
     what it drew of the graph, has `lines` of text.
 
     The marks are `("text", x, y, text, weight)`, `("node", y, (light, dark))` (a dot with a
-    border), `("dot", y, (light, dark))` (one without), `("edge", y, (light, dark))` and
-    `("ramp", top, scale)`.
+    border), `("dot", y, (light, dark))` (one without), `("edge", y, (light, dark))`, `("rest",
+    y, (start, end))` (no mark, but the places of the groups that its text counts) and `("ramp",
+    top, scale)`.
     """
     marks: List[Tuple[Any, ...]] = []
     y = _LEGEND_PAD
@@ -1939,7 +1941,8 @@ def _legend_layout(blocks: List[Dict[str, Any]]) -> Tuple[List[Tuple[Any, ...]],
         y += _LEGEND_ROW
         if block["kind"] == "swatches":
             for shape, pair, label in block["items"]:
-                marks.append((shape, y, pair))
+                more = shape == "more"
+                marks.append(("rest", y, tuple(block["rest"])) if more else (shape, y, pair))
                 label = _legend_text(label)
                 marks.append(("text", text_x, y, label, ""))
                 widest = max(widest, text_x + _text_width(label))
@@ -1994,6 +1997,14 @@ def _legend_row(
         if block["kind"] == "swatches":
             for shape, pair, label in block["items"]:
                 label = _legend_text(label)
+                if shape == "more":
+                    # With no swatch to make room for
+                    marks = [
+                        ("rest", 0.0, tuple(block["rest"]), 0.0),
+                        ("text", 0.0, 0.0, label, ""),
+                    ]
+                    items.append((_text_width(label), marks))
+                    continue
                 marks = [(shape, 0.0, pair, 0.0), ("text", text_x, 0.0, label, "")]
                 items.append((text_x + _text_width(label), marks))
         elif block["kind"] == "note":
@@ -2079,30 +2090,44 @@ def _svg_legend(
     With `keys`, as the viewer has it, each swatch and its text are a checkbox that shows or
     hides what the swatch stands for: its `data-key` is its place among the swatches and its
     `data-block` the place of its block, as the payload's "node_key" and "edge_key" count them.
-    The swatches of `off`, by those places, are faint, as the viewer's are when turned off.
+    The line of how many more groups a block has than it lists is one too, for those groups,
+    with their places from and to as its `data-rest`. The swatches of `off`, by those places, are
+    faint, as the viewer's are when turned off (the line where all of its places are).
     """
     parts = []
     font = f'font-family="{FONT_FAMILY}" font-size="{_LEGEND_FONT:g}"'
     key = block = -1
+    off = set(off)
     # The gradients drawn so far, which a diverging ramp's two halves share
     defined: List[str] = []
+    # Whether a swatch's group is open, to close after its text
+    held = False
     for i, (kind, *mark) in enumerate(marks):
         if kind == "text" and mark[3] == "600":
             block += 1
         if kind in ("node", "edge"):
             key += 1
-        if not keys and kind in ("node", "edge") and key in off:
-            parts.append('<g opacity="0.35">')
-        if keys and kind in ("node", "edge"):
-            label = marks[i + 1][3]
-            width = 22 + _text_width(label) + 4
-            x = mark[2] if len(mark) > 2 else 0.0
-            parts.append(
-                f'<g class="ec-key" data-key="{key}" data-block="{block}" role="checkbox" '
-                f'aria-checked="true" tabindex="0" aria-label="{html_mod.escape(label)}">'
-                f'<rect x="{x - 4:g}" y="{mark[0] - _LEGEND_ROW / 2:.1f}" width="{width:.1f}" '
-                f'height="{_LEGEND_ROW:g}" fill="transparent"/>'
-            )
+        if kind in ("node", "edge", "rest"):
+            places = range(*mark[1]) if kind == "rest" else [key]
+            if keys:
+                label = marks[i + 1][3]
+                x = mark[2] if len(mark) > 2 else 0.0
+                width = marks[i + 1][1] - x + _text_width(label) + 4
+                at = f'data-key="{key}"'
+                if kind == "rest":
+                    at = 'data-rest="{} {}"'.format(*mark[1])
+                parts.append(
+                    f'<g class="ec-key" {at} data-block="{block}" role="checkbox" '
+                    f'aria-checked="true" tabindex="0" aria-label="{html_mod.escape(label)}">'
+                    f'<rect x="{x - 4:g}" y="{mark[0] - _LEGEND_ROW / 2:.1f}" width="{width:.1f}" '
+                    f'height="{_LEGEND_ROW:g}" fill="transparent"/>'
+                )
+                held = True
+            elif off and all(k in off for k in places):
+                parts.append('<g opacity="0.35">')
+                held = True
+        if kind == "rest":
+            continue
         if kind == "text":
             x, ty, s, weight = mark
             w = f' font-weight="{weight}"' if weight else ""
@@ -2110,8 +2135,9 @@ def _svg_legend(
                 f'<text x="{x:.1f}" y="{ty:.1f}" {font}{w} fill="{th.label_color}" '
                 f'dominant-baseline="middle">{html_mod.escape(s)}</text>'
             )
-            if (keys or key in off) and i > 0 and marks[i - 1][0] in ("node", "edge"):
+            if held:
                 parts.append("</g>")
+                held = False
         elif kind in ("node", "dot", "edge"):
             y, pair, *at = mark
             x = at[0] if at else 0.0
@@ -2904,9 +2930,9 @@ def build_scene(
             least = _NODE_SIZE_MIN["viewer" if framed else backend]
             size = max(least, min(16.0, avg_spacing * 0.15))
 
-        # The colors, sizes and widths. Legends are shown only for what they can tell apart: a
-        # palette's colors repeat after its length, so a categorical block with more values
-        # than that is left out
+        # The colors, sizes and widths. A legend lists what it can tell apart: a palette's
+        # colors repeat after its length, so a categorical block with more groups than that
+        # lists the largest, and then how many more there are
         def encoded(size: float) -> Any:
             return builder.encode(
                 get_palette(palette) if color_by or edge_color_by else [],
@@ -2916,7 +2942,7 @@ def build_scene(
                 size,
                 edge_width,
                 edge_opacity,
-                LEGEND_MAX_ITEMS if legend else None,
+                legend,
                 proportional=proportional,
             )
 
@@ -3505,11 +3531,22 @@ def emit_viewer(
         texts += packed("labels", scene.label_texts)
     encoded = base64.b64encode(payload).decode("ascii")
     # The swatches, in the order of their places: the attribute, what it is of, and the value,
-    # as JSON has it and as Python source
+    # as JSON has it and as Python source. Then the groups past those that a block lists, in
+    # the places of its line of how many more, as their values (and their source, unless they
+    # are all strings, which JSON has as Python does)
+    entries = scene.legend_entries
+    rests = [m[2] for m in (scene.legend or []) if m[0] == "rest"]
     keys = []
-    for attr, of, value in scene.legend_entries:
+    for attr, of, value in entries[: min([a for a, _ in rests], default=len(entries))]:
         value = _json_scalar(value)
         keys.append({"attr": str(attr), "of": of, "value": value, "source": _source(value)})
+    rest = []
+    for start, end in rests:
+        values = [_json_scalar(v) for _, _, v in entries[start:end]]
+        attr, of, _ = entries[start]
+        rest.append({"attr": str(attr), "of": of, "values": values})
+        if not all(isinstance(v, str) for v in values):
+            rest[-1]["sources"] = [_source(v) for v in values]
     # In a script, where "</" would end it
     options = json.dumps(
         {
@@ -3521,6 +3558,7 @@ def emit_viewer(
             "moves": moves,
             **(look or {"tone": {"value": "auto", "auto": "over"}, "shade": False}),
             "keys": keys,
+            **({"rest": rest} if rest else {}),
             "state": state or {"view": None, "filters": []},
             "forces": {"start": forces or PLOT_FORCES, "default": PLOT_FORCES, "unit": unit},
             **({"player": True} if player is not None else {}),
