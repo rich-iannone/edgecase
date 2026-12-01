@@ -152,6 +152,11 @@ coauthors.is_simple(), coauthors.simplify().count_edges()
 
 Once simplified, the general relativity network has 14,484 distinct collaborations.
 
+The reference page of each dataset from `power_grid()` on profiles it with
+[`plot_profile()`](../reference/Graph.plot_profile.qmd), which charts its degrees, its components,
+and its cores, and says what those show. The co-authorship networks are simplified first, and
+`enron()` is made undirected.
+
 ## Very large networks
 
 Three registered datasets are too large to ship with the package:
