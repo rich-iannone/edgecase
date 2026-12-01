@@ -1679,6 +1679,21 @@ def power_grid() -> Graph:
     Graph
         US power grid network
 
+    Examples
+    --------
+    Drawn whole, the grid is a tangle of nearly 5,000 stations. Its profile charts its degrees,
+    components and cores instead:
+
+    ```{python}
+    import edgecase as ec
+
+    ec.power_grid().plot_profile()
+    ```
+
+    No station has more than 19 lines, and a quarter of them, 1,226, have one. The grid is in one
+    piece, and its cores are shallow: 4,710 of the 4,941 stations are in no core past the 2-core,
+    and the deepest is the 5-core, of 12.
+
     Notes
     -----
     Classic example of a sparse infrastructure network with small-world properties.
@@ -1702,15 +1717,32 @@ def pgp() -> Graph:
     Network Properties:
 
     - Nodes: 10,680
-    - Edges: 24,316
+    - Edges: 24,340
     - Directed: Yes
     - Weighted: No
-    - Avg degree: 4.55
+    - Avg degree: 4.56
 
     Returns
     -------
     Graph
         PGP trust network
+
+    Examples
+    --------
+    The profile of the network's degrees, components and cores, with the signatures given and
+    received counted together:
+
+    ```{python}
+    import edgecase as ec
+
+    ec.pgp().plot_profile()
+    ```
+
+    4,229 of the 10,680 users, two fifths, have one signature, and six have a hundred or more, up
+    to 206. The web is in one piece. About half its users are in no core past the 1-core, and the
+    deepest is the 31-core, of 41.
+    [Static plots](../user-guide/plotting.qmd#a-profile-of-the-graph) compares these cores with
+    those that `plot(reduce="core")` draws.
 
     Notes
     -----
@@ -1745,6 +1777,20 @@ def internet() -> Graph:
     Graph
         Internet AS topology network
 
+    Examples
+    --------
+    The profile of the network's degrees, components and cores:
+
+    ```{python}
+    import edgecase as ec
+
+    ec.internet().plot_profile()
+    ```
+
+    The degrees fall on a nearly straight line on the log axes, a heavy tail: 2,384 of the 6,474
+    systems, 37%, have one link, and one has 1,458. The profile leaves out the file's 1,323
+    self-loops. The network is in one piece, and its deepest core, the 12-core, has 21 systems.
+
     Notes
     -----
     Snapshot from January 2, 2000 from University of Oregon Route Views Project.
@@ -1772,12 +1818,28 @@ def ca_grqc() -> Graph:
     - Edges: 28,980
     - Directed: No
     - Weighted: No
-    - Avg degree: 6.46
+    - Avg degree: 11.06
 
     Returns
     -------
     Graph
         Arxiv collaboration network
+
+    Examples
+    --------
+    The file lists every collaboration twice, once each way, so `simplify()` comes first;
+    without it, every degree and core number of the profile would be doubled:
+
+    ```{python}
+    import edgecase as ec
+
+    ec.ca_grqc().simplify().plot_profile()
+    ```
+
+    An author has 5.53 co-authors on average, and at most 81. The network falls into 355
+    components: the largest holds 79% of the authors, and 177 are pairs who wrote only with each
+    other. The deepest core is the 43-core, of 44 authors who are all linked to each other, most
+    likely the authors of a single paper.
     """
     return _load_dataset_from_file(
         "ca_grqc.mtx",
@@ -1806,6 +1868,22 @@ def physics() -> Graph:
     -------
     Graph
         High Energy Physics collaboration network
+
+    Examples
+    --------
+    The file lists every collaboration twice, once each way, so `simplify()` comes first;
+    without it, every degree and core number of the profile would be doubled:
+
+    ```{python}
+    import edgecase as ec
+
+    ec.physics().simplify().plot_profile()
+    ```
+
+    An author has 19.7 co-authors on average, and 428 have a hundred or more, up to 491. The
+    largest of the 278 components holds 93% of the authors. One core lies far past the others:
+    after the 98-core, the next is the 238-core, of 239 authors who are all linked to each other,
+    most likely the authors of a single paper.
     """
     return _load_dataset_from_file(
         "physics.mtx",
@@ -1834,6 +1912,22 @@ def wiki_vote() -> Graph:
     -------
     Graph
         Wikipedia voting network
+
+    Examples
+    --------
+    The profile of the network's degrees, components and cores, with the votes cast and received
+    counted together:
+
+    ```{python}
+    import edgecase as ec
+
+    ec.wiki_vote().plot_profile()
+    ```
+
+    A user has 29.1 votes on average, and 2,315 of the 7,115, a third, have one; 561 have a hundred
+    or more, up to 1,167. All but 49 users are in one weak component, and the others are in 20
+    pairs and 3 triples. The cores run deep: 2,329 users are in no core past the 1-core, but the
+    56-core still has 313.
 
     Notes
     -----
@@ -1866,6 +1960,22 @@ def condmat() -> Graph:
     -------
     Graph
         Condensed Matter collaboration network
+
+    Examples
+    --------
+    The file lists every collaboration twice, once each way, so `simplify()` comes first;
+    without it, every degree and core number of the profile would be doubled:
+
+    ```{python}
+    import edgecase as ec
+
+    ec.condmat().simplify().plot_profile()
+    ```
+
+    An author has 8.08 co-authors on average, and at most 279. The largest of the 567 components
+    holds 92% of the authors, and 287 are pairs. The core numbers spread wider than in the other
+    co-authorship networks: the most common is 2, that of 3,639 authors, and the deepest core is
+    the 25-core, of 26 authors who are all linked to each other.
     """
     return _load_dataset_from_file(
         "condmat.mtx",
@@ -1894,6 +2004,22 @@ def enron() -> Graph:
     -------
     Graph
         Enron email network
+
+    Examples
+    --------
+    Every edge of the file runs both ways, so `to_undirected()` comes first, making each pair one
+    edge. Each address's degree is then the number of addresses it exchanged email with, where
+    the directed graph's profile would double every degree and core number:
+
+    ```{python}
+    import edgecase as ec
+
+    ec.enron().to_undirected().plot_profile()
+    ```
+
+    An address exchanged email with 10 others on average, and one with 1,383. The largest of the
+    1,065 components holds 92% of the addresses, and 727 of the others are pairs. The deepest
+    core is the 43-core, of 275 addresses.
 
     Notes
     -----
@@ -1926,6 +2052,21 @@ def gnutella() -> Graph:
     -------
     Graph
         Gnutella P2P network
+
+    Examples
+    --------
+    The profile of the network's degrees, components and cores:
+
+    ```{python}
+    import edgecase as ec
+
+    ec.gnutella().plot_profile()
+    ```
+
+    The degree chart bends at 10: 4,411 of the 6,301 hosts, 70%, have ten edges or fewer, and past
+    that the count falls off steeply, to a most of 97. All the hosts but a pair are in one weak
+    component. The most common core number is 5, that of 2,090 hosts, a third of them, and the
+    deepest core, the 10-core, has 268.
     """
     return _load_dataset_from_file(
         "gnutella.mtx",
