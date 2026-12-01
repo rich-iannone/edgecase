@@ -292,6 +292,7 @@ stations and 6,594 lines, and a breadth-first search through it from station 0 r
 ```{python}
 grid = ec.power_grid()
 grid.clear_steps()
+grid.note("A breadth-first search from station 0, one level of stations at a time.")
 grid.bfs(source="0")
 grid.play(show_labels=False, seed=1)
 ```
@@ -305,7 +306,8 @@ or a stored layout, as before.
 A frame for each of the search's 4,941 visits would be a long replay to step through, and a large
 page. The viewer shows at most `max_frames=` frames, 500 by default: past that, runs of
 consecutive steps share a frame, which shows the graph after the run's last step, and the narration
-and the counter say which steps it stands for, such as "Steps 1,182–1,191 of 4,943". A lower
+and the counter say which steps it stands for, such as "Steps 1,182–1,191 of 4,943". The frame
+keeps any note given in its run, as the second frame keeps the note on the search. A lower
 `max_frames=` makes a shorter replay and a smaller page. The SVG player shows every step.
 
 The power grid's player is under 1 MB, and the replay of a search through a graph of 20,000 nodes
