@@ -6,49 +6,56 @@ use rustc_hash::{FxHashMap, FxHashSet};
 /// For directed graphs, ignores edge direction (treats as undirected).
 #[inline]
 pub fn count_weakly_connected_components(graph: &Graph) -> usize {
+    let mut count = 0;
+    weak_components(graph, |_| count += 1);
+    count
+}
+
+/// Each weakly connected component's nodes, in the order of their first nodes in
+/// `get_node_ids()`, and within one in the order of a depth-first search that takes each node's
+/// successors and then its predecessors, those in the order of the edges. A directed graph's
+/// predecessors are gathered once, in one pass over the edges: looking for them per node, by
+/// scanning every edge, made this O(n·m)
+fn weak_components(graph: &Graph, mut each: impl FnMut(Vec<u64>)) {
     let node_ids: Vec<u64> = graph.get_node_ids();
     let n = node_ids.len();
-
     if n == 0 {
-        return 0;
+        return;
     }
 
+    let mut predecessors: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
+    if graph.is_directed() {
+        for edge in graph.get_edges_internal() {
+            predecessors
+                .entry(edge.target)
+                .or_default()
+                .push(edge.source);
+        }
+    }
+    let successors = graph.get_adjacency_list();
+
     let mut visited: FxHashSet<u64> = FxHashSet::with_capacity_and_hasher(n, Default::default());
-    let mut component_count = 0;
-
+    let mut stack: Vec<u64> = Vec::new();
     for &node_id in &node_ids {
-        if !visited.contains(&node_id) {
-            component_count += 1;
-            // BFS to find all nodes in this component
-            let mut queue: Vec<u64> = Vec::with_capacity(n);
-            queue.push(node_id);
-            visited.insert(node_id);
-
-            while let Some(current) = queue.pop() {
-                // Check forward edges (successors)
-                if let Some(neighbors) = graph.get_adjacency_list().get(&current) {
-                    for &neighbor in neighbors {
-                        if !visited.contains(&neighbor) {
-                            visited.insert(neighbor);
-                            queue.push(neighbor);
-                        }
-                    }
-                }
-
-                // For directed graphs, also check reverse edges (predecessors)
-                if graph.is_directed() {
-                    for edge in graph.get_edges_internal() {
-                        if edge.target == current && !visited.contains(&edge.source) {
-                            visited.insert(edge.source);
-                            queue.push(edge.source);
-                        }
-                    }
+        if !visited.insert(node_id) {
+            continue;
+        }
+        let mut component: Vec<u64> = Vec::new();
+        stack.push(node_id);
+        while let Some(current) = stack.pop() {
+            component.push(current);
+            for next in [successors.get(&current), predecessors.get(&current)]
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                if visited.insert(*next) {
+                    stack.push(*next);
                 }
             }
         }
+        each(component);
     }
-
-    component_count
 }
 
 /// Count strongly connected components.
@@ -154,52 +161,8 @@ pub fn count_strongly_connected_components(graph: &Graph) -> Result<usize, Strin
 /// in a single component. Components are returned in no particular order.
 #[inline]
 pub fn weakly_connected_components(graph: &Graph) -> Vec<Vec<u64>> {
-    let node_ids: Vec<u64> = graph.get_node_ids();
-    let n = node_ids.len();
-
-    if n == 0 {
-        return Vec::new();
-    }
-
-    let mut visited: FxHashSet<u64> = FxHashSet::with_capacity_and_hasher(n, Default::default());
     let mut components: Vec<Vec<u64>> = Vec::new();
-
-    for &node_id in &node_ids {
-        if !visited.contains(&node_id) {
-            let mut component: Vec<u64> = Vec::new();
-            // BFS to find all nodes in this component
-            let mut queue: Vec<u64> = Vec::with_capacity(n);
-            queue.push(node_id);
-            visited.insert(node_id);
-
-            while let Some(current) = queue.pop() {
-                component.push(current);
-
-                // Check forward edges (successors)
-                if let Some(neighbors) = graph.get_adjacency_list().get(&current) {
-                    for &neighbor in neighbors {
-                        if !visited.contains(&neighbor) {
-                            visited.insert(neighbor);
-                            queue.push(neighbor);
-                        }
-                    }
-                }
-
-                // For directed graphs, also check reverse edges (predecessors)
-                if graph.is_directed() {
-                    for edge in graph.get_edges_internal() {
-                        if edge.target == current && !visited.contains(&edge.source) {
-                            visited.insert(edge.source);
-                            queue.push(edge.source);
-                        }
-                    }
-                }
-            }
-
-            components.push(component);
-        }
-    }
-
+    weak_components(graph, |component| components.push(component));
     components
 }
 
