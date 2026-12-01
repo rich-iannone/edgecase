@@ -12,6 +12,9 @@ is a graph and a kind of work:
 A graph is a dataset loader name (`power_grid`), `rand:N:M` (a sparse random edge list sampled
 here, so building it costs nothing much), or `gnm:N:M` (built by `add_gnm_graph()`).
 
+A plot's time runs through `_repr_html_()`, as a notebook shows it, and its output is that HTML's
+bytes, raw and gzipped (as a server sends a docs page, and as the budgets are stated).
+
 The rows are written as JSON to `scripts/viz_bench.json`, the baseline. With `--compare`, a run
 is printed against that baseline instead of replacing it, which is how a change shows its gain.
 
@@ -24,6 +27,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import random
 import resource
@@ -74,19 +78,22 @@ def run_case(kind: str, name: str) -> dict:
     graph = build_graph(name)
     load_s = time.perf_counter() - start
 
-    out_mb = None
+    html = None
     start = time.perf_counter()
     if kind == "plot":
-        out_mb = len(graph.plot(seed=1, show_labels=False)._repr_html_()) / 1e6
+        html = graph.plot(seed=1, show_labels=False)._repr_html_()
     elif kind == "plot_fast":
         plot = graph.plot(seed=1, show_labels=False, edge_routing="straight", node_overlap="allow")
-        out_mb = len(plot._repr_html_()) / 1e6
+        html = plot._repr_html_()
     elif kind == "edge_df":
         graph.get_edge_df()
     elif kind != "load":
         raise ValueError(f"unknown kind {kind!r}")
     # for `load`, the work is building the graph
     work_s = load_s if kind == "load" else time.perf_counter() - start
+    out = None if html is None else html.encode()
+    out_mb = None if out is None else round(len(out) / 1e6, 2)
+    out_gz_mb = None if out is None else round(len(gzip.compress(out)) / 1e6, 2)
 
     return {
         "kind": kind,
@@ -96,7 +103,8 @@ def run_case(kind: str, name: str) -> dict:
         "load_s": round(load_s, 2),
         "work_s": round(work_s, 2),
         "peak_rss_mb": round(peak_rss_mb()),
-        "out_mb": None if out_mb is None else round(out_mb, 2),
+        "out_mb": out_mb,
+        "out_gz_mb": out_gz_mb,
     }
 
 
@@ -129,7 +137,9 @@ def compare_line(row: dict, base: dict | None, compare: bool) -> str:
     if "error" in row:
         return f"{label} {row['error']}"
     line = f"{label} {row['work_s']:>8.2f} s {row['peak_rss_mb']:>6} MB" + (
-        f" {row['out_mb']:>8.2f} MB out" if row["out_mb"] is not None else " " * 16
+        f" {row['out_mb']:>8.2f} MB out {row['out_gz_mb']:>6.2f} MB gz"
+        if row["out_mb"] is not None
+        else " " * 26
     )
     if not compare:
         return line
@@ -139,6 +149,7 @@ def compare_line(row: dict, base: dict | None, compare: bool) -> str:
         f"   time {ratio(row['work_s'], base['work_s']):>7}"
         f"   memory {ratio(row['peak_rss_mb'], base['peak_rss_mb']):>6}"
         f"   output {ratio(row['out_mb'], base['out_mb']):>6}"
+        f"   gzipped {ratio(row['out_gz_mb'], base.get('out_gz_mb')):>6}"
     )
 
 
