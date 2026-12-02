@@ -12,11 +12,22 @@ BLOCKS_MAX = 500
 # The most nodes that a sample has
 SAMPLE_MAX = 2_000
 
+# The most children that a block of a summary that opens has before they are split into blocks of
+# their own, as `_core.block_tree()`'s
+LEVEL_MAX = 20_000
+
 # Each kind of reduction, with its options and their defaults: a core of at most as many nodes
 # and edges as are drawn as SVG elements. Each can draw the whole graph behind the summary, as an
-# image, with "backdrop" (see `_core.draw_backdrop()`)
+# image, with "backdrop" (see `_core.draw_backdrop()`), and a summary of communities can open into
+# its blocks' members in the viewer, with "open"
 _KINDS: Dict[str, Dict[str, Any]] = {
-    "communities": {"by": None, "resolution": 1.0, "max": BLOCKS_MAX, "backdrop": False},
+    "communities": {
+        "by": None,
+        "resolution": 1.0,
+        "max": BLOCKS_MAX,
+        "backdrop": False,
+        "open": False,
+    },
     "core": {"k": None, "max": SVG_ELEMENTS_MAX, "backdrop": False},
     "ego": {"nodes": None, "radius": 1, "backdrop": False},
     "sample": {"by": None, "resolution": 1.0, "max": SAMPLE_MAX, "seed": 42, "backdrop": False},
@@ -44,6 +55,11 @@ def reduce_options(reduce: Any) -> Tuple[str, Dict[str, Any]]:
     if kind not in _KINDS:
         kinds = ", ".join(repr(k) for k in _KINDS)
         raise ValueError(f"Unknown reduce {kind!r}; use {kinds}")
+    if "open" in given and kind != "communities":
+        raise ValueError(
+            f"reduce: 'open' opens the blocks of a summary of communities, and {kind!r} has none; "
+            "use {'to': 'communities', 'open': True}"
+        )
     unknown = sorted(set(given) - set(_KINDS[kind]), key=str)
     if unknown:
         known = ", ".join(repr(k) for k in ["to", *_KINDS[kind]])
@@ -55,11 +71,14 @@ def reduced(graph: Any, reduce: Any) -> Tuple[Any, Dict[str, Any]]:
     """The summary graph of `graph` that `reduce` asks for, and a note of what was reduced and by
     how much: the kind, the graph's nodes and edges, and what the summary shows of them. With
     the option `"backdrop"`, the note has under `"backdrop"` what places the graph behind the
-    summary (see `backdrop_anchors()`)."""
+    summary (see `backdrop_anchors()`), and with `"open"`, under `"open"` what the viewer's levels
+    are made from (see `level_chunks()`)."""
     kind, options = reduce_options(reduce)
     backdrop = options["backdrop"]
-    if not isinstance(backdrop, bool):
-        raise TypeError(f"reduce: 'backdrop' must be True or False, not {backdrop!r}")
+    opened = options.get("open", False)
+    for name, value in (("backdrop", backdrop), ("open", opened)):
+        if not isinstance(value, bool):
+            raise TypeError(f"reduce: {name!r} must be True or False, not {value!r}")
     if kind == "core":
         summary, note = _core(graph, options["k"], options["max"])
     elif kind == "ego":
@@ -69,12 +88,40 @@ def reduced(graph: Any, reduce: Any) -> Tuple[Any, Dict[str, Any]]:
             graph, options["by"], options["resolution"], options["max"], options["seed"]
         )
     else:
-        summary, note = _communities(graph, options["by"], options["resolution"], options["max"])
+        summary, note = _communities(
+            graph, options["by"], options["resolution"], options["max"], opened
+        )
+    shown = note.pop("blocks_shown", None)
     if backdrop:
-        note["backdrop"] = note.pop("blocks_shown", True)
-    else:
-        note.pop("blocks_shown", None)
+        note["backdrop"] = shown or True
+    if not opened:
+        note.pop("open", None)
     return summary, note
+
+
+def level_chunks(scene: Any, graph: Any, opened: Dict[str, Any], seed: Any, forces: Any) -> bytes:
+    """The chunks of the levels that the summary `scene` of `graph` opens into in the viewer (see
+    `_core.level_chunks()`), from what `reduced()` notes under `"open"`: the tree of blocks under
+    the summary's (`_core.block_tree()`), its pieces laid out in the scene's discs from `plot()`'s
+    `seed` under its `forces` (but those of a cluster, which the blocks have none of), each block
+    named by its summary's name, its value of the level of `"by"` that made it, or its hub."""
+    tree = rust.block_tree(
+        graph._graph, opened["blocks"], opened["levels"] or None, LEVEL_MAX, opened["resolution"]
+    )
+    top = tree.top()
+    # The scene's nodes are the summary's, in its order
+    place = {b: i for i, b in enumerate(opened["order"])}
+    drawn = [place.get(b) for b in range(len(top))]
+    names: List[Optional[str]] = [None] * len(tree)
+    for b, i in place.items():
+        names[top[b]] = opened["names"][i]
+    for block, group in enumerate(tree.groups()):
+        if group is not None:
+            level, g = group
+            names[block] = str(opened["values"][level][g])
+    cluster = ("cluster_by", "cluster_strength")
+    pieces = {k: v for k, v in (forces or {}).items() if k not in cluster}
+    return rust.level_chunks(graph._graph, scene, tree, drawn, names, seed, pieces or None)
 
 
 def backdrop_anchors(summary: Any, note: Dict[str, Any]) -> Optional[Tuple[List[int], Any]]:
@@ -256,20 +303,25 @@ def _ego(graph: Any, nodes: Any, radius: Any) -> Tuple[Any, Dict[str, Any]]:
     return summary, note
 
 
+def _resolution(resolution: Any) -> float:
+    """`reduce=`'s `"resolution"`, checked."""
+    if (
+        isinstance(resolution, bool)
+        or not isinstance(resolution, (int, float))
+        or not math.isfinite(resolution)
+        or resolution <= 0
+    ):
+        raise ValueError(f"reduce: 'resolution' must be a positive number, not {resolution!r}")
+    return float(resolution)
+
+
 def _blocks(graph: Any, by: Any, resolution: Any) -> Tuple[Any, List[Any], float]:
     """The blocks of `graph` for `_core.block_summary()` and `_core.walk_sample()`: with `by`,
     `(node IDs, block of each)` for the values of that attribute, and the values; without it,
     `None` for the Louvain communities at `resolution`. Then `resolution`, checked."""
     values: List[Any] = []
     if by is None:
-        if (
-            isinstance(resolution, bool)
-            or not isinstance(resolution, (int, float))
-            or not math.isfinite(resolution)
-            or resolution <= 0
-        ):
-            raise ValueError(f"reduce: 'resolution' must be a positive number, not {resolution!r}")
-        return None, values, float(resolution)
+        return None, values, _resolution(resolution)
     if not isinstance(by, str):
         raise TypeError(f"reduce: 'by' must be a node attribute's name, not {by!r}")
     ids: List[int] = []
@@ -322,10 +374,56 @@ def _sample(
     return summary, note
 
 
-def _communities(graph: Any, by: Any, resolution: Any, most: Any) -> Tuple[Any, Dict[str, Any]]:
+def _level(graph: Any, by: str, ids: List[int]) -> Tuple[List[Optional[int]], List[Any]]:
+    """The groups of the nodes `ids` by their values of the attribute `by`, for a level of
+    `_core.block_tree()`: the group of each, numbered from 0, or None for no value, and the value
+    of each group."""
+    of = graph.get_node_attrs(by)
+    groups: List[Optional[int]] = []
+    values: List[Any] = []
+    numbers: Dict[Any, int] = {}
+    for nid in ids:
+        value = of.get(nid)
+        if value is None:
+            groups.append(None)
+            continue
+        key = value
+        try:
+            hash(key)
+        except TypeError:
+            key = repr(value)
+        group = numbers.get(key)
+        if group is None:
+            group = numbers[key] = len(values)
+            values.append(value)
+        groups.append(group)
+    if not values:
+        raise ValueError(f"reduce: no node has a value of {by!r} to group the nodes by")
+    return groups, values
+
+
+def _communities(
+    graph: Any, by: Any, resolution: Any, most: Any, opened: bool = False
+) -> Tuple[Any, Dict[str, Any]]:
     """The summary of `graph`'s blocks: an attribute's values with `by`, or else its Louvain
-    communities at `resolution`; the `most` largest of them."""
+    communities at `resolution`; the `most` largest of them. `by` may be a list of attributes,
+    the top level's and those of the levels below it, which the blocks open into with
+    `opened`."""
     _whole(most, "max", 1)
+    below: List[str] = []
+    if isinstance(by, (list, tuple)):
+        if not by or not all(isinstance(b, str) for b in by):
+            raise TypeError(
+                "reduce: 'by' must be a node attribute's name, or a list of them from the top "
+                f"level down, not {by!r}"
+            )
+        if len(by) > 1 and not opened:
+            raise ValueError(
+                "reduce: 'by' as a list names the levels that the blocks open into, with "
+                f"'open': True; use {by[0]!r} alone for the summary"
+            )
+        by, below = by[0], list(by[1:])
+    split = _resolution(resolution) if opened else 1.0
     members, values, resolution = _blocks(graph, by, resolution)
     sizes, inside, hubs, links, left_out, blocks = rust.block_summary(
         graph._graph, members, resolution
@@ -372,6 +470,18 @@ def _communities(graph: Any, by: Any, resolution: Any, most: Any) -> Tuple[Any, 
             {summary._resolve_node_id(name, auto_create=False): b for name, b in zip(names, order)},
         ),
     }
+    if opened:
+        # For the levels, which the viewer's plot alone builds: the given levels' groups, of the
+        # nodes in the order of the blocks' IDs
+        levels = [_level(graph, attr, members[0]) for attr in below]
+        note["open"] = {
+            "blocks": blocks,
+            "levels": [groups for groups, _ in levels],
+            "values": [of_groups for _, of_groups in levels],
+            "resolution": split,
+            "order": order,
+            "names": names,
+        }
     return summary, note
 
 
