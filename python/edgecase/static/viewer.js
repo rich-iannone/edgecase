@@ -103,7 +103,7 @@ export function parse(buffer) {
 const CHUNK_COLUMNS = {
   children: ["x", "y", "r", "size", "fill", "border", "label_color", "label_order"],
   blocks: ["block"],
-  nodes: ["node_id", "node_id_hi"],
+  nodes: ["node_id", "node_id_hi", "member"],
   edges: ["src", "tgt", "links"],
   outside: ["out_child", "out_block", "out_node", "out_from", "out_into"],
 };
@@ -125,26 +125,327 @@ function parseChunk(buffer) {
 }
 
 // The levels of a summary that opens, from the index in its payload's header (`levels`) and the
-// page's script of their chunks (`ec-chunks`), all of them in it: the index, with `chunk(b)`, block
-// b's chunk, decoded the first time it is asked for and then kept, or null for a block not drawn.
-// Each chunk is a run of the script's base64 of its own, as its start and length are multiples of 3
-function levelChunks(index, script) {
+// page's scripts of their chunks (`ec-chunks`) and of their tooltips (`ec-level-tips`), all of
+// them in it: the index, with `chunk(b)`, block b's chunk, decoded the first time it is asked for
+// and then kept, or null for a block not drawn; `members()`, the members' table (its header, and
+// its columns by name), or null without one; and `tips(b)`, the tooltips of block b's children,
+// as a promise of their table, or of null. Each chunk is a run of the script's base64 of its own,
+// as its start and length are multiples of 3, and each block's tooltips are gzipped on their own
+function levelChunks(index, script, tipScript) {
   if (!index) return null;
-  const kept = new Map();
-  let text = null;
+  const kept = new Map(), tipsKept = new Map();
+  let text = null, table, tipText = null, tipIndex = null;
+  const bytesOf = ([start, len]) => {
+    text ??= script.textContent.trim();
+    return fromBase64(text.slice((start / 3) * 4, ((start + len) / 3) * 4)).buffer;
+  };
   return {
     ...index,
     chunk(b) {
       const at = index.chunks[b];
       if (!at || !script) return null;
-      if (!kept.has(b)) {
-        text ??= script.textContent.trim();
-        const run = text.slice((at[0] / 3) * 4, ((at[0] + at[1]) / 3) * 4);
-        kept.set(b, parseChunk(fromBase64(run).buffer));
-      }
+      if (!kept.has(b)) kept.set(b, parseChunk(bytesOf(at)));
       return kept.get(b);
     },
+    members() {
+      if (table !== undefined) return table;
+      table = null;
+      if (!index.members || !script) return table;
+      const { header, column } = ecv1(bytesOf(index.members));
+      table = { header, key: column("key") ?? 0 };
+      for (const f of header.filters) table[f.column] = column(f.column);
+      return table;
+    },
+    tips(b) {
+      if (!tipsKept.has(b)) {
+        tipsKept.set(b, (async () => {
+          if (!tipScript || typeof DecompressionStream === "undefined") return null;
+          tipIndex ??= JSON.parse(tipScript.dataset.index ?? "[]");
+          const at = tipIndex[b];
+          if (!at) return null;
+          tipText ??= tipScript.textContent.trim();
+          // The run's whole groups of 3 bytes, less the padding after the gzip's own
+          const run = tipText.slice((at[0] / 3) * 4, Math.ceil((at[0] + at[1]) / 3) * 4);
+          try {
+            const bytes = fromBase64(run).subarray(0, at[1]);
+            const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+            return JSON.parse(await new Response(stream).text());
+          } catch (_) {
+            return null;
+          }
+        })());
+      }
+      return tipsKept.get(b);
+    },
   };
+}
+
+// A summary's blocks open as they are zoomed into: one opens where its disc is drawn more than
+// `OPEN_PX` pixels in radius and some of it is in view, and closes below half that, the largest
+// on screen first, while the nodes and blocks drawn are at most `OPEN_MAX`. It opens over
+// `OPENING` ms, its children growing from its middle as its fill fades by `OPEN_FADE` to its
+// outline, and closes the other way
+const OPEN_PX = 64, OPEN_MAX = 200000, OPENING = 250, OPEN_FADE = 0.92;
+const NO_NODE = 0xffffffff;
+const easeInOut = (u) => (u < 0.5 ? 4 * u ** 3 : 1 - (2 - 2 * u) ** 3 / 2);
+
+// The blocks' tree, from the levels' index: the end of each block's run of its descendants,
+// which follow it, and whether block a holds block b
+function levelTree(levels) {
+  const ends = Uint32Array.from({ length: levels.blocks }, (_, b) => b + 1);
+  for (let b = levels.blocks - 1; b >= 0; b--) {
+    const p = levels.parent[b];
+    if (p !== null) ends[p] = Math.max(ends[p], ends[b]);
+  }
+  return { ends, holds: (a, b) => a <= b && b < ends[a] };
+}
+
+// The blocks to open for a view of the scene `base` (its middle, `cx` and `cy`, its pixels per
+// unit, `px`, and its size in pixels, `cw` and `ch`), with those open now (`open`) closing only
+// below half the size: the largest on screen first, those opened by a click (`pinned`) before
+// all, and none closed by one (`shut`, from which those drawn small are taken out), each one's
+// parent before it, while they fit in `OPEN_MAX`
+function levelWant(base, levels, v, pinned, shut, open) {
+  const want = new Set(), heap = [];
+  const above = (i, j) => heap[i][0] > heap[j][0];
+  const swap = (i, j) => ([heap[i], heap[j]] = [heap[j], heap[i]]);
+  const push = (b, x, y, r) => {
+    heap.push([pinned.has(b) ? Infinity : r, b, x, y, r]);
+    for (let i = heap.length - 1; i > 0 && above(i, (i - 1) >> 1); i = (i - 1) >> 1) swap(i, (i - 1) >> 1);
+  };
+  const pop = () => {
+    const top = heap[0], last = heap.pop();
+    if (heap.length) {
+      heap[0] = last;
+      for (let i = 0; ;) {
+        const a = 2 * i + 1, b = a + 1;
+        const k = b < heap.length && above(b, a) ? b : a;
+        if (k >= heap.length || !above(k, i)) break;
+        swap(i, k);
+        i = k;
+      }
+    }
+    return top;
+  };
+  const n = base.header.nodes;
+  for (let i = 0; i < n; i++) {
+    const b = levels.top[i];
+    if (b !== null && at(base.hidden, i) < 1) push(b, at(base.x, i), at(base.y, i), at(base.r, i));
+  }
+  let count = n;
+  while (heap.length) {
+    const [, b, x, y, r] = pop();
+    const size = r * v.px, sx = v.cw / 2 + (x - v.cx) * v.px, sy = v.ch / 2 + (y - v.cy) * v.px;
+    if (size < OPEN_PX / 2) shut.delete(b);
+    const seen = sx + size > 0 && sx - size < v.cw && sy + size > 0 && sy - size < v.ch;
+    if (!pinned.has(b) && (shut.has(b) || !seen || size <= (open.has(b) ? OPEN_PX / 2 : OPEN_PX))) continue;
+    const c = levels.chunk(b);
+    if (!c || count + c.header.children > OPEN_MAX) continue;
+    count += c.header.children;
+    want.add(b);
+    for (let j = 0; j < c.header.blocks; j++) push(c.block[j], x + r * c.x[j], y + r * c.y[j], r * c.r[j]);
+  }
+  return want;
+}
+
+// The scene `base` with the blocks of `open` opened (each one's parent open, or itself a top
+// block, to how far it is open, from 0 to 1): the scene's nodes, then each open block's children,
+// the blocks in order, as their chunks have them, where `placeLevels()` puts them. Its edges draw
+// each of the graph's edges once, between the closed blocks or the nodes drawn that hold its
+// ends, those between the same two as one edge as wide as the summary's are for as many links:
+// the scene's own between two closed top blocks, a chunk's among its children where neither is
+// open, and the links out of its children that are closed, or nodes, to the outermost closed
+// block that holds the other end, or the node there where its block is open. Where the other end
+// is a closed block or a node of a piece that doesn't hold this one, and this child is a block or
+// that end a node, the pieces on both sides have it, and the one numbered first draws it. While
+// some blocks open or close (those not open all the way, and the blocks in them), the edges drawn
+// with them closed are there too, to fade out as the others fade in (`kinds`: 1 for those drawn
+// with them open, 2 with them closed, and 3 for both). `look` has the width that the summary's
+// edges are by, the color, the opacity and the bow of the edges that aren't its own, and the
+// members hidden (`hide`, 1 for each one hidden, or null for none)
+function levelScene(base, levels, tree, open, look) {
+  const { header } = base, n = header.nodes, directed = header.directed;
+  const blocks = [...open.keys()].sort((a, b) => a - b);
+  let N = n;
+  for (const b of blocks) N += levels.chunk(b).header.children;
+  // Each child's parent's disc and place in it, and each node's block (-1 for a node of the
+  // graph) and top node of the scene
+  const up = new Int32Array(N).fill(-1), block = new Int32Array(N).fill(-1), root = new Uint32Array(N);
+  const rel = new Float32Array(3 * N), fill = new Uint32Array(N), border = new Uint32Array(N);
+  const labelColor = base.label_color == null ? null : new Uint32Array(N);
+  const names = [], disc = new Map(), first = new Map();
+  for (let i = 0; i < n; i++) {
+    root[i] = i;
+    fill[i] = at(base.fill, i);
+    border[i] = at(base.border, i);
+    if (labelColor) labelColor[i] = at(base.label_color, i);
+    const b = levels.top[i];
+    if (b !== null) {
+      block[i] = b;
+      disc.set(b, i);
+    }
+  }
+  let k = n;
+  for (const b of blocks) {
+    const c = levels.chunk(b), h = c.header, u = disc.get(b);
+    first.set(b, k);
+    for (let j = 0; j < h.children; j++, k++) {
+      up[k] = u;
+      root[k] = root[u];
+      [rel[3 * k], rel[3 * k + 1], rel[3 * k + 2]] = [c.x[j], c.y[j], c.r[j]];
+      fill[k] = c.fill[j];
+      border[k] = c.border[j];
+      if (labelColor) labelColor[k] = c.label_color ? c.label_color[j] : labelColor[u];
+      if (j < h.blocks) {
+        block[k] = c.block[j];
+        disc.set(c.block[j], k);
+      }
+      names.push(h.names[j]);
+    }
+  }
+  // Drawn in the scene's order, the children over it; labelled the deepest blocks' children first
+  const order = new Uint32Array(N), labelOrder = new Uint32Array(N);
+  for (let i = 0; i < N; i++) order[i] = i < n && base.order ? base.order[i] : i;
+  let q = 0;
+  for (let p = blocks.length - 1; p >= 0; p--) {
+    const c = levels.chunk(blocks[p]), f = first.get(blocks[p]);
+    for (let j = 0; j < c.header.children; j++) labelOrder[q++] = f + c.label_order[j];
+  }
+  for (let i = 0; i < n; i++) labelOrder[q++] = base.label_order == null ? i : at(base.label_order, i);
+
+  // The edges, by their ends: each one's ends, links, the scene's edge (-1 for none) and kinds
+  const index = new Map(), ea = [], eb = [], links = [], own = [], kind = [];
+  const add = (a, b, count, j, tag) => {
+    if (!directed && a > b) [a, b] = [b, a];
+    const key = a * N + b;
+    let e = index.get(key);
+    if (e === undefined) {
+      e = ea.length;
+      index.set(key, e);
+      ea.push(a);
+      eb.push(b);
+      links.push(0);
+      own.push(j);
+      kind.push(0);
+    }
+    kind[e] |= tag;
+    // Counted with the blocks open, or else closed
+    if (tag === 1 || kind[e] === 2) links[e] += count;
+  };
+  const collect = (set, tag) => {
+    // The outermost closed block of those that hold block h, h among them, or -1
+    const outer = (h) => {
+      let t = -1;
+      for (let x = h; x !== null; x = levels.parent[x]) if (!set.has(x)) t = x;
+      return t;
+    };
+    for (let j = 0; j < header.edges; j++) {
+      const bs = levels.top[at(base.src, j)], bt = levels.top[at(base.tgt, j)];
+      if ((bs === null || !set.has(bs)) && (bt === null || !set.has(bt))) add(at(base.src, j), at(base.tgt, j), 0, j, tag);
+    }
+    for (const b of blocks) {
+      if (!set.has(b)) continue;
+      const c = levels.chunk(b), h = c.header, f = first.get(b), nb = h.blocks;
+      const shut = (x) => x >= nb || !set.has(c.block[x]);
+      for (let e = 0; e < h.edges; e++) {
+        if (shut(c.src[e]) && shut(c.tgt[e])) add(f + c.src[e], f + c.tgt[e], c.links[e], -1, tag);
+      }
+      for (let o = 0; o < h.outside; o++) {
+        const x = c.out_child[o], hb = c.out_block[o], w = c.out_node[o];
+        if (!shut(x)) continue;
+        const t = outer(hb);
+        let other, piece;
+        if (t >= 0) [other, piece] = [disc.get(t), levels.parent[t]];
+        else if (w !== NO_NODE) [other, piece] = [first.get(hb) + w, hb];
+        else continue;
+        if (other === undefined) continue;
+        if (!(piece === null || tree.holds(piece, b) || (x >= nb && t >= 0) || b < piece)) continue;
+        const from = c.out_from[o], into = c.out_into[o];
+        if (!directed) add(f + x, other, from + into, -1, tag);
+        else {
+          if (from) add(f + x, other, from, -1, tag);
+          if (into) add(other, f + x, into, -1, tag);
+        }
+      }
+    }
+  };
+  collect(open, 1);
+  // Those open all the way, in blocks open all the way
+  const steady = new Set();
+  for (const b of blocks) {
+    const p = levels.parent[b];
+    if (open.get(b) >= 1 && (p === null || steady.has(p))) steady.add(b);
+  }
+  if (steady.size < blocks.length) collect(steady, 2);
+
+  // In a random order past `BUDGET_MIN`, as the scene's own are (see `shuffleEdges()`)
+  const M = ea.length, most = Math.max(levels.links, 1), perm = M > BUDGET_MIN ? shuffled(M) : null;
+  const hidden = Float32Array.from(root, (i) => (at(base.hidden, i) >= 1 ? 1 : 0));
+  // And the members that the filters or the legend hide (`look.hide`, by their places among the
+  // tree's nodes)
+  if (look.hide) {
+    for (const b of blocks) {
+      const c = levels.chunk(b), h = c.header, f = first.get(b) + h.blocks;
+      for (let j = 0; j < h.nodes; j++) if (look.hide[c.member[j]]) hidden[f + j] = 1;
+    }
+  }
+  const src = new Uint32Array(M), tgt = new Uint32Array(M), color = new Uint32Array(M);
+  const width = new Float32Array(M), gain = new Float32Array(M), bow = new Float32Array(M);
+  const loopSize = new Float32Array(M), edgeBase = new Int32Array(M), kinds = new Uint8Array(M);
+  const counts = new Uint32Array(M);
+  for (let q = 0; q < M; q++) {
+    const e = perm ? perm[q] : q, j = own[e];
+    [src[q], tgt[q], edgeBase[q], kinds[q], counts[q]] = [ea[e], eb[e], j, kind[e], links[e]];
+    if (j >= 0) {
+      [color[q], width[q], gain[q]] = [at(base.color, j), at(base.width, j), at(base.opacity, j)];
+      [bow[q], loopSize[q]] = [at(base.bow ?? 0, j), at(base.loop_size ?? 1, j)];
+    } else {
+      color[q] = look.color;
+      width[q] = look.width * Math.min(2.5, Math.max(0.5, (2.5 * links[e]) / most));
+      gain[q] = hidden[ea[e]] || hidden[eb[e]] ? 0 : look.opacity;
+      [bow[q], loopSize[q]] = [look.bow, 1];
+    }
+  }
+  const col = (c) => Float32Array.from(root, (i) => at(c, i));
+  return {
+    header: { nodes: N, edges: M, directed },
+    origin: [0, 0],
+    x: new Float64Array(N), y: new Float64Array(N), r: new Float64Array(N), z: null,
+    fill, border, border_width: col(base.border_width), border_opacity: col(base.border_opacity), hidden,
+    order, label_order: labelOrder, label_color: labelColor,
+    src, tgt, color, width, opacity: gain.slice(), bow: bow.every((b) => b === bow[0]) ? (bow[0] ?? 0) : bow,
+    loop_size: loopSize,
+    // What `placeLevels()` needs, each open block's first child, the children's names, and each
+    // edge's in the scene `base` (or -1), or else the graph's edges it is
+    base, up, rel, block, disc, gain, kinds, first, names, edgeBase, links: counts,
+  };
+}
+
+// Where `levelScene()`'s nodes are drawn, its blocks as far open as `open` has them, eased by
+// `ease`: the scene's nodes where they are, each child at its place in its parent's disc, as far
+// from its middle and as large as the disc is open, and each open disc faded. An edge drawn with
+// the blocks open fades in with its ends, and one drawn with them closed fades out
+function placeLevels(s, open, ease = (p) => p) {
+  const { base, up, rel, block, x, y, r } = s, n = base.header.nodes, N = s.header.nodes;
+  const grown = new Float32Array(N).fill(1);
+  for (let i = 0; i < n; i++) [x[i], y[i], r[i]] = [at(base.x, i), at(base.y, i), at(base.r, i)];
+  for (let k = n; k < N; k++) {
+    const u = up[k], e = ease(open.get(block[u])), R = r[u];
+    x[k] = x[u] + R * rel[3 * k] * e;
+    y[k] = y[u] + R * rel[3 * k + 1] * e;
+    r[k] = R * rel[3 * k + 2] * e;
+    grown[k] = grown[u] * e;
+  }
+  for (const [b, p] of open) {
+    const u = s.disc.get(b);
+    if (s.hidden[u] < 1) s.hidden[u] = OPEN_FADE * ease(p);
+  }
+  const closing = (k) => (block[k] >= 0 && open.has(block[k]) ? 1 - ease(open.get(block[k])) : 1);
+  for (let q = 0; q < s.header.edges; q++) {
+    const a = s.src[q], b = s.tgt[q], kind = s.kinds[q];
+    const f = kind === 3 ? 1 : kind === 1 ? Math.min(grown[a], grown[b]) : Math.min(closing(a), closing(b));
+    s.opacity[q] = s.gain[q] * f;
+  }
 }
 
 // A 3D scene's camera (`u_space`), as `src/scene/space.rs` has it: the target, the sines and
@@ -359,6 +660,7 @@ in uint a_index;
 uniform highp sampler2D u_nodes, u_styles, u_colors;
 uniform vec2 u_scale, u_offset, u_viewport;
 uniform float u_unit;        // pixels per unit of the scene's radii
+uniform float u_line;        // and of its borders' widths
 out vec2 v_uv;
 flat out vec3 v_fill, v_border;
 flat out float v_r, v_fill_gain, v_bw, v_border_gain;
@@ -384,8 +686,9 @@ vec3 rgb(vec3 c) {
 vec3 toward_bg(vec3 c, float t) { return t <= 0.0 ? c : rgb(mix(lab(c), lab(u_bg), t)); }
 void main() {
   vec4 nd = texel(u_nodes, a_index), st = texel(u_styles, a_index);
-  // Hidden by the legend
-  if (st.w > 0.5) {
+  // Hidden by the legend (1), or an open block's disc, its fill faded by as much (see
+  // placeLevels())
+  if (st.w >= 1.0) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
@@ -405,11 +708,11 @@ void main() {
   vec4 fill = texel(u_colors, uint(nd.w)), border = texel(u_colors, uint(st.x));
   // A node or border thinner than a pixel is drawn a pixel across, as faint as it is small
   float r = nd.z * g * u_unit;
-  v_fill_gain = fill.a * (r < 0.5 ? pow(r / 0.5, 2.0) : 1.0);
+  v_fill_gain = fill.a * (1.0 - st.w) * (r < 0.5 ? pow(r / 0.5, 2.0) : 1.0);
   v_r = max(r, 0.5);
   // A border is at most half as wide as its node's radius, so that a small node zoomed in is a
   // node, not a ring around the arrowheads that come to it
-  float bw = min(st.y, 0.5 * nd.z) * g * u_unit / 2.0;
+  float bw = min(st.y * u_line, 0.5 * nd.z * u_unit) * g / 2.0;
   v_border_gain = bw <= 0.0 ? 0.0 : st.z * border.a * (bw < 0.5 ? bw / 0.5 : 1.0);
   v_bw = max(bw, 0.5);
   v_fill = toward_bg(fill.rgb, fade);
@@ -567,13 +870,15 @@ const hasLoops = (data) => {
 // The drawing: `draw(view, count)` draws a view with the first `count` edges, `refine(chunk)`
 // adds the next ones, `setColors(colors, bg)` changes the color table and the background,
 // `update(names)` reads the columns of `data` with those names again, `setShade(on)` shades the
-// nodes as spheres or not, and `setTone(tone)` tones the edges, "over" or "log" (which needs
-// the density buffer, as `density` says)
+// nodes as spheres or not, `setTone(tone)` tones the edges, "over" or "log" (which needs the
+// density buffer, as `density` says), and `swap(d)` draws the scene `d` instead. A scene's nodes
+// are drawn less its `origin`, where it has one, so that a scene zoomed far into keeps its
+// precision in the shaders' floats
 function renderer(canvas, data) {
   const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, depth: false, preserveDrawingBuffer: true });
   if (!gl) return null;
-  const { header } = data;
-  const n = header.nodes, m = header.edges;
+  let { header } = data;
+  let n = header.nodes, m = header.edges;
   const density = gl.getExtension("EXT_color_buffer_float") !== null;
   // The programs, compiling while the rest is set up, and waited for at the first drawing
   const parallel = gl.getExtension("KHR_parallel_shader_compile");
@@ -590,7 +895,10 @@ function renderer(canvas, data) {
     linked = true;
   }
 
-  const nodeTable = (into) => table(gl, n, (t, j, i) => t.set([at(data.x, i), at(data.y, i), at(data.r, i), at(data.fill, i)], j), into);
+  const nodeTable = (into) => {
+    const [ox, oy] = data.origin ?? [0, 0];
+    return table(gl, n, (t, j, i) => t.set([at(data.x, i) - ox, at(data.y, i) - oy, at(data.r, i), at(data.fill, i)], j), into);
+  };
   let nodes = nodeTable();
   // The last is 1 for a node hidden
   const styleTable = () => table(gl, n, (t, j, i) => t.set([at(data.border, i), at(data.border_width, i), at(data.border_opacity, i), at(data.hidden, i)], j));
@@ -605,7 +913,7 @@ function renderer(canvas, data) {
   // Edges: a strip per instance, along a quadratic curve (or a self-loop's two cubic ones) in
   // pieces, then for a directed graph its arrowhead, after a turn of empty triangles. A long
   // thin triangle costs as much as the box around it, so a straight edge is split too
-  const loops = hasLoops(data);
+  let loops = hasLoops(data);
   let segments = 0, corners = 0;
   const linkVao = gl.createVertexArray();
   const stripBuf = gl.createBuffer();
@@ -760,7 +1068,8 @@ function renderer(canvas, data) {
   function bind(prog, v) {
     gl.useProgram(prog.prog);
     gl.uniform2f(prog.u.u_scale, ...v.scale);
-    gl.uniform2f(prog.u.u_offset, ...v.offset);
+    const [ox, oy] = data.origin ?? [0, 0];
+    gl.uniform2f(prog.u.u_offset, v.offset[0] + ox * v.scale[0], v.offset[1] + oy * v.scale[1]);
     gl.uniform2f(prog.u.u_viewport, v.w, v.h);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, nodes);
@@ -839,6 +1148,7 @@ function renderer(canvas, data) {
     gl.bindTexture(gl.TEXTURE_2D, styles);
     gl.uniform1i(point.u.u_styles, 2);
     gl.uniform1f(point.u.u_unit, v.radius);
+    gl.uniform1f(point.u.u_line, v.line ?? v.radius);
     gl.uniform1i(point.u.u_shade, shade ? 1 : 0);
     gl.uniform3f(point.u.u_bg, ...bg);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -850,7 +1160,7 @@ function renderer(canvas, data) {
   return {
     gl,
     density,
-    edgeCount: m,
+    get edgeCount() { return m; },
     // Whether the programs are still compiling, as far as can be told without waiting
     get compiling() { return !linked && !programs.every((p) => p.done()); },
     setColors(table4, background) {
@@ -883,6 +1193,22 @@ function renderer(canvas, data) {
       for (const c of linkCols) if (names.includes(c.name)) edgeColumn(c);
       if (names.includes("bow")) stripFor();
     },
+    swap(d) {
+      data = d;
+      ({ header } = d);
+      [n, m] = [header.nodes, header.edges];
+      for (const t of [nodes, styles, zs]) gl.deleteTexture(t);
+      nodes = nodeTable();
+      styles = styleTable();
+      [zs, zOf] = [zTable(), zCount()];
+      loops = hasLoops(d);
+      stripFor();
+      orderFor();
+      for (const c of linkCols) edgeColumn(c);
+      lone = null;
+      drawn = 0;
+      view = null;
+    },
     // `v`: the canvas's size in pixels, the scale and offset from the scene's units to clip
     // space, and the pixels per unit of edge width and of node radius; in 3D, the camera that
     // sees the nodes' (x, y, z), `space` (see `SPACE`), and otherwise null
@@ -910,12 +1236,14 @@ function renderer(canvas, data) {
 }
 
 // The drawing as `renderer()` makes it, made again from `data` (which holds the columns as last
-// changed) whenever its context comes back, with what was last set, and then `back()` is called.
+// changed), or the scene last swapped in, whenever its context comes back, with what was last
+// set, and then `back()` is called. `update(names, of)` reads the columns of `of` (`data`, unless
+// given) again, if it is the scene drawn.
 // The context goes by `lose()`, which lets it go for another plot, or when the browser takes it
 // (as it does past about 16 on a page), and then `gone()` is called; `restore()` asks for it
 // again. In between, it draws nothing
 function lasting(canvas, data, back, gone) {
-  let r = renderer(canvas, data);
+  let r = renderer(canvas, data), scene = data;
   if (!r) return null;
   let ext = r.gl.getExtension("WEBGL_lose_context");
   const set = {};
@@ -941,7 +1269,7 @@ function lasting(canvas, data, back, gone) {
       ext.loseContext();
       return;
     }
-    const again = renderer(canvas, data);
+    const again = renderer(canvas, scene);
     if (!again) return;
     r = again;
     lost = told = wanted = false;
@@ -952,7 +1280,7 @@ function lasting(canvas, data, back, gone) {
   });
   return {
     density: r.density,
-    edgeCount: r.edgeCount,
+    get edgeCount() { return r.edgeCount; },
     get gl() { return r.gl; },
     get lost() { return lost; },
     get compiling() { return !lost && r.compiling; },
@@ -968,7 +1296,11 @@ function lasting(canvas, data, back, gone) {
       set.tone = name;
       if (!lost) r.setTone(name);
     },
-    update(names) { if (!lost) r.update(names); },
+    update(names, of = data) { if (!lost && of === scene) r.update(names); },
+    swap(d) {
+      scene = d;
+      if (!lost) r.swap(d);
+    },
     draw(v, count) { if (!lost) r.draw(v, count); },
     refine(chunk) { return !lost && r.refine(chunk); },
     lose() {
@@ -994,18 +1326,18 @@ function lasting(canvas, data, back, gone) {
 // keep their size in pixels as the view zooms, in `state.size` for the nodes' and `EDGE_FONT` for
 // the edges', ringed by the background. In 3D, `v.data` has the columns as the camera sees them,
 // a node's label is left out where `v.covers(k, box)` says that a nearer node covers it, and
-// `v.labelColor(k)` gives its color, faded with its node; with `v.none`, no labels are drawn
+// `v.labelColor(k)` gives its color, faded with its node; with `v.none`, no labels are drawn.
+// With a summary's blocks open, `v.data` is the scene drawn, `v.texts` its labels and `v.limit`
+// the most of them (Infinity for those that don't overlap)
 const EDGE_FONT = 10;
 const LABEL_GAP = 2;
 function labelLayer(layer, data, font) {
-  const { header } = data;
-  const n = header.nodes, m = header.edges;
-  const info = header.labels;
+  const info = data.header.labels;
   const state = { show: info ? info.show : false, limit: info ? info.limit : null, size: info ? info.font_size : 12 };
   const ctx = layer.getContext("2d");
   let texts = null;
-  // The labels' widths, measured once at each font size
-  let nodeW = null, edgeW = null, measured = "";
+  // The labels' widths, measured once at each font size, and the nodes' for each set of them
+  let nodeW = null, edgeW = null, measured = "", measuredOf = null;
   // What the last frame drew: the nodes whose labels it drew, the edges', and their boxes
   const drawn = { nodes: [], edges: [], boxes: [] };
   function draw(v) {
@@ -1033,25 +1365,27 @@ function labelLayer(layer, data, font) {
       drawn.boxes.push(b);
       cells(b, (key) => { const list = taken.get(key); if (list) list.push(b); else taken.set(key, [b]); });
     };
-    const limit = state.limit;
+    const limit = v.limit ?? state.limit;
     // The columns, or in 3D the nodes as the camera sees them (`v.data`)
-    const d = v.data ?? data;
+    const d = v.data ?? data, t = v.texts ?? texts;
+    const n = d.header.nodes, m = d.header.edges;
     const X = (i) => v.cw / 2 + (at(d.x, i) - v.cx) * v.px;
     const Y = (i) => v.ch / 2 + (at(d.y, i) - v.cy) * v.px;
 
     // The nodes', under them
-    if (state.show && texts.nodes) {
+    if (state.show && t.nodes) {
       const size = state.size;
       ctx.font = `${size}px ${font}`;
-      if (measured !== ctx.font) {
+      if (measured !== ctx.font || measuredOf !== t.nodes) {
         nodeW = new Float32Array(n).fill(-1);
         measured = ctx.font;
+        measuredOf = t.nodes;
       }
       const placed = [];
       for (let q = 0; q < n && (limit === null || placed.length < limit); q++) {
         const k = at(d.label_order, q);
-        const text = texts.nodes[k];
-        if (!text || at(d.hidden, k) > 0) continue;
+        const text = t.nodes[k];
+        if (!text || at(d.hidden, k) >= 1) continue;
         const top = Y(k) + at(d.r, k) * v.grow + 2;
         if (top > v.ch || top + 1.25 * size < 0) continue;
         if (nodeW[k] < 0) nodeW[k] = ctx.measureText(text).width;
@@ -1067,30 +1401,30 @@ function labelLayer(layer, data, font) {
       // The first taken over the rest
       for (let p = placed.length - 1; p >= 0; p--) {
         const [k, x, y] = placed[p];
-        ctx.strokeText(texts.nodes[k], x, y);
+        ctx.strokeText(t.nodes[k], x, y);
         ctx.fillStyle = v.labelColor ? v.labelColor(k) : v.colors[at(d.label_color, k)];
-        ctx.fillText(texts.nodes[k], x, y);
+        ctx.fillText(t.nodes[k], x, y);
       }
       drawn.nodes = placed.map(([k]) => k);
     }
 
     // The edges', the selected first, then the last drawn, which are the highlighted ones
-    if (texts.edges && m) {
+    if (t.edges && m) {
       ctx.font = `${EDGE_FONT}px ${font}`;
-      edgeW ??= new Float32Array(m).fill(-1);
+      edgeW ??= new Float32Array(t.edges.length).fill(-1);
       const placed = [], hh = 0.625 * EDGE_FONT;
       const edge = (j) => {
         const row = v.edgeRow ? v.edgeRow[j] : j;
-        const text = texts.edges[row];
-        const s = at(d.src, j), t = at(d.tgt, j);
-        if (!text || s === t || at(d.opacity, j) <= 0) return;
+        const text = t.edges[row];
+        const s = at(d.src, j), e = at(d.tgt, j);
+        if (!text || s === e || at(d.opacity, j) <= 0) return;
         // The middle of its curve (see `hover()`), and the curve's direction there, the chord's
-        const sx = X(s), sy = Y(s), tx = X(t), ty = Y(t), bow = at(d.bow, j);
+        const sx = X(s), sy = Y(s), tx = X(e), ty = Y(e), bow = at(d.bow, j);
         const mx = (sx + tx) / 2 - (ty - sy) * bow / 2, my = (sy + ty) / 2 + (tx - sx) * bow / 2;
         if (mx < 0 || mx > v.cw || my < 0 || my > v.ch) return;
         if (edgeW[row] < 0) edgeW[row] = ctx.measureText(text).width;
         const w = edgeW[row];
-        if (Math.hypot(tx - sx, ty - sy) < w + (at(d.r, s) + at(d.r, t)) * v.grow + 8) return;
+        if (Math.hypot(tx - sx, ty - sy) < w + (at(d.r, s) + at(d.r, e)) * v.grow + 8) return;
         // Read from left to right
         let a = Math.atan2(ty - sy, tx - sx);
         if (a > Math.PI / 2) a -= Math.PI;
@@ -1195,6 +1529,7 @@ const STYLE = `
 html.ec-expanded-page, html.ec-expanded-page body { overflow: hidden !important; }
 .ec-viewer .ec-mark { position: absolute; inset: 0; width: calc(100% - var(--ec-side, 0px)); height: 100%; pointer-events: none; overflow: visible; }
 .ec-viewer .ec-mark path { fill: none; stroke: currentColor; stroke-linecap: round; }
+.ec-viewer .ec-mark path.ec-found { stroke-width: 2; }
 .ec-viewer .ec-mark path.ec-lasso { stroke-width: 1.5; stroke-dasharray: 4 3; stroke-linejoin: round; fill: color-mix(in srgb, currentColor 6%, transparent); }
 .ec-viewer .ec-search { position: absolute; left: 38px; top: 8px; width: 26px; height: 26px; border-radius: 6px; opacity: 0.75; overflow: hidden; transition: width 0.15s ease, background-color 0.15s, opacity 0.15s; }
 .ec-viewer .ec-search:hover { opacity: 1; }
@@ -1361,7 +1696,10 @@ export function mount(root, buffer, options = {}) {
   const data = parse(buffer);
   const { header } = data;
   // The levels that a summary's blocks open into, decoded as they open
-  const levels = levelChunks(header.levels, root.querySelector?.("script.ec-chunks") ?? null);
+  const levels = levelChunks(header.levels, root.querySelector?.("script.ec-chunks") ?? null,
+    root.querySelector?.("script.ec-level-tips") ?? null);
+  // The members' table, where the legend or the filters reach them (see `src/scene/chunks.rs`)
+  const members = levels?.members() ?? null;
   // The nodes that the legend hides, none at first
   data.hidden = 0;
   const tree = addStyle(root);
@@ -1404,9 +1742,11 @@ export function mount(root, buffer, options = {}) {
   // outside it and those without a value, and a node hidden hides its edges
   const filters = [];
   const narrowed = (q) => q.lo > q.col.min || q.hi < q.col.max;
-  // A filter's test of a node or an edge, in the payload's floats, whose values are less the least
+  // A filter's test of a node, an edge or a member, in the payload's floats, whose values are less
+  // the least
+  const valuesOf = (col) => (col.of === "members" ? members[col.column] : data[col.column]);
   function within(q) {
-    const values = data[q.col.column], lo = Math.fround(q.lo - q.col.min), hi = Math.fround(q.hi - q.col.min);
+    const values = valuesOf(q.col), lo = Math.fround(q.lo - q.col.min), hi = Math.fround(q.hi - q.col.min);
     return (i) => {
       const v = at(values, i);
       return v >= lo && v <= hi;
@@ -1420,7 +1760,7 @@ export function mount(root, buffer, options = {}) {
   };
   // The columns that the selection and the legend give, the edges' levels with a selection, those
   // hidden, and the selected edges, whose labels come first
-  let styled = { ...orig, edgeLevel: null, edgeHidden: null, edgeFirst: null };
+  let styled = { ...orig, edgeLevel: null, edgeHidden: null, edgeFirst: null, memberHidden: null };
   // Its place among the contexts that the page's plots hold (see `hold()`)
   const held = { release: () => release() };
   const r = lasting(canvas, data, () => back(), () => letGo(held));
@@ -1455,6 +1795,11 @@ export function mount(root, buffer, options = {}) {
   const cam = { ...home };
   const flat = () => (space ? flatHome : cam);
   const fit = (w, h) => Math.min(w / vw, h / vh);
+  // Nodes grow with the square root of the zoom, so that zooming in opens up space between them,
+  // but a summary's that opens in 2D grows with it, as its blocks' children are placed in their
+  // discs; and its zoom goes further, to its deepest blocks' children
+  const growth = (zoom) => (levels && !space ? zoom : Math.sqrt(zoom));
+  const zoomMax = () => (levels && !space ? 1000 * ZOOM_MAX : ZOOM_MAX);
   function view() {
     // At most `CANVAS_MAX` pixels along either side, scaled alike, so that the drawing keeps its
     // shape on a large screen
@@ -1466,11 +1811,10 @@ export function mount(root, buffer, options = {}) {
     const unit = fit(w, h), c = flat();
     const px = unit * c.zoom;
     const scale = [px / (w / 2), -px / (h / 2)];
-    // Nodes grow with the square root of the zoom, so that zooming in opens up space between
-    // them; edges keep their width
+    // Edges keep their width, and the nodes' borders theirs where the nodes grow with the zoom
     return {
-      w, h, scale, offset: [-c.cx * scale[0], -c.cy * scale[1]], unit, radius: unit * Math.sqrt(c.zoom),
-      space: space ? eyeFor(cam) : null,
+      w, h, scale, offset: [-c.cx * scale[0], -c.cy * scale[1]], unit, radius: unit * growth(c.zoom),
+      line: levels && !space ? unit : undefined, space: space ? eyeFor(cam) : null,
     };
   }
 
@@ -1633,8 +1977,130 @@ export function mount(root, buffer, options = {}) {
   // A moved view draws the budget's edges at once, and the rest over the frames that follow, as
   // many a frame as keep up with the display, by the times of the frames drawn one after another
   // (`last`, the time of the frame before, if it drew)
-  const budget = frameBudget(BUDGET, BUDGET_MIN, header.edges);
+  // (a summary that opens has up to the open blocks' edges more)
+  const budget = frameBudget(BUDGET, BUDGET_MIN, levels ? Math.max(header.edges, 4 * BUDGET) : header.edges);
   let pending = false, refining = 0, last = null;
+
+  // A summary's blocks, open as they are zoomed into or clicked, in 2D (see `levelWant()`): how
+  // far each one open is (from 0 to 1, as it opens or closes), those opened by a click and those
+  // closed by one, and the scene drawn with them (see `levelScene()`), or null for `data` itself,
+  // with what it was made of: which blocks were open all the way, the columns of `data` that it
+  // has (`made`) and the nodes' places (`placed`). Its edges are as wide and as opaque as the
+  // controls have the summary's (`edgeLook`, by the factor of the width). `stepped` is when the
+  // blocks last moved, while they move
+  const blockTree = levels && levelTree(levels);
+  const opened = new Map(), pinned = new Set(), shut = new Set();
+  const edgeLook = { width: 1, opacity: null };
+  const MADE_OF = ["fill", "border", "border_width", "border_opacity", "hidden", "label_color", "label_order", "color", "width", "opacity", "bow", "order"];
+  let scene = null, sceneKey = "", made = null, placed = null, stepped = null, sceneTexts = null, blocksOpen = false;
+  // Opens and closes the blocks a step, and makes the scene to draw; true while they move
+  function openFor(now) {
+    if (!levels) return false;
+    if (space) {
+      for (const s of [opened, pinned, shut]) s.clear();
+    } else {
+      const cw = canvas.clientWidth, ch = canvas.clientHeight, px = fit(cw, ch) * cam.zoom;
+      const want = levelWant(data, levels, { cx: cam.cx, cy: cam.cy, px, cw, ch }, pinned, shut, opened);
+      // The simulation stops as a block opens, as the levels are laid out about the discs
+      if (want.size && sim.status === "running") pauseSim();
+      const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const step = reduced ? 1 : (stepped === null ? 1000 / 60 : Math.min(now - stepped, 50)) / OPENING;
+      // Each block's children open once it is open all the way
+      for (const b of want) {
+        const p = levels.parent[b];
+        if (!opened.has(b) && (p === null || opened.get(p) >= 1)) opened.set(b, 0);
+      }
+      let moved = false, moving = false;
+      for (const [b, p] of opened) {
+        const to = want.has(b) ? 1 : 0, q = p < to ? Math.min(to, p + step) : Math.max(to, p - step);
+        if (q !== p) {
+          opened.set(b, q);
+          moved = true;
+        }
+        if (q !== to) moving = true;
+      }
+      // And a step more where a block wanted waits for its parent, now open all the way
+      for (const b of want) if (!opened.has(b) && opened.get(levels.parent[b]) >= 1) moving = true;
+      for (const [b, p] of opened) {
+        if (p > 0 || want.has(b)) continue;
+        for (const d of opened.keys()) if (blockTree.holds(b, d)) opened.delete(d);
+      }
+      stepped = moving ? now : null;
+      if (opened.size) {
+        const key = [...opened.keys()].sort((a, b) => a - b).map((b) => (opened.get(b) >= 1 ? b : ~b)).join(" ");
+        const of = [...MADE_OF.map((name) => data[name]), edgeLook.width, edgeLook.opacity, styled.memberHidden];
+        const far = scene && Math.hypot(cam.cx - scene.origin[0], cam.cy - scene.origin[1]) * px > 1e6;
+        if (!scene || key !== sceneKey || far || of.some((c, i) => c !== made[i])) {
+          const style = header.style, m = header.edges;
+          scene = levelScene(data, levels, blockTree, opened, {
+            width: (style?.edge_width ?? 1) * edgeLook.width, opacity: edgeLook.opacity ?? style?.edge_opacity ?? 1,
+            color: sel?.edge ?? (m ? at(orig.color, 0) : 0), bow: m ? at(data.bow, 0) : 0, hide: styled.memberHidden,
+          });
+          // Drawn about the camera, so that the deepest blocks keep their places in 32-bit floats
+          scene.origin = [cam.cx, cam.cy];
+          scene.edgeRow = Int32Array.from(scene.edgeBase, (j) => (j < 0 ? -1 : edgeRow ? edgeRow[j] : j));
+          [sceneKey, made, placed, sceneTexts, filled] = [key, of, null, null, ""];
+        }
+        const at0 = [data.x, data.y, data.r];
+        if (!placed || moved || sim.status === "running" || at0.some((c, i) => c !== placed[i])) {
+          const fresh = !placed;
+          placeLevels(scene, opened, easeInOut);
+          placed = at0;
+          if (fresh) r.swap(scene);
+          else r.update(["x", "y", "r", "hidden", "opacity"], scene);
+        }
+        return moving;
+      }
+    }
+    if (scene) {
+      [scene, sceneKey, made, placed, sceneTexts, filled, scenePick] = [null, "", null, null, null, "", null];
+      r.swap(data);
+    }
+    return false;
+  }
+  // The blocks open all the way, as `view=` names them: each one that holds none of the others,
+  // by its name and those of the blocks that hold it, from the top, in the blocks' order; or null
+  // for none
+  function openNames() {
+    if (!levels || !opened.size) return null;
+    const full = [...opened.keys()].filter((b) => opened.get(b) >= 1).sort((a, b) => a - b);
+    const inner = full.filter((b) => !full.some((d) => levels.parent[d] === b));
+    if (!inner.length) return null;
+    return inner.map((b) => {
+      const path = [];
+      for (let x = b; x !== null; x = levels.parent[x]) path.unshift(levels.names[x]);
+      return path;
+    });
+  }
+  // The blocks that `paths` names (as `openNames()` has them, or a name alone for a top block)
+  // open, each held open as a click holds it, with those that hold it, and no others held open;
+  // nothing where they are those open. A name not found among the blocks of the one before it
+  // ends its path there
+  let childrenOf = null;
+  function openTo(paths) {
+    if (!levels || space || !Array.isArray(paths)) return;
+    if (JSON.stringify(paths) === JSON.stringify(openNames() ?? [])) return;
+    if (!childrenOf) {
+      childrenOf = new Map();
+      for (let b = 0; b < levels.blocks; b++) {
+        const p = levels.parent[b] ?? -1;
+        if (!childrenOf.has(p)) childrenOf.set(p, []);
+        childrenOf.get(p).push(b);
+      }
+    }
+    pinned.clear();
+    for (const path of paths) {
+      let p = -1;
+      for (const name of typeof path === "string" ? [path] : Array.isArray(path) ? path : []) {
+        const b = (childrenOf.get(p) ?? []).find((c) => levels.names[c] === String(name) && levels.chunks[c]);
+        if (b === undefined) break;
+        pinned.add(b);
+        shut.delete(b);
+        p = b;
+      }
+    }
+    redraw();
+  }
   const timed = (now) => {
     if (last !== null && r.density) budget.frame(now - last);
     last = now;
@@ -1671,9 +2137,15 @@ export function mount(root, buffer, options = {}) {
         data.order = s.order;
         r.update(["order"]);
       }
+      const opening = openFor(now);
+      if (blocksOpen !== opened.size > 0) {
+        blocksOpen = !blocksOpen;
+        syncRun();
+      }
       r.draw(view(), budget.value);
       drawText(space ? s : undefined);
-      if (pointer && space) hoverSoon();
+      if (foundChild) drawFound();
+      if (pointer && (space || scene)) hoverSoon();
       else if (pointer) hover();
       report("view", true);
       syncCamera();
@@ -1683,6 +2155,7 @@ export function mount(root, buffer, options = {}) {
         else last = null;
       };
       refining = requestAnimationFrame(more);
+      if (opening) redraw();
     });
   };
   // The labels over the drawing, once their texts are read; in 3D, those of what the camera sees
@@ -1691,13 +2164,25 @@ export function mount(root, buffer, options = {}) {
     const cw = canvas.clientWidth, ch = canvas.clientHeight, unit = fit(cw, ch), c = flat();
     const v = {
       w: canvas.width, h: canvas.height, cw, ch, cx: c.cx, cy: c.cy, px: unit * c.zoom,
-      grow: unit * Math.sqrt(c.zoom), colors: shown.colors, bg: shown.bg, ink: shown.ink, edgeRow,
+      grow: unit * growth(c.zoom), colors: shown.colors, bg: shown.bg, ink: shown.ink, edgeRow,
       edgeFirst: styled.edgeFirst,
     };
     if (space) {
       if (s === undefined) s = seen(true);
       Object.assign(v, { none: !s, data: s });
       if (s) Object.assign(v, { covers: coverOf(s, v), labelColor: (k) => fadedColor(at(s.label_color, k), s.step[k]) });
+    } else if (scene) {
+      // With blocks open, the scene drawn, its children named as their chunks have them, as many
+      // as don't overlap, and its edges that are the summary's as their rows of it
+      if (sceneTexts?.of !== labelTexts) {
+        const edgeAt = new Int32Array(header.edges).fill(-1);
+        scene.edgeBase.forEach((j, q) => { if (j >= 0) edgeAt[j] = q; });
+        const texts = labelTexts && { ...labelTexts, nodes: labelTexts.nodes && [...labelTexts.nodes, ...scene.names] };
+        sceneTexts = { of: labelTexts, texts, edgeAt };
+      }
+      const { texts, edgeAt } = sceneTexts;
+      Object.assign(v, { data: scene, texts, limit: words.state.limit ?? Infinity, edgeRow: scene.edgeRow,
+        edgeFirst: styled.edgeFirst?.map((j) => edgeAt[j]).filter((q) => q >= 0) });
     }
     words.draw(v);
   }
@@ -1779,7 +2264,7 @@ export function mount(root, buffer, options = {}) {
     if (ex === undefined) [ex, ey] = [b.left + b.width / 2, b.top + b.height / 2];
     if (space) {
       const e = eyeFor(cam), [sx, sy] = toScene(ex, ey), z0 = cam.zoom;
-      cam.zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z0 * f));
+      cam.zoom = Math.min(zoomMax(), Math.max(ZOOM_MIN, z0 * f));
       const k = (1 - z0 / cam.zoom) / z0;
       const [dx, dy, dz] = unturned(e, (sx - e.eye[0]) * k, (sy - e.eye[1]) * k, 0);
       [cam.cx, cam.cy, cam.z] = [cam.cx + dx, cam.cy + dy, cam.z + dz];
@@ -1787,7 +2272,7 @@ export function mount(root, buffer, options = {}) {
       return;
     }
     const [wx, wy] = toScene(ex, ey);
-    cam.zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, cam.zoom * f));
+    cam.zoom = Math.min(zoomMax(), Math.max(ZOOM_MIN, cam.zoom * f));
     const [nx, ny] = toScene(ex, ey);
     cam.cx += wx - nx;
     cam.cy += wy - ny;
@@ -1841,7 +2326,7 @@ export function mount(root, buffer, options = {}) {
     const band = Math.min(header.legend_h ?? 0, 0.4 * header.height) * unit;
     const [x0, y0, x1, y1] = extent(true);
     const zoom = Math.min(vw / (x1 - x0 + 2 * margin), (vh - band) / (y1 - y0 + 2 * margin));
-    const z = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom || 1));
+    const z = Math.min(zoomMax(), Math.max(ZOOM_MIN, zoom || 1));
     return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 + band / (2 * z), zoom: z };
   }
 
@@ -1864,6 +2349,8 @@ export function mount(root, buffer, options = {}) {
   // most every `PICK_EVERY` ms while it runs. In 3D, made for what the camera sees when first
   // wanted after it moves (see `under()`)
   let pick = space ? null : picker(data, isCurved(data) ? 16 : 1);
+  // With blocks open, one for the scene drawn, as it is placed, of what is in the canvas's box
+  let scenePick = null;
   // The simulation of the Layout tab (see "The simulation" below): "off" until it's run, then
   // "running", "settled" or "paused"; its engine, while a step is awaited, its next frame, the
   // node dragged, whether the nodes have moved and where they were at first, and whether the
@@ -1934,11 +2421,22 @@ export function mount(root, buffer, options = {}) {
     });
   }
   // What is drawn under a point on the page. In 3D the picker has what the camera sees in the
-  // canvas's box (and a margin), with the edges cut to it
+  // canvas's box (and a margin), with the edges cut to it, and so with blocks open has what the
+  // scene of them draws there: a node or an edge of the scene, then
   function under(ex, ey) {
     const b = canvas.getBoundingClientRect();
     if (!(b.width > 0)) return null;
     const unit = fit(b.width, b.height), c = flat();
+    if (scene) {
+      const px = unit * c.zoom, box = `${b.width} ${b.height} ${c.cx} ${c.cy} ${c.zoom}`;
+      if (scenePick?.of !== scene || scenePick.placed !== placed || scenePick.box !== box) {
+        const w = b.width / px, h = b.height / px, margin = (HIT + 2) / px;
+        scenePick = picker(scene, isCurved(scene) ? 16 : 1, [c.cx - w / 2 - margin, c.cy - h / 2 - margin, w + 2 * margin, h + 2 * margin], true);
+        Object.assign(scenePick, { of: scene, placed, box });
+      }
+      const [x, y] = toScene(ex, ey);
+      return scenePick(x, y, { px, radius: unit * growth(c.zoom), unit, thin: b.width / Math.max(canvas.width, 1) });
+    }
     if (space) {
       const s = seen(true), box = `${b.width} ${b.height}`;
       if (!pick || pick.of !== s || pick.box !== box) {
@@ -1950,7 +2448,7 @@ export function mount(root, buffer, options = {}) {
       repick();
     }
     const [x, y] = toScene(ex, ey);
-    return pick(x, y, { px: unit * c.zoom, radius: unit * Math.sqrt(c.zoom), unit, thin: b.width / Math.max(canvas.width, 1) });
+    return pick(x, y, { px: unit * c.zoom, radius: unit * growth(c.zoom), unit, thin: b.width / Math.max(canvas.width, 1) });
   }
   // In 3D, hover waits for the camera to keep still for `SETTLE` ms, as the picker is made for
   // what it sees
@@ -1963,11 +2461,11 @@ export function mount(root, buffer, options = {}) {
   }
   function hover() {
     const b = canvas.getBoundingClientRect(), c = flat();
-    const unit = fit(b.width, b.height), px = unit * c.zoom, grow = unit * Math.sqrt(c.zoom);
+    const unit = fit(b.width, b.height), px = unit * c.zoom, grow = unit * growth(c.zoom);
     const thin = b.width / Math.max(canvas.width, 1);
     hovered = pointer && down.size === 0 ? under(...pointer) : null;
-    // In 3D, where the camera draws them
-    const d = space ? seen(true) : data;
+    // In 3D, where the camera draws them, and with blocks open, the scene of them
+    const d = space ? seen(true) : scene ?? data;
     if (!hovered) {
       outline.removeAttribute("d");
       tip.classList.remove("ec-on");
@@ -2005,14 +2503,20 @@ export function mount(root, buffer, options = {}) {
       });
       return;
     }
-    if (!tips && !hooks.tip) return;
+    if (!tips && !hooks.tip && !scene) return;
     // Its rows, as text, since the values are the graph's own, and then what a player adds (see
     // `hooks`): a row [key, null] is the key alone, and [null, text] the text alone, as a note
     if (key !== filled) {
+      let rows;
+      if (scene) {
+        rows = sceneTip(hovered);
+        if (rows === null) return;
+      } else {
+        rows = !tips ? [] : hovered.node !== undefined
+          ? tipRow(tips.nodes, hovered.node)
+          : tipRow(tips.edges, edgeRow ? edgeRow[hovered.edge] : hovered.edge);
+      }
       filled = key;
-      let rows = !tips ? [] : hovered.node !== undefined
-        ? tipRow(tips.nodes, hovered.node)
-        : tipRow(tips.edges, edgeRow ? edgeRow[hovered.edge] : hovered.edge);
       if (hooks.tip) rows = hooks.tip(hovered, rows);
       tip.replaceChildren(...rows.map(([k, v]) => {
         const line = el("div", k === null ? "ec-tip-note" : undefined);
@@ -2035,6 +2539,33 @@ export function mount(root, buffer, options = {}) {
     tip.style.top = `${Math.max(0, Math.min(pointer[1] - box.top - 10, box.height - h))}px`;
   }
 
+  // The rows of the tooltip of what is hovered over in the scene of the blocks open: the
+  // summary's own for its nodes and edges, a child's from its block's table, read the first time
+  // one is hovered over (null until then), and for an edge between the levels, its ends and the
+  // graph's edges it is
+  function sceneTip(hit) {
+    const n = header.nodes;
+    const own = (k) => (k < n ? null : [scene.block[scene.up[k]], k - scene.first.get(scene.block[scene.up[k]])]);
+    if (hit.node !== undefined) {
+      const k = hit.node, place = own(k);
+      if (!place) return tips ? tipRow(tips.nodes, k) : [];
+      const [b, j] = place, table = blockTips.get(b);
+      if (table === undefined) {
+        levels.tips(b).then((t) => {
+          blockTips.set(b, t);
+          if (hovered?.node === k) hover();
+        });
+        return null;
+      }
+      return table ? tipRow(table, j) : [];
+    }
+    const q = hit.edge, j = scene.edgeBase[q];
+    if (j >= 0) return tips ? tipRow(tips.edges, scene.edgeRow[q]) : [];
+    const name = (k) => (k < n ? labelTexts?.nodes?.[k] ?? idOf(k) : scene.names[k - n]);
+    return [["edge", `${name(scene.src[q])} ${header.directed ? "\u2192" : "\u2014"} ${name(scene.tgt[q])}`], ["links", String(scene.links[q])]];
+  }
+  const blockTips = new Map();
+
   // A node's ID, as Python writes it
   const idOf = (i) => String((BigInt(at(data.node_id_hi, i)) << 32n) | BigInt(at(data.node_id, i)));
   function relook() {
@@ -2054,7 +2585,16 @@ export function mount(root, buffer, options = {}) {
         if ((off.size && off.has(at(data.edge_key, j))) || hidden[at(data.src, j)] || hidden[at(data.tgt, j)] || !edgeTests.every((t) => t(j))) edgeHidden[j] = 1;
       }
     }
-    styled = { ...orig, hidden, edgeLevel: null, edgeHidden, edgeFirst: null };
+    // And the members, which the blocks open into, hidden by their filters and their swatches
+    let memberHidden = null;
+    const memberTests = active.filter((q) => q.col.of === "members").map(within);
+    if (members && (memberTests.length || (off.size && members.key !== 0))) {
+      memberHidden = new Uint8Array(members.header.members);
+      for (let v = 0; v < memberHidden.length; v++) {
+        if ((off.size && off.has(at(members.key, v))) || !memberTests.every((t) => t(v))) memberHidden[v] = 1;
+      }
+    }
+    styled = { ...orig, hidden, edgeLevel: null, edgeHidden, edgeFirst: null, memberHidden };
     if (chosen.nodes.size || chosen.edges.size) {
       const level = new Uint8Array(n), edgeLevel = new Uint8Array(m);
       for (const i of chosen.nodes) level[i] = 2;
@@ -2119,11 +2659,53 @@ export function mount(root, buffer, options = {}) {
     }
     return { ids, pairs: [...ends.values()].sort((p, q) => byId(p[0], q[0]) || byId(p[1], q[1])) };
   }
+  // A click on a summary's block opens it, whatever its size, until a click on its outline closes
+  // it (and those in it opened by a click); true if the click was taken, as one on the children
+  // of a block open is, which aren't among the nodes to select
+  function openAt(ex, ey) {
+    if (!levels || space) return false;
+    const d = scene ?? data, b = canvas.getBoundingClientRect();
+    const [x, y] = toScene(ex, ey), px = fit(b.width, b.height) * cam.zoom;
+    // How far from node k's middle, and its radius, in pixels
+    const near = (k) => [Math.hypot(x - at(d.x, k), y - at(d.y, k)) * px, at(d.r, k) * px];
+    // An open block's outline, over its children at its edge, the deepest first
+    if (scene) {
+      for (const block of [...opened.keys()].sort((a, b) => b - a)) {
+        const [dist, rk] = near(scene.disc.get(block));
+        if (shut.has(block) || dist > rk + HIT || dist < rk - HIT - 2) continue;
+        for (const o of pinned) if (blockTree.holds(block, o)) pinned.delete(o);
+        shut.add(block);
+        redraw();
+        return true;
+      }
+    }
+    for (let k = d.header.nodes - 1; k >= 0; k--) {
+      const [dist, rk] = near(k);
+      if (at(d.hidden, k) >= 1 || dist > rk + HIT) continue;
+      const block = scene ? scene.block[k] : levels.top[k] ?? -1;
+      if (block < 0 || !levels.chunk(block)) return k >= header.nodes;
+      // Inside an open one, nothing
+      if (opened.has(block) && !shut.has(block)) return true;
+      shut.delete(block);
+      pinned.add(block);
+      redraw();
+      return true;
+    }
+    return false;
+  }
+  // What `under()` found, as the summary's node or edge, which the selection is of: with blocks
+  // open, a node of the scene that is the summary's, or an edge that is, or else null
+  function summaryOf(hit) {
+    if (!hit || !scene) return hit;
+    if (hit.node !== undefined) return hit.node < header.nodes ? hit : null;
+    const j = scene.edgeBase[hit.edge];
+    return j >= 0 ? { edge: j } : null;
+  }
   // A click chooses what is under it, or with `add` (Shift, Command or Ctrl) adds it to the
   // selection or takes it out; on nothing, it clears the selection
   function clickAt(ex, ey, add) {
     if (!sel) return;
-    const hit = under(ex, ey);
+    const hit = summaryOf(under(ex, ey));
     if (!hit) {
       if (!add && (chosen.nodes.size || chosen.edges.size)) choose([], []);
       return;
@@ -2189,13 +2771,15 @@ export function mount(root, buffer, options = {}) {
   }
 
   // Flies to node i, close enough to draw it at least 8 pixels across; in 3D, turning about it.
-  // `flight` is the frame of that, or of the camera's turning on (see `glide()`)
+  // Or with `spot`, to a child of a block open (see `childSpot()`), and close enough that its
+  // block stays open. `flight` is the frame of that, or of the camera's turning on (see `glide()`)
   let flight = 0;
-  function flyTo(i) {
+  function flyTo(i, spot = null) {
     cancelAnimationFrame(flight);
-    const unit = fit(canvas.clientWidth, canvas.clientHeight), size = at(data.r, i) * unit;
-    const zoom = size > 0 ? Math.min(ZOOM_MAX, Math.max(cam.zoom, (8 / size) ** 2)) : cam.zoom;
-    const from = { ...cam }, to = { cx: at(data.x, i), cy: at(data.y, i), zoom };
+    const unit = fit(canvas.clientWidth, canvas.clientHeight), size = (spot ? spot.r : at(data.r, i)) * unit;
+    const least = spot ? OPEN_PX / (spot.disc * unit) : 0;
+    const zoom = size > 0 ? Math.min(zoomMax(), Math.max(cam.zoom, least, levels && !space ? 8 / size : (8 / size) ** 2)) : cam.zoom;
+    const from = { ...cam }, to = spot ? { cx: spot.x, cy: spot.y, zoom } : { cx: at(data.x, i), cy: at(data.y, i), zoom };
     if (space) to.z = at(data.z, i);
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
       Object.assign(cam, to);
@@ -2213,6 +2797,35 @@ export function mount(root, buffer, options = {}) {
       if (u < 1) flight = requestAnimationFrame(step);
     };
     flight = requestAnimationFrame(step);
+  }
+  // Where child j of block b is, with every block that holds it open all the way, and the radius
+  // of b's disc then; or null where b isn't open
+  function childSpot({ block, j }) {
+    if (!scene?.first.has(block)) return null;
+    const rest = (k) => {
+      if (k < header.nodes) return [at(data.x, k), at(data.y, k), at(data.r, k)];
+      const [x, y, r] = rest(scene.up[k]);
+      return [x + r * scene.rel[3 * k], y + r * scene.rel[3 * k + 1], r * scene.rel[3 * k + 2]];
+    };
+    const [x, y, r] = rest(scene.first.get(block) + j);
+    return { x, y, r, disc: rest(scene.disc.get(block))[2] };
+  }
+  // The child that the search found, marked with a ring while its block is open (`foundChild`, as
+  // `childSpot()` takes it), until the pointer is next pressed
+  let foundChild = null;
+  const foundPath = document.createElementNS(NS, "path");
+  foundPath.setAttribute("class", "ec-found");
+  mark.append(foundPath);
+  function drawFound() {
+    const k = foundChild && scene?.first.has(foundChild.block) ? scene.first.get(foundChild.block) + foundChild.j : -1;
+    if (k < 0 || !(scene.r[k] > 0)) {
+      foundPath.removeAttribute("d");
+      return;
+    }
+    const b = canvas.getBoundingClientRect(), unit = fit(b.width, b.height), px = unit * cam.zoom;
+    const ring = scene.r[k] * unit * growth(cam.zoom) + 4;
+    const cx = b.width / 2 + (scene.x[k] - cam.cx) * px, cy = b.height / 2 + (scene.y[k] - cam.cy) * px;
+    foundPath.setAttribute("d", `M${(cx - ring).toFixed(1)} ${cy.toFixed(1)}a${ring} ${ring} 0 1 0 ${2 * ring} 0a${ring} ${ring} 0 1 0 ${-2 * ring} 0`);
   }
   // The camera turning on from a drag let go at `speed` (pixels a ms, across and down), slowing
   // by e every `GLIDE` ms, and not where motion is reduced
@@ -2243,6 +2856,8 @@ export function mount(root, buffer, options = {}) {
   canvas.addEventListener("pointerdown", (e) => {
     if (e.pointerType === "mouse" && e.button !== 0 && !(space && e.button === 2)) return;
     cancelAnimationFrame(flight);
+    foundChild = null;
+    drawFound();
     down.set(e.pointerId, [e.clientX, e.clientY]);
     tap = down.size === 1 ? [e.clientX, e.clientY] : null;
     press = down.size === 1 ? { x: e.clientX, y: e.clientY, add: e.shiftKey || e.metaKey || e.ctrlKey, moved: false, right: e.button === 2, pan: e.button === 2 || e.metaKey || e.ctrlKey } : null;
@@ -2253,9 +2868,9 @@ export function mount(root, buffer, options = {}) {
       lasso = [[e.clientX - b.left, e.clientY - b.top]];
     }
     // While the simulation is on, a mouse or a pen drags the node that it presses
-    if (down.size === 1 && !lasso && !e.shiftKey && e.pointerType !== "touch" && simOn()) {
+    if (down.size === 1 && !lasso && !e.shiftKey && e.pointerType !== "touch" && simOn() && !opened.size) {
       if (sim.stale) repick();
-      const hit = under(e.clientX, e.clientY);
+      const hit = summaryOf(under(e.clientX, e.clientY));
       if (hit?.node !== undefined) grab(hit.node, e);
     }
     hoverAt();
@@ -2274,7 +2889,7 @@ export function mount(root, buffer, options = {}) {
     spin = null;
     if (lasso) {
       if (!lassoEnd(e.type === "pointerup") && click) clickAt(e.clientX, e.clientY, press.add);
-    } else if (click) {
+    } else if (click && (press.add || !openAt(e.clientX, e.clientY))) {
       clickAt(e.clientX, e.clientY, press.add);
     }
     press = null;
@@ -2419,7 +3034,9 @@ export function mount(root, buffer, options = {}) {
 
   // The search: a pill by the buttons that widens on focus, for a node by its ID or its label,
   // giving those that are what is typed, then those that start with it, then those that hold it,
-  // up to 8 (leaving out those the legend hides). Choosing one flies to it and selects it
+  // up to 8 (leaving out those the legend hides). Choosing one flies to it and selects it. With
+  // blocks open, it finds their children too, by their names, after the scene's nodes; choosing
+  // one flies to it and rings it (see `childSpot()`), the selection staying on the scene's nodes
   function searchPill() {
     const uid = root.id || `ec-viewer-${Math.random().toString(36).slice(2)}`;
     const box = el("div", "ec-search");
@@ -2437,8 +3054,10 @@ export function mount(root, buffer, options = {}) {
       ["aria-autocomplete", "list"], ["aria-expanded", "false"], ["aria-controls", list.id]]) input.setAttribute(k, v);
     box.append(input);
     root.append(box, list);
-    // The IDs and the labels in lower case, once wanted
-    let ids = null, labels = null, found = [], current = -1;
+    // The IDs and the labels in lower case, once wanted, and the open children's names, for the
+    // scene they are of. Each one found is a node, or a child as `{ block, j }`
+    let ids = null, labels = null, names = null, found = [], current = -1;
+    const rank = (text, q) => (text === q ? 0 : text.startsWith(q) ? 1 : text.includes(q) ? 2 : 3);
     function find(q) {
       q = q.trim().toLowerCase();
       if (!q) return [];
@@ -2449,12 +3068,20 @@ export function mount(root, buffer, options = {}) {
       for (let i = 0; i < n && tiers[0].length < 8; i++) {
         if (at(data.hidden, i) > 0) continue;
         let best = 3;
-        for (const text of labels ? [ids[i], labels[i]] : [ids[i]]) {
-          if (text === q) best = 0;
-          else if (best > 1 && text.startsWith(q)) best = 1;
-          else if (best > 2 && text.includes(q)) best = 2;
-        }
+        for (const text of labels ? [ids[i], labels[i]] : [ids[i]]) best = Math.min(best, rank(text, q));
         if (best < 3 && tiers[best].length < 8) tiers[best].push(i);
+      }
+      if (scene && !space) {
+        if (names?.of !== scene) names = { of: scene, texts: scene.names.map((t) => String(t ?? "").toLowerCase()) };
+        for (let k = n; k < scene.header.nodes && tiers[0].length < 8; k++) {
+          // Not the discs open, whose children are there instead, nor the members hidden
+          if (scene.hidden[k] > 0) continue;
+          const best = rank(names.texts[k - n], q);
+          if (best < 3 && tiers[best].length < 8) {
+            const block = scene.block[scene.up[k]];
+            tiers[best].push({ block, j: k - scene.first.get(block) });
+          }
+        }
       }
       return tiers.flat().slice(0, 8);
     }
@@ -2470,9 +3097,15 @@ export function mount(root, buffer, options = {}) {
         const li = el("li");
         li.id = `${uid}-result${k}`;
         li.setAttribute("role", "option");
-        const id = idOf(i), label = labelTexts?.nodes?.[i];
-        if (label && label !== id) li.append(label, el("span", "ec-dim", id));
-        else li.append(id);
+        if (typeof i === "object") {
+          // A child, by its name and its block's
+          const name = scene.names[scene.first.get(i.block) + i.j - header.nodes];
+          li.append(String(name), el("span", "ec-dim", String(levels.names[i.block])));
+        } else {
+          const id = idOf(i), label = labelTexts?.nodes?.[i];
+          if (label && label !== id) li.append(label, el("span", "ec-dim", id));
+          else li.append(id);
+        }
         // Chosen before the input loses the focus
         li.addEventListener("pointerdown", (e) => {
           e.preventDefault();
@@ -2499,6 +3132,13 @@ export function mount(root, buffer, options = {}) {
       if (i === undefined) return;
       close();
       canvas.focus({ preventScroll: true });
+      if (typeof i === "object") {
+        const spot = childSpot(i);
+        if (!spot) return;
+        foundChild = i;
+        flyTo(-1, spot);
+        return;
+      }
       flyTo(i);
       choose([i], []);
     }
@@ -2613,6 +3253,8 @@ export function mount(root, buffer, options = {}) {
   // Warm at first, then from where it was, or `alpha` (and warm again once settled). In 3D, in
   // (x, y, z)
   function runSim(alpha) {
+    // Not while blocks are open (see `openFor()`)
+    if (opened.size && !space) return;
     if (!sim.engine) {
       // The nodes' own columns, which the steps take the place of, kept to be restored
       sim.start ??= { x: data.x, y: data.y, z: data.z };
@@ -3001,6 +3643,8 @@ export function mount(root, buffer, options = {}) {
         changed.push(name);
       };
       const k = v("edge_width") / style.edge_width, o = v("edge_opacity");
+      // And a summary's blocks' edges, drawn when they open
+      [edgeLook.width, edgeLook.opacity] = [k, o];
       // The edges' levels, the selection's or else the payload's own, and their widths before
       const { edgeLevel, edgeHidden } = styled;
       const level = edgeLevel ?? data.level, base = data.base_width ?? orig.width;
@@ -3091,7 +3735,10 @@ export function mount(root, buffer, options = {}) {
       run.button.innerHTML = `${icon(on ? ICONS.pause : ICONS.play)}<span>${on ? "Pause" : "Run"}</span>`;
       run.button.setAttribute("aria-label", on ? "Pause the simulation" : "Run the simulation");
       run.restore.disabled = !sim.moved;
-      run.state.textContent = { off: "Off", running: "Running", settled: "Settled", paused: "Paused" }[sim.status];
+      // Off while blocks of a summary are open, as their levels are laid out about its discs
+      run.button.disabled = !on && opened.size > 0;
+      run.state.textContent = run.button.disabled ? "Off while blocks are open"
+        : { off: "Off", running: "Running", settled: "Settled", paused: "Paused" }[sim.status];
     }
 
     // The camera as `view=` writes it: the center to a tenth of a pixel, on screen and in the
@@ -3108,16 +3755,19 @@ export function mount(root, buffer, options = {}) {
     }
     // Leaving out the center where it is the frame's, as `plot()` takes it then, and with the
     // nodes where they are (see `nodePlaces()`), once they aren't where the layout puts them
+    // With a summary's blocks open, with them (see `openNames()`)
     function viewSource() {
       const v = viewParts(), turn = space ? [`"yaw": ${v.yaw}`, `"pitch": ${v.pitch}`] : [];
+      const paths = openNames();
+      const open = paths ? [`"open": [${paths.map((p) => `[${p.map((name) => JSON.stringify(name)).join(", ")}]`).join(", ")}]`] : [];
       if (placedNow()) {
         const { positions, frame } = nodePlaces(data, v.d, true);
         const keys = [`"x": ${v.x}`, `"y": ${v.y}`, ...(space ? [`"z": ${v.z}`] : []), `"zoom": ${v.zoom}`, ...turn];
-        return `{${keys.join(", ")}, "positions": ${positions}, "frame": ${frame}}`;
+        return `{${[...keys, `"positions": ${positions}`, `"frame": ${frame}`, ...open].join(", ")}}`;
       }
       const keys = [
         v.x === v.hx ? null : `"x": ${v.x}`, v.y === v.hy ? null : `"y": ${v.y}`, space && v.z !== v.hz ? `"z": ${v.z}` : null,
-        `"zoom": ${v.zoom}`, ...turn,
+        `"zoom": ${v.zoom}`, ...turn, ...open,
       ];
       return `{${keys.filter(Boolean).join(", ")}}`;
     }
@@ -3165,7 +3815,7 @@ export function mount(root, buffer, options = {}) {
     head.append(tablist, closer);
     panel.append(head);
     // A tab shows once a control is in it, and the Filter tab once there is a column to filter by
-    const columns = header.filters ?? [];
+    const columns = [...(header.filters ?? []), ...(members?.header.filters ?? [])];
     const names = ["Nodes", "Edges", "Labels", "Filter", "Layout", "View"]
       .filter((t) => list.some((c) => c.tab === t) || (t === "Filter" && columns.length));
     let filterPage = null;
@@ -3328,7 +3978,7 @@ export function mount(root, buffer, options = {}) {
         const span = col.max - col.min;
         const discrete = col.integer && span < 48;
         const count = discrete ? span + 1 : 32;
-        const values = data[col.column], len = col.of === "nodes" ? n : m;
+        const values = valuesOf(col), len = { nodes: n, edges: m, members: members?.header.members }[col.of];
         const bin = new Uint8Array(len), all = new Float64Array(count);
         for (let i = 0; i < len; i++) {
           const v = at(values, i);
@@ -3363,9 +4013,9 @@ export function mount(root, buffer, options = {}) {
         const top = el("div", "ec-field-head");
         const chooser = el("select");
         chooser.setAttribute("aria-label", "Filter by");
-        for (const kind of ["nodes", "edges"]) {
+        for (const kind of ["nodes", "edges", "members"]) {
           const group = el("optgroup");
-          group.label = kind === "nodes" ? "Nodes" : "Edges";
+          group.label = kind[0].toUpperCase() + kind.slice(1);
           columns.forEach((c, k) => {
             if (c.of !== kind) return;
             const option = el("option", "", c.name);
@@ -3491,7 +4141,7 @@ export function mount(root, buffer, options = {}) {
           for (const e of [brush, ...ends]) e.style.display = on ? "" : "none";
         }
         function syncBars() {
-          const hide = col.of === "nodes" ? data.hidden : styled.edgeHidden;
+          const hide = { nodes: data.hidden, edges: styled.edgeHidden, members: styled.memberHidden }[col.of];
           const counts = new Float64Array(b.count);
           for (let i = 0; i < b.bin.length; i++) if (b.bin[i] !== 255 && !(hide && hide[i])) counts[b.bin[i]]++;
           inBars.forEach((r, k) => { r.setAttribute("y", 1 - height(counts[k])); r.setAttribute("height", height(counts[k])); });
@@ -3560,12 +4210,20 @@ export function mount(root, buffer, options = {}) {
       });
       // What is shown, after each redraw
       function sync() {
-        const hide = data.hidden, edges = styled.edgeHidden;
+        const hide = data.hidden, edges = styled.edgeHidden, gone = styled.memberHidden;
         let a = n, c = m;
         if (hide) for (let i = 0; i < n; i++) a -= hide[i] ? 1 : 0;
         if (edges) for (let j = 0; j < m; j++) c -= edges[j];
-        shown.textContent = a === n && c === m ? `All ${plural(n, "nodes")} and ${plural(m, "edges")} shown`
-          : `${a.toLocaleString("en-US")} of ${plural(n, "nodes")} and ${c.toLocaleString("en-US")} of ${plural(m, "edges")} shown`;
+        // And the members, where they can be filtered
+        const counts = [[a, n, "nodes"], [c, m, "edges"]];
+        if (members?.header.filters.length) {
+          const k = members.header.members;
+          counts.push([gone ? k - gone.reduce((s, h) => s + h, 0) : k, k, "members"]);
+        }
+        const all = counts.every(([x, of]) => x === of);
+        const parts = counts.map(([x, of, what]) => (all ? plural(of, what) : `${x.toLocaleString("en-US")} of ${plural(of, what)}`));
+        const list = parts.length < 3 ? parts.join(" and ") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+        shown.textContent = `${all ? "All " : ""}${list} shown`;
         for (const v of views) v.sync();
         adder.hidden = unused() < 0;
         tab.classList.toggle("ec-changed", filters.some(narrowed));
@@ -3585,12 +4243,13 @@ export function mount(root, buffer, options = {}) {
         remove: removeFilter,
         // The filters `[{ attr, of, range: [lo, hi] }]` in place of those there, in their
         // columns' ranges, each column once (`of` may be left out, for the nodes' column of the
-        // name before the edges'); with none, the first column's at its whole range
+        // name before the edges', and theirs before the members'); with none, the first column's
+        // at its whole range
         replace(list) {
           for (const v of views) v.box.remove();
           filters.length = views.length = 0;
           for (const f of list) {
-            const k = [f.of ?? "nodes", f.of ?? "edges"]
+            const k = [f.of ?? "nodes", f.of ?? "edges", f.of ?? "members"]
               .map((of) => columns.findIndex((c) => c.name === f.attr && c.of === of)).find((i) => i >= 0);
             if (k === undefined || filters.some((q) => q.col === columns[k])) continue;
             const q = filters[addFilter(k)], col = q.col;
@@ -3747,11 +4406,11 @@ export function mount(root, buffer, options = {}) {
   // The state that a host follows and sets (see `GraphElement`): the selection, as the nodes'
   // IDs and the edges' ends (numbers, or strings past 2^53); the view, the camera's center (in
   // the scene's units, the SVG's viewBox's) and its zoom, in 3D its target, zoom and turn (`z`,
-  // `yaw` and `pitch` too), and where the nodes are once they aren't where the layout put them
-  // (see `kept`); and the filters narrowed. A change is
-  // told as an "ec-change" event of `{ name, value }`, the view's and the filters' once they
-  // have kept still for `SETTLE` ms, as a drag moves them by the frame. One set from outside is
-  // told only where the viewer can't take it as given, as it holds what it holds then
+  // `yaw` and `pitch` too), where the nodes are once they aren't where the layout put them (see
+  // `kept`), and a summary's blocks open (`open`, see `openNames()`); and the filters narrowed.
+  // A change is told as an "ec-change" event of `{ name, value }`, the view's and the filters'
+  // once they have kept still for `SETTLE` ms, as a drag moves them by the frame. One set from
+  // outside is told only where the viewer can't take it as given, as it holds what it holds then
   const asId = (s) => (Number.isSafeInteger(Number(s)) ? Number(s) : s);
   const state = {
     selection() {
@@ -3762,6 +4421,8 @@ export function mount(root, buffer, options = {}) {
       const camera = space
         ? { x: cam.cx, y: cam.cy, z: cam.z, yaw: cam.yaw, pitch: cam.pitch, zoom: cam.zoom }
         : { x: cam.cx, y: cam.cy, zoom: cam.zoom };
+      const paths = openNames();
+      if (paths) camera.open = paths;
       if (!kept) return camera;
       const d = viewDigits();
       if (keptAs?.d !== d) keptAs = { d, ...nodePlaces(kept, d) };
@@ -3792,7 +4453,8 @@ export function mount(root, buffer, options = {}) {
       choose(nodes, edges);
     },
     // Without a value, the view that fits the graph. A zoom is of the view's frame, where it
-    // has one, as the nodes' positions are in it
+    // has one, as the nodes' positions are in it, and `open` opens a summary's blocks (see
+    // `openTo()`)
     view(v) {
       cancelAnimationFrame(flight);
       const num = (x, was) => (Number.isFinite(Number(x)) && x !== null ? Number(x) : was);
@@ -3802,11 +4464,12 @@ export function mount(root, buffer, options = {}) {
       let scale = f && f.every(Number.isFinite) && f[2] > 0 && f[3] > 0 ? u(vw, vh) / u(f[2], f[3]) : 1;
       if (Math.abs(scale - 1) < 1e-6) scale = 1;
       if (!v) Object.assign(cam, homeView());
-      else Object.assign(cam, { cx: num(v.x, cam.cx), cy: num(v.y, cam.cy), zoom: Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, num(v.zoom, cam.zoom / scale) * scale)) });
+      else Object.assign(cam, { cx: num(v.x, cam.cx), cy: num(v.y, cam.cy), zoom: Math.min(zoomMax(), Math.max(ZOOM_MIN, num(v.zoom, cam.zoom / scale) * scale)) });
       // In 3D, the yaw from -180 to 180 and the pitch at most 90 either way, as `plot()` has them
       if (v && space) {
         Object.assign(cam, { z: num(v.z, cam.z), yaw: wrapYaw(num(v.yaw, cam.yaw)), pitch: Math.min(90, Math.max(-90, num(v.pitch, cam.pitch))) });
       }
+      if (v?.open !== undefined) openTo(v.open ?? []);
       redraw();
     },
     // The Filter tab's ranges and the legend's values
@@ -3897,6 +4560,8 @@ export function mount(root, buffer, options = {}) {
     search,
     flyTo,
     levels,
+    // A summary's blocks open, and the scene drawn with them (null with none)
+    opening: { opened, pinned, shut, scene: () => scene, openAt },
     layout: {
       run: (alpha) => runSim(alpha),
       pause: pauseSim,
@@ -3976,10 +4641,8 @@ function frameBudget(start, least, most) {
   };
 }
 
-// The edges in a random (but fixed) order, so that the first k of them are a fair share. Gives
-// the order, each edge's place in the scene's drawing order
-function shuffleEdges(data) {
-  const m = data.header.edges;
+// The numbers below m in a random (but fixed) order
+function shuffled(m) {
   const perm = new Uint32Array(m);
   for (let i = 0; i < m; i++) perm[i] = i;
   let s = 0x9e3779b9;
@@ -3988,6 +4651,14 @@ function shuffleEdges(data) {
     const j = (s >>> 0) % (i + 1);
     const t = perm[i]; perm[i] = perm[j]; perm[j] = t;
   }
+  return perm;
+}
+
+// The edges in a random (but fixed) order, so that the first k of them are a fair share. Gives
+// the order, each edge's place in the scene's drawing order
+function shuffleEdges(data) {
+  const m = data.header.edges;
+  const perm = shuffled(m);
   const filters = (data.header.filters ?? []).filter((f) => f.of === "edges").map((f) => f.column);
   for (const name of ["src", "tgt", "color", "width", "opacity", "bow", "loop_size", "level", "base_width", "base_color", "edge_key", ...filters]) {
     const col = data[name];
