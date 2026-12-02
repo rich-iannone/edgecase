@@ -167,6 +167,16 @@ CASES = {
         {"filters": [{"attr": "degree", "range": (3, 40)}]},
         True,
     ),
+    # A summary with two of its blocks open, in the same levels, from the same tree and places
+    "levels": (
+        "les_miserables",
+        {
+            "reduce": {"to": "communities", "open": True},
+            "show_labels": False,
+            "view": {"open": ["Valjean", "Gavroche"]},
+        },
+        True,
+    ),
     # In 3D: from the home turn and another, without the shading, with arrowheads and loops at
     # depth, and with labels, nearer first and faded with their nodes
     "3d": ("karate", {**KARATE, "show_labels": False, "dim": 3}, True),
