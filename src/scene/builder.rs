@@ -9,7 +9,9 @@ use super::geometry::{fit_viewbox, py_max, py_min};
 use super::labels;
 use super::space::{Eye, Space, FADE_MAX, FADE_STEPS};
 use super::tips::{Cell, Tips};
-use super::{Base, Controls, Edges, Filter, Labels, Members, Nodes, Scene, Selection, Unseen};
+use super::{
+    Base, Controls, Edges, Filter, Labels, Members, Nodes, Opening, Scene, Selection, Unseen,
+};
 use crate::algorithms::levels::BlockTree;
 use crate::graph::Graph;
 use crate::layout::routing::route_edges;
@@ -1640,7 +1642,11 @@ impl SceneBuilder {
     /// and the scene is drawn as that camera sees them in perspective (see `space.rs`): framed on
     /// that projection, nearer nodes larger, drawn far to near (the edges under them all), and
     /// what lies behind the target faded toward the background. `turn`, a view's (z, yaw, pitch),
-    /// each None for the home camera's, goes with `camera`, whose (x, y) are then the target's
+    /// each None for the home camera's, goes with `camera`, whose (x, y) are then the target's.
+    ///
+    /// `opened`, for a summary that opens drawn in 2D as SVG or as an image, keeps what
+    /// `open_levels()` opens its blocks with (see `opened.rs`): the members' colors and what the
+    /// filters and the legend's swatches turned off hide of them
     #[pyo3(signature = (
         positions,
         width,
@@ -1661,6 +1667,7 @@ impl SceneBuilder {
         cluster=None,
         space=None,
         turn=None,
+        opened=false,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn scene(
@@ -1685,6 +1692,7 @@ impl SceneBuilder {
         cluster: Option<(String, Vec<u32>)>,
         space: Option<(f64, f64)>,
         turn: Option<(Option<f64>, Option<f64>, Option<f64>)>,
+        opened: bool,
     ) -> PyResult<Scene> {
         let Some(enc) = &self.enc else {
             return Err(PyValueError::new_err("encode() comes before scene()"));
@@ -1876,7 +1884,8 @@ impl SceneBuilder {
         // `"nodes"`, `"edges"` or a summary's `"members"` (None for the first of those with an
         // attribute of the name), and the range shown, in the attribute's own; and with `off`,
         // the legend's swatches turned off, by their places among them. The viewer has them as
-        // its state, to hide them itself, and the members' it alone draws
+        // its state, to hide them itself, and the members' are for the levels that open
+        let opening_on = opened && !viewer && space.is_none() && self.members.is_some();
         let columns = if viewer || !filters.is_empty() {
             self.filter_columns(py)?
         } else {
@@ -1889,20 +1898,32 @@ impl SceneBuilder {
             _ => Vec::new(),
         };
         let mut ranges: Vec<(usize, f64, f64)> = Vec::new();
+        let mut member_ranges: Vec<(usize, f64, f64)> = Vec::new();
+        // Each attribute once, and within its values, as the viewer takes them
+        let take = |ranges: &mut Vec<(usize, f64, f64)>, k: usize, c: &Filter, lo: f64, hi: f64| {
+            if ranges.iter().all(|&(j, ..)| j != k) {
+                let lo = py_max(c.min, py_min(c.max, lo));
+                ranges.push((k, lo, py_max(lo, py_min(c.max, hi))));
+            }
+        };
         for (name, of, lo, hi) in &filters {
             let find = |e: bool| columns.iter().position(|c| c.name == *name && c.edges == e);
-            let member = || member_filters.iter().any(|c| c.name == *name);
+            let member = (!matches!(of.as_deref(), Some("nodes" | "edges")))
+                .then(|| member_filters.iter().position(|c| c.name == *name))
+                .flatten();
             let found = match of.as_deref() {
                 Some("edges") => find(true),
                 Some("nodes") => find(false),
-                Some(_) if member() => continue,
                 Some(_) => None,
-                None => match find(false).or_else(|| find(true)) {
-                    None if member() => continue,
-                    found => found,
-                },
+                None => find(false).or_else(|| find(true)),
             };
             let Some(k) = found else {
+                if let Some(j) = member {
+                    if opening_on {
+                        take(&mut member_ranges, j, &member_filters[j], *lo, *hi);
+                    }
+                    continue;
+                }
                 let of = match of.as_deref() {
                     Some(of) => of,
                     None if self.members.is_some() => "nodes, edges or members",
@@ -1914,13 +1935,7 @@ impl SceneBuilder {
                     PyString::new(py, name).repr()?
                 )));
             };
-            // Each attribute once, and within its values, as the viewer takes them
-            if ranges.iter().any(|&(j, ..)| j == k) {
-                continue;
-            }
-            let c = &columns[k];
-            let lo = py_max(c.min, py_min(c.max, *lo));
-            ranges.push((k, lo, py_max(lo, py_min(c.max, *hi))));
+            take(&mut ranges, k, &columns[k], *lo, *hi);
         }
         let keys_on = legend.is_truthy()? && !enc.keys.is_empty();
         let n_keys = if keys_on { enc.keys.len() } else { 0 };
@@ -1930,11 +1945,33 @@ impl SceneBuilder {
             )));
         }
         // Those that narrow, in the payload's floats, as the viewer tests them
-        ranges.retain(|&(k, lo, hi)| lo > columns[k].min || hi < columns[k].max);
-        let within = |&(k, lo, hi): &(usize, f64, f64), i: usize| {
-            let c = &columns[k];
+        let narrows = |c: &Filter, lo: f64, hi: f64| lo > c.min || hi < c.max;
+        ranges.retain(|&(k, lo, hi)| narrows(&columns[k], lo, hi));
+        member_ranges.retain(|&(j, lo, hi)| narrows(&member_filters[j], lo, hi));
+        let within_of = |c: &Filter, lo: f64, hi: f64, i: usize| {
             let v = (c.values[i] - c.min) as f32;
             v >= (lo - c.min) as f32 && v <= (hi - c.min) as f32
+        };
+        let within = |&(k, lo, hi): &(usize, f64, f64), i: usize| within_of(&columns[k], lo, hi, i);
+        // The members hidden, as the viewer's levels hide them: by the filters of the members'
+        // attributes, and with their swatches, by those turned off
+        let member_keys = keys_on.then(|| self.member_keys(&enc.keys)).flatten();
+        let member_hidden = match &self.members {
+            Some(members)
+                if opening_on
+                    && (!member_ranges.is_empty() || !off.is_empty() && member_keys.is_some()) =>
+            {
+                let off: FxHashSet<usize> = off.iter().copied().collect();
+                let is_off = |key: u32| key > 0 && off.contains(&(key as usize - 1));
+                let hidden = (0..members.attrs.len()).map(|v| {
+                    member_keys.as_ref().is_some_and(|keys| is_off(keys[v]))
+                        || !member_ranges
+                            .iter()
+                            .all(|&(j, lo, hi)| within_of(&member_filters[j], lo, hi, v))
+                });
+                Some(hidden.collect::<Vec<bool>>())
+            }
+            _ => None,
         };
         let mut node_hidden = vec![false; n];
         let mut edge_hidden = vec![false; m];
@@ -2186,6 +2223,8 @@ impl SceneBuilder {
         if let Some((_, edge_level)) = levels {
             edge_order.sort_by_key(|&i| edge_level[i]);
         }
+        // The bow of the edges that the levels add, the first edge's, as the viewer takes it
+        let first_bow = edge_order.first().map_or(0.0, |&i| bows[i]);
 
         // Nodes
         let surface = &self.colors.surface;
@@ -2272,7 +2311,7 @@ impl SceneBuilder {
         // A summary's members, as its levels draw them: their colors, where `color_by=` colors
         // them, their swatches and their numeric attributes
         let members = match &enc.member_color {
-            Some(colors) if viewer => {
+            Some(colors) if viewer || opening_on => {
                 let (mut fill, mut border) = (Vec::new(), Vec::new());
                 for &c in colors {
                     fill.push(table.index(&pairs, c));
@@ -2283,11 +2322,15 @@ impl SceneBuilder {
             }
             _ => None,
         };
-        let members = self.members.as_ref().filter(|_| viewer).map(|_| Members {
-            color: members,
-            keys: keys_on.then(|| self.member_keys(&enc.keys)).flatten(),
-            filters: member_filters,
-        });
+        let members = self
+            .members
+            .as_ref()
+            .filter(|_| viewer || opening_on)
+            .map(|_| Members {
+                color: members,
+                keys: member_keys,
+                filters: if viewer { member_filters } else { Vec::new() },
+            });
         let mut node_order: Vec<usize> = (0..n).collect();
         if !depth.is_empty() {
             // In 3D, far to near, whatever their highlighting
@@ -2523,6 +2566,28 @@ impl SceneBuilder {
             }
             _ => None,
         };
+        let opening = if opening_on {
+            let muted_border = darker(&mut pairs, &mut darkened, muted_node)?;
+            Some(Opening {
+                nodes: n,
+                edges: m,
+                laid: false,
+                hidden: member_hidden,
+                muted: (
+                    pairs.list[muted_node].clone(),
+                    pairs.list[muted_border].clone(),
+                ),
+                edge: pairs.list[edge_default].clone(),
+                edge_width: enc.edge_width,
+                edge_opacity: enc.opacity,
+                bow: first_bow,
+                texts: self.labels.clone(),
+                lean_min,
+                edge_tips: edge_tips.written()?,
+            })
+        } else {
+            None
+        };
         let controls = selection.map(|selection| Controls {
             node_size: enc.node_size,
             edge_width: enc.edge_width,
@@ -2567,6 +2632,7 @@ impl SceneBuilder {
                 border_opacity,
                 order: node_order,
                 tips: node_tips.attrs_json()?,
+                fill_opacity: Vec::new(),
             },
             // The viewer has them without `show_labels`, for its controls
             labels: (show_labels || viewer).then(|| Labels {
@@ -2597,6 +2663,7 @@ impl SceneBuilder {
             unseen,
             levels: None,
             members,
+            opening,
         })
     }
 }
