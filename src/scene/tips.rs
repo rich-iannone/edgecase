@@ -461,6 +461,118 @@ impl<'py> Tips<'py> {
         // "<" written as an escape, so that no "</script>" in a value can end the script
         Ok(out.replace('<', "\\u003c"))
     }
+
+    /// The rows written, to be drawn either way later, without Python
+    pub fn written(&self) -> PyResult<Written> {
+        let mut keys = Vec::with_capacity(self.keys.len());
+        for key in &self.keys {
+            let (mut attr, mut table) = (String::new(), String::new());
+            write_key(&mut attr, key)?;
+            write_obj(&mut table, key, false, 0)?;
+            keys.push((attr, table));
+        }
+        let mut rows = Vec::with_capacity(self.rows.len());
+        for row in &self.rows {
+            rows.push(Written::row(row)?);
+        }
+        Ok(Written { keys, rows })
+    }
+}
+
+/// Tooltips as `Tips` has them, their keys and cells written as JSON, both as `attrs_json()`
+/// writes them and as `table()` does, so that rows can be added to them and the whole written
+/// either way once it is known which
+#[derive(Default)]
+pub struct Written {
+    keys: Vec<(String, String)>,
+    rows: Vec<Vec<(usize, String, String)>>,
+}
+
+impl Written {
+    fn row(row: &[(usize, Cell)]) -> PyResult<Vec<(usize, String, String)>> {
+        let mut out = Vec::with_capacity(row.len());
+        for (k, cell) in row {
+            let (mut attr, mut table) = (String::new(), String::new());
+            write_cell(&mut attr, cell, false)?;
+            write_cell(&mut table, cell, true)?;
+            out.push((*k, attr, table));
+        }
+        Ok(out)
+    }
+
+    /// The place among the keys of the key `name`
+    pub fn key(&mut self, name: &str) -> usize {
+        let mut text = String::new();
+        write_text(&mut text, name);
+        if let Some(k) = self.keys.iter().position(|(attr, _)| *attr == text) {
+            return k;
+        }
+        self.keys.push((text.clone(), text));
+        self.keys.len() - 1
+    }
+
+    /// A row, of `(key, value)` entries
+    pub fn push(&mut self, row: &[(usize, Cell)]) -> PyResult<()> {
+        self.rows.push(Written::row(row)?);
+        Ok(())
+    }
+
+    /// Each row as `Tips::attrs_json()` writes it
+    pub fn attrs(&self) -> Vec<String> {
+        self.rows
+            .iter()
+            .map(|row| {
+                let mut out = String::from("{");
+                for (j, (k, attr, _)) in row.iter().enumerate() {
+                    if j > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(&self.keys[*k].0);
+                    out.push_str(": ");
+                    out.push_str(attr);
+                }
+                out.push('}');
+                attribute_safe(out)
+            })
+            .collect()
+    }
+
+    /// The rows as `Tips::table(None)` writes them
+    pub fn table(&self) -> String {
+        let mut columns: Vec<Vec<(usize, &str)>> = vec![Vec::new(); self.keys.len()];
+        for (i, row) in self.rows.iter().enumerate() {
+            for (k, _, table) in row {
+                columns[*k].push((i, table));
+            }
+        }
+        let mut out = String::from("{\"k\": [");
+        for (k, (_, key)) in self.keys.iter().enumerate() {
+            if k > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(key);
+        }
+        out.push_str("], \"c\": [");
+        for (k, column) in columns.iter().enumerate() {
+            if k > 0 {
+                out.push_str(", ");
+            }
+            let full = column.len() == self.rows.len();
+            out.push(if full { '[' } else { '{' });
+            for (j, (i, cell)) in column.iter().enumerate() {
+                if j > 0 {
+                    out.push_str(", ");
+                }
+                if !full {
+                    let _ = write!(out, "\"{i}\": ");
+                }
+                out.push_str(cell);
+            }
+            out.push(if full { ']' } else { '}' });
+        }
+        out.push_str("]}");
+        out.replace('<', "\\u003c")
+    }
 }
 
 /// Rows of `rows`, dicts, as tooltips
