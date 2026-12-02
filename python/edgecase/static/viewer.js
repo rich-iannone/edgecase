@@ -128,7 +128,7 @@ function parseChunk(buffer) {
 // page's scripts of their chunks (`ec-chunks`) and of their tooltips (`ec-level-tips`), all of
 // them in it: the index, with `chunk(b)`, block b's chunk, decoded the first time it is asked for
 // and then kept, or null for a block not drawn; `members()`, the members' table (its header, and
-// its columns by name), or null without one; and `tips(b)`, the tooltips of block b's children,
+// its columns by name: each member's finest block, swatch and values), or null without one; and `tips(b)`, the tooltips of block b's children,
 // as a promise of their table, or of null. Each chunk is a run of the script's base64 of its own,
 // as its start and length are multiples of 3, and each block's tooltips are gzipped on their own
 function levelChunks(index, script, tipScript) {
@@ -152,7 +152,7 @@ function levelChunks(index, script, tipScript) {
       table = null;
       if (!index.members || !script) return table;
       const { header, column } = ecv1(bytesOf(index.members));
-      table = { header, key: column("key") ?? 0 };
+      table = { header, home: column("home"), key: column("key") ?? 0 };
       for (const f of header.filters) table[f.column] = column(f.column);
       return table;
     },
@@ -203,9 +203,10 @@ function levelTree(levels) {
 // The blocks to open for a view of the scene `base` (its middle, `cx` and `cy`, its pixels per
 // unit, `px`, and its size in pixels, `cw` and `ch`), with those open now (`open`) closing only
 // below half the size: the largest on screen first, those opened by a click (`pinned`) before
-// all, and none closed by one (`shut`, from which those drawn small are taken out), each one's
-// parent before it, while they fit in `OPEN_MAX`
-function levelWant(base, levels, v, pinned, shut, open) {
+// all, and none closed by one (`shut`, from which those drawn small are taken out), nor one with
+// none of its members shown (`empty`, 1 for each, or null), each one's parent before it, while
+// they fit in `OPEN_MAX`
+function levelWant(base, levels, v, pinned, shut, open, empty = null) {
   const want = new Set(), heap = [];
   const above = (i, j) => heap[i][0] > heap[j][0];
   const swap = (i, j) => ([heap[i], heap[j]] = [heap[j], heap[i]]);
@@ -238,7 +239,7 @@ function levelWant(base, levels, v, pinned, shut, open) {
     const size = r * v.px, sx = v.cw / 2 + (x - v.cx) * v.px, sy = v.ch / 2 + (y - v.cy) * v.px;
     if (size < OPEN_PX / 2) shut.delete(b);
     const seen = sx + size > 0 && sx - size < v.cw && sy + size > 0 && sy - size < v.ch;
-    if (!pinned.has(b) && (shut.has(b) || !seen || size <= (open.has(b) ? OPEN_PX / 2 : OPEN_PX))) continue;
+    if (empty?.[b] || (!pinned.has(b) && (shut.has(b) || !seen || size <= (open.has(b) ? OPEN_PX / 2 : OPEN_PX)))) continue;
     const c = levels.chunk(b);
     if (!c || count + c.header.children > OPEN_MAX) continue;
     count += c.header.children;
@@ -261,8 +262,10 @@ function levelWant(base, levels, v, pinned, shut, open) {
 // some blocks open or close (those not open all the way, and the blocks in them), the edges drawn
 // with them closed are there too, to fade out as the others fade in (`kinds`: 1 for those drawn
 // with them open, 2 with them closed, and 3 for both). `look` has the width that the summary's
-// edges are by, the color, the opacity and the bow of the edges that aren't its own, and the
-// members hidden (`hide`, 1 for each one hidden, or null for none)
+// edges are by, the color, the opacity and the bow of the edges that aren't its own, the
+// members hidden (`hide`, 1 for each one hidden, or null for none), and the blocks with none of
+// their members shown (`empty`, as `levelWant()` has them), drawn in the colors of `muted` (a
+// fill and a border, or null for their own) without their edges
 function levelScene(base, levels, tree, open, look) {
   const { header } = base, n = header.nodes, directed = header.directed;
   const blocks = [...open.keys()].sort((a, b) => a - b);
@@ -299,6 +302,7 @@ function levelScene(base, levels, tree, open, look) {
       if (j < h.blocks) {
         block[k] = c.block[j];
         disc.set(c.block[j], k);
+        if (look.muted && look.empty?.[c.block[j]]) [fill[k], border[k]] = look.muted;
       }
       names.push(h.names[j]);
     }
@@ -389,6 +393,7 @@ function levelScene(base, levels, tree, open, look) {
       for (let j = 0; j < h.nodes; j++) if (look.hide[c.member[j]]) hidden[f + j] = 1;
     }
   }
+  const gone = (k) => hidden[k] || (block[k] >= 0 && look.empty?.[block[k]]);
   const src = new Uint32Array(M), tgt = new Uint32Array(M), color = new Uint32Array(M);
   const width = new Float32Array(M), gain = new Float32Array(M), bow = new Float32Array(M);
   const loopSize = new Float32Array(M), edgeBase = new Int32Array(M), kinds = new Uint8Array(M);
@@ -402,7 +407,7 @@ function levelScene(base, levels, tree, open, look) {
     } else {
       color[q] = look.color;
       width[q] = look.width * Math.min(2.5, Math.max(0.5, (2.5 * links[e]) / most));
-      gain[q] = hidden[ea[e]] || hidden[eb[e]] ? 0 : look.opacity;
+      gain[q] = gone(ea[e]) || gone(eb[e]) ? 0 : look.opacity;
       [bow[q], loopSize[q]] = [look.bow, 1];
     }
   }
@@ -1510,6 +1515,7 @@ const STYLE = `
 .ec-viewer .ec-still { position: absolute; inset: 0; width: calc(100% - var(--ec-side, 0px)); height: 100%; display: block; }
 .ec-viewer canvas.ec-grab { cursor: grab; }
 .ec-viewer canvas.ec-grabbing { cursor: grabbing; }
+.ec-viewer canvas.ec-grab.ec-empty { cursor: not-allowed; }
 .ec-viewer .ec-legend-layer { position: absolute; left: 6px !important; bottom: 6px !important; pointer-events: none; border-radius: 8px; background: var(--ec-glass); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
 .ec-viewer button { display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; color: inherit; background: color-mix(in srgb, currentColor 14%, transparent); cursor: pointer; opacity: 0.75; }
 .ec-viewer button:hover, .ec-viewer button:focus-visible { opacity: 1; }
@@ -2000,7 +2006,7 @@ export function mount(root, buffer, options = {}) {
       for (const s of [opened, pinned, shut]) s.clear();
     } else {
       const cw = canvas.clientWidth, ch = canvas.clientHeight, px = fit(cw, ch) * cam.zoom;
-      const want = levelWant(data, levels, { cx: cam.cx, cy: cam.cy, px, cw, ch }, pinned, shut, opened);
+      const want = levelWant(data, levels, { cx: cam.cx, cy: cam.cy, px, cw, ch }, pinned, shut, opened, styled.empty);
       // The simulation stops as a block opens, as the levels are laid out about the discs
       if (want.size && sim.status === "running") pauseSim();
       const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -2035,6 +2041,7 @@ export function mount(root, buffer, options = {}) {
           scene = levelScene(data, levels, blockTree, opened, {
             width: (style?.edge_width ?? 1) * edgeLook.width, opacity: edgeLook.opacity ?? style?.edge_opacity ?? 1,
             color: sel?.edge ?? (m ? at(orig.color, 0) : 0), bow: m ? at(data.bow, 0) : 0, hide: styled.memberHidden,
+            empty: styled.empty, muted: sel && [sel.muted, sel.muted_border],
           });
           // Drawn about the camera, so that the deepest blocks keep their places in 32-bit floats
           scene.origin = [cam.cx, cam.cy];
@@ -2464,6 +2471,9 @@ export function mount(root, buffer, options = {}) {
     const unit = fit(b.width, b.height), px = unit * c.zoom, grow = unit * growth(c.zoom);
     const thin = b.width / Math.max(canvas.width, 1);
     hovered = pointer && down.size === 0 ? under(...pointer) : null;
+    // Over a block with none of its members shown, which a click doesn't open, the pointer says so
+    const disc = hovered?.node !== undefined ? blockOf(hovered.node) : -1;
+    canvas.classList.toggle("ec-empty", disc >= 0 && styled.empty?.[disc] === 1);
     // In 3D, where the camera draws them, and with blocks open, the scene of them
     const d = space ? seen(true) : scene ?? data;
     if (!hovered) {
@@ -2516,6 +2526,9 @@ export function mount(root, buffer, options = {}) {
           ? tipRow(tips.nodes, hovered.node)
           : tipRow(tips.edges, edgeRow ? edgeRow[hovered.edge] : hovered.edge);
       }
+      // And a block's members shown, where some are hidden
+      const shownIn = styled.shownIn;
+      if (disc >= 0 && shownIn && shownIn[disc] < levels.sizes[disc]) rows = [...rows, ["shown", `${shownIn[disc]} of ${levels.sizes[disc]}`]];
       filled = key;
       if (hooks.tip) rows = hooks.tip(hovered, rows);
       tip.replaceChildren(...rows.map(([k, v]) => {
@@ -2573,6 +2586,23 @@ export function mount(root, buffer, options = {}) {
     // Those that a player's frame hides as well (see `setLook()`)
     let hidden = orig.hidden, edgeHidden = null;
     const active = filters.filter(narrowed);
+    // The members, which the blocks open into, hidden by their filters and their swatches, the
+    // members shown in each block (`shownIn`, at any level below it), and the blocks with none
+    // (`empty`, 1 for each), which don't open and are drawn muted, without their edges
+    let memberHidden = null, shownIn = null, empty = null;
+    const memberTests = active.filter((q) => q.col.of === "members").map(within);
+    if (members && (memberTests.length || (off.size && members.key !== 0))) {
+      memberHidden = new Uint8Array(members.header.members);
+      shownIn = new Uint32Array(levels.blocks);
+      for (let v = 0; v < memberHidden.length; v++) {
+        if ((off.size && off.has(at(members.key, v))) || !memberTests.every((t) => t(v))) memberHidden[v] = 1;
+        else shownIn[at(members.home, v)]++;
+      }
+      // A block's parent is numbered before it
+      for (let b = levels.blocks - 1; b >= 0; b--) if (levels.parent[b] !== null) shownIn[levels.parent[b]] += shownIn[b];
+      empty = Uint8Array.from(shownIn, (c, b) => (c === 0 && levels.sizes[b] > 0 ? 1 : 0));
+    }
+    const emptyAt = (i) => empty !== null && levels.top[i] !== null && empty[levels.top[i]] === 1;
     if (off.size || active.length) {
       const nodeTests = active.filter((q) => q.col.of === "nodes").map(within);
       const edgeTests = active.filter((q) => q.col.of === "edges").map(within);
@@ -2582,19 +2612,14 @@ export function mount(root, buffer, options = {}) {
       }
       edgeHidden = new Uint8Array(m);
       for (let j = 0; j < m; j++) {
-        if ((off.size && off.has(at(data.edge_key, j))) || hidden[at(data.src, j)] || hidden[at(data.tgt, j)] || !edgeTests.every((t) => t(j))) edgeHidden[j] = 1;
+        const a = at(data.src, j), z = at(data.tgt, j);
+        if ((off.size && off.has(at(data.edge_key, j))) || hidden[a] || hidden[z] || emptyAt(a) || emptyAt(z) || !edgeTests.every((t) => t(j))) edgeHidden[j] = 1;
       }
     }
-    // And the members, which the blocks open into, hidden by their filters and their swatches
-    let memberHidden = null;
-    const memberTests = active.filter((q) => q.col.of === "members").map(within);
-    if (members && (memberTests.length || (off.size && members.key !== 0))) {
-      memberHidden = new Uint8Array(members.header.members);
-      for (let v = 0; v < memberHidden.length; v++) {
-        if ((off.size && off.has(at(members.key, v))) || !memberTests.every((t) => t(v))) memberHidden[v] = 1;
-      }
-    }
-    styled = { ...orig, hidden, edgeLevel: null, edgeHidden, edgeFirst: null, memberHidden };
+    styled = { ...orig, hidden, edgeLevel: null, edgeHidden, edgeFirst: null, memberHidden, shownIn, empty };
+    // The tooltip shown again, as it may count the members shown
+    filled = "";
+    if (pointer) hoverAt(...pointer);
     if (chosen.nodes.size || chosen.edges.size) {
       const level = new Uint8Array(n), edgeLevel = new Uint8Array(m);
       for (const i of chosen.nodes) level[i] = 2;
@@ -2636,6 +2661,11 @@ export function mount(root, buffer, options = {}) {
         edgeFirst: [...chosen.edges],
       });
     }
+    if (empty && sel) {
+      const fill = Uint32Array.from({ length: n }, (_, i) => (emptyAt(i) ? sel.muted : at(styled.fill, i)));
+      const border = Uint32Array.from({ length: n }, (_, i) => (emptyAt(i) ? sel.muted_border : at(styled.border, i)));
+      Object.assign(styled, { fill, border });
+    }
     restyle();
     syncFilters();
     report("filters", true);
@@ -2659,9 +2689,12 @@ export function mount(root, buffer, options = {}) {
     }
     return { ids, pairs: [...ends.values()].sort((p, q) => byId(p[0], q[0]) || byId(p[1], q[1])) };
   }
+  // The block that node k of what is drawn is the disc of, or -1
+  const blockOf = (k) => (scene ? scene.block[k] : levels && !space ? levels.top[k] ?? -1 : -1);
   // A click on a summary's block opens it, whatever its size, until a click on its outline closes
   // it (and those in it opened by a click); true if the click was taken, as one on the children
-  // of a block open is, which aren't among the nodes to select
+  // of a block open is, which aren't among the nodes to select, and one on a block with none of
+  // its members shown, which doesn't open
   function openAt(ex, ey) {
     if (!levels || space) return false;
     const d = scene ?? data, b = canvas.getBoundingClientRect();
@@ -2682,8 +2715,10 @@ export function mount(root, buffer, options = {}) {
     for (let k = d.header.nodes - 1; k >= 0; k--) {
       const [dist, rk] = near(k);
       if (at(d.hidden, k) >= 1 || dist > rk + HIT) continue;
-      const block = scene ? scene.block[k] : levels.top[k] ?? -1;
+      const block = blockOf(k);
       if (block < 0 || !levels.chunk(block)) return k >= header.nodes;
+      // One with none of its members shown, nothing
+      if (styled.empty?.[block]) return true;
       // Inside an open one, nothing
       if (opened.has(block) && !shut.has(block)) return true;
       shut.delete(block);
@@ -2875,14 +2910,14 @@ export function mount(root, buffer, options = {}) {
     }
     hoverAt();
     if (e.pointerType !== "touch" || down.size === 2 || lasso || space) canvas.setPointerCapture(e.pointerId);
-    if (e.pointerType !== "touch" && !lasso) canvas.className = "ec-grabbing";
+    if (e.pointerType !== "touch" && !lasso) canvas.classList.replace("ec-grab", "ec-grabbing");
     active = true;
     pinch = null;
   });
   const up = (e) => {
     if (!down.delete(e.pointerId)) return;
     pinch = null;
-    canvas.className = "ec-grab";
+    canvas.classList.replace("ec-grabbing", "ec-grab");
     if (sim.drag?.id === e.pointerId) letDrop();
     const click = e.type === "pointerup" && press && !press.moved && !press.right;
     if (spin && e.type === "pointerup" && down.size === 0 && performance.now() - spin.t < 80) glide(spin.speed);
