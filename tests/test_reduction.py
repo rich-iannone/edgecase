@@ -160,7 +160,9 @@ def _check_tree(graph, tree, members, most):
             for x, y, way in [(s, t, 0), (t, s, 1)]:
                 if x in child_of and y not in in_block[b]:
                     c = child_of[x]
-                    node = y if c >= len(blocks) else None
+                    # A child block's to a node directly in a block above, by the node
+                    above = home[y] <= b < ends[home[y]]
+                    node = y if c >= len(blocks) or above else None
                     want[(c, home[y], node, way if graph.is_directed() else 0)] += 1
         got = Counter()
         for c, block, node, frm, into in outside:
@@ -239,6 +241,9 @@ class TestBlockTree:
         for c in blocks:
             if sizes[c] > 30:
                 assert not tree.piece(c)[1] and tree.piece(c)[0]
+        # A group's links to the nodes left in the top block are to each node
+        outside = [o for c in blocks for o in tree.piece(c)[3] if o[1] == 0]
+        assert outside and all(o[2] in nodes for o in outside)
         # The level's blocks have their groups, and Louvain's and the top none
         groups = tree.groups()
         assert groups[0] is None
@@ -910,12 +915,14 @@ class TestOpen:
         monkeypatch.setattr(reduction, "LEVEL_MAX", 12)
         graph = ec.les_miserables()
         header, columns, chunks = _opened(graph, seed=1)
-        _, note = reduced(graph, {"to": "communities", "open": True})
+        summary, note = reduced(graph, {"to": "communities", "open": True})
         tree = block_tree(graph._graph, note["open"]["blocks"], level_max=12)
         index = header["levels"]
         parent, _, sizes, inside, _ = tree.blocks()
         assert (index["blocks"], index["seed"]) == (len(tree), 1)
         assert (index["parent"], index["sizes"], index["inside"]) == (parent, sizes, inside)
+        # The summary's most links, which its edge widths are by
+        assert index["links"] == max(summary.get_edge_attrs("links").values())
         assert index["top"] == [tree.top()[b] for b in note["open"]["order"]]
         assert len(tree) > len(tree.top()) and all(chunks)
 
@@ -955,6 +962,26 @@ class TestOpen:
             order = part["label_order"]
             assert order[: len(blocks)] == tuple(range(len(blocks)))
             assert sorted(order) == list(range(len(blocks) + len(nodes)))
+
+    def test_each_disc_opens_into_its_own_block(self, monkeypatch):
+        # The scene has the summary's nodes in the order of their IDs, not as they were added
+        monkeypatch.setattr(reduction, "LEVEL_MAX", 5)
+        graph = ec.les_miserables()
+        summary, _ = reduced(graph, "communities")
+        header, columns, chunks = _opened(graph, seed=1)
+        index = header["levels"]
+        assert list(columns["node_id"]) != sorted(columns["node_id"])
+        attrs = {name: summary.get_node_attrs(name) for name in ("nodes", "hub")}
+        for i, b in enumerate(index["top"]):
+            nid = columns["node_id"][i]
+            assert index["sizes"][b] == attrs["nodes"][nid]
+            # Its hub is among the members below it
+            members, todo = [], [b]
+            while todo:
+                chunk, part = chunks[todo.pop()]
+                members += chunk["names"][chunk["blocks"] :]
+                todo += part["block"]
+            assert attrs["hub"][nid] in members and len(members) == attrs["nodes"][nid]
 
     def test_the_children_have_their_top_blocks_colors(self):
         graph = ec.les_miserables()
