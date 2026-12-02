@@ -267,6 +267,77 @@ class TestBlockTree:
         with pytest.raises(IndexError, match="no block 99"):
             block_tree(graph._graph, blocks).piece(99)
 
+    def test_positions_fit_their_discs(self):
+        graph = _planted()
+        group = graph.get_node_attrs("group")
+        members = (list(group), [g // 4 for g in group.values()])
+        tree = block_tree(graph._graph, block_summary(graph._graph, members)[5], level_max=12)
+        top = ([0.0, 50.0], [0.0, 0.0], [20.0, 10.0])
+        offsets, xs, ys, rs = tree.positions(*top, seed=1)
+        _, _, sizes, _, _ = tree.blocks()
+        assert len(offsets) == len(tree) + 1
+        for b in range(len(tree)):
+            blocks, nodes, _, _ = tree.piece(b)
+            lo, hi = offsets[b], offsets[b + 1]
+            assert hi - lo == len(blocks) + len(nodes)
+            # Inside the disc less its border, apart, and in proportion to their sizes
+            for i in range(lo, hi):
+                assert math.hypot(xs[i], ys[i]) + rs[i] <= 0.94 + 1e-9
+                for j in range(lo, i):
+                    assert math.hypot(xs[i] - xs[j], ys[i] - ys[j]) >= 0.99 * (rs[i] + rs[j])
+            kids = [sizes[c] for c in blocks] + [1] * len(nodes)
+            for i, n in zip(range(lo, hi), kids):
+                assert rs[i] ** 2 == pytest.approx(0.12 * 0.94**2 * n / sizes[b])
+        # The same each time, and another seed or other forces give others
+        assert tree.positions(*top, seed=1) == (offsets, xs, ys, rs)
+        assert tree.positions(*top, seed=2)[1] != xs
+        assert tree.positions(*top, seed=1, forces={"gravity": 1.0})[1] != xs
+
+    def test_positions_lean_toward_what_they_link_to(self):
+        # Four cliques in a row, each joined to the next by five edges from its last nodes to
+        # the next one's first, the first two in one top block and the last two in another
+        graph = ec.Graph().add_nodes(range(80))
+        pairs = []
+        for c in range(4):
+            at = 20 * c + 1
+            pairs += [(at + i, at + j) for i in range(20) for j in range(i + 1, 20)]
+            if c < 3:
+                pairs += [(at + 19 - i, at + 20 + i) for i in range(5)]
+        graph.add_edges(pairs)
+        ids = list(range(1, 81))
+        members = (ids, [(v - 1) // 40 for v in ids])
+        tree = block_tree(graph._graph, block_summary(graph._graph, members)[5], level_max=25)
+        offsets, xs, _, _ = tree.positions([-20.0, 20.0], [0.0, 0.0], [10.0, 10.0], seed=1)
+
+        def x_of(node):
+            """The x of the clique of `node` in its top block's disc."""
+            for t in tree.top():
+                for i, c in enumerate(tree.piece(t)[0]):
+                    if node in tree.piece(c)[1]:
+                        return xs[offsets[t] + i]
+
+        # The cliques that link across, toward the other top block
+        assert x_of(21) > x_of(1)
+        assert x_of(41) < x_of(61)
+        # In the first clique, the nodes that link to the next, on its side
+        first = next(c for c in range(len(tree)) if 1 in tree.piece(c)[1])
+        nodes = tree.piece(first)[1]
+        at = {v: xs[offsets[first] + i] for i, v in enumerate(nodes)}
+        bridged = [at[v] for v in nodes if v > 15]
+        rest = [at[v] for v in nodes if v <= 15]
+        assert sum(bridged) / len(bridged) > sum(rest) / len(rest)
+
+    def test_positions_arguments_are_checked(self):
+        graph = _planted()
+        tree = block_tree(graph._graph, block_summary(graph._graph)[5])
+        k = len(tree.top())
+        with pytest.raises(ValueError, match=f"one for each of the {k} top blocks, not 1, "):
+            tree.positions([0.0], [0.0] * k, [1.0] * k)
+        with pytest.raises(ValueError, match="x, y and r must be finite"):
+            tree.positions([math.nan] * k, [0.0] * k, [1.0] * k)
+        with pytest.raises(ValueError, match="unknown force 'pull'"):
+            tree.positions([0.0] * k, [0.0] * k, [1.0] * k, forces={"pull": 1.0})
+
 
 class TestCommunities:
     def test_summary_of_louvain(self):
