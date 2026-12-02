@@ -57,15 +57,21 @@ impl WGraph {
         let mut ids = graph.get_node_ids();
         ids.sort_unstable();
         let idx: FxHashMap<u64, usize> = ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
-        let n = ids.len();
+        let pairs = graph.get_edges_internal().iter().filter_map(|e| {
+            let (Some(&s), Some(&t)) = (idx.get(&e.source), idx.get(&e.target)) else {
+                return None;
+            };
+            Some((s, t, edge_weight(graph, e.weight)))
+        });
+        (Self::from_pairs(ids.len(), pairs), ids)
+    }
+
+    /// The graph on the nodes `0..n` with the edges `pairs`, as `(source, target, weight)`.
+    fn from_pairs(n: usize, pairs: impl Iterator<Item = (usize, usize, f64)>) -> Self {
         let mut maps: Vec<FxHashMap<usize, f64>> = vec![FxHashMap::default(); n];
         let mut self_w = vec![0.0; n];
         let mut deg = vec![0.0; n];
-        for e in graph.get_edges_internal() {
-            let (Some(&s), Some(&t)) = (idx.get(&e.source), idx.get(&e.target)) else {
-                continue;
-            };
-            let w = edge_weight(graph, e.weight);
+        for (s, t, w) in pairs {
             deg[s] += w;
             deg[t] += w;
             if s == t {
@@ -85,18 +91,15 @@ impl WGraph {
             .collect();
         let m2 = deg.iter().sum();
         let size = deg.clone();
-        (
-            WGraph {
-                adj,
-                self_w,
-                deg,
-                m2,
-                size,
-                div: m2,
-                cpm: false,
-            },
-            ids,
-        )
+        WGraph {
+            adj,
+            self_w,
+            deg,
+            m2,
+            size,
+            div: m2,
+            cpm: false,
+        }
     }
 
     /// Switch the null model to the Constant Potts Model (unit node sizes).
@@ -783,6 +786,22 @@ pub(crate) fn louvain_partition(
     seed: u64,
 ) -> (Vec<u64>, Vec<usize>) {
     let (base, ids) = WGraph::from_graph(graph);
+    (ids, louvain_of(base, resolution, seed))
+}
+
+/// The Louvain communities, as `louvain_partition()` finds them, of the graph on the nodes `0..n`
+/// with the edges `pairs`, as `(source, target, weight)`, taken as undirected: the community of
+/// each node, numbered in order of the lowest node in each.
+pub(crate) fn louvain_of_pairs(
+    n: usize,
+    pairs: impl Iterator<Item = (usize, usize, f64)>,
+    resolution: f64,
+    seed: u64,
+) -> Vec<usize> {
+    louvain_of(WGraph::from_pairs(n, pairs), resolution, seed)
+}
+
+fn louvain_of(base: WGraph, resolution: f64, seed: u64) -> Vec<usize> {
     let n = base.n();
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let mut g = base;
@@ -803,7 +822,7 @@ pub(crate) fn louvain_partition(
     }
     let mut out: Vec<usize> = node_of.iter().map(|&a| part[a]).collect();
     renumber(&mut out);
-    (ids, out)
+    out
 }
 
 /// The partition of the base nodes after each aggregation level of a Louvain run (`leiden=false`)
