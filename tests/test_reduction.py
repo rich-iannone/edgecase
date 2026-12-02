@@ -1,6 +1,7 @@
 """Tests for `plot(reduce=...)`: the summary graphs it draws (`edgecase.reduction`)."""
 
 import base64
+import gzip
 import json
 import math
 import random
@@ -23,7 +24,7 @@ from edgecase.reduction import _count, _of, reduce_options, reduced
 from edgecase.svg_renderer import BACKDROP_COLORS
 
 from tests.test_raster import FILL, LIGHTS, PAIRS, _decode, _pixel, _rgb
-from tests.test_viewer import _payload
+from tests.test_viewer import _options, _payload
 
 
 def _counts(graph, block_of):
@@ -871,7 +872,7 @@ def _chunk(data):
     counts = {
         "children": ["x", "y", "r", "size", "fill", "border", "label_color", "label_order"],
         "blocks": ["block"],
-        "nodes": ["node_id", "node_id_hi"],
+        "nodes": ["node_id", "node_id_hi", "member"],
         "edges": ["src", "tgt", "links"],
         "outside": ["out_child", "out_block", "out_node", "out_from", "out_into"],
     }
@@ -899,6 +900,39 @@ def _opened(graph, reduce=None, **arguments):
         for at in header["levels"]["chunks"]
     ]
     return header, columns, chunks
+
+
+def _level_tips(html):
+    """Each block's tooltips, as the page has them (or None), and the members' table."""
+    found = re.search(r'class="ec-level-tips" data-index="([^"]*)">([^<]*)<', html)
+    runs = base64.b64decode(found.group(2))
+    tips = [
+        at and json.loads(gzip.decompress(runs[at[0] : at[0] + at[1]]))
+        for at in json.loads(found.group(1))
+    ]
+    header, _ = _payload(base64.b64decode(re.search(r'class="ec-payload">([^<]+)<', html)[1]))
+    data = base64.b64decode(re.search(r'class="ec-chunks">([^<]+)<', html).group(1))
+    at = header["levels"]["members"]
+    return tips, at and _payload(data[at[0] : at[0] + at[1]])
+
+
+def _rows(table, count):
+    """A tooltips' table as its rows, each a dict of the values it has."""
+    rows = [{} for _ in range(count)]
+    for key, column in zip(table["k"], table["c"]):
+        cells = column.items() if isinstance(column, dict) else enumerate(column)
+        for i, value in cells:
+            rows[int(i)][key] = value
+    return rows
+
+
+def _regions():
+    """`_planted()`'s groups in 2 regions, of 4 each, with a score of each node's own."""
+    graph = _planted()
+    group = graph.get_node_attrs("group")
+    graph.set_node_attrs("region", {v: f"r{g // 4}" for v, g in group.items()})
+    graph.set_node_attrs("score", {v: v / 2 for v in group})
+    return graph
 
 
 def _texts(markup):
@@ -1062,6 +1096,122 @@ class TestOpen:
             )
         # A figure in 3D draws the top level
         ec.les_miserables().plot(reduce={"to": "communities", "open": True}, dim=3)
+
+    def test_each_blocks_children_have_tooltips(self, monkeypatch):
+        monkeypatch.setattr(reduction, "LEVEL_MAX", 5)
+        graph = ec.les_miserables()
+        reduce = {"to": "communities", "open": True}
+        html = graph.plot(reduce=reduce, backend="viewer", seed=1)._repr_html_()
+        header, _, chunks = _opened(graph, seed=1)
+        index = header["levels"]
+        tips, _ = _level_tips(html)
+        # One table for each block drawn, a row for each child
+        assert [t is None for t in tips] == [c is None for c in chunks]
+        for (chunk, part), table in ((c, t) for c, t in zip(chunks, tips) if c):
+            rows = _rows(table, chunk["children"])
+            # A child block's name, nodes, edges inside and hub, as the index has them
+            for row, c in zip(rows, part["block"]):
+                assert row["name"] == index["names"][c]
+                assert (row["nodes"], row["edges"]) == (index["sizes"][c], index["inside"][c])
+                assert "hub" in row
+            # A node's ID and label, as the chunk names it
+            names = chunk["names"][chunk["blocks"] :]
+            for row, v, name in zip(rows[chunk["blocks"] :], part["node_id"], names):
+                assert row["id"] == str(v) and row.get("label", row["id"]) == name
+            if not chunk["blocks"]:
+                assert table["k"][:2] == ["id", "label"]
+        # The index names each block, as its parent's chunk names it
+        for chunk, part in filter(None, chunks):
+            assert chunk["names"][: chunk["blocks"]] == [index["names"][c] for c in part["block"]]
+
+    def test_a_blocks_tooltip_has_the_level_that_made_it(self):
+        graph = _regions()
+        reduce = {"to": "communities", "open": True, "by": ["region", "group"]}
+        html = graph.plot(reduce=reduce, backend="viewer", seed=1)._repr_html_()
+        header, _, chunks = _opened(graph, {"by": ["region", "group"]}, seed=1)
+        tips, _ = _level_tips(html)
+        for b in header["levels"]["top"]:
+            table, chunk = tips[b], chunks[b][0]
+            # The groups in a region, each named by its value of the level that made it
+            assert table["k"][:2] == ["name", "group"]
+            assert table["c"][0] == table["c"][1] == chunk["names"]
+        # And the members' own attributes
+        b = chunks[header["levels"]["top"][0]][1]["block"][0]
+        assert {"id", "group", "region", "score"} <= set(tips[b]["k"])
+
+    def test_color_by_colors_the_members(self):
+        graph = _regions()
+        group = graph.get_node_attrs("group")
+        reduce = {"to": "communities", "by": ["region", "group"]}
+        # By an attribute of the members alone, the discs as without color_by=, and the members
+        # of a group alike, those of each group in their own color
+        header, columns, chunks = _opened(graph, reduce, seed=1, color_by="group")
+        _, plain, _ = _opened(graph, reduce, seed=1)
+        assert columns["fill"] == plain["fill"]
+        colors = {}
+        for chunk, part in filter(None, chunks):
+            nb = chunk["blocks"]
+            assert set(part["fill"][:nb]) <= set(plain["fill"])
+            for v, fill in zip(part["node_id"], part["fill"][nb:]):
+                colors.setdefault(group[v], set()).add(fill)
+        assert len(colors) == 8 and all(len(c) == 1 for c in colors.values())
+        assert len(set.union(*colors.values())) == 8
+        # By one the summary has too, on one scale with it: each member as its region's disc
+        header, columns, chunks = _opened(graph, reduce, seed=1, color_by="region")
+        index = header["levels"]
+        assert len(set(columns["fill"])) == 2
+        for i, b in enumerate(index["top"]):
+            for c in [b, *chunks[b][1]["block"]]:
+                chunk, part = chunks[c]
+                assert set(part["fill"][chunk["blocks"] :]) <= {columns["fill"][i]}
+        # The members' swatches, by their places in the legend plus 1, by the members' places
+        # among the tree's nodes, as the chunks have them
+        reduce = {**reduce, "open": True}
+        html = graph.plot(reduce=reduce, backend="viewer", seed=1, color_by="group")._repr_html_()
+        _, (table, members) = _level_tips(html)
+        _, _, chunks = _opened(graph, reduce, seed=1, color_by="group")
+        assert table["members"] == 340 and len(members["key"]) == 340
+        keys = {}
+        for _, part in filter(None, chunks):
+            for v, m in zip(part["node_id"], part["member"]):
+                keys.setdefault(group[v], set()).add(members["key"][m])
+        assert sorted(k for (k,) in keys.values()) == list(range(1, 9))
+
+    def test_the_filters_reach_the_members(self):
+        graph = _regions()
+        reduce = {"to": "communities", "open": True}
+        html = graph.plot(reduce=reduce, backend="viewer", seed=1)._repr_html_()
+        _, (table, members) = _level_tips(html)
+        # Their numeric attributes, less the least, by the members' places among the tree's
+        score = {f["name"]: f for f in table["filters"]}["score"]
+        assert (score["of"], score["min"], score["max"]) == ("members", 0.5, 170.0)
+        assert sorted(members[score["column"]]) == [v / 2 - 0.5 for v in range(1, 341)]
+        # filters= takes them, by "of" or by their name alone
+        for of in ({"of": "members"}, {}):
+            f = [{"attr": "score", "range": [10, 20], **of}]
+            html = graph.plot(reduce=reduce, backend="viewer", seed=1, filters=f)._repr_html_()
+            assert _options(html)["state"]["filters"] == [
+                {"attr": "score", "of": of.get("of"), "range": [10.0, 20.0]}
+            ]
+        with pytest.raises(ValueError, match="the nodes, edges or members have no attribute 'x'"):
+            graph.plot(reduce=reduce, backend="viewer", filters=[{"attr": "x", "range": [1, 2]}])
+        with pytest.raises(ValueError, match="the members have no attribute 'x'"):
+            f = [{"attr": "x", "of": "members", "range": [1, 2]}]
+            graph.plot(reduce=reduce, backend="viewer", filters=f)
+
+    def test_the_view_has_the_blocks_open(self):
+        graph = _regions()
+        reduce = {"to": "communities", "open": True, "by": ["region", "group"]}
+        view = {"x": 1, "open": ["r0", ("r1", 5)]}
+        html = graph.plot(reduce=reduce, backend="viewer", seed=1, view=view)._repr_html_()
+        assert _options(html)["state"]["view"]["open"] == [["r0"], ["r1", "5"]]
+        # The figures draw them closed, for now
+        svg = graph.plot(reduce=reduce, seed=1, view=view).svg
+        assert svg == graph.plot(reduce=reduce, seed=1, view={"x": 1}).svg
+        for value, error in [(5, TypeError), ("r0", TypeError), ([[]], ValueError),
+                             ([1.5], TypeError), ([["r0", True]], TypeError)]:  # fmt: skip
+            with pytest.raises(error, match=r"view\['open'\] takes a list of blocks"):
+                graph.plot(reduce=reduce, backend="viewer", view={"open": value})
 
     def test_a_large_page_says_how_much_the_levels_are(self, monkeypatch):
         monkeypatch.setattr(svg_renderer, "NOTEBOOK_BYTES_MAX", 1000)
