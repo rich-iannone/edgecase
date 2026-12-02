@@ -655,9 +655,16 @@ fn draw_nodes(scene: &Scene, style: &Style<'_>, out: &mut Parts) {
         let border_width = General(nodes.border_width[k]);
         let border_opacity = Repr(nodes.border_opacity[k]);
         let (id, tip) = (Escaped(&nodes.ids[k]), &nodes.tips[k]);
+        // An open block's disc fades to its outline
+        let opacity = nodes.fill_opacity(k);
+        let faded = if opacity < 1.0 {
+            format!(" fill-opacity=\"{}\"", Repr(opacity))
+        } else {
+            String::new()
+        };
         if scene.lean {
             let group = format!(
-                "<g fill=\"{fill}\" stroke=\"{border}\" stroke-width=\"{border_width}\" \
+                "<g fill=\"{fill}\"{faded} stroke=\"{border}\" stroke-width=\"{border_width}\" \
                  stroke-opacity=\"{border_opacity}\">"
             );
             let circle = format!(
@@ -668,7 +675,7 @@ fn draw_nodes(scene: &Scene, style: &Style<'_>, out: &mut Parts) {
         }
         let _ = write!(
             out.part(),
-            "<circle cx=\"{x}\" cy=\"{y}\" r=\"{r}\" fill=\"{fill}\" stroke=\"{border}\" \
+            "<circle cx=\"{x}\" cy=\"{y}\" r=\"{r}\" fill=\"{fill}\"{faded} stroke=\"{border}\" \
              stroke-width=\"{border_width}\" stroke-opacity=\"{border_opacity}\" \
              data-node=\"{id}\" data-attrs='{tip}' />"
         );
