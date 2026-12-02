@@ -4676,7 +4676,15 @@ class Graph:
             any. For options, pass a dict with the kind under `"to"`. Those of `"communities"` are
             `"by"`, a node attribute whose values group the nodes instead (nodes without a value
             are left out, with their edges); `"resolution"`, for `cmty_louvain()` (by default
-            `1.0`); and `"max"`, the most groups to draw, the largest (by default `500`). Those of
+            `1.0`); `"max"`, the most groups to draw, the largest (by default `500`); and `"open"`,
+            which with `True` lets each community open, in the viewer, into its members: a block
+            of more than 20,000 nodes into the communities that `cmty_louvain()` finds in it (at
+            `"resolution"`), and so on down, and the rest into their nodes, each laid out in its
+            community's disc with the edges among them (by default `False`). With `"open"`,
+            `"by"` can be a list of attributes, a known hierarchy from the top (such as a
+            country's regions, then their towns), whose levels the blocks open into before
+            `cmty_louvain()`'s. The viewer's page holds every level, so the size of a large
+            graph's page is its own, and SVG and images draw the top level alone. Those of
             `"core"` are `"k"`, to draw that core, and `"max"`, the most nodes and edges to choose
             `k` by (by default `20000`). Those of `"ego"` are `"nodes"`, the node, or a list of
             them, to draw the nodes around (as IDs or labels), and `"radius"`, the most edges away
@@ -4742,15 +4750,18 @@ class Graph:
             than `2`, `3` or `None` or meets what a 3D plot can't draw (see `dim=`), `forces=` has an
             unknown key or a value out of range (see `forces=`), `reduce=` is of an unknown
             kind, has an unknown option or one out of range, names a core, a node or (as `"by"`)
-            an attribute the graph doesn't have, finds no core small enough, or asks for
-            `"backdrop"` with `backend="viewer"`, or the graph is so large that its SVG would
+            an attribute the graph doesn't have, finds no core small enough, asks for
+            `"backdrop"` with `backend="viewer"`, gives `"open"` to a kind other than
+            `"communities"`, or with `dim=3` and `backend="viewer"`, or a list as `"by"` of more
+            than one attribute without it, or the graph is so large that its SVG would
             pass 200 MB (with `backend="svg"`, or for the `.svg` of a plot that `backend="auto"`
             drew as images or that the viewer draws).
         TypeError
             If `explore=` is other than `True`, `False` or a path, `forces=` is not a dict,
             or its `"cluster_by"` not a string, or `reduce=` is neither a string nor a dict, or
-            its `"by"` not a string, its `"nodes"` neither a node nor a list of them or its
-            `"backdrop"` neither `True` nor `False`.
+            its `"by"` not a string (or, for `"communities"`, a list of them), its `"nodes"`
+            neither a node nor a list of them or its `"backdrop"` or `"open"` neither `True` nor
+            `False`.
 
         Warns
         -----
@@ -4901,7 +4912,7 @@ class Graph:
 
         # The call, for the viewer to write out as code with what its controls change
         call = plot_call(self.plot, locals()) if backend == "viewer" or explore else None
-        graph, proportional, noted, backdrop = self, False, None, None
+        graph, proportional, noted, backdrop, opened = self, False, None, None, None
         if reduce is not None:
             from edgecase.reduction import (
                 backdrop_anchors,
@@ -4923,6 +4934,9 @@ class Graph:
             anchors = backdrop_anchors(graph, note)
             if anchors is not None:
                 backdrop = (self, *anchors)
+            # What the viewer's levels are made from, which it alone draws
+            if "open" in note:
+                opened = (self, note["open"])
             defaults = plot_defaults(graph, note)
             size_by = size_by or defaults.get("size_by")
             color_by = color_by or defaults.get("color_by")
@@ -4972,6 +4986,7 @@ class Graph:
             proportional=proportional,
             legend_note=noted,
             backdrop=backdrop,
+            opened=opened,
         )
 
     def play(
