@@ -9,7 +9,14 @@ from collections import Counter
 
 import edgecase as ec
 import pytest
-from edgecase._core import Scene, block_summary, core_nodes, draw_backdrop, walk_sample
+from edgecase._core import (
+    Scene,
+    block_summary,
+    block_tree,
+    core_nodes,
+    draw_backdrop,
+    walk_sample,
+)
 from edgecase.reduction import _count, _of, reduce_options, reduced
 from edgecase.svg_renderer import BACKDROP_COLORS
 
@@ -83,6 +90,182 @@ class TestBlockSummary:
         sizes, inside, _, links, left_out, _ = block_summary(graph._graph)
         assert sum(sizes) == 5 and left_out == 0
         assert sum(inside) + sum(k for *_, k in links) == graph.count_edges()
+
+
+def _check_tree(graph, tree, members, most):
+    """Check each piece of `tree` (from `block_tree()` on `graph`, with the blocks `members`, as
+    `(node IDs, block of each)`) against a count by hand."""
+    parent, ends, sizes, inside, hubs = tree.blocks()
+    ids, homes = tree.homes()
+    assert ids == sorted(members[0])
+    home = dict(zip(ids, homes))
+    pieces = [tree.piece(b) for b in range(len(tree))]
+
+    def chain(nid):
+        """The blocks that `nid` is in, its finest first."""
+        out = [home[nid]]
+        while parent[out[-1]] is not None:
+            out.append(parent[out[-1]])
+        return out
+
+    in_block = {b: set() for b in range(len(tree))}
+    for nid in ids:
+        for b in chain(nid):
+            in_block[b].add(nid)
+    # Preorder: a block's subtree is the blocks from it to its end, its parent before it
+    for b, p in enumerate(parent):
+        assert ends[b] > b
+        if p is not None:
+            assert p < b < ends[b] <= ends[p]
+    # The top blocks in the order of the summary's, each the nodes given it
+    top = tree.top()
+    assert [p for p in parent if p is None] == [None] * len(top)
+    for t, block in enumerate(top):
+        assert in_block[block] == {n for n, b in zip(*members) if b == t}
+
+    ends_of = Counter()
+    edges = [(s, t) for _, s, t in graph.get_edges_as_tuples() if s in home and t in home]
+    for s, t in edges:
+        ends_of[s] += 1
+        ends_of[t] += 1
+    counted = 0
+    for b, (blocks, nodes, among, outside) in enumerate(pieces):
+        assert len(nodes) <= most
+        assert nodes == sorted(nodes) and all(home[n] == b for n in nodes)
+        assert [parent[c] for c in blocks] == [b] * len(blocks)
+        assert [sizes[c] for c in blocks] == sorted((sizes[c] for c in blocks), reverse=True)
+        assert sizes[b] == len(in_block[b])
+        assert inside[b] == sum(1 for s, t in edges if s in in_block[b] and t in in_block[b])
+        best = max(ends_of[n] for n in in_block[b])
+        assert hubs[b] == min(n for n in in_block[b] if ends_of[n] == best)
+        # The children: the blocks, then the nodes
+        children = [in_block[c] for c in blocks] + [{n} for n in nodes]
+        child_of = {n: i for i, child in enumerate(children) for n in child}
+        want = Counter()
+        for s, t in edges:
+            if s not in child_of or t not in child_of:
+                continue
+            a, z = child_of[s], child_of[t]
+            # A self-loop at a child node, but none inside a child block
+            if a != z or a >= len(blocks):
+                want[(a, z) if graph.is_directed() else tuple(sorted((a, z)))] += 1
+        assert among == sorted((a, z, k) for (a, z), k in want.items())
+        counted += sum(k for *_, k in among)
+        # Their edges out of the piece, to each finest block, or from a node, to each node
+        want = Counter()
+        for s, t in edges:
+            for x, y, way in [(s, t, 0), (t, s, 1)]:
+                if x in child_of and y not in in_block[b]:
+                    c = child_of[x]
+                    node = y if c >= len(blocks) else None
+                    want[(c, home[y], node, way if graph.is_directed() else 0)] += 1
+        got = Counter()
+        for c, block, node, frm, into in outside:
+            got[(c, block, node, 0)] += frm
+            got[(c, block, node, 1)] += into
+        assert +got == want
+    # Each edge once: in the finest piece both ends are in, or between top blocks
+    across = sum(1 for s, t in edges if chain(s)[-1] != chain(t)[-1])
+    assert counted + across == len(edges)
+
+
+class TestBlockTree:
+    @pytest.mark.parametrize("most", [2, 12, 40, 1000])
+    def test_pieces_match_a_hand_count(self, most):
+        graph = _planted()
+        # Two top blocks of four groups each, split down to `most` nodes or fewer
+        group = graph.get_node_attrs("group")
+        members = (list(group), [g // 4 for g in group.values()])
+        tree = block_tree(graph._graph, block_summary(graph._graph, members)[5], level_max=most)
+        _check_tree(graph, tree, members, most)
+        # No piece has more children than a split gives
+        assert all(
+            len(blocks) + len(nodes) <= most
+            for blocks, nodes, *_ in map(tree.piece, range(len(tree)))
+        )
+        if most == 1000:
+            assert len(tree) == 2
+        else:
+            assert all(tree.piece(t)[0] for t in tree.top())
+
+    def test_the_top_is_the_summary(self):
+        graph = ec.les_miserables()
+        sizes, inside, hubs, _, _, blocks = block_summary(graph._graph)
+        tree = block_tree(graph._graph, blocks, level_max=5)
+        _, _, tree_sizes, tree_inside, tree_hubs = tree.blocks()
+        top = tree.top()
+        assert [tree_sizes[t] for t in top] == sizes
+        assert [tree_inside[t] for t in top] == inside
+        assert [tree_hubs[t] for t in top] == hubs
+        partition = graph.cmty_louvain(return_dict=True)
+        _check_tree(graph, tree, (list(partition), list(partition.values())), 5)
+
+    def test_directed_parallel_and_self_loops(self):
+        graph = ec.Graph(directed=True).add_nodes(range(_planted().count_nodes()))
+        graph.add_edges([(s, t) for _, s, t in _planted().get_edges_as_tuples()])
+        graph.add_edges([(1, 2), (2, 1), (3, 3), (5, 200), (200, 5), (200, 5)])
+        tree = block_tree(graph._graph, block_summary(graph._graph)[5], level_max=20)
+        # Louvain's blocks, as cmty_louvain() won't take a directed graph
+        parent, *_ = tree.blocks()
+        ids, homes = tree.homes()
+        top = {block: t for t, block in enumerate(tree.top())}
+        for i, b in enumerate(homes):
+            while parent[b] is not None:
+                b = parent[b]
+            homes[i] = top[b]
+        assert len(top) > 1
+        _check_tree(graph, tree, (ids, homes), 20)
+
+    def test_given_levels(self):
+        graph = _planted()
+        group = graph.get_node_attrs("group")
+        members = (list(group), [0] * len(group))
+        # The groups as a level below one top block, but for the nodes of the last, in none
+        level = [g if g < 7 else None for g in group.values()]
+        tree = block_tree(
+            graph._graph, block_summary(graph._graph, members)[5], [level], level_max=30
+        )
+        _check_tree(graph, tree, members, 30)
+        blocks, nodes, _, _ = tree.piece(0)
+        assert nodes == sorted(n for n, g in group.items() if g == 7)
+        _, _, sizes, _, _ = tree.blocks()
+        # A group of more than 30 is split again
+        assert sorted(sizes[c] for c in blocks) == sorted(
+            Counter(g for g in group.values() if g < 7).values()
+        )
+        for c in blocks:
+            if sizes[c] > 30:
+                assert not tree.piece(c)[1] and tree.piece(c)[0]
+
+    def test_nodes_left_out_of_the_blocks(self):
+        graph = _directed()
+        members = ([1, 2, 3, 4], [0, 0, 1, 1])
+        tree = block_tree(graph._graph, block_summary(graph._graph, members)[5])
+        _check_tree(graph, tree, members, 100)
+        assert tree.homes() == ([1, 2, 3, 4], [0, 0, 1, 1])
+
+    def test_it_is_the_same_each_time(self):
+        graph = _planted(seed=3)
+        blocks = block_summary(graph._graph)[5]
+        trees = [block_tree(graph._graph, blocks, level_max=15) for _ in range(2)]
+        assert [[t.piece(b) for b in range(len(t))] for t in trees] == [
+            [trees[0].piece(b) for b in range(len(trees[0]))]
+        ] * 2
+
+    def test_its_arguments_are_checked(self):
+        graph = _directed()
+        blocks = block_summary(graph._graph)[5]
+        with pytest.raises(ValueError, match="level_max must be 2 or more, not 1"):
+            block_tree(graph._graph, blocks, level_max=1)
+        with pytest.raises(ValueError, match="resolution must be a positive number"):
+            block_tree(graph._graph, blocks, resolution=0.0)
+        with pytest.raises(ValueError, match="for each of the 5 nodes, not 2"):
+            block_tree(graph._graph, blocks, [[0, 1]])
+        twice = block_summary(graph._graph, ([1, 1], [0, 1]))[5]
+        with pytest.raises(ValueError, match="the node 1 is in more than one"):
+            block_tree(graph._graph, twice)
+        with pytest.raises(IndexError, match="no block 99"):
+            block_tree(graph._graph, blocks).piece(99)
 
 
 class TestCommunities:
