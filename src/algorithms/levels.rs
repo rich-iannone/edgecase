@@ -3,12 +3,16 @@
 //! enough to lay out and draw at once.
 
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use crate::algorithms::community_detection::louvain_of_pairs;
 use crate::algorithms::contraction::Blocks;
 use crate::graph::Graph;
+use crate::layout::forces::forces_from;
+use crate::layout::nested::{place, PIECE_FORCES};
+use crate::utils::Seed;
 
 /// The most nodes that a block has as children before they are split into blocks of their own,
 /// and the most children that a split gives a piece: as many as the force layout lays out in
@@ -16,7 +20,7 @@ use crate::graph::Graph;
 pub const LEVEL_MAX: usize = 20_000;
 
 /// No block: the parent of a block at the top, and the block of a node outside the tree
-const NONE: usize = usize::MAX;
+pub(crate) const NONE: usize = usize::MAX;
 
 /// The seed of each Louvain split, as `block_summary()`'s
 const SEED: u64 = 42;
@@ -550,6 +554,46 @@ impl BlockTree {
             })
             .collect();
         Ok((piece.blocks.clone(), nodes, piece.edges.clone(), outside))
+    }
+
+    /// The places of each block's children in its disc (see `layout::nested`), with the top
+    /// blocks' discs at the middles `x`, `y` and radii `r`, in the order of `top()` (as the
+    /// summary's plot draws them). The children of block `b`, as `piece(b)` has them (its child
+    /// blocks, then its child nodes), are from `offsets[b]` to `offsets[b + 1]` of the middles
+    /// `xs`, `ys` and radii `rs`, relative to the block's disc: its middle at 0 and its radius
+    /// 1. The pieces are laid out under `forces` (over `PIECE_FORCES`) from `seed`, or at random
+    /// without one.
+    #[pyo3(signature = (x, y, r, seed=None, forces=None))]
+    #[allow(clippy::type_complexity)]
+    fn positions(
+        &self,
+        py: Python<'_>,
+        x: Vec<f64>,
+        y: Vec<f64>,
+        r: Vec<f64>,
+        seed: Option<Seed>,
+        forces: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<(Vec<usize>, Vec<f64>, Vec<f64>, Vec<f64>)> {
+        let k = self.top.len();
+        if x.len() != k || y.len() != k || r.len() != k {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "x, y and r: one for each of the {k} top blocks, not {}, {} and {}",
+                x.len(),
+                y.len(),
+                r.len()
+            )));
+        }
+        if x.iter().chain(&y).chain(&r).any(|v| !v.is_finite()) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "x, y and r must be finite",
+            ));
+        }
+        let forces = forces_from(PIECE_FORCES, forces)?;
+        let seed = seed.map_or_else(rand::random, u64::from);
+        let top: Vec<([f64; 2], f64)> = (0..k).map(|i| ([x[i], y[i]], r[i])).collect();
+        let out = py.allow_threads(|| place(self, &top, forces, seed));
+        let (xs, ys) = out.at.iter().map(|p| (p[0], p[1])).unzip();
+        Ok((out.offsets, xs, ys, out.radius))
     }
 }
 
