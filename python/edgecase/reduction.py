@@ -99,29 +99,38 @@ def reduced(graph: Any, reduce: Any) -> Tuple[Any, Dict[str, Any]]:
     return summary, note
 
 
-def level_chunks(scene: Any, graph: Any, opened: Dict[str, Any], seed: Any, forces: Any) -> bytes:
-    """The chunks of the levels that the summary `scene` of `graph` opens into in the viewer (see
-    `_core.level_chunks()`), from what `reduced()` notes under `"open"`: the tree of blocks under
-    the summary's (`_core.block_tree()`), its pieces laid out in the scene's discs from `plot()`'s
-    `seed` under its `forces` (but those of a cluster, which the blocks have none of), each block
-    named by its summary's name, its value of the level of `"by"` that made it, or its hub."""
-    tree = rust.block_tree(
+def level_tree(graph: Any, opened: Dict[str, Any]) -> Any:
+    """The tree of blocks under the summary of `graph` (`_core.block_tree()`), from what
+    `reduced()` notes under `"open"`, which the viewer's levels are made from."""
+    return rust.block_tree(
         graph._graph, opened["blocks"], opened["levels"] or None, LEVEL_MAX, opened["resolution"]
     )
+
+
+def level_chunks(
+    scene: Any, graph: Any, opened: Dict[str, Any], tree: Any, seed: Any, forces: Any
+) -> Tuple[bytes, List[Optional[str]]]:
+    """The chunks of the levels that the summary `scene` of `graph` opens into in the viewer, and
+    their tooltips (see `_core.level_chunks()`), from what `reduced()` notes under `"open"` and
+    its `tree` (see `level_tree()`): its pieces laid out in the scene's discs from `plot()`'s
+    `seed` under its `forces` (but those of a cluster, which the blocks have none of), each block
+    named by its summary's name, its value of the level of `"by"` that made it, or its hub."""
     top = tree.top()
     # The scene's nodes are the summary's, in the order of its IDs, as `opened` has them
     place = {b: i for i, b in enumerate(opened["order"])}
     drawn = [place.get(b) for b in range(len(top))]
     names: List[Optional[str]] = [None] * len(tree)
+    heads: List[Optional[str]] = [None] * len(tree)
     for b, i in place.items():
         names[top[b]] = opened["names"][i]
     for block, group in enumerate(tree.groups()):
         if group is not None:
             level, g = group
             names[block] = str(opened["values"][level][g])
+            heads[block] = opened["by"][level]
     cluster = ("cluster_by", "cluster_strength")
     pieces = {k: v for k, v in (forces or {}).items() if k not in cluster}
-    return rust.level_chunks(graph._graph, scene, tree, drawn, names, seed, pieces or None)
+    return rust.level_chunks(graph._graph, scene, tree, drawn, names, heads, seed, pieces or None)
 
 
 def backdrop_anchors(summary: Any, note: Dict[str, Any]) -> Optional[Tuple[List[int], Any]]:
@@ -480,6 +489,7 @@ def _communities(
         scene = [shown_as[nid] for nid in summary.get_node_ids(limit=None)]
         note["open"] = {
             "blocks": blocks,
+            "by": below,
             "levels": [groups for groups, _ in levels],
             "values": [of_groups for _, of_groups in levels],
             "resolution": split,
