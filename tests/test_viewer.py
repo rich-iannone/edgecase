@@ -9,6 +9,7 @@ import gzip
 import hashlib
 import html as html_mod
 import json
+import random
 import re
 import shutil
 import struct
@@ -17,6 +18,7 @@ import sys
 from pathlib import Path
 
 import edgecase as ec
+import edgecase.reduction as reduction
 import edgecase.svg_renderer as svg_renderer
 import pytest
 from edgecase._core import Scene
@@ -395,7 +397,7 @@ def test_the_viewers_look():
     shader = js[js.index("const LINK_VS") : js.index("const LINK_FS")]
     assert "HEAD_GROW" in shader and "HEAD_GAIN" in shader and "rb / (4.0 * base)" in shader
     points = js[js.index("const POINT_VS") : js.index("const POINT_FS")]
-    assert "min(st.y, 0.5 * nd.z)" in points
+    assert "min(st.y * u_line, 0.5 * nd.z * u_unit)" in points
 
 
 def test_the_viewer_shows_full_screen():
@@ -1041,7 +1043,7 @@ def test_the_viewers_budget_follows_its_frames_times(tmp_path):
     # all drawn
     assert out["slow"] == [37_500, 20_000, 20_000] and out["few"] == [5_000]
     # It is used: the frames are timed, and the shaders compile without waiting where they can
-    assert "frameBudget(BUDGET, BUDGET_MIN, header.edges)" in js and "budget.frame(" in js
+    assert "frameBudget(BUDGET, BUDGET_MIN, levels ?" in js and "budget.frame(" in js
     assert '"KHR_parallel_shader_compile"' in js and "COMPLETION_STATUS_KHR" in js
 
 
@@ -1104,6 +1106,231 @@ def test_the_viewer_reads_a_summarys_levels(tmp_path):
         assert lengths == counts
     # The viewer keeps them, as it mounts
     assert 'levelChunks(header.levels, root.querySelector?.("script.ec-chunks") ?? null)' in js
+
+
+# A summary's scene with blocks open, for each case of them (how far each is open): each edge's
+# ends (a block, a node of the graph by its ID, or a node of the scene), links, edge of the scene,
+# kinds, opacity and opacity in full, and the nodes' places and fades; and the blocks wanted for
+# each view, with those closed by a click that are left so
+_OPEN = """
+import { readFileSync } from "node:fs";
+const { payload, index, text, cases, views } = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const data = parse(fromBase64(payload).buffer);
+data.hidden = 0;
+const levels = levelChunks(index, { textContent: text }), tree = levelTree(levels);
+const n = data.header.nodes;
+function who(s, k) {
+  if (s.block[k] >= 0) return ["b", s.block[k]];
+  if (k < n) return ["s", k];
+  const b = s.block[s.up[k]], c = levels.chunk(b);
+  return ["n", c.node_id[k - s.first.get(b) - c.header.blocks]];
+}
+const out = cases.map((open) => {
+  const s = levelScene(data, levels, tree, new Map(open), { width: 2, color: 0, opacity: 0.5, bow: 0 });
+  placeLevels(s, new Map(open));
+  const edges = Array.from(s.src, (a, q) => [who(s, a), who(s, s.tgt[q]), s.links[q], s.edgeBase[q], s.kinds[q],
+    s.opacity[q], s.gain[q], s.src[q], s.tgt[q]]);
+  const col = (c) => Array.from(c);
+  return { edges, n: s.header.nodes, up: col(s.up), block: col(s.block), x: col(s.x), y: col(s.y), r: col(s.r),
+    rel: col(s.rel), hidden: col(s.hidden) };
+});
+const wants = views.map(([v, pinned, shut, open]) => {
+  const closed = new Set(shut), want = levelWant(data, levels, v, new Set(pinned), closed, new Map(open));
+  return [[...want], [...closed]];
+});
+console.log(JSON.stringify({ out, wants }));
+"""  # noqa: E501
+
+
+def _chunks_of(html):
+    """A summary's payload header and columns, and each block's chunk (or None), with the
+    payload and the chunks' script."""
+    payload = re.search(r'class="ec-payload">([^<]+)<', html).group(1)
+    text = re.search(r'class="ec-chunks">([^<]+)<', html).group(1)
+    header, columns = _payload(base64.b64decode(payload))
+    for name, value in header["constants"].items():
+        columns.setdefault(name, (value,) * header["nodes"])
+    chunks = []
+    for at in header["levels"]["chunks"]:
+        if not at:
+            chunks.append(None)
+            continue
+        chunk, part = _payload(base64.b64decode(text)[at[0] : at[0] + at[1]])
+        for name, value in chunk["constants"].items():
+            count = "nodes" if name.startswith("node_id") else "children"
+            part.setdefault(name, (value,) * chunk[count])
+        chunks.append((chunk, part))
+    return payload, text, header, columns, chunks
+
+
+def _drawn_between(graph, index, chunks, open_):
+    """The edges drawn with the blocks of `open_` open, as the graph's edges between what is drawn
+    of their ends: the outermost block closed that holds one, or else the node."""
+    home = {}
+    for b, chunk in enumerate(chunks):
+        if chunk:
+            home.update(dict.fromkeys(chunk[1]["node_id"][: chunk[0]["nodes"]], b))
+
+    def rep(v):
+        chain, b = [], home[v]
+        while b is not None:
+            chain.append(b)
+            b = index["parent"][b]
+        return next((("b", b) for b in reversed(chain) if b not in open_), ("n", v))
+
+    drawn = {}
+    for _, u, v in graph.get_edges_as_tuples():
+        if u in home and v in home and rep(u) != rep(v):
+            pair = (rep(u), rep(v))
+            pair = pair if graph.is_directed() else tuple(sorted(pair))
+            drawn[pair] = drawn.get(pair, 0) + 1
+    return drawn
+
+
+def _levels_graphs():
+    """Graphs whose summaries open: Les Miserables' communities, split down to the characters,
+    and a known hierarchy of 4 groups of 4 subgroups, undirected and directed, most edges
+    within a subgroup and fewer across a group and across the graph."""
+    yield ec.les_miserables(), {}
+    for directed in (False, True):
+        rng = random.Random(3)
+        graph = ec.Graph(directed=directed).add_nodes(range(240))
+        ids = list(range(1, 241))
+        graph.set_node_attrs("group", {v: (v - 1) // 60 for v in ids})
+        graph.set_node_attrs("subgroup", {v: (v - 1) // 15 for v in ids})
+        pairs = set()
+        while len(pairs) < 900:
+            a, u = rng.choice(ids), rng.random()
+            span = 240 if u < 0.15 else 60 if u < 0.4 else 15
+            lo = (a - 1) // span * span
+            b = rng.randint(lo + 1, lo + span)
+            if a != b:
+                pairs.add((a, b))
+        graph.add_edges(sorted(pairs))
+        yield graph, {"by": ["group", "subgroup"]}
+
+
+@pytest.mark.skipif(NODE is None, reason="needs node")
+def test_a_summarys_blocks_open_with_each_edge_drawn_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(reduction, "LEVEL_MAX", 5)
+    js = (Path(svg_renderer.__file__).parent / "static" / "viewer.js").read_text()
+    parts = []
+    for start, end in [
+        ("const BUDGET_MIN = ", ";\n"),
+        ("const at = (col, i) =>", ";\n"),
+        ("function ecv1(buffer) {", "\n}\n"),
+        ("export function parse(buffer) {", "\n}\n"),
+        ("const CHUNK_COLUMNS = {", "\n};\n"),
+        ("function parseChunk(buffer) {", "\n}\n"),
+        ("function levelChunks(index, script) {", "\n}\n"),
+        ("const fromBase64 = (text) => {", "\n};\n"),
+        ("function shuffled(m) {", "\n}\n"),
+    ]:
+        at = js.index(start)
+        parts.append(js[at : js.index(end, at) + len(end)])
+    # From the constants of opening to `placeLevels()`
+    at = js.index("const OPEN_PX = ")
+    parts.append(js[at : js.index("\n}\n", js.index("function placeLevels(")) + 3])
+    (script := tmp_path / "open.mjs").write_text("".join(parts).replace("export ", "") + _OPEN)
+    rng = random.Random(1)
+    for graph, reduce in _levels_graphs():
+        reduce = {"to": "communities", "open": True, **reduce}
+        html = graph.plot(reduce=reduce, backend="viewer", seed=1)
+        payload, text, header, columns, chunks = _chunks_of(html._repr_html_())
+        index, n = header["levels"], header["nodes"]
+        parent = index["parent"]
+        tops = [b for b in index["top"] if b is not None and chunks[b]]
+        drawable = [b for b, chunk in enumerate(chunks) if chunk]
+        assert len(drawable) > len(tops) > 1
+        # Its parent before it, as the blocks are numbered
+        assert all(p is None or p < b for b, p in enumerate(parent))
+        # The top blocks, all of them, some at random (each with its parent), and some half open
+        cases = [{b: 1 for b in tops}, {b: 1 for b in drawable}]
+        for _ in range(3):
+            some = {}
+            for b in drawable:
+                if (parent[b] is None or parent[b] in some) and rng.random() < 0.6:
+                    some[b] = 1
+            cases.append(some)
+        cases.append({b: rng.choice([0.3, 1]) for b in drawable})
+        cases.append({b: 0.5 if parent[b] is None else 1 for b in drawable})
+        # Views of the largest top block's disc, as large as (its radius) 100, 50 or 20 pixels,
+        # and away from it
+        big = max(range(n), key=lambda i: columns["r"][i] if index["top"][i] is not None else -1)
+        b0 = index["top"][big]
+        x, y, r = (columns[c][big] for c in "xyr")
+
+        def view(size, dx=0.0):
+            return {"cx": x + dx, "cy": y, "px": size / r, "cw": 800, "ch": 600}
+
+        views = [
+            [view(100), [], [], []], [view(50), [], [], []], [view(50), [], [], [[b0, 1]]],
+            [view(20), [], [], [[b0, 1]]], [view(1), [b0], [], []], [view(100), [], [b0], []],
+            [view(20), [], [b0], []], [view(100, 1000 * r), [], [], []],
+        ]  # fmt: skip
+        arg = {"payload": payload, "index": index, "text": text, "views": views}
+        arg["cases"] = [list(c.items()) for c in cases]
+        (tmp_path / "arg.json").write_text(json.dumps(arg))
+        run = subprocess.run(
+            [NODE, script, tmp_path / "arg.json"], capture_output=True, text=True, check=True
+        )
+        out = json.loads(run.stdout)
+        for case, got in zip(cases, out["out"]):
+            steady = set()
+            for b in sorted(case):
+                if case[b] >= 1 and (parent[b] is None or parent[b] in steady):
+                    steady.add(b)
+            edges = []
+            for a, b, links, own, kind, opacity, gain, s, t in got["edges"]:
+                pair = (tuple(a), tuple(b))
+                ends = pair if graph.is_directed() else tuple(sorted(pair))
+                edges.append((ends, links, own, kind))
+            # Each edge between two ends once, and kinds of both only while some blocks move
+            assert len({e[0] for e in edges}) == len(edges)
+            assert {e[3] for e in edges} <= ({1} if steady == set(case) else {1, 2, 3})
+            for tag, held in ((1, set(case)), (2, steady)):
+                want = _drawn_between(graph, index, chunks, held)
+                if tag == 2 and steady == set(case):
+                    continue
+                mine = [e for e in edges if e[3] & tag]
+                assert {e[0] for e in mine} == set(want)
+                # The graph's edges between the summary's blocks closed are the summary's own,
+                # and the others are each counted once
+                for pair, links, own, kind in mine:
+                    top = all(p[0] == "b" and parent[p[1]] is None for p in pair)
+                    assert (own >= 0) == top
+                    if not top and (kind == tag or kind == 3):
+                        assert links == want[pair]
+            # The children where their parents' discs open, and the discs open faded
+            up, block, xs, ys, rs, rel = (got[k] for k in ("up", "block", "x", "y", "r", "rel"))
+            grown = [1.0] * got["n"]
+            for k in range(n, got["n"]):
+                u, p = up[k], case[block[up[k]]]
+                assert xs[k] == pytest.approx(xs[u] + rs[u] * rel[3 * k] * p, abs=1e-6)
+                assert ys[k] == pytest.approx(ys[u] + rs[u] * rel[3 * k + 1] * p, abs=1e-6)
+                assert rs[k] == pytest.approx(rs[u] * rel[3 * k + 2] * p, abs=1e-6)
+                grown[k] = grown[u] * p
+            for k, b in enumerate(block):
+                if b in case:
+                    assert got["hidden"][k] == pytest.approx(0.92 * case[b])
+            # The edges drawn open fade in with their ends, and those drawn closed fade out
+            closing = [1 - case[b] if b in case else 1 for b in block]
+            for _, _, _, _, kind, opacity, gain, s, t in got["edges"]:
+                fade = {1: min(grown[s], grown[t]), 2: min(closing[s], closing[t]), 3: 1}[kind]
+                assert opacity == pytest.approx(gain * fade, abs=1e-6)
+        # A block opens drawn past 64 pixels, and closes below 32; one opened by a click opens
+        # at any size, and one closed by one stays so until drawn below 32 pixels; none opens
+        # out of view
+        wants = out["wants"]
+        (big100, _), (big50, _), (open50, _), (open20, _) = wants[:4]
+        (pinned, _), (shut100, left100), (shut20, left20), (away, _) = wants[4:]
+        assert b0 in big100 and b0 not in big50 and b0 in open50 and b0 not in open20
+        assert b0 in pinned and set(pinned) == {b0}
+        assert b0 not in shut100 and left100 == [b0] and left20 == [] and b0 not in shut20
+        assert b0 not in away
+        # Each wanted with its parent, and its parent first
+        for want, _ in out["wants"]:
+            assert all(parent[b] is None or parent[b] in want[: want.index(b)] for b in want)
 
 
 def _kernel(monkeypatch, kernel=True):
