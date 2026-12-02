@@ -115,6 +115,34 @@ def level_chunks(
     its `tree` (see `level_tree()`): its pieces laid out in the scene's discs from `plot()`'s
     `seed` under its `forces` (but those of a cluster, which the blocks have none of), each block
     named by its summary's name, its value of the level of `"by"` that made it, or its hub."""
+    drawn, names, heads, pieces = _level_args(opened, tree, forces)
+    return rust.level_chunks(graph._graph, scene, tree, drawn, names, heads, seed, pieces)
+
+
+def open_levels(
+    scene: Any,
+    graph: Any,
+    opened: Dict[str, Any],
+    tree: Any,
+    seed: Any,
+    forces: Any,
+    paths: List[List[str]],
+    camera: Any,
+) -> None:
+    """The levels of the summary `scene` of `graph` opened in it for SVG and images, as the
+    viewer opens them at `camera` (see `_core.open_levels()`): the blocks that `paths` names, as
+    `view=`'s `"open"` does, and those large enough on screen, laid out as `level_chunks()` lays
+    them out."""
+    drawn, names, heads, pieces = _level_args(opened, tree, forces)
+    rust.open_levels(graph._graph, scene, tree, drawn, names, heads, camera, paths, seed, pieces)
+
+
+def _level_args(
+    opened: Dict[str, Any], tree: Any, forces: Any
+) -> Tuple[List[Optional[int]], List[Optional[str]], List[Optional[str]], Optional[dict]]:
+    """What the levels of a summary are made with, from what `reduced()` notes under `"open"`
+    and its `tree`: for each top block, the scene's node that draws it; each block's name and the
+    attribute whose value it is named by, if any; and the forces that lay out the pieces."""
     top = tree.top()
     # The scene's nodes are the summary's, in the order of its IDs, as `opened` has them
     place = {b: i for i, b in enumerate(opened["order"])}
@@ -130,7 +158,7 @@ def level_chunks(
             heads[block] = opened["by"][level]
     cluster = ("cluster_by", "cluster_strength")
     pieces = {k: v for k, v in (forces or {}).items() if k not in cluster}
-    return rust.level_chunks(graph._graph, scene, tree, drawn, names, heads, seed, pieces or None)
+    return drawn, names, heads, pieces or None
 
 
 def backdrop_anchors(summary: Any, note: Dict[str, Any]) -> Optional[Tuple[List[int], Any]]:
