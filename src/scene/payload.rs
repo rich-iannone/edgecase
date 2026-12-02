@@ -45,6 +45,10 @@
 // "border_width", "fill", "border" and "label_color", and the edges' "opacity", are as they are
 // before the perspective grows them and the depth fades them, and "node_level" has each node's
 // level with highlighting. The viewer orders the nodes by their depth, so there is no "order".
+//
+// A summary that opens (`plot(reduce={"to": "communities", "open": True})`) has "levels", the
+// index of its chunks (see `chunks.rs`), each of which is in the same format, with a header of
+// its own.
 use super::{css, Scene};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -52,7 +56,7 @@ use serde_json::{json, Map, Value};
 
 pub const MAGIC: &[u8; 4] = b"ECV1";
 
-enum Column {
+pub(crate) enum Column {
     F32(Vec<f32>),
     U32(Vec<u32>),
 }
@@ -75,11 +79,11 @@ impl Column {
     }
 }
 
-fn f32s(values: &[f64]) -> Column {
+pub(crate) fn f32s(values: &[f64]) -> Column {
     Column::F32(values.iter().map(|&v| v as f32).collect())
 }
 
-fn u32s(values: &[usize]) -> Column {
+pub(crate) fn u32s(values: &[usize]) -> Column {
     Column::U32(values.iter().map(|&v| v as u32).collect())
 }
 
@@ -205,6 +209,70 @@ pub fn payload(scene: &Scene) -> PyResult<Vec<u8>> {
         dark.push(css::parse(dk)?.to_vec());
     }
 
+    let fields = json!({
+        "version": 1,
+        "nodes": n,
+        "edges": m,
+        "directed": scene.directed,
+        "width": scene.width,
+        "height": scene.height,
+        "viewbox": [scene.viewbox.0, scene.viewbox.1, scene.viewbox.2, scene.viewbox.3],
+        "legend_w": scene.legend_w,
+        "legend_h": scene.legend_h,
+        "colors": {"light": light, "dark": dark},
+        "style": controls.map(|c| json!({
+            "node_size": c.node_size,
+            "edge_width": c.edge_width,
+            "edge_opacity": c.edge_opacity,
+            "curved": scene.curved,
+        })),
+        "labels": scene.labels.as_ref().map(|l| json!({
+            "font_size": l.font_size,
+            "show": l.show,
+            "limit": l.limit,
+            "auto": l.auto,
+        })),
+        "select": selection.map(|s| json!({
+            "accent": s.accent,
+            "accent_border": s.accent_border,
+            "muted": s.muted,
+            "muted_border": s.muted_border,
+            "label": s.label,
+            "muted_label": s.muted_label,
+            "edge": s.edge,
+            "node_colors": s.node_colors,
+            "edge_colors": s.edge_colors,
+        })),
+        "filters": controls.map(|_| filters.iter().zip(&filter_names).map(|(f, name)| json!({
+            "name": f.name,
+            "of": if f.edges { "edges" } else { "nodes" },
+            "column": name,
+            "min": f.min,
+            "max": f.max,
+            "integer": f.integer,
+            "missing": f.values.iter().filter(|v| v.is_nan()).count(),
+        })).collect::<Vec<_>>()),
+        "space": scene.space.as_ref().filter(|_| unseen.is_some()).map(|s| json!({
+            "center": s.center,
+            "radius": s.radius,
+            "yaw": s.yaw,
+            "pitch": s.pitch,
+        })),
+        "cluster": cluster.map(|(name, of)| json!({
+            "name": name,
+            "count": of.iter().max(),
+        })),
+        "levels": scene.levels,
+    });
+    let Value::Object(fields) = fields else {
+        unreachable!("the header is an object")
+    };
+    Ok(ecv1(fields, columns))
+}
+
+/// The bytes of `columns` in the payload's format, after a header of `fields`, with those
+/// columns that are all the same in it as "constants" and the places of the rest as "columns"
+pub(crate) fn ecv1(fields: Map<String, Value>, columns: Vec<(&str, Column)>) -> Vec<u8> {
     // The columns' places, after the header, which their places are in: the header's length
     // depends on the offsets, so they are counted from the start of the columns and moved
     // along by the header's length once that is known
@@ -233,63 +301,10 @@ pub fn payload(scene: &Scene) -> PyResult<Vec<u8>> {
                 json!({"type": kind, "offset": start + at, "length": len}),
             );
         }
-        json!({
-            "version": 1,
-            "nodes": n,
-            "edges": m,
-            "directed": scene.directed,
-            "width": scene.width,
-            "height": scene.height,
-            "viewbox": [scene.viewbox.0, scene.viewbox.1, scene.viewbox.2, scene.viewbox.3],
-            "legend_w": scene.legend_w,
-            "legend_h": scene.legend_h,
-            "colors": {"light": light, "dark": dark},
-            "style": controls.map(|c| json!({
-                "node_size": c.node_size,
-                "edge_width": c.edge_width,
-                "edge_opacity": c.edge_opacity,
-                "curved": scene.curved,
-            })),
-            "labels": scene.labels.as_ref().map(|l| json!({
-                "font_size": l.font_size,
-                "show": l.show,
-                "limit": l.limit,
-                "auto": l.auto,
-            })),
-            "select": selection.map(|s| json!({
-                "accent": s.accent,
-                "accent_border": s.accent_border,
-                "muted": s.muted,
-                "muted_border": s.muted_border,
-                "label": s.label,
-                "muted_label": s.muted_label,
-                "edge": s.edge,
-                "node_colors": s.node_colors,
-                "edge_colors": s.edge_colors,
-            })),
-            "filters": controls.map(|_| filters.iter().zip(&filter_names).map(|(f, name)| json!({
-                "name": f.name,
-                "of": if f.edges { "edges" } else { "nodes" },
-                "column": name,
-                "min": f.min,
-                "max": f.max,
-                "integer": f.integer,
-                "missing": f.values.iter().filter(|v| v.is_nan()).count(),
-            })).collect::<Vec<_>>()),
-            "space": scene.space.as_ref().filter(|_| unseen.is_some()).map(|s| json!({
-                "center": s.center,
-                "radius": s.radius,
-                "yaw": s.yaw,
-                "pitch": s.pitch,
-            })),
-            "cluster": cluster.map(|(name, of)| json!({
-                "name": name,
-                "count": of.iter().max(),
-            })),
-            "constants": constants,
-            "columns": cols,
-        })
-        .to_string()
+        let mut header = fields.clone();
+        header.insert("constants".to_string(), Value::Object(constants.clone()));
+        header.insert("columns".to_string(), Value::Object(cols));
+        Value::Object(header).to_string()
     };
     // The offsets grow the header by a digit now and then, so this settles in a few rounds
     let mut header = header_for(0);
@@ -319,5 +334,5 @@ pub fn payload(scene: &Scene) -> PyResult<Vec<u8>> {
                 .for_each(|x| out.extend_from_slice(&x.to_le_bytes())),
         }
     }
-    Ok(out)
+    out
 }
