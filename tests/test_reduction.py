@@ -8,6 +8,8 @@ import re
 from collections import Counter
 
 import edgecase as ec
+import edgecase.reduction as reduction
+import edgecase.svg_renderer as svg_renderer
 import pytest
 from edgecase._core import (
     Scene,
@@ -21,6 +23,7 @@ from edgecase.reduction import _count, _of, reduce_options, reduced
 from edgecase.svg_renderer import BACKDROP_COLORS
 
 from tests.test_raster import FILL, LIGHTS, PAIRS, _decode, _pixel, _rgb
+from tests.test_viewer import _payload
 
 
 def _counts(graph, block_of):
@@ -236,6 +239,14 @@ class TestBlockTree:
         for c in blocks:
             if sizes[c] > 30:
                 assert not tree.piece(c)[1] and tree.piece(c)[0]
+        # The level's blocks have their groups, and Louvain's and the top none
+        groups = tree.groups()
+        assert groups[0] is None
+        for c in blocks:
+            members = set(tree.piece(c)[1]).union(*(tree.piece(d)[1] for d in tree.piece(c)[0]))
+            level, g = groups[c]
+            assert level == 0 and {group[v] for v in members} == {g}
+            assert all(groups[d] is None for d in tree.piece(c)[0])
 
     def test_nodes_left_out_of_the_blocks(self):
         graph = _directed()
@@ -453,6 +464,16 @@ class TestCommunities:
             ({"to": "sample", "by": "nope"}, ValueError, "no node has a value of 'nope'"),
             ({"to": "core", "backdrop": 1}, TypeError, "'backdrop' must be True or False"),
             ({"to": "communities", "backdrop": "yes"}, TypeError, "'backdrop'"),
+            ({"to": "communities", "open": 1}, TypeError, "'open' must be True or False"),
+            ({"to": "core", "open": True}, ValueError, "'core' has none"),
+            ({"to": "sample", "open": False}, ValueError, "'sample' has none"),
+            ({"to": "communities", "by": []}, TypeError, "or a list of them"),
+            ({"to": "communities", "by": ["faction", 3]}, TypeError, "or a list of them"),
+            (
+                {"to": "communities", "by": ["faction", "club"]},
+                ValueError,
+                "with 'open': True; use 'faction' alone",
+            ),
         ],
     )
     def test_bad_reduce_raises(self, reduce, error, match):
@@ -462,7 +483,7 @@ class TestCommunities:
     def test_options_take_defaults(self):
         assert reduce_options("communities") == (
             "communities",
-            {"by": None, "resolution": 1.0, "max": 500, "backdrop": False},
+            {"by": None, "resolution": 1.0, "max": 500, "open": False, "backdrop": False},
         )
         assert reduce_options("core") == ("core", {"k": None, "max": 20_000, "backdrop": False})
         assert reduce_options({"to": "ego", "radius": 2}) == (
@@ -839,6 +860,42 @@ class TestPlot:
         assert arg in (tmp_path / "explore.html").read_text()
 
 
+def _chunk(data):
+    """A chunk's header and columns, a column left out of it filled with its value."""
+    header, columns = _payload(data)
+    counts = {
+        "children": ["x", "y", "r", "size", "fill", "border", "label_color", "label_order"],
+        "blocks": ["block"],
+        "nodes": ["node_id", "node_id_hi"],
+        "edges": ["src", "tgt", "links"],
+        "outside": ["out_child", "out_block", "out_node", "out_from", "out_into"],
+    }
+    for count, names in counts.items():
+        for name in names:
+            if name in header["constants"]:
+                columns[name] = (header["constants"][name],) * header[count]
+    return header, columns
+
+
+def _opened(graph, reduce=None, **arguments):
+    """The viewer's plot of `graph`'s summary of communities that opens (with the options of
+    `reduce`): its payload's header and columns, with constants filled in, and each block's
+    chunk (or None)."""
+    reduce = {"to": "communities", "open": True, **(reduce or {})}
+    html = graph.plot(reduce=reduce, backend="viewer", **arguments)._repr_html_()
+    payload = re.search(r'class="ec-payload">([^<]+)<', html).group(1)
+    header, columns = _payload(base64.b64decode(payload))
+    for name, value in header["constants"].items():
+        columns.setdefault(name, (value,) * header["nodes"])
+    data = re.search(r'class="ec-chunks">([^<]+)<', html).group(1)
+    # Each chunk is a run of the base64 that decodes alone
+    chunks = [
+        at and _chunk(base64.b64decode(data[at[0] // 3 * 4 : (at[0] + at[1]) // 3 * 4]))
+        for at in header["levels"]["chunks"]
+    ]
+    return header, columns, chunks
+
+
 def _texts(markup):
     return re.findall(r"<text [^>]*>([^<]*)</text>", markup)
 
@@ -846,6 +903,144 @@ def _texts(markup):
 def _note(texts, title):
     # The legend's note, from its title on
     return texts[texts.index(title) :]
+
+
+class TestOpen:
+    def test_the_chunks_are_the_trees_pieces(self, monkeypatch):
+        monkeypatch.setattr(reduction, "LEVEL_MAX", 12)
+        graph = ec.les_miserables()
+        header, columns, chunks = _opened(graph, seed=1)
+        _, note = reduced(graph, {"to": "communities", "open": True})
+        tree = block_tree(graph._graph, note["open"]["blocks"], level_max=12)
+        index = header["levels"]
+        parent, _, sizes, inside, _ = tree.blocks()
+        assert (index["blocks"], index["seed"]) == (len(tree), 1)
+        assert (index["parent"], index["sizes"], index["inside"]) == (parent, sizes, inside)
+        assert index["top"] == [tree.top()[b] for b in note["open"]["order"]]
+        assert len(tree) > len(tree.top()) and all(chunks)
+
+        # Laid out in the scene's discs, relative to each
+        top = [index["top"].index(b) for b in tree.top()]
+        discs = [[columns[c][i] for i in top] for c in ("x", "y", "r")]
+        offsets, xs, ys, rs = tree.positions(*discs, seed=1)
+        ids, homes = tree.homes()
+        for b, (chunk, part) in enumerate(chunks):
+            blocks, nodes, edges, outside = tree.piece(b)
+            lo, hi = offsets[b], offsets[b + 1]
+            assert (chunk["block"], chunk["parent"]) == (b, parent[b])
+            assert (chunk["size"], chunk["inside"]) == (sizes[b], inside[b])
+            assert (chunk["blocks"], chunk["nodes"]) == (len(blocks), len(nodes))
+            assert part["block"] == tuple(blocks)
+            hi_ids = [v >> 32 for v in nodes]
+            assert (part["node_id"], part["node_id_hi"]) == (tuple(nodes), tuple(hi_ids))
+            for name, want in (("x", xs), ("y", ys), ("r", rs)):
+                assert part[name] == pytest.approx(want[lo:hi], abs=1e-6)
+            assert list(zip(part["src"], part["tgt"], part["links"])) == edges
+            # The links outside, with a node's place among its finest block's children
+            out = list(zip(*(part[c] for c in ("out_child", "out_block", "out_node"))))
+            out = [(*o, f, i) for o, f, i in zip(out, part["out_from"], part["out_into"])]
+            assert len(out) == len(outside) == chunk["outside"]
+            for (c, o, n, f, i), want in zip(out, outside):
+                node = want[2]
+                if node is None:
+                    assert n == 2**32 - 1
+                else:
+                    home = homes[ids.index(node)]
+                    assert node == chunks[home][1]["node_id"][n - len(tree.piece(home)[0])]
+                assert (c, o, f, i) == (want[0], want[1], want[3], want[4])
+            # The children named, the blocks first by their hubs, with those that link most first
+            hubs = [graph.get_label_from_id(tree.blocks()[4][c]) for c in blocks]
+            labels = [graph.get_label_from_id(v) for v in nodes]
+            assert chunk["names"] == hubs + labels
+            order = part["label_order"]
+            assert order[: len(blocks)] == tuple(range(len(blocks)))
+            assert sorted(order) == list(range(len(blocks) + len(nodes)))
+
+    def test_the_children_have_their_top_blocks_colors(self):
+        graph = ec.les_miserables()
+        header, columns, chunks = _opened(graph, seed=1)
+        index = header["levels"]
+        top_of = {b: i for i, b in enumerate(index["top"])}
+        for b, (_, part) in enumerate(chunks):
+            t = b
+            while index["parent"][t] is not None:
+                t = index["parent"][t]
+            for name in ("fill", "border", "label_color"):
+                assert set(part[name]) == {columns[name][top_of[t]]}
+
+    def test_levels_of_a_known_hierarchy(self):
+        graph = _planted()
+        group = graph.get_node_attrs("group")
+        graph.set_node_attrs("region", {v: f"r{g // 4}" for v, g in group.items()})
+        header, _, chunks = _opened(graph, {"by": ["region", "group"]}, seed=1)
+        index = header["levels"]
+        tops = sorted(index["top"])
+        assert len(tops) == 2
+        # Each region opens into its groups, named by their values, and each into its nodes
+        names = sorted(n for b in tops for n in chunks[b][0]["names"])
+        assert names == [str(g) for g in range(8)]
+        for b in tops:
+            for c in chunks[b][1]["block"]:
+                chunk, part = chunks[c]
+                assert chunk["blocks"] == 0
+                (g,) = {group[v] for v in part["node_id"]}
+                assert chunk["parent"] == b and str(g) in chunks[b][0]["names"]
+
+    def test_links_to_blocks_not_drawn_are_left_out(self):
+        graph = ec.les_miserables()
+        header, _, chunks = _opened(graph, {"max": 2}, seed=1)
+        index = header["levels"]
+        drawn = set()
+        for b in range(index["blocks"]):
+            t = b
+            while index["parent"][t] is not None:
+                t = index["parent"][t]
+            if t in index["top"]:
+                drawn.add(b)
+        assert len(index["top"]) == 2 and 0 < len(drawn) < index["blocks"]
+        assert {b for b, chunk in enumerate(chunks) if chunk} == drawn
+        assert all(set(chunks[b][1]["out_block"]) <= drawn for b in drawn)
+        assert any(chunks[b][0]["outside"] for b in drawn)
+
+    def test_the_same_with_a_seed(self):
+        graph = ec.les_miserables()
+        reduce = {"to": "communities", "open": True}
+        pages = [graph.plot(reduce=reduce, backend="viewer", seed=3)._repr_html_() for _ in "ab"]
+        chunks = [re.search(r'class="ec-chunks">([^<]+)<', page).group(1) for page in pages]
+        assert chunks[0] == chunks[1]
+        # Without one, a seed is drawn and noted
+        seeds = {_opened(graph)[0]["levels"]["seed"] for _ in "ab"}
+        assert len(seeds) == 2 and all(0 <= s < 2**53 for s in seeds)
+
+    def test_figures_and_other_viewers_draw_the_top_level(self, tmp_path):
+        graph = ec.les_miserables()
+        reduce = {"to": "communities", "open": True}
+        assert graph.plot(reduce=reduce, seed=1).svg == graph.plot(reduce="communities", seed=1).svg
+        assert (
+            graph.plot(reduce=reduce, seed=1, backend="png")._repr_png_()
+            == graph.plot(reduce="communities", seed=1, backend="png")._repr_png_()
+        )
+        # A viewer that doesn't open has no levels, nor does the viewer of a figure
+        html = graph.plot(reduce="communities", backend="viewer", seed=1)._repr_html_()
+        payload = re.search(r'class="ec-payload">([^<]+)<', html).group(1)
+        assert _payload(base64.b64decode(payload))[0]["levels"] is None
+        assert 'class="ec-chunks"' not in html
+        graph.plot(reduce=reduce, seed=1, explore=tmp_path / "explore.html")
+        assert 'class="ec-chunks"' not in (tmp_path / "explore.html").read_text()
+
+    def test_not_in_3d(self):
+        with pytest.raises(ValueError, match="opens the summary's blocks in 2D; use dim=2"):
+            ec.les_miserables().plot(
+                reduce={"to": "communities", "open": True}, backend="viewer", dim=3
+            )
+        # A figure in 3D draws the top level
+        ec.les_miserables().plot(reduce={"to": "communities", "open": True}, dim=3)
+
+    def test_a_large_page_says_how_much_the_levels_are(self, monkeypatch):
+        monkeypatch.setattr(svg_renderer, "NOTEBOOK_BYTES_MAX", 1000)
+        reduce = {"to": "communities", "open": True}
+        with pytest.warns(UserWarning, match="that its blocks open into are 0 MB of it"):
+            ec.les_miserables().plot(reduce=reduce, backend="viewer", seed=1)
 
 
 class TestNote:
