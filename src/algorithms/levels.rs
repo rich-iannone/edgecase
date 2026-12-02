@@ -37,10 +37,12 @@ pub struct Piece {
     /// `(a, a)`, and the edges inside a child block are in its own piece.
     pub edges: Vec<(usize, usize, u64)>,
     /// The children's edges to the nodes outside the piece, as `(child, block, node, from,
-    /// into)`, sorted: for a child block, those to each block, the finest that the node at the
-    /// other end is in, and `node` is `NONE`; for a child node, those to each node at the other
-    /// end (its place), with its finest block. `from` counts the edges from the child and `into`
-    /// those into it, all of them in `from` where the graph is undirected.
+    /// into)`, sorted by child: for a child block, those to each block, the finest that the node
+    /// at the other end is in, and `node` is `NONE`; for a child node, those to each node at the
+    /// other end (its place), with its finest block. A child block's edges to a node whose finest block
+    /// holds the piece are listed by the node, as a child node's are. `from` counts the edges
+    /// from the child and `into` those into it, all of them in `from` where the graph is
+    /// undirected.
     pub outside: Vec<(usize, usize, usize, u64, u64)>,
 }
 
@@ -333,8 +335,18 @@ pub fn build(
     let mut direct = vec![0u64; m];
     let mut ends_of = vec![0u64; n];
     let mut among: Vec<(u32, u32, u32)> = Vec::new();
-    // (piece, child, the node or block at the other end, the edge from the child)
-    let mut out: Vec<(u32, u32, u32, bool)> = Vec::new();
+    // (piece, child, whether the other end is a node, the node or block at the other end, the
+    // edge from the child). A child block's other end is the finest block of the node there, or
+    // the node itself where that block is above the piece, so that it is drawn where it is open.
+    let mut out: Vec<(u32, u32, bool, u32, bool)> = Vec::new();
+    let other = |piece: usize, node: bool, v: usize| {
+        let h = home[v];
+        if node || (h != NONE && h <= piece && piece < ends[h]) {
+            (true, v as u32)
+        } else {
+            (false, h as u32)
+        }
+    };
     for &(s, t, _) in pairs {
         ends_of[s] += 1;
         ends_of[t] += 1;
@@ -343,12 +355,12 @@ pub fn build(
         let (mut node_a, mut node_b) = (true, true);
         while a != b {
             if level_of(a) >= level_of(b) {
-                let other = if node_a { t } else { home[t] };
-                out.push((a as u32, ca as u32, other as u32, true));
+                let (is_node, o) = other(a, node_a, t);
+                out.push((a as u32, ca as u32, is_node, o, true));
                 (ca, node_a, a) = (block_slot[a], false, parent[a]);
             } else {
-                let other = if node_b { s } else { home[s] };
-                out.push((b as u32, cb as u32, other as u32, !directed));
+                let (is_node, o) = other(b, node_b, s);
+                out.push((b as u32, cb as u32, is_node, o, !directed));
                 (cb, node_b, b) = (block_slot[b], false, parent[b]);
             }
         }
@@ -387,17 +399,13 @@ pub fn build(
             .edges
             .push((a as usize, b as usize, run.len() as u64));
     }
-    out.sort_unstable_by_key(|&(p, c, o, _)| (p, c, o));
-    for run in out.chunk_by(|x, y| (x.0, x.1, x.2) == (y.0, y.1, y.2)) {
-        let (p, c, o, _) = run[0];
+    out.sort_unstable_by_key(|&(p, c, is_node, o, _)| (p, c, is_node, o));
+    for run in out.chunk_by(|x, y| (x.0, x.1, x.2, x.3) == (y.0, y.1, y.2, y.3)) {
+        let (p, c, is_node, o, _) = run[0];
         let piece = &mut pieces[p as usize];
-        let from = run.iter().filter(|e| e.3).count() as u64;
+        let from = run.iter().filter(|e| e.4).count() as u64;
         let (c, o) = (c as usize, o as usize);
-        let (block, node) = if c < piece.blocks.len() {
-            (o, NONE)
-        } else {
-            (home[o], o)
-        };
+        let (block, node) = if is_node { (home[o], o) } else { (o, NONE) };
         piece
             .outside
             .push((c, block, node, from, run.len() as u64 - from));
@@ -667,7 +675,8 @@ mod tests {
                 for &(s, t, _) in pairs {
                     for (x, y, from) in [(s, t, true), (t, s, false)] {
                         if holds(x) && !within(b, y) {
-                            let key = if c < nb {
+                            let h = tree.home[y];
+                            let key = if c < nb && !(h <= b && b < tree.ends[h]) {
                                 (tree.home[y], NONE)
                             } else {
                                 (tree.home[y], y)
