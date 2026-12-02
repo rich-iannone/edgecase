@@ -1247,6 +1247,117 @@ class TestComponentPacking:
             want = self._shelve_by_trying_every_width(widths, heights, 1.2, *frame, add_up)
             assert got == want, case
 
+    @staticmethod
+    def _rings(sizes, dim):
+        # Pieces that are rings of the given sizes (1 for a node alone), numbered in turn, and a
+        # layout of each as a ring
+        components, edges, start = [], [], 0
+        for size in sizes:
+            nodes = list(range(start, start + size))
+            components.append(nodes)
+            if size > 1:
+                edges += [(nodes[k], nodes[(k + 1) % size]) for k in range(size)]
+            start += size
+
+        def lay(nodes, piece):
+            turn = [2 * math.pi * j / len(nodes) for j in range(len(nodes))]
+            ring = [(math.cos(a), math.sin(a), 0.3 * (-1) ** j) for j, a in enumerate(turn)]
+            return {j: p[:dim] for j, p in enumerate(ring)}
+
+        return components, edges, lay
+
+    @staticmethod
+    def _middle(at, nodes):
+        return [sum(at[i][k] for i in nodes) / len(nodes) for k in range(len(at[nodes[0]]))]
+
+    def test_pieces_in_3d_are_packed_in_a_ball(self):
+        from edgecase.svg_renderer import _pack_components
+
+        components, edges, lay = self._rings([40, 12, 12, 6, 6, 6] + [1] * 400, 3)
+        at, _ = _pack_components(components, edges, 600.0, 400.0, lay, dim=3)
+        assert sorted(at) == list(range(482)) and all(len(p) == 3 for p in at.values())
+        # No two nodes of different pieces are nearer than the gap
+        piece = {i: k for k, comp in enumerate(components) for i in comp}
+        nodes = sorted(at)
+        for a in nodes:
+            for b in nodes[a + 1 :]:
+                if piece[a] != piece[b]:
+                    assert math.dist(at[a], at[b]) >= 1.2 * (1 - 1e-9), (a, b)
+        # The largest in the middle, and as deep as wide, not on a sheet
+        assert max(abs(v) for v in self._middle(at, components[0])) < 1e-9
+        spreads = []
+        for k in range(3):
+            values = [p[k] for p in at.values()]
+            mean = sum(values) / len(values)
+            spreads.append(sum((v - mean) ** 2 for v in values) / len(values))
+        assert min(spreads) / max(spreads) > 0.7
+
+    def test_pieces_in_3d_are_packed_by_cluster(self):
+        # The single nodes of a group make a ball of their own, a larger piece sits by that of
+        # the group most of its nodes are in, and a group with nodes in the pieces before sits
+        # by them
+        from edgecase.svg_renderer import _pack_components
+
+        components, edges, lay = self._rings([10] + [1] * 450, 3)
+        groups = [2] * 7 + [1] * 3 + [3] * 300 + [2] * 100 + [1] * 50
+        at, _ = _pack_components(components, edges, 600.0, 400.0, lay, dim=3, groups=groups)
+        # The nearest other single node is mostly of the same group (where the balls meet, a
+        # few fill the gaps of the other's side)
+        alone = range(10, 460)
+        same = [
+            groups[min((j for j in alone if j != i), key=lambda j: math.dist(at[i], at[j]))]
+            == groups[i]
+            for i in alone
+        ]
+        assert sum(same) >= 0.9 * len(same)
+
+        def gap_to(g, nodes):
+            return min(math.dist(at[i], at[j]) for i in nodes for j in alone if groups[j] == g)
+
+        # The ring by group 2's ball (its ball a little wider than it), and group 1's ball by
+        # the ring's nodes of group 1, not just anywhere
+        assert gap_to(2, range(10)) < 2.5
+        assert gap_to(1, range(7, 10)) < 2.0
+
+    def test_pieces_in_2d_are_shelved_by_cluster(self):
+        # Each group's pieces are shelved together, so the groups' boxes don't overlap
+        from edgecase.svg_renderer import _pack_components
+
+        components, edges, lay = self._rings([12, 10, 8, 6] + [1] * 30, 2)
+        groups = [0] * 36 + [0] * 30
+        groups[0:12] = [1] * 12
+        groups[12:22] = [2] * 10
+        groups[22:30] = [1] * 8
+        groups[30:36] = [2] * 6
+        for i in range(36, 66):
+            groups[i] = 1 if i % 2 else 2
+        at, _ = _pack_components(components, edges, 600.0, 400.0, lay, groups=groups)
+        boxes = []
+        for g in (1, 2):
+            xs = [at[i][0] for i in at if groups[i] == g]
+            ys = [at[i][1] for i in at if groups[i] == g]
+            boxes.append((min(xs), min(ys), max(xs), max(ys)))
+        a, b = boxes
+        assert a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1]
+        # Without groups, the packing is as it was
+        plain, _ = _pack_components(components, edges, 600.0, 400.0, lay)
+        assert plain != at
+
+    def test_ball_packer_rejects_bad_sizes(self):
+        from edgecase._core import BallPacker
+
+        packer = BallPacker(0.6)
+        assert packer.pack([]) == []
+        assert packer.pack([1.0]) == [(0.0, 0.0, 0.0)]
+        with pytest.raises(ValueError, match="not negative"):
+            packer.pack([-1.0])
+        with pytest.raises(ValueError, match="not negative"):
+            packer.pack([math.inf])
+        with pytest.raises(ValueError, match="near must be finite"):
+            packer.pack([1.0], (math.nan, 0.0, 0.0))
+        with pytest.raises(ValueError, match="least must be"):
+            BallPacker(0.0)
+
     def test_shelving_rejects_bad_sizes(self):
         from edgecase._core import shelve_pieces
 
