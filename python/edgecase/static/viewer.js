@@ -70,9 +70,9 @@ const el = (tag, className, text) => {
   return e;
 };
 
-// The payload's header and columns, as views of `buffer`; a column left out of it is a number.
-// The filters' columns are under their names in `header.filters`
-export function parse(buffer) {
+// The header of `buffer`, in the payload's format, and `column(name)`, a view of a column of it;
+// a column left out of it is a number, or null
+function ecv1(buffer) {
   const bytes = new Uint8Array(buffer);
   if (String.fromCharCode(...bytes.subarray(0, 4)) !== "ECV1") throw new Error("Not a viewer payload");
   const len = new DataView(buffer).getUint32(4, true);
@@ -82,12 +82,69 @@ export function parse(buffer) {
     if (!c) return header.constants[name] ?? null;
     return new (c.type === "f32" ? Float32Array : Uint32Array)(buffer, c.offset, c.length);
   };
+  return { header, column };
+}
+
+// The payload's header and columns, as views of `buffer`; a column left out of it is a number.
+// The filters' columns are under their names in `header.filters`
+export function parse(buffer) {
+  const { header, column } = ecv1(buffer);
   const names = ["x", "y", "z", "r", "fill", "border", "border_width", "border_opacity", "order", "node_level",
     "src", "tgt", "color", "width", "opacity", "bow", "loop_size", "level", "base_width", "label_order",
     "label_color", "node_id", "node_id_hi", "base_fill", "base_border", "base_color", "base_label_order",
     "node_key", "edge_key", "cluster"];
   for (const f of header.filters ?? []) names.push(f.column);
   return { header, ...Object.fromEntries(names.map((name) => [name, column(name)])) };
+}
+
+// The columns of a level's chunk (see `src/scene/chunks.rs`), under what they have one entry for:
+// the header's count of the children, the child blocks, the child nodes, the edges among them and
+// the links outside
+const CHUNK_COLUMNS = {
+  children: ["x", "y", "r", "size", "fill", "border", "label_color", "label_order"],
+  blocks: ["block"],
+  nodes: ["node_id", "node_id_hi"],
+  edges: ["src", "tgt", "links"],
+  outside: ["out_child", "out_block", "out_node", "out_from", "out_into"],
+};
+
+// A level's chunk: its header and columns, as views of `buffer`, with a column left out of it
+// filled with its value (but "label_color", which a plot without labels has none of)
+function parseChunk(buffer) {
+  const { header, column } = ecv1(buffer);
+  const out = { header };
+  for (const [count, names] of Object.entries(CHUNK_COLUMNS)) {
+    for (const name of names) {
+      const c = column(name);
+      if (typeof c === "number") {
+        out[name] = new ("xyr".includes(name) ? Float32Array : Uint32Array)(header[count]).fill(c);
+      } else if (c) out[name] = c;
+    }
+  }
+  return out;
+}
+
+// The levels of a summary that opens, from the index in its payload's header (`levels`) and the
+// page's script of their chunks (`ec-chunks`), all of them in it: the index, with `chunk(b)`, block
+// b's chunk, decoded the first time it is asked for and then kept, or null for a block not drawn.
+// Each chunk is a run of the script's base64 of its own, as its start and length are multiples of 3
+function levelChunks(index, script) {
+  if (!index) return null;
+  const kept = new Map();
+  let text = null;
+  return {
+    ...index,
+    chunk(b) {
+      const at = index.chunks[b];
+      if (!at || !script) return null;
+      if (!kept.has(b)) {
+        text ??= script.textContent.trim();
+        const run = text.slice((at[0] / 3) * 4, ((at[0] + at[1]) / 3) * 4);
+        kept.set(b, parseChunk(fromBase64(run).buffer));
+      }
+      return kept.get(b);
+    },
+  };
 }
 
 // A 3D scene's camera (`u_space`), as `src/scene/space.rs` has it: the target, the sines and
@@ -1303,6 +1360,8 @@ function addStyle(root) {
 export function mount(root, buffer, options = {}) {
   const data = parse(buffer);
   const { header } = data;
+  // The levels that a summary's blocks open into, decoded as they open
+  const levels = levelChunks(header.levels, root.querySelector?.("script.ec-chunks") ?? null);
   // The nodes that the legend hides, none at first
   data.hidden = 0;
   const tree = addStyle(root);
@@ -3837,6 +3896,7 @@ export function mount(root, buffer, options = {}) {
     filters: filterControls,
     search,
     flyTo,
+    levels,
     layout: {
       run: (alpha) => runSim(alpha),
       pause: pauseSim,
