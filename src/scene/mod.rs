@@ -8,6 +8,7 @@ mod css;
 mod geometry;
 mod highlight;
 mod labels;
+mod opened;
 mod overlay;
 mod palette;
 mod payload;
@@ -22,6 +23,7 @@ pub use backdrop::{draw_backdrop, Backdrop};
 pub use builder::SceneBuilder;
 pub use chunks::level_chunks;
 pub use highlight::{edge_ends, marked_edges, marked_nodes};
+pub use opened::open_levels;
 pub use shade::shade_stops;
 pub use tips::{tooltip_attrs, tooltip_table};
 
@@ -44,6 +46,15 @@ struct Nodes {
     order: Vec<usize>,
     // The tooltips, as JSON for a `data-attrs='...'` attribute
     tips: Vec<String>,
+    // The opacity of each one's fill, as an open block's fades, or empty for all of them opaque
+    fill_opacity: Vec<f64>,
+}
+
+impl Nodes {
+    /// The opacity of node `k`'s fill
+    fn fill_opacity(&self, k: usize) -> f64 {
+        self.fill_opacity.get(k).copied().unwrap_or(1.0)
+    }
 }
 
 /// The nodes' labels: each one's text and color, and which of them are drawn (see `labels.rs`).
@@ -127,6 +138,30 @@ struct Members {
     color: Option<(Vec<usize>, Vec<usize>)>,
     keys: Option<Vec<u32>>,
     filters: Vec<Filter>,
+}
+
+/// For a summary that opens, drawn as SVG or as an image, what `open_levels()` opens its blocks
+/// with (see `opened.rs`): the summary's nodes and edges, before it adds those of the blocks
+/// open, and whether it has; the members that the filters and the legend's swatches turned off
+/// hide (in the tree's order, or None for none); the colors of the blocks with none of their
+/// members shown (a fill and a border) and of the edges that aren't the summary's, which join
+/// the scene's table once they're drawn; those edges' width (before the links they are for
+/// widen it), opacity and bow; the
+/// nodes' labels, which name the edges' ends in their tooltips; the most nodes or edges drawn
+/// before the SVG is lean; and the edges' tooltips, written for either
+struct Opening {
+    nodes: usize,
+    edges: usize,
+    laid: bool,
+    hidden: Option<Vec<bool>>,
+    muted: (color::Pair, color::Pair),
+    edge: color::Pair,
+    edge_width: f64,
+    edge_opacity: f64,
+    bow: f64,
+    texts: Vec<String>,
+    lean_min: usize,
+    edge_tips: tips::Written,
 }
 
 /// What the viewer draws a selection with, as `highlight=` would draw what is selected: the
@@ -258,6 +293,7 @@ pub struct Scene {
     /// members are drawn with
     levels: Option<serde_json::Value>,
     members: Option<Members>,
+    opening: Option<Opening>,
 }
 
 #[pymethods]
@@ -317,6 +353,7 @@ impl Scene {
             unseen: None,
             levels: None,
             members: None,
+            opening: None,
         }
     }
 
@@ -393,6 +430,7 @@ impl Scene {
             border_opacity,
             order,
             tips,
+            fill_opacity: Vec::new(),
         };
         Ok(())
     }
@@ -703,6 +741,14 @@ impl Scene {
 }
 
 impl Scene {
+    /// The summary's nodes and edges, before `open_levels()` added those of its blocks open
+    fn summary(&self) -> (usize, usize) {
+        match &self.opening {
+            Some(o) => (o.nodes, o.edges),
+            None => (self.nodes.ids.len(), self.edges.src.len()),
+        }
+    }
+
     /// The size in pixels of an image of the frame at `scale`
     fn raster_size(&self, scale: f64) -> PyResult<(u32, u32)> {
         if scale.is_nan() || scale <= 0.0 {
