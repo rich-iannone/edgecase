@@ -1353,57 +1353,15 @@ def _index_components(n: int, edges: List[Tuple[int, int]]) -> List[List[int]]:
     return sorted(groups.values(), key=lambda c: (-len(c), c[0]))
 
 
-def _pack_components(
-    components: List[List[int]],
-    edges: List[Tuple[int, int]],
+def _shelve(
+    pieces: List[Tuple[Dict[int, Tuple[float, ...]], float, float]],
+    gap: float,
     width: float,
     height: float,
-    lay: Callable[[List[int], List[Tuple[int, int]]], Dict[int, Tuple[float, ...]]],
-    dim: int = 2,
-) -> Tuple[Dict[int, Tuple[float, ...]], List[float]]:
-    """Lay out each component alone and pack them in rows to fill a `width` by `height` frame.
-
-    `lay(nodes, edges)` lays out a piece, of the nodes `nodes` and the edges between their
-    places among them, by place. Each piece is sized by the square root of its node count, so
-    nodes are spaced alike in all of them. The pieces go into rows, largest first, and the row
-    width that lets the whole be drawn largest in the frame is kept. In 3D, the pieces are
-    packed by their x and y, each centered on z = 0.
-
-    Returns the positions, by node, and for each node the length in them of a unit of its
-    piece's layout (1 for a node alone).
-    """
-    which = {}
-    for ci, comp in enumerate(components):
-        for j, i in enumerate(comp):
-            which[i] = (ci, j)
-    comp_edges: List[List[Tuple[int, int]]] = [[] for _ in components]
-    for s, t in edges:
-        ci, js = which[s]
-        comp_edges[ci].append((js, which[t][1]))
-
-    gap = 1.2
-    pieces = []  # (positions relative to the piece's corner, piece width, piece height)
-    unit = [1.0] * len(which)
-    for comp, cedges in zip(components, comp_edges):
-        if len(comp) == 1:
-            pieces.append(({comp[0]: (0.0,) * dim}, 0.0, 0.0))
-            continue
-        raw = _turn_to_fill(lay(comp, cedges), width, height)
-        xs = [p[0] for p in raw.values()]
-        ys = [p[1] for p in raw.values()]
-        min_x, min_y = min(xs), min(ys)
-        extent = max(max(xs) - min_x, max(ys) - min_y) or 1.0
-        size = 1.2 * math.sqrt(len(comp))
-        f = size / extent
-        for i in comp:
-            unit[i] = f
-        rel = {comp[j]: ((p[0] - min_x) * f, (p[1] - min_y) * f) for j, p in raw.items()}
-        if dim == 3:
-            zs = [p[2] for p in raw.values()]
-            mid_z = (min(zs) + max(zs)) / 2
-            rel = {comp[j]: rel[comp[j]] + ((p[2] - mid_z) * f,) for j, p in raw.items()}
-        pieces.append((rel, (max(xs) - min_x) * f, (max(ys) - min_y) * f))
-
+) -> Tuple[Dict[int, Tuple[float, ...]], float, float]:
+    """Shelve `pieces`, each its positions from its corner and its width and height, in rows, in
+    order, at the row width that lets the whole be drawn largest in a `width` by `height` frame.
+    Returns the positions from the whole's corner, and its width and height."""
     from edgecase._core import shelve_pieces
 
     # The rows to shelve the pieces in, in order, and the width of the widest
@@ -1434,6 +1392,145 @@ def _pack_components(
                 out[i] = (x0 + x, dy + y, *z)
             x0 += w + gap
         y0 += row_h + gap
+    return out, total_w, y0 - gap
+
+
+def _ball(
+    pieces: List[Tuple[Dict[int, Tuple[float, ...]], float]],
+    packer: Any,
+    near: Optional[Tuple[float, float, float]] = None,
+) -> Dict[int, Tuple[float, ...]]:
+    """Pack `pieces`, each its positions from its middle and the radius of a ball around them
+    (with half the gap to keep), with `packer` (a `BallPacker`), among the pieces it has packed
+    before: the first where there's room nearest `near` (or the middle), and the rest in a ball
+    around it, in order from the middle out. Returns the positions."""
+    out: Dict[int, Tuple[float, ...]] = {}
+    for (rel, _), (cx, cy, cz) in zip(pieces, packer.pack([r for _, r in pieces], near)):
+        for i, (x, y, z) in rel.items():
+            out[i] = (x + cx, y + cy, z + cz)
+    return out
+
+
+def _pack_components(
+    components: List[List[int]],
+    edges: List[Tuple[int, int]],
+    width: float,
+    height: float,
+    lay: Callable[[List[int], List[Tuple[int, int]]], Dict[int, Tuple[float, ...]]],
+    dim: int = 2,
+    groups: Optional[List[int]] = None,
+) -> Tuple[Dict[int, Tuple[float, ...]], List[float]]:
+    """Lay out each component alone and pack them to fill a `width` by `height` frame.
+
+    `lay(nodes, edges)` lays out a piece, of the nodes `nodes` and the edges between their
+    places among them, by place. In 2D, each piece is sized by the square root of its node
+    count, so nodes are spaced alike in all of them, and the pieces go into rows, largest first,
+    at the row width that lets the whole be drawn largest in the frame (see `_shelve()`). In 3D,
+    each is sized by the cube root, as the ball that as many single nodes take, and the pieces
+    are packed in a ball, the largest in the middle (see `_ball()`).
+
+    With `groups`, each node's group of the cluster force (0 for none), the pieces are packed by
+    cluster: each goes with the group most of its nodes are in (the first of those tied), and
+    the groups go largest first. In 2D, each group's pieces are shelved together, and then the
+    groups as pieces. In 3D, each group is packed in turn among those before (see `BallPacker`):
+    its single nodes make a ball of their own, with its larger pieces around it, starting where
+    the group's nodes in the pieces packed before are, if any are, and else nearest the middle.
+
+    Returns the positions, by node, and for each node the length in them of a unit of its
+    piece's layout (1 for a node alone).
+    """
+    which = {}
+    for ci, comp in enumerate(components):
+        for j, i in enumerate(comp):
+            which[i] = (ci, j)
+    comp_edges: List[List[Tuple[int, int]]] = [[] for _ in components]
+    for s, t in edges:
+        ci, js = which[s]
+        comp_edges[ci].append((js, which[t][1]))
+
+    gap = 1.2
+    # In 2D, positions relative to the piece's corner, with its width and height; in 3D,
+    # positions relative to its middle, with the radius of a ball around them
+    pieces: List[Tuple[Any, ...]] = []
+    unit = [1.0] * len(which)
+    for comp, cedges in zip(components, comp_edges):
+        if len(comp) == 1:
+            alone = {comp[0]: (0.0,) * dim}
+            pieces.append((alone, 0.0, 0.0) if dim == 2 else (alone, gap / 2))
+            continue
+        if dim == 3:
+            raw = lay(comp, cedges)
+            lo = [min(p[k] for p in raw.values()) for k in range(3)]
+            hi = [max(p[k] for p in raw.values()) for k in range(3)]
+            mids = [(a + b) / 2 for a, b in zip(lo, hi)]
+            extent = max(b - a for a, b in zip(lo, hi)) or 1.0
+            f = 1.2 * (2 * len(comp)) ** (1 / 3) / extent
+            for i in comp:
+                unit[i] = f
+            rel = {comp[j]: tuple((p[k] - mids[k]) * f for k in range(3)) for j, p in raw.items()}
+            reach = max(math.sqrt(sum(v * v for v in p)) for p in rel.values())
+            pieces.append((rel, reach + gap / 2))
+            continue
+        raw = _turn_to_fill(lay(comp, cedges), width, height)
+        xs = [p[0] for p in raw.values()]
+        ys = [p[1] for p in raw.values()]
+        min_x, min_y = min(xs), min(ys)
+        extent = max(max(xs) - min_x, max(ys) - min_y) or 1.0
+        size = 1.2 * math.sqrt(len(comp))
+        f = size / extent
+        for i in comp:
+            unit[i] = f
+        rel = {comp[j]: ((p[0] - min_x) * f, (p[1] - min_y) * f) for j, p in raw.items()}
+        pieces.append((rel, (max(xs) - min_x) * f, (max(ys) - min_y) * f))
+
+    if groups is None:
+        if dim == 3:
+            from edgecase._core import BallPacker
+
+            return _ball(pieces, BallPacker(gap / 2)), unit
+        return _shelve(pieces, gap, width, height)[0], unit
+
+    # The pieces of each group, by the group most of their nodes are in, and the groups in
+    # order of their node counts, ties by their first piece
+    of: Dict[int, List[int]] = {}
+    count: Dict[int, int] = {}
+    for k, comp in enumerate(components):
+        tally: Dict[int, int] = {}
+        for i in comp:
+            if groups[i]:
+                tally[groups[i]] = tally.get(groups[i], 0) + 1
+        group = min(tally, key=lambda g: (-tally[g], g)) if tally else 0
+        of.setdefault(group, []).append(k)
+        count[group] = count.get(group, 0) + len(comp)
+    order = sorted(of, key=lambda g: (-count[g], of[g][0]))
+    if dim == 2:
+        blocks = []
+        for group in order:
+            chosen = [pieces[k] for k in of[group]]
+            blocks.append(_shelve(chosen, gap, width, height) if len(chosen) > 1 else chosen[0])
+        return _shelve(blocks, gap, width, height)[0], unit
+
+    from edgecase._core import BallPacker
+
+    # Each group's single nodes in a ball, with its larger pieces around it, by where the
+    # group's nodes in the pieces packed before are, if any are
+    packer = BallPacker(gap / 2)
+    out: Dict[int, Tuple[float, ...]] = {}
+    sums: Dict[int, List[float]] = {}
+    for group in order:
+        members = sorted(of[group], key=lambda k: len(components[k]) > 1)
+        near = None
+        if group in sums:
+            sx, sy, sz, n = sums[group]
+            near = (sx / n, sy / n, sz / n)
+        placed = _ball([pieces[k] for k in members], packer, near)
+        for i, p in placed.items():
+            if groups[i]:
+                total = sums.setdefault(groups[i], [0.0, 0.0, 0.0, 0])
+                for k in range(3):
+                    total[k] += p[k]
+                total[3] += 1
+        out.update(placed)
     return out, unit
 
 
@@ -1455,7 +1552,8 @@ def _force_directed_layout(
     `_turn_to_fill()`), and with more than one, packed (see `_pack_components()`).
 
     With `dim=3`, the layout is in 3D, each piece first turned to face the viewer (see
-    `_turn_to_face()`), and z is scaled as x and y are, centered on 0.
+    `_turn_to_face()`) and the pieces packed in a ball, and z is scaled as x and y are, centered
+    on 0. With `groups`, the pieces are packed by them as well.
 
     `groups` has each node's group for the cluster force (0 for none), in the order of
     `node_ids`. With the collision force, `radii` has the nodes' radii in the frame, in that
@@ -1502,7 +1600,9 @@ def _force_directed_layout(
         if len(components) > 1:
             # Laid out together, the pieces push each other to the corners of the frame and
             # each is drawn small, so each piece is laid out alone and the pieces are packed
-            raw, unit = _pack_components(components, indexed_edges, usable_w, usable_h, lay, dim)
+            raw, unit = _pack_components(
+                components, indexed_edges, usable_w, usable_h, lay, dim, groups
+            )
         else:
             raw = _turn_to_fill(lay(list(range(n)), indexed_edges), usable_w, usable_h)
             unit = [1.0] * n
