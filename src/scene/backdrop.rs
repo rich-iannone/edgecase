@@ -84,8 +84,9 @@ pub fn draw_backdrop(
     scale: f64,
     seed: u64,
 ) -> PyResult<Backdrop> {
+    // The summary's own, without the children of the blocks open
     let nodes = &scene.nodes;
-    let n = nodes.ids.len();
+    let (n, m) = scene.summary();
     if anchors.len() != n {
         return Err(PyValueError::new_err(format!(
             "anchors: one for each of the scene's {n} nodes, not {}",
@@ -132,7 +133,7 @@ pub fn draw_backdrop(
     // The step, from the summary's median edge length and the space for each of its nodes
     let (_, _, vw, vh) = scene.viewbox;
     let edges = &scene.edges;
-    let mut lengths: Vec<f64> = (0..edges.src.len())
+    let mut lengths: Vec<f64> = (0..m)
         .filter(|&i| edges.src[i] != edges.tgt[i])
         .map(|i| {
             let (a, b) = (edges.src[i], edges.tgt[i]);
