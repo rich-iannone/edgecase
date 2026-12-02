@@ -873,7 +873,7 @@ def test_the_viewer_captures_the_view():
     # With the nodes' positions and their frame once the simulation has moved them or plot()
     # placed them; the state has them as they were when it last paused or settled, and takes
     # them unless they are where it has them
-    assert '"positions": ${positions}, "frame": ${frame}' in js and "function nodePlaces(" in js
+    assert '`"positions": ${positions}`, `"frame": ${frame}`' in js and "function nodePlaces(" in js
     assert "const placedNow = () => sim.moved || placedGiven;" in js
     assert js.count("keepNodes();") == 4 and "function placeNodes(positions)" in js
     # The call's parameters have view=, for the code's order
@@ -1050,7 +1050,7 @@ def test_the_viewers_budget_follows_its_frames_times(tmp_path):
 # The chunks of a summary that opens, read by the viewer: each block's header and columns, each
 # chunk decoded once, when first asked for, and the page's script read once
 _CHUNKS = """
-const { index, text } = JSON.parse(process.argv[2]);
+const { index, text, tipIndex, tipText } = JSON.parse(process.argv[2]);
 let reads = 0;
 const script = { get textContent() { reads++; return `  ${text}\n`; } };
 const levels = levelChunks(index, script);
@@ -1060,8 +1060,15 @@ for (let b = 0; b < index.blocks; b++) {
   out.push(c && { header: c.header, columns: Object.fromEntries(Object.entries(c).filter(([k]) => k !== "header")
     .map(([k, v]) => [k, [v.constructor.name, Array.from(v)]])) });
 }
-console.log(JSON.stringify({ before, reads, same: levels.chunk(1) === levels.chunk(1), out,
-  none: levelChunks(null, script), blocks: levels.blocks }));
+// The members' table, and each block's tooltips, read from their own script when first asked
+// for, once; none without that script
+const read = reads, tipScript = { dataset: { index: tipIndex }, textContent: ` ${tipText}\n` };
+const withTips = levelChunks(index, script, tipScript), table = withTips.members();
+const members = table && Object.fromEntries(Object.entries(table).map(([k, v]) => [k, ArrayBuffer.isView(v) ? Array.from(v) : v]));
+const tips = await Promise.all(Array.from({ length: index.blocks }, (_, b) => withTips.tips(b)));
+console.log(JSON.stringify({ before, reads: read, same: levels.chunk(1) === levels.chunk(1), out,
+  none: levelChunks(null, script), blocks: levels.blocks, members, tips,
+  again: withTips.tips(0) === withTips.tips(0), noTips: await levels.tips(0) }));
 """  # noqa: E501
 
 
@@ -1073,18 +1080,23 @@ def test_the_viewer_reads_a_summarys_levels(tmp_path):
         ("function ecv1(buffer) {", "\n}\n"),
         ("const CHUNK_COLUMNS = {", "\n};\n"),
         ("function parseChunk(buffer) {", "\n}\n"),
-        ("function levelChunks(index, script) {", "\n}\n"),
+        ("function levelChunks(index, script, tipScript) {", "\n}\n"),
         ("const fromBase64 = (text) => {", "\n};\n"),
     ]:
         at = js.index(start)
         parts.append(js[at : js.index(end, at) + len(end)])
     (script := tmp_path / "chunks.mjs").write_text("".join(parts) + _CHUNKS)
     reduce = {"to": "communities", "open": True}
-    html = ec.les_miserables().plot(reduce=reduce, backend="viewer", seed=1)._repr_html_()
+    graph = ec.les_miserables()
+    graph.set_node_attrs("score", {v: v / 2 for v in graph.get_node_ids()})
+    html = graph.plot(reduce=reduce, backend="viewer", seed=1)._repr_html_()
     header, _ = _html_payload(html)
     text = re.search(r'class="ec-chunks">([^<]+)<', html).group(1)
     data = base64.b64decode(text)
-    arg = json.dumps({"index": header["levels"], "text": text})
+    tips = r'class="ec-level-tips" data-index="([^"]*)">([^<]*)<'
+    tip_index, tip_text = re.search(tips, html).groups()
+    arg = {"index": header["levels"], "text": text, "tipIndex": tip_index, "tipText": tip_text}
+    arg = json.dumps(arg)
     run = subprocess.run([NODE, script, arg], capture_output=True, text=True, check=True)
     out = json.loads(run.stdout)
     # The script is read when a chunk is first wanted, and once
@@ -1104,8 +1116,27 @@ def test_the_viewer_reads_a_summarys_levels(tmp_path):
         firsts = ("x", "block", "node_id", "src", "out_child")
         lengths = [len(chunk["columns"][k][1]) for k in firsts]
         assert lengths == counts
+    # The members' table, its swatches none, and their scores as the chunks' are
+    at = header["levels"]["members"]
+    want, columns = _payload(data[at[0] : at[0] + at[1]])
+    members = out["members"]
+    assert members["header"] == want and members["key"] == 0
+    assert members["member_0"] == pytest.approx(columns["member_0"])
+    # Each member's finest block, the one whose chunk lists it
+    homes = {}
+    for b, chunk in enumerate(out["out"]):
+        if chunk:
+            for m in chunk["columns"]["member"][1]:
+                homes[m] = b
+    assert homes and all(members["home"][m] == b for m, b in homes.items())
+    # Each block's tooltips, as the page has them gzipped, the same promise each time
+    runs = base64.b64decode(tip_text)
+    for at, tips in zip(json.loads(tip_index), out["tips"]):
+        assert tips == (at and json.loads(gzip.decompress(runs[at[0] : at[0] + at[1]])))
+    assert any(out["tips"]) and out["again"] and out["noTips"] is None
     # The viewer keeps them, as it mounts
-    assert 'levelChunks(header.levels, root.querySelector?.("script.ec-chunks") ?? null)' in js
+    assert 'levelChunks(header.levels, root.querySelector?.("script.ec-chunks") ?? null,' in js
+    assert 'root.querySelector?.("script.ec-level-tips") ?? null);' in js
 
 
 # A summary's scene with blocks open, for each case of them (how far each is open): each edge's
@@ -1138,7 +1169,25 @@ const wants = views.map(([v, pinned, shut, open]) => {
   const closed = new Set(shut), want = levelWant(data, levels, v, new Set(pinned), closed, new Map(open));
   return [[...want], [...closed]];
 });
-console.log(JSON.stringify({ out, wants }));
+// The members hidden, each one at an odd place among the tree's nodes, with every block open
+const all = new Map(cases[1]), hide = Uint8Array.from({ length: 1 << 16 }, (_, m) => m % 2);
+const s = levelScene(data, levels, tree, all, { width: 2, color: 0, opacity: 0.5, bow: 0, hide });
+placeLevels(s, all);
+const member = Array.from(s.hidden, (_, k) => {
+  if (k < n || s.block[k] >= 0) return -1;
+  const b = s.block[s.up[k]], c = levels.chunk(b);
+  return c.member[k - s.first.get(b) - c.header.blocks];
+});
+const hides = { member, hidden: Array.from(s.hidden), edges: Array.from(s.src, (a, q) => [a, s.tgt[q], s.edgeBase[q], s.gain[q]]) };
+// The blocks with none of their members shown, each one at a place of 1 in 3: every block
+// drawn pinned, and every one open
+const empty = Uint8Array.from({ length: levels.blocks }, (_, b) => (b % 3 === 1 ? 1 : 0));
+const drawable = [...Array(levels.blocks).keys()].filter((b) => levels.chunk(b));
+const want = levelWant(data, levels, views[0][0], new Set(drawable), new Set(), new Map(), empty);
+const e = levelScene(data, levels, tree, all, { width: 2, color: 0, opacity: 0.5, bow: 0, empty, muted: [7, 8] });
+const empties = { want: [...want], drawable, block: Array.from(e.block), fill: Array.from(e.fill), border: Array.from(e.border),
+  edges: Array.from(e.src, (a, q) => [a, e.tgt[q], e.edgeBase[q], e.gain[q]]) };
+console.log(JSON.stringify({ out, wants, hides, empties }));
 """  # noqa: E501
 
 
@@ -1157,7 +1206,7 @@ def _chunks_of(html):
             continue
         chunk, part = _payload(base64.b64decode(text)[at[0] : at[0] + at[1]])
         for name, value in chunk["constants"].items():
-            count = "nodes" if name.startswith("node_id") else "children"
+            count = "nodes" if name.startswith("node_id") or name == "member" else "children"
             part.setdefault(name, (value,) * chunk[count])
         chunks.append((chunk, part))
     return payload, text, header, columns, chunks
@@ -1222,7 +1271,7 @@ def test_a_summarys_blocks_open_with_each_edge_drawn_once(tmp_path, monkeypatch)
         ("export function parse(buffer) {", "\n}\n"),
         ("const CHUNK_COLUMNS = {", "\n};\n"),
         ("function parseChunk(buffer) {", "\n}\n"),
-        ("function levelChunks(index, script) {", "\n}\n"),
+        ("function levelChunks(index, script, tipScript) {", "\n}\n"),
         ("const fromBase64 = (text) => {", "\n};\n"),
         ("function shuffled(m) {", "\n}\n"),
     ]:
@@ -1328,9 +1377,61 @@ def test_a_summarys_blocks_open_with_each_edge_drawn_once(tmp_path, monkeypatch)
         assert b0 in pinned and set(pinned) == {b0}
         assert b0 not in shut100 and left100 == [b0] and left20 == [] and b0 not in shut20
         assert b0 not in away
+        # The members that the filters hide are hidden, and the edges to them drawn clear
+        hides = out["hides"]
+        member, hidden = hides["member"], hides["hidden"]
+        assert {m % 2 for m in member if m >= 0} == {0, 1}
+        for m, h in zip(member, hidden):
+            if m >= 0:
+                assert h == m % 2
+        for a, b, own, gain in hides["edges"]:
+            if own < 0:
+                assert gain == (0 if hidden[a] == 1 or hidden[b] == 1 else 0.5)
+        # A block with none of its members shown doesn't open, nor what it holds; drawn in an
+        # open block, it is muted, and its edges clear
+        empties = out["empties"]
+        want, block = set(empties["want"]), empties["block"]
+
+        def kept(b):
+            return b is None or (b % 3 != 1 and kept(parent[b]))
+
+        assert want == {b for b in empties["drawable"] if kept(b)} and want
+        for k, b in enumerate(block):
+            if k >= n and b >= 0:
+                muted = (empties["fill"][k], empties["border"][k]) == (7, 8)
+                assert muted == (b % 3 == 1)
+        gone = [b >= 0 and b % 3 == 1 for b in block]
+        assert any(gone)
+        for a, b, own, gain in empties["edges"]:
+            if own < 0:
+                assert gain == (0 if gone[a] or gone[b] else 0.5)
         # Each wanted with its parent, and its parent first
         for want, _ in out["wants"]:
             assert all(parent[b] is None or parent[b] in want[: want.index(b)] for b in want)
+
+
+def test_the_rest_of_the_viewer_knows_the_open_blocks():
+    js = (Path(svg_renderer.__file__).parent / "static" / "viewer.js").read_text()
+    # A member's hover shows its own tooltip, and the selection stays on the summary's nodes
+    assert "function sceneTip(hit) {" in js and "function summaryOf(hit) {" in js
+    # The search finds the children open, and flies to the one chosen and rings it
+    assert "function childSpot({ block, j }) {" in js and "let foundChild = null;" in js
+    assert "if (foundChild) drawFound();" in js
+    # A block wanted opens once its parent is open all the way
+    assert "opened.get(levels.parent[b]) >= 1) moving = true;" in js
+    # The simulation is off while blocks are open
+    assert "if (opened.size && !space) return;" in js and '"Off while blocks are open"' in js
+    # The view has the blocks open, and takes them back
+    assert "const paths = openNames();" in js and "...open].join" in js
+    assert "if (v?.open !== undefined) openTo(v.open ?? []);" in js
+    # A block with none of its members shown is muted, its edges hidden, and doesn't open on a
+    # click, the pointer over it saying so; its tooltip, and any block's with some hidden,
+    # counts its members shown
+    assert "emptyAt(i) ? sel.muted : at(styled.fill, i)" in js and "emptyAt(a) || emptyAt(z)" in js
+    assert "if (styled.empty?.[block]) return true;" in js
+    assert ".ec-viewer canvas.ec-grab.ec-empty { cursor: not-allowed; }" in js
+    assert 'canvas.classList.toggle("ec-empty", disc >= 0 && styled.empty?.[disc] === 1);' in js
+    assert '["shown", `${shownIn[disc]} of ${levels.sizes[disc]}`]' in js
 
 
 def _kernel(monkeypatch, kernel=True):
@@ -1421,7 +1522,7 @@ def test_the_viewers_state_is_what_the_viewer_has():
         ("view", {"cx": 1}, ValueError, "not 'cx'"),
         ("filters", {"attr": "age"}, TypeError, "list of dicts"),
         ("filters", [{"attr": 1, "range": (0, 1)}], TypeError, "attribute's name"),
-        ("filters", [{"attr": "a", "of": "graph", "range": (0, 1)}], ValueError, "'nodes' or"),
+        ("filters", [{"attr": "a", "of": "graph", "range": (0, 1)}], ValueError, "'nodes'"),
         ("filters", [{"attr": "a", "range": 1}], TypeError, r"\(low, high\) pair"),
         ("filters", [{"attr": "a", "range": (2, 1)}], ValueError, "from low to high"),
     ]
