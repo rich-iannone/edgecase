@@ -109,7 +109,7 @@ def level_chunks(scene: Any, graph: Any, opened: Dict[str, Any], seed: Any, forc
         graph._graph, opened["blocks"], opened["levels"] or None, LEVEL_MAX, opened["resolution"]
     )
     top = tree.top()
-    # The scene's nodes are the summary's, in its order
+    # The scene's nodes are the summary's, in the order of its IDs, as `opened` has them
     place = {b: i for i, b in enumerate(opened["order"])}
     drawn = [place.get(b) for b in range(len(top))]
     names: List[Optional[str]] = [None] * len(tree)
@@ -474,13 +474,17 @@ def _communities(
         # For the levels, which the viewer's plot alone builds: the given levels' groups, of the
         # nodes in the order of the blocks' IDs
         levels = [_level(graph, attr, members[0]) for attr in below]
+        # The block and the name of each of the summary's nodes, in the order of its IDs, which
+        # is the scene's
+        shown_as = {summary._resolve_node_id(n, auto_create=False): i for i, n in enumerate(names)}
+        scene = [shown_as[nid] for nid in summary.get_node_ids(limit=None)]
         note["open"] = {
             "blocks": blocks,
             "levels": [groups for groups, _ in levels],
             "values": [of_groups for _, of_groups in levels],
             "resolution": split,
-            "order": order,
-            "names": names,
+            "order": [order[i] for i in scene],
+            "names": [names[i] for i in scene],
         }
     return summary, note
 
