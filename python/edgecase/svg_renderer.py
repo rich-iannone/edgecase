@@ -427,7 +427,7 @@ def _norm_view(value: Any, now: Dict[str, Any]) -> Dict[str, Any]:
     the box that zoom 1 fits. A 3D plot's camera also has the target's `"z"` and its turn, the
     `"yaw"` (from -180 to 180 degrees) and the `"pitch"` (from -90 to 90). With levels, `"open"`
     is the blocks open, each one as a list of its name and those of the blocks that hold it, from
-    the top (or one name, for a top block); the SVG draws them closed."""
+    the top (or one name, for a top block), which SVG and images of a 2D plot open as well."""
     form = "a dict of 'x', 'y', 'zoom', 'z', 'yaw', 'pitch', 'positions', 'frame' and 'open'"
     keys = ("x", "y", "zoom", *_TURN_KEYS, "positions", "frame", "open")
     value = _keys(value, "view", keys, form)
@@ -2479,8 +2479,9 @@ def render_plot(
     `_explore_file()`). `backdrop`, for a summary that `plot(reduce=)` draws, is the graph it
     sums up, with what places it, to draw behind it (see `_core.draw_backdrop()`), but not in
     the viewer: the graph, the anchors and the blocks. `opened`, for a summary of communities
-    that opens, is the graph and what `reduced()` notes of its levels, which the viewer alone
-    draws, in 2D (see `level_chunks()`)."""
+    that opens, is the graph and what `reduced()` notes of its levels, which are drawn in 2D: by
+    the viewer as it opens them (see `level_chunks()`), and in SVG and images as they are open
+    at the view (see `build_scene()`)."""
     _check_style(options.get("layout", "force"), theme, stored_ok=True)
     if backend not in BACKENDS:
         raise ValueError(
@@ -2534,15 +2535,18 @@ def render_plot(
     # figure's layout, and the viewer's simulation the force layout's unit
     built = "png" if backend == "auto" and edge_tone == "log" else backend
     kept: Dict[str, Any] = {}
-    # The tree of blocks that the viewer's levels are made from, whose members `color_by=` and
-    # the filters reach as well
+    # The tree of blocks that the levels are made from, whose members `color_by=` and the
+    # filters reach as well: the viewer's, or in 2D, those that the SVG and images open
     tree = None
-    if opened is not None and backend == "viewer":
+    if opened is not None and (backend == "viewer" or options.get("dim") != 3):
         from edgecase.reduction import level_tree
 
         tree = level_tree(*opened)
     members = None if tree is None else (opened[0], tree)
-    scene = build_scene(graph, backend=built, fits=fits, keep=kept, members=members, **options)
+    levels = None if tree is None else opened[1]
+    scene = build_scene(
+        graph, backend=built, fits=fits, keep=kept, members=members, levels=levels, **options
+    )
     if scene.dim == 3 and backdrop is not None:
         raise ValueError(
             "reduce: 'backdrop' draws the graph behind the summary in 2D; use dim=2, or leave "
@@ -2967,6 +2971,7 @@ def build_scene(
     proportional: bool = False,
     legend_note: Optional[Dict[str, Any]] = None,
     members: Optional[Tuple[Any, Any]] = None,
+    levels: Optional[Dict[str, Any]] = None,
 ) -> Scene:
     """The scene for `plot()` of `graph`, which takes the same arguments: the layout, and the
     colors, sizes, highlighting, shapes, labels, tooltips and legend that the arguments give.
@@ -2997,11 +3002,15 @@ def build_scene(
     legend (see `_legend_layout()`), such as `plot(reduce=)`'s of what it drew of the graph, comes
     after the legend's other blocks, unless `legend` is false.
 
-    `members`, for a summary that opens in the viewer, the graph and the tree of blocks that its
-    levels are made from (`_core.BlockTree`), are the nodes that the levels draw: `color_by=`
-    colors them as well where they have the attribute, on one scale with the summary's nodes
-    (or alone, the nodes keeping their color, where the nodes haven't it), and `filters` may
-    name their numeric attributes, as `"of": "members"`.
+    `members`, for a summary that opens, the graph and the tree of blocks that its levels are
+    made from (`_core.BlockTree`), are the nodes that the levels draw: `color_by=` colors them as
+    well where they have the attribute, on one scale with the summary's nodes (or alone, the
+    nodes keeping their color, where the nodes haven't it), and `filters` may name their numeric
+    attributes, as `"of": "members"`. With `levels` too, what `reduced()` notes of them, the SVG
+    and images of a 2D plot draw the levels open at the view as the viewer opens them there (see
+    `_core.open_levels()`): the blocks that its `"open"` names, and those that are large enough
+    on screen. Without a view, they draw the top level, the blocks with none of their members
+    left by the filters drawn faint.
 
     `keep`, a dict, is given the scene's `"positions"`, the nodes' `(x, y)` (or in 3D,
     `(x, y, z)`) by their IDs, after
@@ -3017,6 +3026,8 @@ def build_scene(
     _check_style(layout, None, stored_ok=True)
     if dim is not None and (isinstance(dim, bool) or not isinstance(dim, int) or dim not in (2, 3)):
         raise ValueError(f"dim must be 2 or 3 (or None, for the layout's), not {dim!r}")
+    # The levels' pieces are laid out under the forces as given, as the viewer's are
+    asked_forces = forces
     forces = _check_forces(forces)
     if isinstance(edge_routing, str) and edge_routing not in ("auto", "around", "straight"):
         raise ValueError(
@@ -3316,7 +3327,9 @@ def build_scene(
                 float(edge_routing) if isinstance(edge_routing, (int, float)) else 3.0,
                 ROUTE_WAYPOINTS_MAX if edge_routing == "auto" else None,
             )
-        return builder.scene(
+        # The levels open at the view, drawn from the scene at home
+        opening = levels is not None and members is not None and backend != "viewer" and dim == 2
+        scene = builder.scene(
             placed,
             width,
             height,
@@ -3329,14 +3342,21 @@ def build_scene(
             lean_min=LEAN_MIN,
             viewer=backend == "viewer",
             legend_h=legend_h,
-            camera=camera,
+            camera=None if opening else camera,
             filters=ranges,
             off=off,
             frame=None if view is None or "frame" not in view else tuple(view["frame"]),
             cluster=cluster,
             space=HOME_TURN if dim == 3 else None,
             turn=turn,
+            opened=opening,
         )
+        if opening:
+            from edgecase.reduction import open_levels
+
+            paths = [] if view is None else view.get("open", [])
+            open_levels(scene, members[0], levels, members[1], seed, asked_forces, paths, camera)
+        return scene
 
     # The view's turn in 3D
     turn = None
