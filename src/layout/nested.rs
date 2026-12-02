@@ -88,25 +88,13 @@ fn block_seed(seed: u64, b: usize) -> u64 {
 pub fn place(tree: &BlockTree, top: &[([f64; 2], f64)], forces: Forces, seed: u64) -> Positions {
     let m = tree.parent.len();
     let mut depth = vec![0usize; m];
-    let mut offsets = vec![0usize; m + 1];
     for b in 0..m {
         // In preorder, a block's parent is before it
         if tree.parent[b] != NONE {
             depth[b] = depth[tree.parent[b]] + 1;
         }
-        let piece = &tree.pieces[b];
-        offsets[b + 1] = offsets[b] + piece.blocks.len() + piece.nodes.len();
     }
-    let mut out = Positions {
-        at: vec![[0.0; 2]; offsets[m]],
-        radius: vec![0.0; offsets[m]],
-        offsets,
-    };
-    // Each block's disc in the top level's units, once its parent's piece is laid out
-    let mut disc = vec![([0.0; 2], 0.0); m];
-    for (&t, &d) in tree.top.iter().zip(top) {
-        disc[t] = d;
-    }
+    let mut placer = Placer::new(tree, top, forces, seed);
     let deepest = depth.iter().copied().max().unwrap_or(0);
     for level in 0..=deepest {
         let blocks: Vec<usize> = (0..m).filter(|&b| depth[b] == level).collect();
@@ -117,22 +105,92 @@ pub fn place(tree: &BlockTree, top: &[([f64; 2], f64)], forces: Forces, seed: u6
                 piece.blocks.len() + piece.nodes.len() + piece.edges.len()
             })
             .collect();
-        let laid = across_threads(&work, |i| {
-            let b = blocks[i];
-            lay_piece(tree, b, &disc, &out, forces, block_seed(seed, b))
-        });
-        for (&b, (at, radius)) in blocks.iter().zip(laid) {
-            let start = out.offsets[b];
-            out.at[start..start + at.len()].copy_from_slice(&at);
-            out.radius[start..start + radius.len()].copy_from_slice(&radius);
-            let (middle, r) = disc[b];
-            for (i, &c) in tree.pieces[b].blocks.iter().enumerate() {
-                let p = [middle[0] + r * at[i][0], middle[1] + r * at[i][1]];
-                disc[c] = (p, r * radius[i]);
-            }
+        let laid = across_threads(&work, |i| placer.piece(blocks[i]));
+        for (&b, laid) in blocks.iter().zip(laid) {
+            placer.keep(b, laid);
         }
     }
-    out
+    placer.out
+}
+
+/// The pieces of a tree laid out as `place()` lays them, but one at a time, as they are wanted:
+/// a piece's places are the same either way, since they depend on those of the levels above it
+/// alone
+pub struct Placer<'a> {
+    tree: &'a BlockTree,
+    forces: Forces,
+    seed: u64,
+    out: Positions,
+    // Each block's disc in the top level's units, once its parent's piece is laid out
+    disc: Vec<([f64; 2], f64)>,
+    laid: Vec<bool>,
+}
+
+impl<'a> Placer<'a> {
+    /// For the pieces of `tree`, its top blocks' discs at `top`, as `place()` takes them
+    pub fn new(tree: &'a BlockTree, top: &[([f64; 2], f64)], forces: Forces, seed: u64) -> Self {
+        let m = tree.parent.len();
+        let mut offsets = vec![0usize; m + 1];
+        for b in 0..m {
+            let piece = &tree.pieces[b];
+            offsets[b + 1] = offsets[b] + piece.blocks.len() + piece.nodes.len();
+        }
+        let mut disc = vec![([0.0; 2], 0.0); m];
+        for (&t, &d) in tree.top.iter().zip(top) {
+            disc[t] = d;
+        }
+        Placer {
+            tree,
+            forces,
+            seed,
+            out: Positions {
+                at: vec![[0.0; 2]; offsets[m]],
+                radius: vec![0.0; offsets[m]],
+                offsets,
+            },
+            disc,
+            laid: vec![false; m],
+        }
+    }
+
+    /// Block `b`'s piece laid out, its parent's laid out already
+    fn piece(&self, b: usize) -> (Vec<[f64; 2]>, Vec<f64>) {
+        let seed = block_seed(self.seed, b);
+        lay_piece(self.tree, b, &self.disc, &self.out, self.forces, seed)
+    }
+
+    /// Block `b`'s piece as laid out, which places its child blocks' discs
+    fn keep(&mut self, b: usize, (at, radius): (Vec<[f64; 2]>, Vec<f64>)) {
+        let start = self.out.offsets[b];
+        self.out.at[start..start + at.len()].copy_from_slice(&at);
+        self.out.radius[start..start + radius.len()].copy_from_slice(&radius);
+        let (middle, r) = self.disc[b];
+        for (i, &c) in self.tree.pieces[b].blocks.iter().enumerate() {
+            let p = [middle[0] + r * at[i][0], middle[1] + r * at[i][1]];
+            self.disc[c] = (p, r * radius[i]);
+        }
+        self.laid[b] = true;
+    }
+
+    /// Lay out block `b`'s piece, and those of the blocks that hold it first, unless they are
+    pub fn lay(&mut self, b: usize) {
+        if self.laid[b] {
+            return;
+        }
+        let parent = self.tree.parent[b];
+        if parent != NONE {
+            self.lay(parent);
+        }
+        let laid = self.piece(b);
+        self.keep(b, laid);
+    }
+
+    /// The places of block `b`'s children in its disc (as `Positions` has them), once its
+    /// piece is laid out
+    pub fn children(&self, b: usize) -> (&[[f64; 2]], &[f64]) {
+        let (lo, hi) = (self.out.offsets[b], self.out.offsets[b + 1]);
+        (&self.out.at[lo..hi], &self.out.radius[lo..hi])
+    }
 }
 
 /// `lay(i)` for each of the pieces of a level, of `work[i]`: each piece bigger than a thread's
@@ -389,6 +447,27 @@ mod tests {
         let again = place(&tree, &top, PIECE_FORCES, 7);
         assert_eq!(out.at, again.at);
         assert_ne!(out.at, place(&tree, &top, PIECE_FORCES, 8).at);
+    }
+
+    #[test]
+    fn test_pieces_laid_out_one_at_a_time_are_as_placed() {
+        let pairs = row(6, 20, 3);
+        let top_of: Vec<usize> = (0..120).map(|v| v / 40).collect();
+        let tree = build(&top_of, 3, &[], &pairs, false, 25, 1.0);
+        let top = [([0.0, 0.0], 10.0), ([30.0, 0.0], 10.0), ([60.0, 0.0], 10.0)];
+        let out = place(&tree, &top, PIECE_FORCES, 7);
+        // The deepest block first, which lays out the blocks that hold it
+        let mut placer = Placer::new(&tree, &top, PIECE_FORCES, 7);
+        let deepest = tree.parent.len() - 1;
+        assert_ne!(tree.parent[deepest], NONE);
+        placer.lay(deepest);
+        for b in (0..tree.parent.len()).rev() {
+            placer.lay(b);
+            let (lo, hi) = (out.offsets[b], out.offsets[b + 1]);
+            let (at, radius) = placer.children(b);
+            assert_eq!(at, &out.at[lo..hi], "{b}");
+            assert_eq!(radius, &out.radius[lo..hi], "{b}");
+        }
     }
 
     #[test]
