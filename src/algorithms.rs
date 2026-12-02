@@ -34,6 +34,7 @@ pub mod independent_set;
 pub mod influence_maximization;
 pub mod isomorphism;
 pub mod label_propagation;
+pub mod levels;
 pub mod linalg;
 pub mod line_graph;
 pub mod link_prediction;
