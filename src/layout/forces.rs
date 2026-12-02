@@ -6,6 +6,8 @@
 //! - every node pushes every other away by `repulsion` over the distance, by Barnes-Hut
 //! - `gravity` pulls each one toward the origin, by a tenth of it (`GRAVITY`) times the distance,
 //!   and `cluster_strength` (with `cluster`) toward the center of its group
+//! - with anchors (see `Simulation::anchor`, for the pieces of a `BlockTree`), each node is pulled
+//!   toward the side of the layout where the blocks it links to outside it are
 //! - `collision` (0 for none, and not scaled by the heat) pushes apart nodes that overlap, larger
 //!   ones moving less
 //! - then each keeps `friction` of its velocity, and moves by it, or is where it is pinned
@@ -602,6 +604,17 @@ fn hashed_jiggle(j: usize, d: usize) -> f64 {
     ((z >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 1e-6
 }
 
+/// Anchors fixed in their directions from the layout's middle, at its rim, that pull each node
+/// toward the side of the layout of what it links to outside it. For a node with `w_k` links to
+/// the anchor in the direction `u_k`, of `w` links in all, the pull is toward
+/// `middle + rim · Σ w_k u_k / Σ w_k`, by `strength` times its `share` of its links, `Σ w_k / w`;
+/// `toward` is `Σ w_k u_k / w`
+struct Anchors<const D: usize> {
+    share: Vec<f64>,
+    toward: Vec<[f64; D]>,
+    strength: f64,
+}
+
 /// A force layout of `D` dimensions, a tick at a time.
 ///
 /// A multilevel layout's coarser levels (see `multilevel`) give their nodes masses and their
@@ -633,6 +646,7 @@ pub struct Simulation<const D: usize> {
     /// Each node's group, 0 for none, and the number of groups
     cluster: Option<Vec<u32>>,
     groups: usize,
+    anchors: Option<Anchors<D>>,
     tree: Tree<D>,
     /// The collision grid: each bucket's first node and each node's next, and its cell
     heads: Vec<i32>,
@@ -714,6 +728,7 @@ impl<const D: usize> Simulation<D> {
             radius,
             cluster,
             groups,
+            anchors: None,
             tree: Tree::new(n),
             heads: Vec::new(),
             chain: vec![0; n],
@@ -758,6 +773,16 @@ impl<const D: usize> Simulation<D> {
     pub fn place(&mut self, pos: Vec<[f64; D]>) {
         self.pos = pos;
         self.vel.fill([0.0; D]);
+    }
+
+    /// Each node pulled by `strength` toward anchors at the layout's rim, by its `share` of its
+    /// links that are to them and the sum of their directions `toward` (see `Anchors`)
+    pub fn anchor(&mut self, share: Vec<f64>, toward: Vec<[f64; D]>, strength: f64) {
+        self.anchors = Some(Anchors {
+            share,
+            toward,
+            strength,
+        });
     }
 
     pub fn set_radii(&mut self, radius: Vec<f64>) {
@@ -995,6 +1020,12 @@ impl<const D: usize> Simulation<D> {
                 self.vel.iter_mut().zip(self.pos.iter()).for_each(pull);
             }
         }
+        self.gather_groups();
+        self.pull_to_anchors();
+    }
+
+    /// The cluster force: each node toward the middle of its group
+    fn gather_groups(&mut self) {
         let Some(cluster) = self
             .cluster
             .as_ref()
@@ -1022,6 +1053,44 @@ impl<const D: usize> Simulation<D> {
             let at = at as usize;
             for d in 0..D {
                 v[d] += (sum[at][d] / count[at] - p[d]) * c;
+            }
+        }
+    }
+
+    /// Each node toward its anchors, at the rim of the layout as it is: the anchors are at the
+    /// distance from the nodes' middle of the edge of a disc (or a ball) as spread as they are
+    fn pull_to_anchors(&mut self) {
+        let Some(anchors) = &self.anchors else {
+            return;
+        };
+        let c = anchors.strength * self.alpha;
+        if c == 0.0 || self.pos.is_empty() {
+            return;
+        }
+        let mass = |i: usize| self.mass.as_ref().map_or(1.0, |mass| mass[i]);
+        let (mut middle, mut total) = ([0.0; D], 0.0);
+        for (i, p) in self.pos.iter().enumerate() {
+            let m = mass(i);
+            for d in 0..D {
+                middle[d] += p[d] * m;
+            }
+            total += m;
+        }
+        let middle = middle.map(|x| x / total);
+        let mut spread = 0.0;
+        for (i, p) in self.pos.iter().enumerate() {
+            spread += mass(i) * (0..D).map(|d| (p[d] - middle[d]).powi(2)).sum::<f64>();
+        }
+        // A disc of radius r has a mean squared distance from its middle of r² / 2, a ball 3r² / 5
+        let rim = (spread / total * (D + 2) as f64 / D as f64).sqrt();
+        for ((v, p), (&share, toward)) in self
+            .vel
+            .iter_mut()
+            .zip(&self.pos)
+            .zip(anchors.share.iter().zip(&anchors.toward))
+        {
+            for d in 0..D {
+                v[d] += ((middle[d] - p[d]) * share + toward[d] * rim) * c;
             }
         }
     }
