@@ -4566,12 +4566,14 @@ class Graph:
             default 20); the zoom moves the camera in toward the point. Its `"positions"` are
             then `(x, y, z)`. The view can also have `"open"`, the blocks open, each as a list of
             its name and those of the blocks that hold it, from the top (or its name alone, for a
-            top block), which the viewer opens where `reduce=` has `"open": True`, and the other
-            backends draw closed. A dict of other keys, a zoom of 0 or less, a frame without
-            positions, positions without a node of the graph, or `"z"`, `"yaw"` or `"pitch"` in a
-            2D plot raise `ValueError` (IDs not in the graph are left out), and a value that isn't
-            a finite number `TypeError`. Default is `None`, for the graph fitted to the box,
-            framed as usual.
+            top block), which the viewer opens where `reduce=` has `"open": True`, and SVG and
+            images draw open too, in 2D, with those that the viewer would open at the view for
+            being large enough on screen, so that a view found by zooming in prints as it was
+            seen (a 3D plot draws them closed). A dict of other keys, a zoom of 0 or less, a
+            frame without positions, positions without a node of the graph, or `"z"`, `"yaw"` or
+            `"pitch"` in a 2D plot raise `ValueError` (IDs not in the graph are left out), and a
+            value that isn't a finite number `TypeError`. Default is `None`, for the graph fitted
+            to the box, framed as usual.
         filters
             What to leave out of the plot, as the viewer's filters do (see
             `StepPlayer.filters`): a list of dicts, each with `"attr"`, an attribute's name,
@@ -4687,7 +4689,8 @@ class Graph:
             `"by"` can be a list of attributes, a known hierarchy from the top (such as a
             country's regions, then their towns), whose levels the blocks open into before
             `cmty_louvain()`'s. The viewer's page holds every level, so the size of a large
-            graph's page is its own, and SVG and images draw the top level alone. Those of
+            graph's page is its own. SVG and images draw the top level, or with `view=`, the
+            levels open at it, as the viewer draws them there. Those of
             `"core"` are `"k"`, to draw that core, and `"max"`, the most nodes and edges to choose
             `k` by (by default `20000`). Those of `"ego"` are `"nodes"`, the node, or a list of
             them, to draw the nodes around (as IDs or labels), and `"radius"`, the most edges away
@@ -4937,7 +4940,8 @@ class Graph:
             anchors = backdrop_anchors(graph, note)
             if anchors is not None:
                 backdrop = (self, *anchors)
-            # What the viewer's levels are made from, which it alone draws
+            # What the levels are made from, which the viewer opens, and SVG and images at the
+            # view
             if "open" in note:
                 opened = (self, note["open"])
             defaults = plot_defaults(graph, note)
