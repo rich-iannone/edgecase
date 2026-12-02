@@ -21,12 +21,14 @@
 //!   "out_from" and "out_into", as `Piece::outside` has them): a child block's to each block,
 //!   the finest that holds the node at the other end, and a child node's to each node, with its
 //!   finest block and its place among that block's children (`u32::MAX` for a child block's).
+//!   A child block's links to a node whose finest block holds the piece are to the node.
 //!   Links to blocks that the summary doesn't draw are left out.
 //!
 //! The scene's header has the index of the chunks under "levels": the number of blocks, the seed
-//! of their layout, each block's parent, size and edges inside, the block of each of the scene's
-//! nodes ("top"), and where each block's chunk is among them ("chunks": its start and length in
-//! bytes, or null for a block not drawn). Each chunk is padded to a multiple of 12 bytes, so that
+//! of their layout, each block's parent, size and edges inside, the most links between two of
+//! the top blocks drawn ("links", as the summary's edge widths are by), the block of each of the
+//! scene's nodes ("top"), and where each block's chunk is among them ("chunks": its start and
+//! length in bytes, or null for a block not drawn). Each chunk is padded to a multiple of 12 bytes, so that
 //! in base64 each one is a run of the text that decodes alone, its columns 4-byte aligned.
 
 use std::cmp::Reverse;
@@ -35,6 +37,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use serde_json::{json, Value};
 
 use super::payload::{ecv1, f32s, u32s, Column};
@@ -122,7 +125,9 @@ pub fn level_chunks<'py>(
         let Some(i) = d else { continue };
         top_of_node[i] = Some(tree.top[t]);
         if nodes.r[i] > 0.0 {
-            top[t] = ([nodes.x[i], nodes.y[i]], nodes.r[i]);
+            // As the payload has them, so the levels follow from what the page holds
+            let f = |v: f64| v as f32 as f64;
+            top[t] = ([f(nodes.x[i]), f(nodes.y[i])], f(nodes.r[i]));
             colors[tree.top[t]] = Some((
                 nodes.fill[i] as u32,
                 nodes.border[i] as u32,
@@ -142,6 +147,29 @@ pub fn level_chunks<'py>(
         for (i, &v) in piece.nodes.iter().enumerate() {
             slot[v] = (piece.blocks.len() + i) as u32;
         }
+    }
+    // The most links between two drawn top blocks, which the summary's edge widths are by:
+    // each link between two is listed once in each one's piece, out of a child
+    let mut root = vec![0usize; m];
+    for b in 0..m {
+        root[b] = if tree.parent[b] == NONE {
+            b
+        } else {
+            root[tree.parent[b]]
+        };
+    }
+    let mut most = 0u64;
+    for &t in &tree.top {
+        if colors[t].is_none() {
+            continue;
+        }
+        let mut links: FxHashMap<usize, u64> = FxHashMap::default();
+        for o in &tree.pieces[t].outside {
+            if colors[o.1].is_some() {
+                *links.entry(root[o.1]).or_default() += o.3;
+            }
+        }
+        most = most.max(links.into_values().max().unwrap_or(0));
     }
 
     let tree_ref: &BlockTree = &tree;
@@ -183,6 +211,7 @@ pub fn level_chunks<'py>(
         "parent": parent,
         "sizes": tree.sizes,
         "inside": tree.inside,
+        "links": most,
         "top": top_of_node,
         "chunks": index,
     }));
