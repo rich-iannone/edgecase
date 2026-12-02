@@ -69,6 +69,9 @@ pub struct BlockTree {
     pub home: Vec<usize>,
     /// Each block's piece
     pub pieces: Vec<Piece>,
+    /// For a block that a given level made, the level (0 for the first below the top) and the
+    /// group
+    pub groups: Vec<Option<(usize, usize)>>,
 }
 
 /// A block as it is built, numbered as it is made
@@ -76,6 +79,7 @@ struct Raw {
     parent: usize,
     nodes: Vec<usize>,
     blocks: Vec<usize>,
+    group: Option<(usize, usize)>,
 }
 
 /// `labels` (a community of each of `n` nodes, numbered from 0) made into from 2 to `most`
@@ -154,6 +158,7 @@ pub fn build(
             parent: NONE,
             nodes: Vec::new(),
             blocks: Vec::new(),
+            group: None,
         })
         .collect();
     for (v, &b) in top_of.iter().enumerate() {
@@ -183,6 +188,7 @@ pub fn build(
                             parent: r,
                             nodes: Vec::new(),
                             blocks: Vec::new(),
+                            group: Some((depth, label)),
                         });
                         raws.len() - 1
                     });
@@ -233,6 +239,7 @@ pub fn build(
                         parent: r,
                         nodes: Vec::new(),
                         blocks: Vec::new(),
+                        group: None,
                     });
                 }
                 for (&v, &c) in nodes.iter().zip(&labels) {
@@ -296,6 +303,7 @@ pub fn build(
             ..Piece::default()
         })
         .collect();
+    let groups: Vec<Option<(usize, usize)>> = order.iter().map(|&r| raws[r].group).collect();
     drop(raws);
 
     // Where each node and block is: its finest block, and its place among its parent's children
@@ -405,6 +413,7 @@ pub fn build(
         hubs: hubs.into_iter().map(|h| h.0 as u64).collect(),
         home,
         pieces,
+        groups,
     }
 }
 
@@ -521,6 +530,12 @@ impl BlockTree {
         )
     }
 
+    /// For each block that a given level made (of `block_tree()`'s `levels`), that level's place
+    /// in them and the group; `None` for the others
+    fn groups(&self) -> Vec<Option<(usize, usize)>> {
+        self.groups.clone()
+    }
+
     /// The node IDs in the tree, sorted, and the finest block of each
     fn homes(&self) -> (Vec<u64>, Vec<usize>) {
         (self.ids.clone(), self.home.clone())
@@ -562,7 +577,8 @@ impl BlockTree {
     /// blocks, then its child nodes), are from `offsets[b]` to `offsets[b + 1]` of the middles
     /// `xs`, `ys` and radii `rs`, relative to the block's disc: its middle at 0 and its radius
     /// 1. The pieces are laid out under `forces` (over `PIECE_FORCES`) from `seed`, or at random
-    /// without one.
+    /// without one. A top block of radius 0 isn't drawn: its pieces aren't laid out (their
+    /// children all at 0, of radius 0), and links to it pull nothing.
     #[pyo3(signature = (x, y, r, seed=None, forces=None))]
     #[allow(clippy::type_complexity)]
     fn positions(
@@ -583,9 +599,9 @@ impl BlockTree {
                 r.len()
             )));
         }
-        if x.iter().chain(&y).chain(&r).any(|v| !v.is_finite()) {
+        if x.iter().chain(&y).chain(&r).any(|v| !v.is_finite()) || r.iter().any(|&v| v < 0.0) {
             return Err(pyo3::exceptions::PyValueError::new_err(
-                "x, y and r must be finite",
+                "x, y and r must be finite, and r not negative",
             ));
         }
         let forces = forces_from(PIECE_FORCES, forces)?;
@@ -753,7 +769,14 @@ mod tests {
         assert_eq!(sizes, vec![40, 30]);
         for &c in &root.blocks {
             assert!(tree.pieces[c].nodes.is_empty());
+            // The split's blocks were made by no given level
+            for &g in &tree.pieces[c].blocks {
+                assert_eq!(tree.groups[g], None);
+            }
         }
+        let groups: Vec<_> = root.blocks.iter().map(|&c| tree.groups[c]).collect();
+        assert_eq!(groups, vec![Some((0, 0)), Some((0, 1))]);
+        assert_eq!(tree.groups[0], None);
     }
 
     #[test]
