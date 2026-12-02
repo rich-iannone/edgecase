@@ -1045,6 +1045,67 @@ def test_the_viewers_budget_follows_its_frames_times(tmp_path):
     assert '"KHR_parallel_shader_compile"' in js and "COMPLETION_STATUS_KHR" in js
 
 
+# The chunks of a summary that opens, read by the viewer: each block's header and columns, each
+# chunk decoded once, when first asked for, and the page's script read once
+_CHUNKS = """
+const { index, text } = JSON.parse(process.argv[2]);
+let reads = 0;
+const script = { get textContent() { reads++; return `  ${text}\n`; } };
+const levels = levelChunks(index, script);
+const before = reads, out = [];
+for (let b = 0; b < index.blocks; b++) {
+  const c = levels.chunk(b);
+  out.push(c && { header: c.header, columns: Object.fromEntries(Object.entries(c).filter(([k]) => k !== "header")
+    .map(([k, v]) => [k, [v.constructor.name, Array.from(v)]])) });
+}
+console.log(JSON.stringify({ before, reads, same: levels.chunk(1) === levels.chunk(1), out,
+  none: levelChunks(null, script), blocks: levels.blocks }));
+"""  # noqa: E501
+
+
+@pytest.mark.skipif(NODE is None, reason="needs node")
+def test_the_viewer_reads_a_summarys_levels(tmp_path):
+    js = (Path(svg_renderer.__file__).parent / "static" / "viewer.js").read_text()
+    parts = []
+    for start, end in [
+        ("function ecv1(buffer) {", "\n}\n"),
+        ("const CHUNK_COLUMNS = {", "\n};\n"),
+        ("function parseChunk(buffer) {", "\n}\n"),
+        ("function levelChunks(index, script) {", "\n}\n"),
+        ("const fromBase64 = (text) => {", "\n};\n"),
+    ]:
+        at = js.index(start)
+        parts.append(js[at : js.index(end, at) + len(end)])
+    (script := tmp_path / "chunks.mjs").write_text("".join(parts) + _CHUNKS)
+    reduce = {"to": "communities", "open": True}
+    html = ec.les_miserables().plot(reduce=reduce, backend="viewer", seed=1)._repr_html_()
+    header, _ = _html_payload(html)
+    text = re.search(r'class="ec-chunks">([^<]+)<', html).group(1)
+    data = base64.b64decode(text)
+    arg = json.dumps({"index": header["levels"], "text": text})
+    run = subprocess.run([NODE, script, arg], capture_output=True, text=True, check=True)
+    out = json.loads(run.stdout)
+    # The script is read when a chunk is first wanted, and once
+    assert (out["before"], out["reads"], out["same"]) == (0, 1, True)
+    assert out["none"] is None and out["blocks"] == header["levels"]["blocks"]
+    for at, chunk in zip(header["levels"]["chunks"], out["out"]):
+        want, columns = _payload(data[at[0] : at[0] + at[1]])
+        assert chunk["header"] == want
+        # Each column of its count, a constant filled in
+        for name, (kind, values) in chunk["columns"].items():
+            assert kind == ("Float32Array" if name in "xyr" else "Uint32Array")
+            if name in columns:
+                assert values == pytest.approx(columns[name])
+            else:
+                assert set(values) <= {want["constants"][name]}
+        counts = [want[k] for k in ("children", "blocks", "nodes", "edges", "outside")]
+        firsts = ("x", "block", "node_id", "src", "out_child")
+        lengths = [len(chunk["columns"][k][1]) for k in firsts]
+        assert lengths == counts
+    # The viewer keeps them, as it mounts
+    assert 'levelChunks(header.levels, root.querySelector?.("script.ec-chunks") ?? null)' in js
+
+
 def _kernel(monkeypatch, kernel=True):
     """IPython, as a notebook's kernel has it, or as a terminal's (without a kernel)."""
     shell = type("Shell", (), {"kernel": object()})() if kernel else object()
