@@ -18,7 +18,9 @@
 //!
 //! A piece's positions are relative to its block's disc, its middle at the origin and its radius
 //! 1, so the levels agree wherever the block is drawn. They depend on the tree, the top level's
-//! places and the seed alone, whatever the number of threads.
+//! places and the seed alone, whatever the number of threads. A top block of radius 0 isn't
+//! drawn: its pieces aren't laid out (their children are all at 0, of radius 0), and links to it
+//! pull nothing.
 
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -196,6 +198,9 @@ fn lay_piece(
     let piece = &tree.pieces[b];
     let nb = piece.blocks.len();
     let k = nb + piece.nodes.len();
+    if disc[b].1 == 0.0 {
+        return (vec![[0.0; 2]; k], vec![0.0; k]);
+    }
     let total = tree.sizes[b].max(1) as f64;
     let reach = 1.0 - BORDER;
     let radius: Vec<f64> = (0..k)
@@ -241,7 +246,7 @@ fn lay_piece(
         while tree.parent[o] != NONE && !holds_b(tree.parent[o]) {
             o = tree.parent[o];
         }
-        Some(disc[o].0)
+        (disc[o].1 > 0.0).then_some(disc[o].0)
     };
     let middle = disc[b].0;
     let mut placed_links = vec![0.0; k];
@@ -421,5 +426,35 @@ mod tests {
             }
         }
         assert!(bridged > rest, "{bridged} {rest}");
+    }
+
+    #[test]
+    fn test_a_top_block_of_radius_0_is_not_drawn() {
+        let pairs = row(4, 20, 5);
+        let top_of: Vec<usize> = (0..80).map(|v| v / 40).collect();
+        let tree = build(&top_of, 2, &[], &pairs, false, 25, 1.0);
+        let (left, right) = (tree.top[0], tree.top[1]);
+        // The right one undrawn, and with it at the left one's middle, where it is no direction
+        let out = place(
+            &tree,
+            &[([-20.0, 0.0], 10.0), ([20.0, 0.0], 0.0)],
+            PIECE_FORCES,
+            1,
+        );
+        let at_middle = place(
+            &tree,
+            &[([-20.0, 0.0], 10.0), ([-20.0, 0.0], 10.0)],
+            PIECE_FORCES,
+            1,
+        );
+        for b in right..tree.ends[right] {
+            let (lo, hi) = (out.offsets[b], out.offsets[b + 1]);
+            assert!(out.radius[lo..hi].iter().all(|&r| r == 0.0));
+            assert!(out.at[lo..hi].iter().all(|&p| p == [0.0, 0.0]));
+        }
+        // The left one's own piece is pulled by neither
+        let (lo, hi) = (out.offsets[left], out.offsets[left + 1]);
+        assert_eq!(out.at[lo..hi], at_middle.at[lo..hi]);
+        assert!(out.radius[lo..hi].iter().all(|&r| r > 0.0));
     }
 }
