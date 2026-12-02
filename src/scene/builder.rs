@@ -9,7 +9,8 @@ use super::geometry::{fit_viewbox, py_max, py_min};
 use super::labels;
 use super::space::{Eye, Space, FADE_MAX, FADE_STEPS};
 use super::tips::{Cell, Tips};
-use super::{Base, Controls, Edges, Filter, Labels, Nodes, Scene, Selection, Unseen};
+use super::{Base, Controls, Edges, Filter, Labels, Members, Nodes, Scene, Selection, Unseen};
+use crate::algorithms::levels::BlockTree;
 use crate::graph::Graph;
 use crate::layout::routing::route_edges;
 use pyo3::exceptions::{PyKeyError, PyTypeError, PyValueError};
@@ -358,6 +359,17 @@ struct Encoded {
     // and its value
     keys: Vec<Key>,
     entries: Vec<(PyObject, &'static str, PyObject)>,
+    // With a summary's members that `color_by=` colors, each one's color and group
+    member_color: Option<Vec<usize>>,
+    member_groups: Option<Vec<Option<usize>>>,
+}
+
+/// The members of a summary that opens (the nodes of its `BlockTree`, in the tree's order),
+/// which its levels draw: each one's attributes, and its value of `color_by=` where some member
+/// has that attribute
+struct Opened {
+    attrs: Vec<Option<Py<PyDict>>>,
+    color_values: Option<Values>,
 }
 
 /// How the edges are colored by `edge_color_by=`
@@ -398,6 +410,10 @@ pub struct SceneBuilder {
     edge_attrs: Vec<Option<Py<PyDict>>>,
     color_by: Option<PyObject>,
     color_values: Values,
+    // Whether the nodes have `color_by=`'s values, as they do but where a summary's members
+    // alone have the attribute
+    color_own: bool,
+    members: Option<Opened>,
     size_values: Option<Values>,
     edge_color_by: Option<PyObject>,
     edge_color: EdgeColorBy,
@@ -494,6 +510,25 @@ fn filter(name: String, edges: bool, values: Vec<f64>) -> Filter {
         integer: true,
         values,
     }
+}
+
+/// Each member's value (of `attrs`) of the attribute `key`, or None if none has a value
+fn member_values(
+    py: Python<'_>,
+    attrs: &[Option<Py<PyDict>>],
+    key: &Bound<PyAny>,
+) -> PyResult<Option<Values>> {
+    let mut found = false;
+    let mut values = Vec::with_capacity(attrs.len());
+    for a in attrs {
+        let v = match a {
+            Some(a) => a.bind(py).get_item(key)?.filter(|v| !v.is_none()),
+            None => None,
+        };
+        found |= v.is_some();
+        values.push(v.map(Bound::unbind));
+    }
+    Ok(found.then_some(values))
 }
 
 /// `f` with the least and the most of its values, if they differ
@@ -787,6 +822,24 @@ impl SceneBuilder {
         (node_key, edge_key)
     }
 
+    /// Which of the legend's swatches each of a summary's members falls under, as
+    /// `legend_keys()` has the nodes', where `color_by=` colors them by groups
+    fn member_keys(&self, keys: &[Key]) -> Option<Vec<u32>> {
+        let groups = self.enc.as_ref()?.member_groups.as_ref()?;
+        let mut places = FxHashMap::default();
+        for (place, key) in keys.iter().enumerate() {
+            if let Key::Nodes(g) = *key {
+                places.entry(g).or_insert(place as u32 + 1);
+            }
+        }
+        Some(
+            groups
+                .iter()
+                .map(|g| places.get(g).copied().unwrap_or(0))
+                .collect(),
+        )
+    }
+
     /// The numeric attributes that the viewer's filters and `filters=` filter by, with the
     /// nodes' degree unless an attribute has its name, as `color_by=` takes it, and the edges'
     /// weight likewise
@@ -894,6 +947,7 @@ impl SceneBuilder {
         edge_color_by=None,
         edge_width_by=None,
         edge_label_by=None,
+        members=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -906,6 +960,7 @@ impl SceneBuilder {
         edge_color_by: Option<Bound<'_, PyAny>>,
         edge_width_by: Option<Bound<'_, PyAny>>,
         edge_label_by: Option<Bound<'_, PyAny>>,
+        members: Option<(PyRef<'_, Graph>, PyRef<'_, BlockTree>)>,
     ) -> PyResult<Self> {
         let ids = graph.get_node_ids();
         let names: Vec<String> = ids.iter().map(u64::to_string).collect();
@@ -946,6 +1001,8 @@ impl SceneBuilder {
             edge_attrs: Vec::new(),
             color_by: color_by.as_ref().map(|k| k.clone().unbind()),
             color_values: Vec::new(),
+            color_own: true,
+            members: None,
             size_values: None,
             edge_color_by: edge_color_by.as_ref().map(|k| k.clone().unbind()),
             edge_color: EdgeColorBy::Off,
@@ -956,7 +1013,32 @@ impl SceneBuilder {
         };
         let label_values = b.node_values(py, label_by.as_ref(), "label_by")?;
         let size_values = b.node_values(py, size_by.as_ref(), "size_by")?;
-        b.color_values = b.node_values(py, color_by.as_ref(), "color_by")?;
+        // A summary's members, colored by `color_by=` where some of them have the attribute,
+        // on one scale with the summary's nodes where they have it too, or else alone
+        if let Some((graph, tree)) = &members {
+            let attrs: Vec<_> = tree
+                .ids
+                .iter()
+                .map(|&id| non_empty(py, graph.node_by_id(id).and_then(|n| n.attributes.as_ref())))
+                .collect();
+            let color_values = match &color_by {
+                Some(key) => member_values(py, &attrs, key)?,
+                None => None,
+            };
+            if let (Some(key), Some(_)) = (&color_by, &color_values) {
+                let builtin = key.eq("id")? || key.eq("label")? || key.eq("degree")?;
+                b.color_own = builtin || b.node_has(py, key)?;
+            }
+            b.members = Some(Opened {
+                attrs,
+                color_values,
+            });
+        }
+        b.color_values = if b.color_own {
+            b.node_values(py, color_by.as_ref(), "color_by")?
+        } else {
+            (0..b.ids.len()).map(|_| None).collect()
+        };
         let mut labels = Vec::with_capacity(b.ids.len());
         for (name, v) in b.names.iter().zip(&label_values) {
             labels.push(match v {
@@ -1119,20 +1201,30 @@ impl SceneBuilder {
         let title =
             |k: &Option<PyObject>| k.as_ref().map_or_else(|| py.None(), |k| k.clone_ref(py));
 
-        // The nodes' colors
+        // The nodes' colors, and with a summary's members that `color_by=` reaches, theirs after
+        // the nodes' own (where the nodes have its values), on the same scale
+        let member_values = self
+            .members
+            .as_ref()
+            .and_then(|m| m.color_values.as_ref())
+            .filter(|_| color_by_on);
+        let lead = if self.color_own { n } else { 0 };
+        let joint: Option<Values> = member_values.map(|members| {
+            self.color_values[..lead]
+                .iter()
+                .chain(members)
+                .map(|v| v.as_ref().map(|v| v.clone_ref(py)))
+                .collect()
+        });
+        let values = joint.as_ref().unwrap_or(&self.color_values);
         let mut node_groups = None;
-        let node_color = if color_by_on {
-            let nums = numbers(py, &self.color_values)?;
-            let scale = pick_scale(
-                py,
-                &self.color_values,
-                &nums,
-                color_scale.as_deref(),
-                "color_by",
-            )?;
+        let mut member_groups = None;
+        let mut node_color = if color_by_on {
+            let nums = numbers(py, values)?;
+            let scale = pick_scale(py, values, &nums, color_scale.as_deref(), "color_by")?;
             if scale == "categorical" {
                 // Nodes without a value are gray, as on a numeric scale, rather than taking a hue
-                let groups = Groups::new(py, &self.color_values)?;
+                let mut groups = Groups::new(py, values)?;
                 // Values that are all colors are drawn as they are, in either theme and with no
                 // legend, unless color_scale="categorical" asks for the palette's
                 let stored = match color_scale {
@@ -1172,7 +1264,10 @@ impl SceneBuilder {
                     .iter()
                     .map(|g| g.map_or(missing, |g| colors[g]))
                     .collect();
-                node_groups = Some(groups);
+                if joint.is_some() {
+                    member_groups = Some(groups.of.split_off(lead));
+                }
+                node_groups = self.color_own.then_some(groups);
                 node_color
             } else {
                 let (colors, ends) = self.numeric_colors(
@@ -1193,6 +1288,10 @@ impl SceneBuilder {
         } else {
             vec![pairs.id(self.colors.node.clone()); n]
         };
+        let member_color = joint.as_ref().map(|_| node_color.split_off(lead));
+        if !self.color_own {
+            node_color = vec![pairs.id(self.colors.node.clone()); n];
+        }
 
         // The edges' colors: by an edge attribute's values, or by the groups of the ends
         let mut edge_groups = None;
@@ -1489,6 +1588,8 @@ impl SceneBuilder {
             edge_width,
             keys,
             entries,
+            member_color,
+            member_groups,
         });
         Ok(out)
     }
@@ -1578,7 +1679,7 @@ impl SceneBuilder {
         viewer: bool,
         legend_h: f64,
         camera: Option<(Option<f64>, Option<f64>, f64)>,
-        filters: Vec<(String, Option<bool>, f64, f64)>,
+        filters: Vec<(String, Option<String>, f64, f64)>,
         off: Vec<usize>,
         frame: Option<(f64, f64, f64, f64)>,
         cluster: Option<(String, Vec<u32>)>,
@@ -1772,25 +1873,39 @@ impl SceneBuilder {
         let legend_w = if legend_h > 0.0 { legend_w } else { column };
 
         // What `filters` hide, as the viewer's filters do: each a numeric attribute's name, of
-        // the edges or not (None for the nodes' attribute of the name, or else the edges'), and
-        // the range shown, in the attribute's own; and with `off`, the legend's swatches turned
-        // off, by their places among them. The viewer has them as its state, to hide them itself
+        // `"nodes"`, `"edges"` or a summary's `"members"` (None for the first of those with an
+        // attribute of the name), and the range shown, in the attribute's own; and with `off`,
+        // the legend's swatches turned off, by their places among them. The viewer has them as
+        // its state, to hide them itself, and the members' it alone draws
         let columns = if viewer || !filters.is_empty() {
             self.filter_columns(py)?
         } else {
             Vec::new()
         };
+        let member_filters = match &self.members {
+            Some(members) if viewer || !filters.is_empty() => {
+                numeric_attrs(py, &members.attrs, false)?
+            }
+            _ => Vec::new(),
+        };
         let mut ranges: Vec<(usize, f64, f64)> = Vec::new();
-        for (name, edges, lo, hi) in &filters {
+        for (name, of, lo, hi) in &filters {
             let find = |e: bool| columns.iter().position(|c| c.name == *name && c.edges == e);
-            let found = match edges {
-                Some(e) => find(*e),
-                None => find(false).or_else(|| find(true)),
+            let member = || member_filters.iter().any(|c| c.name == *name);
+            let found = match of.as_deref() {
+                Some("edges") => find(true),
+                Some("nodes") => find(false),
+                Some(_) if member() => continue,
+                Some(_) => None,
+                None => match find(false).or_else(|| find(true)) {
+                    None if member() => continue,
+                    found => found,
+                },
             };
             let Some(k) = found else {
-                let of = match edges {
-                    Some(true) => "edges",
-                    Some(false) => "nodes",
+                let of = match of.as_deref() {
+                    Some(of) => of,
+                    None if self.members.is_some() => "nodes, edges or members",
                     None => "nodes or edges",
                 };
                 return Err(PyValueError::new_err(format!(
@@ -1951,8 +2066,9 @@ impl SceneBuilder {
         let muted_label = pairs.id(self.colors.muted_label.clone());
         let label = pairs.id(self.colors.label.clone());
         let edge_color_by_on = !matches!(self.edge_color, EdgeColorBy::Off);
+        // The summary's nodes are colored as without `color_by=` where its members alone are
         let color_by_on = match &self.color_by {
-            Some(k) => k.bind(py).is_truthy()?,
+            Some(k) => self.color_own && k.bind(py).is_truthy()?,
             None => false,
         };
 
@@ -2153,6 +2269,25 @@ impl SceneBuilder {
             border_width.push(bw);
             border_opacity.push(bo);
         }
+        // A summary's members, as its levels draw them: their colors, where `color_by=` colors
+        // them, their swatches and their numeric attributes
+        let members = match &enc.member_color {
+            Some(colors) if viewer => {
+                let (mut fill, mut border) = (Vec::new(), Vec::new());
+                for &c in colors {
+                    fill.push(table.index(&pairs, c));
+                    let dk = darker(&mut pairs, &mut darkened, c)?;
+                    border.push(table.index(&pairs, dk));
+                }
+                Some((fill, border))
+            }
+            _ => None,
+        };
+        let members = self.members.as_ref().filter(|_| viewer).map(|_| Members {
+            color: members,
+            keys: keys_on.then(|| self.member_keys(&enc.keys)).flatten(),
+            filters: member_filters,
+        });
         let mut node_order: Vec<usize> = (0..n).collect();
         if !depth.is_empty() {
             // In 3D, far to near, whatever their highlighting
@@ -2461,6 +2596,7 @@ impl SceneBuilder {
             space,
             unseen,
             levels: None,
+            members,
         })
     }
 }
