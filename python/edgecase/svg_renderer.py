@@ -425,9 +425,12 @@ def _norm_view(value: Any, now: Dict[str, Any]) -> Dict[str, Any]:
     """`value` as the viewer has a view, with what it leaves out as in `now`, and left out
     where `now` doesn't have it either: the camera, and where the nodes are, by their IDs, with
     the box that zoom 1 fits. A 3D plot's camera also has the target's `"z"` and its turn, the
-    `"yaw"` (from -180 to 180 degrees) and the `"pitch"` (from -90 to 90)."""
-    form = "a dict of 'x', 'y', 'zoom', 'z', 'yaw', 'pitch', 'positions' and 'frame'"
-    value = _keys(value, "view", ("x", "y", "zoom", *_TURN_KEYS, "positions", "frame"), form)
+    `"yaw"` (from -180 to 180 degrees) and the `"pitch"` (from -90 to 90). With levels, `"open"`
+    is the blocks open, each one as a list of its name and those of the blocks that hold it, from
+    the top (or one name, for a top block); the SVG draws them closed."""
+    form = "a dict of 'x', 'y', 'zoom', 'z', 'yaw', 'pitch', 'positions', 'frame' and 'open'"
+    keys = ("x", "y", "zoom", *_TURN_KEYS, "positions", "frame", "open")
+    value = _keys(value, "view", keys, form)
     out: Dict[str, Any] = {
         k: _state_number(value.get(k, now.get(k)), f"view[{k!r}]")
         for k in ("x", "y", "zoom", *_TURN_KEYS)
@@ -467,6 +470,33 @@ def _norm_view(value: Any, now: Dict[str, Any]) -> Dict[str, Any]:
         if box[2] <= 0 or box[3] <= 0:
             raise ValueError(f"view['frame'] has a width and height more than 0, got {frame!r}")
         out["frame"] = box
+    blocks = value.get("open", now.get("open"))
+    if blocks is not None:
+        out["open"] = _norm_open(blocks)
+    return out
+
+
+def _norm_open(value: Any) -> List[List[str]]:
+    """`view["open"]` as the viewer has it: a list of the blocks' paths of names, from the top."""
+    form = "view['open'] takes a list of blocks, each a list of names from the top, or one name"
+
+    def name(v: Any) -> str:
+        if isinstance(v, str):
+            return v
+        if isinstance(v, numbers.Integral) and not isinstance(v, bool):
+            return str(int(v))
+        raise TypeError(f"{form}, got {v!r}")
+
+    if isinstance(value, (str, bytes, dict)) or not isinstance(value, (list, tuple)):
+        raise TypeError(f"{form}, got {value!r}")
+    out = []
+    for path in value:
+        if isinstance(path, (list, tuple)):
+            if not path:
+                raise ValueError(f"{form}, got an empty one")
+            out.append([name(v) for v in path])
+        else:
+            out.append([name(path)])
     return out
 
 
@@ -495,8 +525,11 @@ def _norm_filters(value: Any) -> List[Dict[str, Any]]:
         attr, of, span = f.get("attr"), f.get("of"), f.get("range")
         if not isinstance(attr, str):
             raise TypeError(f"A filter's 'attr' is an attribute's name, got {attr!r}")
-        if of not in (None, "nodes", "edges"):
-            raise ValueError(f"A filter's 'of' is 'nodes' or 'edges', got {of!r}")
+        if of not in (None, "nodes", "edges", "members"):
+            raise ValueError(
+                f"A filter's 'of' is 'nodes', 'edges' or, for a summary that opens, 'members', "
+                f"got {of!r}"
+            )
         if ("range" in f) == ("values" in f):
             raise ValueError(f"A filter has a 'range' or 'values', and not both, got {f!r}")
         if "values" in f:
@@ -839,7 +872,10 @@ class StepPlayer:
         `plot(view=...)` takes the same dict, to start there, and to draw as SVG or PNG what the
         viewer shows there. A 3D plot's view also has `"z"`, the depth of the point that the
         camera turns about, and the turn, `"yaw"` and `"pitch"` in degrees, and its positions
-        are `[x, y, z]` (see `plot(dim=3)`). It is `None` for a plot that isn't the viewer's.
+        are `[x, y, z]` (see `plot(dim=3)`). With the levels open (see `plot(reduce=...)`), it
+        has `"open"`, the blocks open all the way that hold none of the others, each as a list of
+        its name and those of the blocks that hold it, from the top; setting it opens those and
+        the blocks that hold them. It is `None` for a plot that isn't the viewer's.
 
         Examples
         --------
@@ -2498,7 +2534,15 @@ def render_plot(
     # figure's layout, and the viewer's simulation the force layout's unit
     built = "png" if backend == "auto" and edge_tone == "log" else backend
     kept: Dict[str, Any] = {}
-    scene = build_scene(graph, backend=built, fits=fits, keep=kept, **options)
+    # The tree of blocks that the viewer's levels are made from, whose members `color_by=` and
+    # the filters reach as well
+    tree = None
+    if opened is not None and backend == "viewer":
+        from edgecase.reduction import level_tree
+
+        tree = level_tree(*opened)
+    members = None if tree is None else (opened[0], tree)
+    scene = build_scene(graph, backend=built, fits=fits, keep=kept, members=members, **options)
     if scene.dim == 3 and backdrop is not None:
         raise ValueError(
             "reduce: 'backdrop' draws the graph behind the summary in 2D; use dim=2, or leave "
@@ -2532,7 +2576,7 @@ def render_plot(
         tone = auto_tone if edge_tone == "auto" else edge_tone
         # The levels that the summary's blocks open into, all of them in the page
         chunks = None
-        if opened is not None:
+        if tree is not None:
             if scene.dim == 3:
                 raise ValueError(
                     "reduce: 'open' opens the summary's blocks in 2D; use dim=2, or leave 'open' "
@@ -2540,7 +2584,7 @@ def render_plot(
                 )
             from edgecase.reduction import level_chunks
 
-            chunks = level_chunks(scene, *opened, options.get("seed"), options.get("forces"))
+            chunks = level_chunks(scene, *opened, tree, options.get("seed"), options.get("forces"))
         html_str, home, state = _viewer_html(
             scene,
             colors,
@@ -2563,7 +2607,7 @@ def render_plot(
             if chunks:
                 # As base64 has them
                 smaller = (
-                    f"The levels that its blocks open into are {len(chunks) * 4 / 3e6:,.0f} MB "
+                    f"The levels that its blocks open into are {len(chunks[0]) * 4 / 3e6:,.0f} MB "
                     "of it, which 'open': False leaves out"
                 )
             warnings.warn(
@@ -2643,7 +2687,7 @@ def _viewer_html(
     stable: bool = False,
     unit: Optional[float] = None,
     player: Optional[str] = None,
-    chunks: Optional[bytes] = None,
+    chunks: Optional[Tuple[bytes, List[Optional[str]]]] = None,
 ) -> Tuple[str, Dict[str, float], Dict[str, Any]]:
     """The viewer's HTML for `scene`, built from the `plot()` arguments `options` (see
     `emit_viewer()`), with `auto_tone` the tone that `edge_tone="auto"` is; the view that fits
@@ -2677,7 +2721,8 @@ def _viewer_html(
     }
     if placed:
         state["view"]["frame"] = list(vb)
-    camera = state["view"] and {k: state["view"][k] for k in keys}
+    # And the blocks open, which the viewer opens
+    camera = state["view"] and {k: v for k, v in state["view"].items() if k in (*keys, "open")}
     shown = {**state, "view": camera, "placed": placed}
     forces = _check_forces(options.get("forces"))
     html_str = emit_viewer(
@@ -2921,6 +2966,7 @@ def build_scene(
     keep: Optional[Dict[str, Any]] = None,
     proportional: bool = False,
     legend_note: Optional[Dict[str, Any]] = None,
+    members: Optional[Tuple[Any, Any]] = None,
 ) -> Scene:
     """The scene for `plot()` of `graph`, which takes the same arguments: the layout, and the
     colors, sizes, highlighting, shapes, labels, tooltips and legend that the arguments give.
@@ -2950,6 +2996,12 @@ def build_scene(
     so that a value twice another's draws twice as large. `legend_note`, a `"note"` block of the
     legend (see `_legend_layout()`), such as `plot(reduce=)`'s of what it drew of the graph, comes
     after the legend's other blocks, unless `legend` is false.
+
+    `members`, for a summary that opens in the viewer, the graph and the tree of blocks that its
+    levels are made from (`_core.BlockTree`), are the nodes that the levels draw: `color_by=`
+    colors them as well where they have the attribute, on one scale with the summary's nodes
+    (or alone, the nodes keeping their color, where the nodes haven't it), and `filters` may
+    name their numeric attributes, as `"of": "members"`.
 
     `keep`, a dict, is given the scene's `"positions"`, the nodes' `(x, y)` (or in 3D,
     `(x, y, z)`) by their IDs, after
@@ -2995,11 +3047,7 @@ def build_scene(
     # Framed as the viewer frames it, to be drawn at its camera
     framed = backend == "viewer" or view is not None
     camera = None if view is None else (view.get("x"), view.get("y"), view.get("zoom", 1.0))
-    ranges = [
-        (f["attr"], None if f["of"] is None else f["of"] == "edges", *f["range"])
-        for f in filters
-        if "range" in f
-    ]
+    ranges = [(f["attr"], f["of"], *f["range"]) for f in filters if "range" in f]
 
     # --- Extract graph data ---
     node_ids = list(graph.get_node_ids(limit=None))
@@ -3047,6 +3095,7 @@ def build_scene(
         edge_color_by=edge_color_by,
         edge_width_by=edge_width_by,
         edge_label_by=edge_label_by,
+        members=None if members is None else (members[0]._graph, members[1]),
     )
     str_ids = builder.node_names
     edges = builder.edge_names
@@ -3578,7 +3627,7 @@ def emit_viewer(
     forces: Optional[Dict[str, Any]] = None,
     unit: Optional[float] = None,
     player: Optional[str] = None,
-    chunks: Optional[bytes] = None,
+    chunks: Optional[Tuple[bytes, List[Optional[str]]]] = None,
 ) -> str:
     """The HTML that shows `scene` in the viewer (`static/viewer.js`), in the colors of
     `colors`'s theme: an `<ec-graph>` element, in which WebGL draws its edges and nodes, from
@@ -3617,8 +3666,9 @@ def emit_viewer(
     panel.
 
     `chunks` are the levels that a summary of communities opens into, from `level_chunks()`,
-    whose index is in the payload's header: in base64 after the payload, for the viewer to decode
-    each one as its block opens."""
+    whose index is in the payload's header, and their tooltips: in base64 after the payload, for
+    the viewer to decode each one as its block opens, and each block's tooltips as its children
+    are hovered."""
     global _viewer_counter
     payload = scene.payload()
     _viewer_counter += 1
@@ -3706,9 +3756,25 @@ def emit_viewer(
         frames = player.replace("<", "\\u003c")
         texts += f'<script type="application/json" class="ec-frames">{frames}</script>\n'
     if chunks:
-        levels = base64.b64encode(chunks).decode("ascii")
+        data, block_tips = chunks
+        levels = base64.b64encode(data).decode("ascii")
         chunks_tag = f'<script type="application/octet-stream" class="ec-chunks">{levels}</script>'
-        texts = f"{chunks_tag}\n{texts}"
+        # Each block's tooltips gzipped on their own, from a multiple of 3 bytes, so that each is
+        # a run of the base64 that decodes alone, and where each starts and its length
+        runs, at = bytearray(), []
+        for table in block_tips:
+            if table is None:
+                at.append(None)
+                continue
+            run = gzip.compress(table.encode("utf-8"), compresslevel=6, mtime=0)
+            at.append([len(runs), len(run)])
+            runs += run + bytes(-len(run) % 3)
+        index = json.dumps(at, separators=(",", ":"))
+        tips_tag = (
+            f'<script type="application/octet-stream" class="ec-level-tips" data-index="{index}">'
+            f"{base64.b64encode(bytes(runs)).decode('ascii')}</script>"
+        )
+        texts = f"{chunks_tag}\n{tips_tag}\n{texts}"
     return f"""<ec-graph id="{root_id}" style="{box}">
 <style>{chrome.scoped("#" + root_id, colors)}</style>
 {legend}
