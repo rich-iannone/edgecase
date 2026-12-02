@@ -4564,7 +4564,10 @@ class Graph:
             camera's turn: `"yaw"`, in degrees about the vertical (from -180 to 180, by default
             15), and `"pitch"`, in degrees toward the bottom of the plot (from -90 to 90, by
             default 20); the zoom moves the camera in toward the point. Its `"positions"` are
-            then `(x, y, z)`. A dict of other keys, a zoom of 0 or less, a frame without
+            then `(x, y, z)`. The view can also have `"open"`, the blocks open, each as a list of
+            its name and those of the blocks that hold it, from the top (or its name alone, for a
+            top block), which the viewer opens where `reduce=` has `"open": True`, and the other
+            backends draw closed. A dict of other keys, a zoom of 0 or less, a frame without
             positions, positions without a node of the graph, or `"z"`, `"yaw"` or `"pitch"` in a
             2D plot raise `ValueError` (IDs not in the graph are left out), and a value that isn't
             a finite number `TypeError`. Default is `None`, for the graph fitted to the box,
