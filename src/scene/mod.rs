@@ -119,6 +119,16 @@ struct Filter {
     values: Vec<f64>,
 }
 
+/// For a summary that opens, what its levels draw its members with (the nodes of its
+/// `BlockTree`, in the tree's order; see `chunks.rs`): each one's fill and border, indexes of
+/// the scene's colors, where `color_by=` colors them; with a legend, the swatch each falls under
+/// (as `Selection::keys` has the nodes'); and their numeric attributes, for the viewer's filters
+struct Members {
+    color: Option<(Vec<usize>, Vec<usize>)>,
+    keys: Option<Vec<u32>>,
+    filters: Vec<Filter>,
+}
+
 /// What the viewer draws a selection with, as `highlight=` would draw what is selected: the
 /// indexes of the accent and muted colors and their borders, of the labels' colors and of the
 /// edges' default color, and whether `color_by=` and `edge_color_by=` color the nodes and the
@@ -244,8 +254,10 @@ pub struct Scene {
     /// A 3D scene's layout and home turn, which its nodes' positions are projected from
     space: Option<space::Space>,
     unseen: Option<Unseen>,
-    /// For a summary that opens, the index of its chunks (see `chunks.rs`)
+    /// For a summary that opens, the index of its chunks (see `chunks.rs`), and what its
+    /// members are drawn with
     levels: Option<serde_json::Value>,
+    members: Option<Members>,
 }
 
 #[pymethods]
@@ -304,6 +316,7 @@ impl Scene {
             space: None,
             unseen: None,
             levels: None,
+            members: None,
         }
     }
 
