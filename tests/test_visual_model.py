@@ -106,7 +106,7 @@ SITES = {
     ],
     "BORDER_MAX": [
         (BUILDER, "py_min(bw, # * enc.radii[k])"),
-        (VIEWER, "min(st.y, # * nd.z)"),
+        (VIEWER, "min(st.y * u_line, # * nd.z * u_unit)"),
     ],
     "DENSITY_MAX": [
         (RASTER, "-(-gain.min(#)).ln_1p()"),
