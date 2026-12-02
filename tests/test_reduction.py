@@ -2,6 +2,7 @@
 
 import base64
 import gzip
+import html
 import json
 import math
 import random
@@ -939,6 +940,24 @@ def _texts(markup):
     return re.findall(r"<text [^>]*>([^<]*)</text>", markup)
 
 
+# A disc open, drawn faint
+_FAINT = 'fill-opacity="0.08"'
+
+
+def _figure_nodes(svg):
+    """A figure's nodes, each its tooltip and its circle."""
+    circles = re.findall(r"<circle [^>]*data-node=[^>]*>", svg)
+    return [
+        (json.loads(html.unescape(re.search("data-attrs='([^']*)'", c)[1])), c) for c in circles
+    ]
+
+
+def _edge_tips(svg):
+    """A figure's edges' tooltips, as its edges have them."""
+    tips = re.findall(r" data-edge=\"[^\"]*\" data-attrs='([^']*)'", svg)
+    return [json.loads(html.unescape(tip)) for tip in tips]
+
+
 def _note(texts, title):
     # The legend's note, from its title on
     return texts[texts.index(title) :]
@@ -1205,13 +1224,85 @@ class TestOpen:
         view = {"x": 1, "open": ["r0", ("r1", 5)]}
         html = graph.plot(reduce=reduce, backend="viewer", seed=1, view=view)._repr_html_()
         assert _options(html)["state"]["view"]["open"] == [["r0"], ["r1", "5"]]
-        # The figures draw them closed, for now
+        # The figures draw them open too
         svg = graph.plot(reduce=reduce, seed=1, view=view).svg
-        assert svg == graph.plot(reduce=reduce, seed=1, view={"x": 1}).svg
+        assert svg != graph.plot(reduce=reduce, seed=1, view={"x": 1}).svg
         for value, error in [(5, TypeError), ("r0", TypeError), ([[]], ValueError),
                              ([1.5], TypeError), ([["r0", True]], TypeError)]:  # fmt: skip
             with pytest.raises(error, match=r"view\['open'\] takes a list of blocks"):
                 graph.plot(reduce=reduce, backend="viewer", view={"open": value})
+
+    def test_the_figures_draw_the_levels_open_at_the_view(self):
+        graph = _regions()
+        reduce = {"to": "communities", "open": True, "by": ["region", "group"]}
+        view = {"open": ["r0", ("r1", 5)]}
+        svg = graph.plot(reduce=reduce, seed=1, view=view).svg
+        nodes = _figure_nodes(svg)
+        # Both regions open into their groups, and group 5 into its members, the discs open
+        # drawn faint
+        tops = [t["label"] for t, _ in nodes if "region" in t and "score" not in t]
+        groups = [t["name"] for t, _ in nodes if "name" in t]
+        members = [t for t, _ in nodes if "score" in t]
+        assert sorted(tops) == ["r0", "r1"] and sorted(groups) == [str(g) for g in range(8)]
+        assert len(members) == 35 and {t["group"] for t in members} == {5}
+        faint = sorted(t.get("label", t.get("name")) for t, c in nodes if _FAINT in c)
+        assert faint == ["5", "r0", "r1"]
+        # The edges between what is drawn, each with the links it stands for
+        edges = _edge_tips(svg)
+        assert edges and all(sorted(e) == ["edge", "links"] for e in edges)
+        assert {"edge": "0 — 1", "links": 16} in edges
+        # The images draw the same levels
+        png = graph.plot(reduce=reduce, seed=1, view=view, backend="png")._repr_png_()[0]
+        closed = graph.plot(reduce=reduce, seed=1, view={}, backend="png")._repr_png_()[0]
+        assert png != closed
+        # With the graph behind, placed by the summary's discs
+        backed = graph.plot(reduce={**reduce, "backdrop": True}, seed=1, view=view).svg
+        assert "<image " in backed and len(_figure_nodes(backed)) == len(nodes)
+
+    def test_the_figures_open_blocks_large_on_screen(self):
+        # Without names, at the view's zoom, as the viewer does, and without a view, none
+        graph = ec.les_miserables()
+        reduce = {"to": "communities", "open": True}
+        zoomed = graph.plot(reduce=reduce, seed=1, view={"zoom": 2.5}).svg
+        assert _FAINT in zoomed and len(_figure_nodes(zoomed)) > 6
+        home = graph.plot(reduce=reduce, seed=1).svg
+        assert _FAINT not in home and len(_figure_nodes(home)) == 6
+
+    def test_the_filters_mute_the_figures_blocks(self):
+        # The blocks with none of their members shown are drawn muted, and don't open
+        graph = _regions()
+        reduce = {"to": "communities", "open": True, "by": ["region", "group"]}
+        filters = [{"attr": "score", "of": "members", "range": (0, 40)}]
+        view = {"open": ["r0", "r1"]}
+        svg = graph.plot(reduce=reduce, seed=1, view=view, filters=filters).svg
+        fill = {
+            t.get("label", t.get("name")): re.search('fill="([^"]*)"', c)[1]
+            for t, c in _figure_nodes(svg)
+        }
+        assert sorted(fill) == ["0", "1", "2", "3", "r0", "r1"]
+        assert fill["r1"] == fill["2"] == fill["3"] != fill["0"] == fill["1"]
+        # Without filters, r1 opens
+        plain = graph.plot(reduce=reduce, seed=1, view=view).svg
+        assert len(_figure_nodes(plain)) == 10
+
+    def test_lean_figures_have_the_levels_edge_tooltips(self, monkeypatch):
+        graph = _regions()
+        reduce = {"to": "communities", "open": True, "by": ["region", "group"]}
+        view = {"open": ["r0", ("r1", 5)]}
+        full = graph.plot(reduce=reduce, seed=1, view=view)
+        monkeypatch.setattr(svg_renderer, "LEAN_MIN", 10)
+        lean = graph.plot(reduce=reduce, seed=1, view=view)
+        assert "data-edge=" not in lean.svg and "data-edge=" in full.svg
+        # Each edge drawn has its row of the table, the edges gone none drawn
+        found = re.search(r'class="ec-edge-tips">(.*?)</script>', lean._repr_html_(), re.S)
+        table = json.loads(found.group(1))
+        drawn = sorted({int(i) for i in re.findall(r' data-e="(\d+)"', lean.svg)})
+        rows = _rows(table, max(drawn) + 1)
+        tips = _edge_tips(full.svg)
+        assert len(drawn) == len(tips)
+        assert sorted(map(str, (rows[i] for i in drawn))) == sorted(map(str, tips))
+        # Not lean with the top level alone, which has fewer
+        assert "data-edge=" in graph.plot(reduce=reduce, seed=1).svg
 
     def test_a_large_page_says_how_much_the_levels_are(self, monkeypatch):
         monkeypatch.setattr(svg_renderer, "NOTEBOOK_BYTES_MAX", 1000)
