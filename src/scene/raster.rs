@@ -495,7 +495,7 @@ fn shapes(scene: &Scene, view: &View, style: &Style) -> Shapes {
             y,
             r,
             fill: nodes.fill[k] as u32,
-            fill_opacity: style.alphas[nodes.fill[k]],
+            fill_opacity: style.alphas[nodes.fill[k]] * nodes.fill_opacity(k) as f32,
             bw: (nodes.border_width[k] as f32 * s / 2.0).max(0.0),
             border: nodes.border[k] as u32,
             border_opacity: nodes.border_opacity[k] as f32 * style.alphas[nodes.border[k]],
