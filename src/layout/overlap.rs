@@ -84,15 +84,37 @@ pub fn remove_overlaps(
     if n < 2 {
         return Ok((xs, ys));
     }
-
-    // Wider than any pair's least distance, so overlapping nodes are in neighboring cells
     let max_r = radii.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let cell = ((max_r + padding) * 2.2).max(1.0);
+    let mut angle = || {
+        rng.call_method1("uniform", (0.0, 2.0 * PI))?
+            .extract::<f64>()
+    };
+    push_apart(
+        &mut xs, &mut ys, &radii, &order, padding, max_passes, cell, &mut angle,
+    )?;
+    Ok((xs, ys))
+}
 
+/// `remove_overlaps()` in place, with a grid of cells `cell` wide (wider than any pair's least
+/// distance, so that overlapping nodes are in neighboring cells), and `angle()` the direction
+/// to push two nodes at the same point
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn push_apart<E>(
+    xs: &mut [f64],
+    ys: &mut [f64],
+    radii: &[f64],
+    order: &[usize],
+    padding: f64,
+    max_passes: usize,
+    cell: f64,
+    angle: &mut impl FnMut() -> Result<f64, E>,
+) -> Result<(), E> {
+    let n = xs.len();
     for _ in 0..max_passes {
         let mut moved = false;
         // Where the nodes were at the start of the pass
-        let cells = Cells::new(&xs, &ys, cell);
+        let cells = Cells::new(xs, ys, cell);
 
         for i in 0..n {
             let (cx, cy) = cell_of(xs[i], ys[i], cell);
@@ -109,8 +131,7 @@ pub fn remove_overlaps(
                             continue;
                         }
                         let (ux, uy) = if dist < 0.01 {
-                            let angle: f64 =
-                                rng.call_method1("uniform", (0.0, 2.0 * PI))?.extract()?;
+                            let angle = angle()?;
                             dist = 0.01;
                             (angle.cos(), angle.sin())
                         } else {
@@ -131,7 +152,7 @@ pub fn remove_overlaps(
             break;
         }
     }
-    Ok((xs, ys))
+    Ok(())
 }
 
 #[cfg(test)]
