@@ -691,6 +691,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     m.add_function(wrap_pyfunction!(algorithms::contraction::block_summary, m)?)?;
     m.add_class::<algorithms::contraction::Blocks>()?;
+    m.add_function(wrap_pyfunction!(algorithms::levels::block_tree, m)?)?;
+    m.add_class::<algorithms::levels::BlockTree>()?;
     m.add_function(wrap_pyfunction!(algorithms::contraction::core_nodes, m)?)?;
     m.add_function(wrap_pyfunction!(algorithms::contraction::ego_nodes, m)?)?;
     m.add_function(wrap_pyfunction!(
