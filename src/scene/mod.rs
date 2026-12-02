@@ -2,6 +2,7 @@
 // Python once it has read the attributes and worked out the encodings, and the SVG they make
 mod backdrop;
 mod builder;
+mod chunks;
 mod color;
 mod css;
 mod geometry;
@@ -19,6 +20,7 @@ mod tips;
 
 pub use backdrop::{draw_backdrop, Backdrop};
 pub use builder::SceneBuilder;
+pub use chunks::level_chunks;
 pub use highlight::{edge_ends, marked_edges, marked_nodes};
 pub use shade::shade_stops;
 pub use tips::{tooltip_attrs, tooltip_table};
@@ -242,6 +244,8 @@ pub struct Scene {
     /// A 3D scene's layout and home turn, which its nodes' positions are projected from
     space: Option<space::Space>,
     unseen: Option<Unseen>,
+    /// For a summary that opens, the index of its chunks (see `chunks.rs`)
+    levels: Option<serde_json::Value>,
 }
 
 #[pymethods]
@@ -299,6 +303,7 @@ impl Scene {
             edge_labels: None,
             space: None,
             unseen: None,
+            levels: None,
         }
     }
 

@@ -2460,6 +2460,7 @@ impl SceneBuilder {
             edge_labels,
             space,
             unseen,
+            levels: None,
         })
     }
 }
