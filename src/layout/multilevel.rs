@@ -24,6 +24,7 @@
 //!   the viewer moves the nodes of one edge after another. The balance it settles to is the same.
 //! - Nodes of different groups are never matched, so that the cluster force holds at every
 //!   level, nor are fixed nodes, which are pinned at every level.
+//! - Anchors (`anchored_layout`) pull each coarse node as the mean of its nodes' pulls, by mass.
 //!
 //! A run is the same for a seed whatever the number of threads.
 
@@ -430,6 +431,28 @@ pub fn layout<const D: usize>(
     seed: Option<u64>,
     options: Options,
 ) -> Layout<D> {
+    anchored_layout(
+        n, src, tgt, radius, cluster, pins, start, None, forces, seed, options,
+    )
+}
+
+/// As `layout`, with each node pulled toward anchors at the layout's rim by `anchors`: its
+/// share of its links to them, the sum of their directions, and the strength of the pull (see
+/// `Simulation::anchor`)
+#[allow(clippy::too_many_arguments)]
+pub fn anchored_layout<const D: usize>(
+    n: usize,
+    src: &[u32],
+    tgt: &[u32],
+    radius: &[f64],
+    cluster: Option<(Vec<u32>, usize)>,
+    pins: &[(usize, [f64; D])],
+    start: &[(usize, [f64; D])],
+    anchors: Option<(&[f64], &[[f64; D]], f64)>,
+    forces: Forces,
+    seed: Option<u64>,
+    options: Options,
+) -> Layout<D> {
     let mut rng = match seed {
         Some(seed) => ChaCha8Rng::seed_from_u64(seed),
         None => ChaCha8Rng::from_entropy(),
@@ -476,6 +499,27 @@ pub fn layout<const D: usize>(
     }
     let sizes = ladder.iter().map(Level::len).collect();
 
+    // Each level's anchors: a coarse node's pull is the mean of its nodes', by mass
+    let mut level_anchors: Vec<(Vec<f64>, Vec<[f64; D]>)> = Vec::new();
+    if let Some((share, toward, _)) = anchors {
+        level_anchors.push((share.to_vec(), toward.to_vec()));
+        for (l, parent) in parents.iter().enumerate() {
+            let (fine, coarse) = (&ladder[l], &ladder[l + 1]);
+            let (last_share, last_toward) = level_anchors.last().expect("the finest level's");
+            let mut share = vec![0.0; coarse.len()];
+            let mut toward = vec![[0.0; D]; coarse.len()];
+            for (i, &c) in parent.iter().enumerate() {
+                let c = c as usize;
+                let m = fine.mass[i] / coarse.mass[c];
+                share[c] += last_share[i] * m;
+                for d in 0..D {
+                    toward[c][d] += last_toward[i][d] * m;
+                }
+            }
+            level_anchors.push((share, toward));
+        }
+    }
+
     // Each level's pins
     let mut level_pins = vec![pins.to_vec()];
     for parent in &parents {
@@ -496,31 +540,35 @@ pub fn layout<const D: usize>(
         }
         at
     };
-    let simulation =
-        |l: usize, pos: Vec<[f64; D]>, alpha: f64| {
-            let level = &ladder[l];
-            let cluster = (groups > 0).then(|| (level.group.clone(), groups));
-            let mut sim =
-                if l == 0 {
-                    let edges = src.iter().zip(tgt).map(|(&s, &t)| (s as usize, t as usize));
-                    Simulation::new(pos, radius.to_vec(), edges, cluster, forces, alpha)
-                } else {
-                    let edges = level.src.iter().zip(&level.tgt).zip(&level.weight).map(
-                        |((&s, &t), &w)| {
-                            let span = (level.mass[s as usize].sqrt()
-                                + level.mass[t as usize].sqrt())
-                                / 2.0;
-                            (s as usize, t as usize, f64::from(w), span)
-                        },
-                    );
-                    let radius = level.area.iter().map(|a| a.sqrt()).collect();
-                    let mass = Some(level.mass.clone());
-                    Simulation::weighted(pos, radius, edges, mass, cluster, forces, alpha)
-                };
-            pinned(&mut sim, &level_pins[l]);
-            sim.gather(true);
-            sim
+    let simulation = |l: usize, pos: Vec<[f64; D]>, alpha: f64| {
+        let level = &ladder[l];
+        let cluster = (groups > 0).then(|| (level.group.clone(), groups));
+        let mut sim = if l == 0 {
+            let edges = src.iter().zip(tgt).map(|(&s, &t)| (s as usize, t as usize));
+            Simulation::new(pos, radius.to_vec(), edges, cluster, forces, alpha)
+        } else {
+            let edges =
+                level
+                    .src
+                    .iter()
+                    .zip(&level.tgt)
+                    .zip(&level.weight)
+                    .map(|((&s, &t), &w)| {
+                        let span =
+                            (level.mass[s as usize].sqrt() + level.mass[t as usize].sqrt()) / 2.0;
+                        (s as usize, t as usize, f64::from(w), span)
+                    });
+            let radius = level.area.iter().map(|a| a.sqrt()).collect();
+            let mass = Some(level.mass.clone());
+            Simulation::weighted(pos, radius, edges, mass, cluster, forces, alpha)
         };
+        pinned(&mut sim, &level_pins[l]);
+        if let (Some((share, toward)), Some((_, _, strength))) = (level_anchors.get(l), anchors) {
+            sim.anchor(share.clone(), toward.clone(), strength);
+        }
+        sim.gather(true);
+        sim
+    };
     // Without coarsening, the top is the finest level, which `start` is of
     let mut at = vec![None; ladder[top].len()];
     if top == 0 {
