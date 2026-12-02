@@ -116,12 +116,15 @@ class TestDim:
         assert calls
         assert kept(ec.les_miserables(), dim=3, seed=4) == a
 
-    def test_pieces_are_packed_by_x_and_y(self):
-        g = ec.Graph().add_cycle_graph(8).add_cycle_graph(8).add_node()
+    def test_pieces_are_packed_in_a_ball(self):
+        # Not on a sheet: the pieces reach as deep as they reach across
+        g = ec.Graph()
+        for _ in range(12):
+            g.add_cycle_graph(8)
+        g.add_nodes([f"n{i}" for i in range(60)])
         at = kept(g, dim=3, seed=1)
-        assert len(at) == 17 and all(len(p) == 3 for p in at.values())
-        xs = sorted(p[0] for p in at.values())
-        assert xs[-1] - xs[0] > 300
+        assert len(at) == 156 and all(len(p) == 3 for p in at.values())
+        assert spread(at, 2) > 0.5 * max(spread(at, 0), spread(at, 1))
 
     def test_no_overlap_removal_or_routing(self, monkeypatch):
         def fail(*a, **k):
