@@ -2442,7 +2442,9 @@ def render_plot(
     the figure has an Explore button, which opens the viewer of it from a file of its own (see
     `_explore_file()`). `backdrop`, for a summary that `plot(reduce=)` draws, is the graph it
     sums up, with what places it, to draw behind it (see `_core.draw_backdrop()`), but not in
-    the viewer: the graph, the anchors and the blocks."""
+    the viewer: the graph, the anchors and the blocks. `opened`, for a summary of communities
+    that opens, is the graph and what `reduced()` notes of its levels, which the viewer alone
+    draws, in 2D (see `level_chunks()`)."""
     _check_style(options.get("layout", "force"), theme, stored_ok=True)
     if backend not in BACKENDS:
         raise ValueError(
@@ -2470,6 +2472,7 @@ def render_plot(
     shade = options.pop("shade", None)
     shade = None if shade is None else bool(shade)
     backdrop = options.pop("backdrop", None)
+    opened = options.pop("opened", None)
     if edge_tone not in EDGE_TONES:
         raise ValueError(
             f"Unknown edge_tone {edge_tone!r}; use one of {', '.join(map(repr, EDGE_TONES))}"
@@ -2527,17 +2530,46 @@ def render_plot(
         # "auto" is the tone of the plot that backend="auto" would draw
         auto_tone = "log" if _draws_images(scene, colors) else "over"
         tone = auto_tone if edge_tone == "auto" else edge_tone
+        # The levels that the summary's blocks open into, all of them in the page
+        chunks = None
+        if opened is not None:
+            if scene.dim == 3:
+                raise ValueError(
+                    "reduce: 'open' opens the summary's blocks in 2D; use dim=2, or leave 'open' "
+                    "out for dim=3"
+                )
+            from edgecase.reduction import level_chunks
+
+            chunks = level_chunks(scene, *opened, options.get("seed"), options.get("forces"))
         html_str, home, state = _viewer_html(
-            scene, colors, options, css_width, call, edge_tone, auto_tone, shade, unit=kept["unit"]
+            scene,
+            colors,
+            options,
+            css_width,
+            call,
+            edge_tone,
+            auto_tone,
+            shade,
+            unit=kept["unit"],
+            chunks=chunks,
         )
         # With the runtime, as a notebook has it
         total = len(html_str) + len(_runtime_js())
         if total > NOTEBOOK_BYTES_MAX:
+            smaller = (
+                "backend='png' makes it smaller, as does plotting less of the graph with "
+                "reduce=, such as reduce='communities' or reduce='sample'"
+            )
+            if chunks:
+                # As base64 has them
+                smaller = (
+                    f"The levels that its blocks open into are {len(chunks) * 4 / 3e6:,.0f} MB "
+                    "of it, which 'open': False leaves out"
+                )
             warnings.warn(
                 f"The plot is {total / 1e6:,.0f} MB, past the "
                 f"{NOTEBOOK_BYTES_MAX / 1e6:.0f} MB a notebook output should stay within. "
-                "backend='png' makes it smaller, as does plotting less of the graph with "
-                "reduce=, such as reduce='communities' or reduce='sample'",
+                f"{smaller}",
                 stacklevel=3,
             )
         # The SVG is drawn when it's first wanted. The image's edges are in the viewer's tone
@@ -2611,14 +2643,15 @@ def _viewer_html(
     stable: bool = False,
     unit: Optional[float] = None,
     player: Optional[str] = None,
+    chunks: Optional[bytes] = None,
 ) -> Tuple[str, Dict[str, float], Dict[str, Any]]:
     """The viewer's HTML for `scene`, built from the `plot()` arguments `options` (see
     `emit_viewer()`), with `auto_tone` the tone that `edge_tone="auto"` is; the view that fits
     the graph; and the state that it starts with, as `StepPlayer` keeps it, the view (with the
     positions that `plot()` was given, and their frame) and the filters. `stable` gives it an
     ID that is the same on each run, and `unit` is the force layout's (see
-    `_force_directed_layout()`), for the simulation, and `player` a player's frames (see
-    `emit_viewer()`)."""
+    `_force_directed_layout()`), for the simulation, `player` a player's frames and `chunks` the
+    levels that a summary opens into (see `emit_viewer()`)."""
     # Overlap removal lays the nodes out for their size, but not those the view places
     view = options.get("view")
     placed = view is not None and view.get("positions") is not None
@@ -2648,7 +2681,7 @@ def _viewer_html(
     shown = {**state, "view": camera, "placed": placed}
     forces = _check_forces(options.get("forces"))
     html_str = emit_viewer(
-        scene, colors, css_width, call, moves, look, shown, stable, forces, unit, player
+        scene, colors, css_width, call, moves, look, shown, stable, forces, unit, player, chunks
     )
     return html_str, home, state
 
@@ -3545,6 +3578,7 @@ def emit_viewer(
     forces: Optional[Dict[str, Any]] = None,
     unit: Optional[float] = None,
     player: Optional[str] = None,
+    chunks: Optional[bytes] = None,
 ) -> str:
     """The HTML that shows `scene` in the viewer (`static/viewer.js`), in the colors of
     `colors`'s theme: an `<ec-graph>` element, in which WebGL draws its edges and nodes, from
@@ -3580,7 +3614,11 @@ def emit_viewer(
 
     `player` is a player's frames, as JSON (see `player.py`), which the viewer plays in the
     player's chrome: the plot is then as wide as the player's box, `scene`'s shape, without its
-    panel."""
+    panel.
+
+    `chunks` are the levels that a summary of communities opens into, from `level_chunks()`,
+    whose index is in the payload's header: in base64 after the payload, for the viewer to decode
+    each one as its block opens."""
     global _viewer_counter
     payload = scene.payload()
     _viewer_counter += 1
@@ -3667,6 +3705,10 @@ def emit_viewer(
     if player is not None:
         frames = player.replace("<", "\\u003c")
         texts += f'<script type="application/json" class="ec-frames">{frames}</script>\n'
+    if chunks:
+        levels = base64.b64encode(chunks).decode("ascii")
+        chunks_tag = f'<script type="application/octet-stream" class="ec-chunks">{levels}</script>'
+        texts = f"{chunks_tag}\n{texts}"
     return f"""<ec-graph id="{root_id}" style="{box}">
 <style>{chrome.scoped("#" + root_id, colors)}</style>
 {legend}
