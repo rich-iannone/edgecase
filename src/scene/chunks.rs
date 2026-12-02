@@ -36,9 +36,9 @@
 //! `SceneBuilder.scene()`), the index has under "members" where their table is among the
 //! chunks, after them, in the same format: its header has their count ("members") and their
 //! numeric attributes ("filters", as the payload's header has the nodes'), and its columns are
-//! the swatch that each member falls under ("key", 0 for none, else the swatch's place plus 1)
-//! and each filter's values ("member_<k>", less the least, NaN for none), by the members'
-//! places among the tree's nodes.
+//! the finest block of each member ("home"), the swatch that each falls under ("key", 0 for
+//! none, else the swatch's place plus 1) and each filter's values ("member_<k>", less the
+//! least, NaN for none), by the members' places among the tree's nodes.
 //!
 //! The tooltips of each block's children come with the chunks, as a JSON table for each block
 //! drawn (see `Tips::table()`): a child block's name, its value of the level that made it
@@ -249,7 +249,7 @@ pub fn level_chunks<'py>(
     let members = scene
         .members
         .as_ref()
-        .and_then(|mb| member_table(mb, tree.ids.len()))
+        .and_then(|mb| member_table(mb, &tree.home))
         .map(add);
     let parent: Vec<Option<usize>> = tree
         .parent
@@ -271,15 +271,17 @@ pub fn level_chunks<'py>(
     Ok((PyBytes::new(py, &bytes), tips))
 }
 
-/// The members' table (see above), if the legend's swatches or the filters reach them
-fn member_table(members: &Members, count: usize) -> Option<Vec<u8>> {
+/// The members' table (see above), if the legend's swatches or the filters reach them, with the
+/// finest block of each member (`home`, as `BlockTree::home` has them)
+fn member_table(members: &Members, home: &[usize]) -> Option<Vec<u8>> {
     if members.keys.is_none() && members.filters.is_empty() {
         return None;
     }
+    let count = home.len();
     let names: Vec<String> = (0..members.filters.len())
         .map(|k| format!("member_{k}"))
         .collect();
-    let mut columns = Vec::new();
+    let mut columns = vec![("home", u32s(home))];
     if let Some(keys) = &members.keys {
         columns.push(("key", Column::U32(keys.clone())));
     }
