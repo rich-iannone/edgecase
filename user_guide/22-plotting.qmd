@@ -332,6 +332,11 @@ the other side, where the administrator's faction is behind:
 karate.plot(dim=3, color_by="faction", label_by="label", seed=1, view={"yaw": -60, "pitch": 10})
 ```
 
+A graph in pieces has them packed in a ball, the largest in the middle, rather than in the rows of
+a 2D plot. With a `"cluster_by"` in `forces=`, they are packed by its groups: the single nodes of a
+value make a ball of their own, and each larger piece sits by the ball of the value most of its
+nodes have, so that a value's nodes gather across the pieces as they do within one.
+
 The `"random"` layout scatters the nodes in a cube, and positions in three dimensions, such as those
 of `layout_force(dim=3)` (see [Layouts](layouts.qmd#positions-from-vectors)), are drawn in 3D
 without `dim=`; `dim=2` draws them from above, by their `x` and `y`. The circular layout has no 3D
