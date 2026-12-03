@@ -21,7 +21,7 @@ mod tips;
 
 pub use backdrop::{draw_backdrop, Backdrop};
 pub use builder::SceneBuilder;
-pub use chunks::level_chunks;
+pub use chunks::{level_host, LevelHost};
 pub use highlight::{edge_ends, marked_edges, marked_nodes};
 pub use opened::open_levels;
 pub use shade::shade_stops;
