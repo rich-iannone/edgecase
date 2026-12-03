@@ -1,6 +1,12 @@
 """The summaries that `Graph.plot(reduce=...)` draws of a graph too large to draw whole."""
 
+import base64
+import gzip
+import heapq
+import json
 import math
+import re
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from edgecase import _core as rust
@@ -72,7 +78,7 @@ def reduced(graph: Any, reduce: Any) -> Tuple[Any, Dict[str, Any]]:
     how much: the kind, the graph's nodes and edges, and what the summary shows of them. With
     the option `"backdrop"`, the note has under `"backdrop"` what places the graph behind the
     summary (see `backdrop_anchors()`), and with `"open"`, under `"open"` what the viewer's levels
-    are made from (see `level_chunks()`)."""
+    are made from (see `level_host()`)."""
     kind, options = reduce_options(reduce)
     backdrop = options["backdrop"]
     opened = options.get("open", False)
@@ -107,16 +113,200 @@ def level_tree(graph: Any, opened: Dict[str, Any]) -> Any:
     )
 
 
-def level_chunks(
+def level_host(
     scene: Any, graph: Any, opened: Dict[str, Any], tree: Any, seed: Any, forces: Any
-) -> Tuple[bytes, List[Optional[str]]]:
-    """The chunks of the levels that the summary `scene` of `graph` opens into in the viewer, and
-    their tooltips (see `_core.level_chunks()`), from what `reduced()` notes under `"open"` and
-    its `tree` (see `level_tree()`): its pieces laid out in the scene's discs from `plot()`'s
-    `seed` under its `forces` (but those of a cluster, which the blocks have none of), each block
-    named by its summary's name, its value of the level of `"by"` that made it, or its hub."""
+) -> Any:
+    """What builds the chunks of the levels that the summary `scene` of `graph` opens into in the
+    viewer, and their tooltips (see `_core.level_host()`), from what `reduced()` notes under
+    `"open"` and its `tree` (see `level_tree()`): its pieces laid out in the scene's discs from
+    `plot()`'s `seed` under its `forces` (but those of a cluster, which the blocks have none of),
+    each block named by its summary's name, its value of the level of `"by"` that made it, or its
+    hub."""
     drawn, names, heads, pieces = _level_args(opened, tree, forces)
-    return rust.level_chunks(graph._graph, scene, tree, drawn, names, heads, seed, pieces)
+    return rust.level_host(graph._graph, scene, tree, drawn, names, heads, seed, pieces)
+
+
+# Where the HTML of a summary that opens has its levels, which `Levels` gives for where it goes
+LEVELS_MARK = "<!--ec-levels-->"
+# The most that the scripts of the levels in a page take, but what they hold, and what each
+# block's place in them takes
+_TAG_BYTES = 256
+_RUN_BYTES = 64
+
+
+def _b64(n: int) -> int:
+    """The length of `n` bytes in base64."""
+    return -(-n // 3) * 4
+
+
+class Levels:
+    """The levels that a summary opens into in the viewer (W15), from `level_host()`, as each
+    place that the viewer runs in has them. While they fit in `budget` bytes, as base64 has
+    them, the page has all of them; past that (`hosted`), the page has the top level, and the
+    blocks come as they open: from the kernel, which builds each one then, for the widget (see
+    `reply()`), or from files beside a saved page (see `write()`). Where neither is, the page
+    has those that fit (see `markup()`).
+
+    Whether they fit is told from about the least that they take, before any is built, so that
+    a large summary's first frame waits for none of them; and otherwise from them all, built,
+    which are kept for wherever they go."""
+
+    def __init__(self, host: Any, budget: int) -> None:
+        self._host = host
+        self._budget = budget
+        # Each block's chunk and its tooltips gzipped, as they are built
+        self._built: Dict[int, Tuple[bytes, bytes]] = {}
+        self._markup: Optional[str] = None
+        self.hosted = _b64(host.least()) > budget
+        if not self.hosted:
+            self._build_all()
+            members = host.members()
+            total = sum(self._size(b) for b in self._built)
+            self.hosted = total + (_b64(len(members)) if members else 0) > budget
+
+    def chunk(self, b: int) -> Tuple[bytes, bytes]:
+        """Block `b`'s chunk and its tooltips gzipped, built the first time it is asked for."""
+        if b not in self._built:
+            chunk, tips = self._host.chunk(b)
+            self._built[b] = (chunk, _gzipped(tips))
+        return self._built[b]
+
+    def _build_all(self) -> None:
+        for b, built in enumerate(self._host.chunks()):
+            if built is not None and b not in self._built:
+                self._built[b] = (built[0], _gzipped(built[1]))
+
+    def _size(self, b: int) -> int:
+        """What block `b`'s chunk and tooltips take in the page, with where they are."""
+        chunk, tips = self.chunk(b)
+        return _b64(-(-len(chunk) // 12) * 12) + _b64(len(tips)) + _RUN_BYTES
+
+    def markup(self) -> str:
+        """The levels in a page, where nothing has the rest: all of them, or past the budget the
+        members' table where it fits, and the blocks that fit after it, the largest first (by
+        their discs), each one's parent before it."""
+        if self._markup is None:
+            if not self.hosted:
+                self._markup = self._in_page(sorted(self._built), True)
+            else:
+                self._markup = self._in_page(*self._fitting())
+        return self._markup
+
+    def _fitting(self) -> Tuple[List[int], bool]:
+        left = self._budget - _TAG_BYTES
+        members = self._host.members()
+        with_members = members is not None and _b64(len(members)) <= left
+        if with_members:
+            left -= _b64(len(members))
+        heap = [(-r, b) for b, r in self._host.tops()]
+        heapq.heapify(heap)
+        chosen = []
+        while heap:
+            _, b = heapq.heappop(heap)
+            size = self._size(b)
+            if size > left:
+                break
+            left -= size
+            chosen.append(b)
+            for c, r in self._host.children(b):
+                heapq.heappush(heap, (-r, c))
+        return sorted(chosen), with_members
+
+    def _in_page(self, blocks: List[int], with_members: bool) -> str:
+        """The scripts of the chunks of `blocks` and their tooltips, with the members' table, if
+        `with_members`: each chunk padded to a multiple of 12 bytes, so that in base64 each one
+        is a run of the text that decodes alone, its columns 4-byte aligned, and each block's
+        tooltips from a multiple of 3 bytes; each script with where each block's is in it, and
+        the chunks' with where the table is."""
+        data, at = bytearray(), []
+        runs, tips_at = bytearray(), []
+
+        def add(chunk: bytes) -> List[int]:
+            start = len(data)
+            data.extend(chunk + bytes(-len(chunk) % 12))
+            return [start, len(data) - start]
+
+        for b in blocks:
+            chunk, tips = self._built[b]
+            at.append([b, *add(chunk)])
+            tips_at.append([b, len(runs), len(tips)])
+            runs.extend(tips + bytes(-len(tips) % 3))
+        members = self._host.members() if with_members else None
+        compact = {"separators": (",", ":")}
+        members_at = json.dumps(add(members) if members else None, **compact)
+        index, tips_index = json.dumps(at, **compact), json.dumps(tips_at, **compact)
+        return (
+            f'<script type="application/octet-stream" class="ec-chunks" data-index="{index}" '
+            f'data-members="{members_at}">'
+            f"{base64.b64encode(bytes(data)).decode('ascii')}</script>\n"
+            f'<script type="application/octet-stream" class="ec-level-tips" '
+            f'data-index="{tips_index}">{base64.b64encode(bytes(runs)).decode("ascii")}</script>\n'
+        )
+
+    def kernel(self) -> str:
+        """The levels in the widget's page: all of them, or past the budget none, for the
+        kernel to send as their blocks open (see `reply()`)."""
+        if not self.hosted:
+            return self.markup()
+        return _host_tag({"from": "kernel"})
+
+    def reply(self, widget: Any, content: Any, buffers: Any = None) -> None:
+        """Answer the widget's view asking for a block's chunk (`{"type": "levels", "block": b}`)
+        or the members' table (`"members": True`), with it in the message's buffers: a chunk
+        and its tooltips gzipped, or the table. What can't be sent says why (`"error"`)."""
+        if not isinstance(content, dict) or content.get("type") != "levels":
+            return
+        key = {"members": True} if content.get("members") else {"block": content.get("block")}
+        try:
+            if "members" in key:
+                table = self._host.members()
+                if table is None:
+                    raise ValueError("nothing reaches the members, which have no table")
+                parts = [table]
+            else:
+                parts = list(self.chunk(int(key["block"])))
+        except (ValueError, TypeError, OverflowError) as e:
+            widget.send({"type": "levels", **key, "error": str(e)})
+            return
+        widget.send({"type": "levels", **key}, buffers=parts)
+
+    def write(self, folder: Path, href: str, v: str) -> str:
+        """Write every block's chunk to `folder`, beside a saved page that links to it as `href`
+        (ending in `/`), and the members' table, each as a script that gives the viewer its
+        parts in base64 (see `fileLevels()` in `viewer.js`), and return the levels in the page:
+        none, but where they are. The scripts of levels that were there before go; nothing else
+        in the folder does. `v` tells them from those of another page saved there before, for a
+        browser that keeps them."""
+        self._build_all()
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in folder.iterdir():
+            if _LEVEL_FILE.fullmatch(old.name) and old.is_file():
+                old.unlink()
+        for b, parts in self._built.items():
+            (folder / f"level-{b}.js").write_text(_level_script(*parts), encoding="ascii")
+        members = self._host.members()
+        if members is not None:
+            (folder / "members.js").write_text(_level_script(members), encoding="ascii")
+        return _host_tag({"from": "files", "path": href, "v": v})
+
+
+# The scripts that `Levels.write()` writes
+_LEVEL_FILE = re.compile(r"level-[0-9]+\.js|members\.js")
+
+
+def _level_script(*parts: bytes) -> str:
+    args = ",".join(f'"{base64.b64encode(p).decode("ascii")}"' for p in parts)
+    return f"document.currentScript.ecLevel({args});\n"
+
+
+def _host_tag(spec: Dict[str, Any]) -> str:
+    """The script that names where the viewer asks for the levels that the page doesn't hold."""
+    text = json.dumps(spec, separators=(",", ":")).replace("<", "\\u003c")
+    return f'<script type="application/json" class="ec-level-host">{text}</script>\n'
+
+
+def _gzipped(text: str) -> bytes:
+    return gzip.compress(text.encode("utf-8"), compresslevel=6, mtime=0)
 
 
 def open_levels(
@@ -131,7 +321,7 @@ def open_levels(
 ) -> None:
     """The levels of the summary `scene` of `graph` opened in it for SVG and images, as the
     viewer opens them at `camera` (see `_core.open_levels()`): the blocks that `paths` names, as
-    `view=`'s `"open"` does, and those large enough on screen, laid out as `level_chunks()` lays
+    `view=`'s `"open"` does, and those large enough on screen, laid out as `level_host()` lays
     them out."""
     drawn, names, heads, pieces = _level_args(opened, tree, forces)
     rust.open_levels(graph._graph, scene, tree, drawn, names, heads, camera, paths, seed, pieces)
