@@ -2133,6 +2133,25 @@ function placeStands(s, fade, radius) {
   return { faded, grown };
 }
 
+// Where `standScene()`'s scene `s` draws its nodes and its stand-ins, moved in place to where the
+// graph `base` has its nodes now (and at their radii), and to the groups' middles `middle` (see
+// `groupStats()`), as the simulation moves them
+function placeNodes(s, base, middle) {
+  const { n, x, y, z, r, count } = s;
+  for (let i = 0; i < n; i++) {
+    x[i] = at(base.x, i);
+    y[i] = at(base.y, i);
+    if (z) z[i] = at(base.z, i);
+    r[i] = at(base.r, i);
+  }
+  for (let g = 0; g < count.length; g++) {
+    if (!count[g]) continue;
+    x[n + g] = middle[3 * g];
+    y[n + g] = middle[3 * g + 1];
+    if (z) z[n + g] = middle[3 * g + 2];
+  }
+}
+
 // In 2D, the labels of `standScene()`'s scene `s` in the payload's priority (`order`, or the
 // nodes' own), as the builder has the nodes' (by level, radius as drawn, degree and index, see
 // `labels::priority()`), with the clusters' stand-ins among them by their level (none, under
@@ -2824,12 +2843,15 @@ export function mount(root, buffer, options = {}) {
     return false;
   }
   // A large graph's stand-ins (see `standCut()`), with the payload's groups, in 3D and in 2D, but
-  // not in a player or while the simulation runs: the scene of them (see `standScene()`) drawn in place of
-  // `data` where some group is small enough on screen, made again as the cut through the groups
-  // changes, a slice a frame (`SLICE_MS`) while the one before is drawn, and at once as the
-  // controls change the look. Its colors are those of the table from `stand.colorAt`, the means
-  // of the groups' fills and then of their borders, in both themes. Each frame places its
-  // stand-ins and fades them; true while a scene is on its way, or the cut is to change
+  // not in a player: the scene of them (see `standScene()`) drawn in place of `data` where some
+  // group is small enough on screen, made again as the cut through the groups changes, a slice a
+  // frame (`SLICE_MS`) while the one before is drawn, and at once as the controls change the look
+  // or the space changes. Its colors are those of the table from `stand.colorAt`, the means of
+  // the groups' fills and then of their borders, in both themes. While the simulation runs, the
+  // groups keep the tree that the payload has, and their middles and spreads follow the nodes
+  // every `STAND_TICKS` of its steps, and the nodes drawn follow at each one, in place. Each frame
+  // places its stand-ins and fades them; true while a scene is on its way, or the cut is to change
+  const STAND_TICKS = 4;
   const groups = groupTree(data), groupEnd = groups && groupEnds(groups);
   // Each group's root and cluster, and the clusters' groups, which are named (`groupNames`, null
   // for the others) and labelled as a node is
@@ -2879,7 +2901,7 @@ export function mount(root, buffer, options = {}) {
     return flatAs.s;
   }
   const LOOK_OF = ["fill", "border", "border_width", "border_opacity", "hidden", "label_color", "color", "width", "opacity", "bow", "loop_size"];
-  const stand = { stats: null, statsOf: null, size: null, look: null, lookOf: null, colorAt: -1, building: null, texts: null };
+  const stand = { stats: null, statsOf: null, ticks: 0, size: null, look: null, lookOf: null, colorAt: -1, building: null, texts: null };
   function standFor() {
     const unstand = () => {
       stand.building = null;
@@ -2888,16 +2910,20 @@ export function mount(root, buffer, options = {}) {
       r.swap(data);
       return false;
     };
-    if (!groups || levels || options.player || sim.status === "running") return unstand();
-    // Of the nodes shown, where they are now
-    const statsOf = [data.x, data.y, data.z, data.r, data.hidden];
-    if (!stand.statsOf || statsOf.some((c, i) => c !== stand.statsOf[i])) {
+    if (!groups || levels || options.player) return unstand();
+    // Of the nodes shown, where they are now: while the simulation runs, every `STAND_TICKS` of
+    // its steps, and at once as their radii, those shown or the space change
+    const statsOf = [data.x, data.y, data.z, data.r, data.hidden], was = stand.statsOf;
+    const due = !was || sim.status !== "running" || (data.z == null) !== (was[2] == null) || statsOf.slice(3).some((c, i) => c !== was[3 + i]) ||
+      sim.ticks < stand.ticks || sim.ticks >= stand.ticks + STAND_TICKS;
+    if (due && (!was || statsOf.some((c, i) => c !== was[i]))) {
       const stats = groupStats(groups, data.x, data.y, data.z, data.hidden);
       stand.size = groupMean(groups, (k) => at(data.r, k) ** 2, stats.count, data.hidden).map(Math.sqrt);
-      [stand.stats, stand.statsOf] = [stats, statsOf];
+      [stand.stats, stand.statsOf, stand.ticks] = [stats, statsOf, sim.ticks];
     }
     const { stats, size } = stand, G = groups.count;
-    const lookOf = [...LOOK_OF.map((name) => data[name]), stats];
+    // The look is of those shown, and not of where they are
+    const lookOf = [...LOOK_OF.map((name) => data[name]), data.z == null];
     const looked = stand.lookOf !== null && lookOf.every((c, i) => c === stand.lookOf[i]);
     if (!looked) {
       const { light, dark } = header.colors;
@@ -2940,7 +2966,12 @@ export function mount(root, buffer, options = {}) {
     const cut = standCut(groups, groupEnd, onScreen);
     if (!cut.some((c) => c > 0)) return unstand();
     const same = (a) => a?.length === cut.length && a.every((c, g) => c === cut[g]);
+    // Where the scene's rows are from: the nodes', and the groups' middles
+    const placeOf = [data.x, data.y, data.z, data.r, stats];
     const adopt = (s) => {
+      // As they are now, where the nodes moved while it was made
+      placeNodes(s, data, stats.middle);
+      s.placeOf = placeOf;
       s.edgeRow = Int32Array.from(s.edgeBase, (j) => (j < 0 ? -1 : edgeRow ? edgeRow[j] : j));
       [scene, made, placed, sceneTexts, filled, scenePick] = [s, null, null, null, "", null];
       placeStands(s, (g) => standFade(onScreen(g)), radius);
@@ -2960,6 +2991,12 @@ export function mount(root, buffer, options = {}) {
       }
     }
     if (scene?.stand) {
+      if (scene.placeOf.some((c, i) => c !== placeOf[i])) {
+        placeNodes(scene, data, stats.middle);
+        scene.placeOf = placeOf;
+        placings++;
+        r.update(["x", "y", "z", "r"], scene);
+      }
       const { faded, grown } = placeStands(scene, (g) => standFade(onScreen(g)), radius);
       if (faded || grown) placings++;
       if (grown) r.update(["r"], scene, scene.standRows);
@@ -3344,11 +3381,13 @@ export function mount(root, buffer, options = {}) {
     if (!(b.width > 0)) return null;
     const unit = fit(b.width, b.height), c = flat();
     if (scene && !space) {
+      // While the simulation moves a scene of stand-ins, made again at most every `PICK_EVERY`
       const s = flatScene(), px = unit * c.zoom, box = `${b.width} ${b.height} ${c.cx} ${c.cy} ${c.zoom}`;
-      if (scenePick?.of !== s || scenePick.placed !== placed || scenePick.box !== box) {
+      const moving = scene.stand && sim.status === "running" && performance.now() - scenePick?.at < PICK_EVERY;
+      if ((scenePick?.of !== s && !moving) || scenePick.placed !== placed || scenePick.box !== box) {
         const w = b.width / px, h = b.height / px, margin = (HIT + 2) / px;
         scenePick = picker(s, isCurved(scene) ? 16 : 1, [c.cx - w / 2 - margin, c.cy - h / 2 - margin, w + 2 * margin, h + 2 * margin], true);
-        Object.assign(scenePick, { of: s, placed, box });
+        Object.assign(scenePick, { of: s, placed, box, at: performance.now() });
       }
       const [x, y] = toScene(ex, ey);
       return scenePick(x, y, { px, radius: unit * growth(c.zoom), unit, thin: b.width / Math.max(canvas.width, 1) });
