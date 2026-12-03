@@ -29,10 +29,16 @@
 // for none.
 //
 // For the Layout tab's cluster force, "cluster" has the name of the attribute that groups the
-// nodes, that of `plot(forces={"cluster_by": ...})` or a categorical `color_by=`, and the number
-// of its groups ("count"), and the column "cluster" each node's group, from 1 (0 for none). "legend_h" is the height of the band
-// along the bottom that the viewer's legend takes, in the plot's pixels, as "legend_w" is its
-// width.
+// nodes, that of `plot(forces={"cluster_by": ...})` or a categorical `color_by=`, the number of
+// its groups ("count") and their values as text ("names"), and the column "cluster" each node's
+// group, from 1 (0 for none). "legend_h" is the height of the band along the bottom that the
+// viewer's legend takes, in the plot's pixels, as "legend_w" is its width.
+//
+// A large graph's viewer has "groups", the groups of nodes that it draws as one stand-in each
+// where they are small on screen (see `groups.rs`): their number ("count"), the cluster of each
+// of the roots ("roots", from 1, 0 for the nodes in none) and the most nodes of a group that
+// isn't split ("leaf"), and the columns "group_parent", each group's parent plus 1 (0 for a
+// root), and "node_group", each node's group plus 1 (0 for none).
 //
 // With node labels, "labels" has their font size, whether they are shown, the most of them that
 // are drawn ("limit", null for all) and what that is when `max_labels=` doesn't say ("auto"), and
@@ -49,6 +55,7 @@
 // A summary that opens (`plot(reduce={"to": "communities", "open": True})`) has "levels", the
 // index of its chunks (see `chunks.rs`), each of which is in the same format, with a header of
 // its own.
+use super::groups::GROUP_LEAF;
 use super::{css, Scene};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -168,8 +175,12 @@ pub fn payload(scene: &Scene) -> PyResult<Vec<u8>> {
         columns.push((name, Column::F32(column)));
     }
     let cluster = controls.and_then(|c| c.cluster.as_ref());
-    if let Some((_, of)) = cluster {
+    if let Some((_, of, _)) = cluster {
         columns.push(("cluster", Column::U32(of.clone())));
+    }
+    if let Some(g) = &scene.groups {
+        columns.push(("node_group", Column::U32(g.of.clone())));
+        columns.push(("group_parent", Column::U32(g.parent.clone())));
     }
     let selection = controls.map(|c| &c.selection);
     if let Some(sel) = selection {
@@ -258,9 +269,15 @@ pub fn payload(scene: &Scene) -> PyResult<Vec<u8>> {
             "yaw": s.yaw,
             "pitch": s.pitch,
         })),
-        "cluster": cluster.map(|(name, of)| json!({
+        "cluster": cluster.map(|(name, of, names)| json!({
             "name": name,
             "count": of.iter().max(),
+            "names": names,
+        })),
+        "groups": scene.groups.as_ref().map(|g| json!({
+            "count": g.parent.len(),
+            "roots": g.roots,
+            "leaf": GROUP_LEAF,
         })),
         "levels": scene.levels,
     });
