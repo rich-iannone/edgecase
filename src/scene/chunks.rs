@@ -27,23 +27,22 @@
 //! The scene's header has the index of the chunks under "levels": the number of blocks, the seed
 //! of their layout, each block's parent, size and edges inside, the most links between two of
 //! the top blocks drawn ("links", as the summary's edge widths are by), the block of each of the
-//! scene's nodes ("top"), each block's name ("names"), and where each block's chunk is among
-//! them ("chunks": its start and length in bytes, or null for a block not drawn). Each chunk is
-//! padded to a multiple of 12 bytes, so that in base64 each one is a run of the text that decodes
-//! alone, its columns 4-byte aligned.
+//! scene's nodes ("top"), each block's name ("names") and whether it is drawn ("drawn"), so that
+//! the index is the same wherever the chunks are: in the page, or asked for as their blocks
+//! open (see `LevelHost`).
 //!
 //! Where the legend's swatches or the viewer's filters reach the members (see
-//! `SceneBuilder.scene()`), the index has under "members" where their table is among the
-//! chunks, after them, in the same format: its header has their count ("members") and their
-//! numeric attributes ("filters", as the payload's header has the nodes'), and its columns are
-//! the finest block of each member ("home"), the swatch that each falls under ("key", 0 for
-//! none, else the swatch's place plus 1) and each filter's values ("member_<k>", less the
-//! least, NaN for none), by the members' places among the tree's nodes.
+//! `SceneBuilder.scene()`), the index has under "members" their count ("members") and their
+//! numeric attributes ("filters", as the payload's header has the nodes'), and their table is
+//! in the same format as a chunk, with the same header: its columns are the finest block of
+//! each member ("home"), the swatch that each falls under ("key", 0 for none, else the swatch's
+//! place plus 1) and each filter's values ("member_<k>", less the least, NaN for none), by the
+//! members' places among the tree's nodes.
 //!
-//! The tooltips of each block's children come with the chunks, as a JSON table for each block
-//! drawn (see `Tips::table()`): a child block's name, its value of the level that made it
-//! (named by `heads`), its nodes, the edges inside it and its hub, and a child node's ID, its
-//! label where it differs, and its attributes.
+//! The tooltips of each block's children come with its chunk, as a JSON table (see
+//! `Tips::table()`): a child block's name, its value of the level that made it (named by
+//! `heads`), its nodes, the edges inside it and its hub, and a child node's ID, its label where
+//! it differs, and its attributes.
 
 use std::cmp::Reverse;
 
@@ -60,98 +59,71 @@ use super::{Members, Scene};
 use crate::algorithms::levels::{BlockTree, Piece, NONE};
 use crate::graph::Graph;
 use crate::layout::forces::forces_from;
-use crate::layout::nested::{place, Positions, PIECE_FORCES};
+use crate::layout::nested::{Placer, Positions, PIECE_FORCES};
 use crate::utils::Seed;
-
-/// What each chunk is padded to: 3 bytes to a run of base64, and 4 to a column
-const ALIGN: usize = 12;
 
 /// The colors of a block's children: its top block's fill, border and label color
 pub(super) type Colors = (u32, u32, Option<u32>);
 
-/// The chunks of `tree`'s blocks for the summary `scene` that draws its top blocks, as its nodes
+/// What a chunk takes at the least, about, in bytes: for each child, its name (in quotes, with
+/// a comma) and its place; for each child node, its ID and place among the tree's nodes; for
+/// each edge, its ends; and for each link outside, its child and block. Its header besides.
+const CHILD_BYTES: usize = 4 + 12;
+const NODE_BYTES: usize = 8;
+const EDGE_BYTES: usize = 8;
+const OUT_BYTES: usize = 8;
+const HEADER_BYTES: usize = 400;
+
+/// The levels of `tree`'s blocks for the summary `scene` that draws its top blocks, as its nodes
 /// `drawn` (for each of `tree.top()`, its node, or `None` for one it doesn't draw): the pieces
 /// laid out in those nodes' discs (see `BlockTree.positions()`) under `forces` (over
 /// `PIECE_FORCES`) from `seed` (or a random one), each block named by `names` (or, for `None`, by
 /// its hub's label or ID), and each node by its label or ID in `graph`; `heads` has, for a block
 /// that a given level made, that level's attribute. Sets the scene's index of them, which its
-/// payload has under "levels", and returns them, one after another, with each block's tooltips
-/// (None for a block not drawn).
+/// payload has under "levels", and returns what builds each block's chunk as it is wanted.
 #[pyfunction]
 #[pyo3(signature = (graph, scene, tree, drawn, names, heads, seed=None, forces=None))]
 #[allow(clippy::too_many_arguments)]
-pub fn level_chunks<'py>(
-    py: Python<'py>,
-    graph: &Graph,
+pub fn level_host(
+    graph: Bound<'_, Graph>,
     mut scene: PyRefMut<'_, Scene>,
-    tree: PyRef<'_, BlockTree>,
+    tree: Bound<'_, BlockTree>,
     drawn: Vec<Option<usize>>,
     names: Vec<Option<String>>,
     heads: Vec<Option<String>>,
     seed: Option<Seed>,
-    forces: Option<&Bound<'py, PyDict>>,
-) -> PyResult<(Bound<'py, PyBytes>, Vec<Option<String>>)> {
-    check_levels(&scene, &tree, &drawn, &names, &heads)?;
-    let m = tree.parent.len();
+    forces: Option<&Bound<'_, PyDict>>,
+) -> PyResult<LevelHost> {
+    let held = tree.borrow();
+    check_levels(&scene, &held, &drawn, &names, &heads)?;
+    let m = held.parent.len();
     let forces = forces_from(PIECE_FORCES, forces)?;
     let seed = level_seed(seed);
-    let (labels, names) = level_names(graph, &tree, names)?;
+    let names = block_names(&graph.borrow(), &held, names)?;
     let Tops {
         top,
         colors,
         top_of_node,
-    } = tops(&scene, &tree, &drawn);
-    let slot = slots(&tree);
-    let most = most_links(&tree, &colors);
-
-    let keys = tip_keys(py);
-    let heads = tip_heads(py, &heads);
-    let mut tips = vec![None; m];
-    for (b, table) in tips.iter_mut().enumerate() {
-        if colors[b].is_some() {
-            let block = block_tips(py, graph, &tree, b, &names, &labels, &heads, &keys)?;
-            *table = Some(block.table(None)?);
-        }
-    }
-
-    let tree_ref: &BlockTree = &tree;
-    let member_colors = scene
-        .members
-        .as_ref()
-        .and_then(|mb| mb.color.as_ref())
-        .map(|(fill, border)| (fill.as_slice(), border.as_slice()));
-    let chunks: Vec<Option<Vec<u8>>> = py.allow_threads(|| {
-        let out = place(tree_ref, &top, forces, seed);
-        let shown: Vec<bool> = colors.iter().map(Option::is_some).collect();
-        let at = Chunks {
-            tree: tree_ref,
-            out: &out,
-            names: &names,
-            labels: &labels,
-            slot: &slot,
-            shown: &shown,
-            member_colors,
-        };
-        (0..m)
-            .into_par_iter()
-            .map(|b| colors[b].map(|c| at.chunk(b, c)))
-            .collect()
-    });
-
-    let mut bytes = Vec::new();
-    let mut add = |mut chunk: Vec<u8>| {
-        chunk.resize(chunk.len().div_ceil(ALIGN) * ALIGN, 0);
-        let start = bytes.len();
-        bytes.extend_from_slice(&chunk);
-        [start, chunk.len()]
-    };
-    let index: Vec<_> = chunks.into_iter().map(|c| c.map(&mut add)).collect();
+    } = tops(&scene, &held, &drawn);
+    let slot = slots(&held);
+    let most = most_links(&held, &colors);
+    let shown: Vec<bool> = colors.iter().map(Option::is_some).collect();
     let members = scene
         .members
         .as_ref()
-        .and_then(|mb| member_table(mb, &tree.home))
-        .map(add);
-    let parent: Vec<Option<usize>> = tree
+        .and_then(|mb| member_table(mb, &held.home));
+    let member_colors = scene.members.as_ref().and_then(|mb| mb.color.clone());
+
+    let mut least = members.as_ref().map_or(0, |(_, table)| table.len());
+    for b in (0..m).filter(|&b| shown[b]) {
+        let piece = &held.pieces[b];
+        least += HEADER_BYTES
+            + CHILD_BYTES * (piece.blocks.len() + piece.nodes.len())
+            + NODE_BYTES * piece.nodes.len()
+            + EDGE_BYTES * piece.edges.len()
+            + OUT_BYTES * outside(&held, b, &shown).count();
+    }
+    let parent: Vec<Option<usize>> = held
         .parent
         .iter()
         .map(|&p| (p != NONE).then_some(p))
@@ -160,18 +132,200 @@ pub fn level_chunks<'py>(
         "blocks": m,
         "seed": seed,
         "parent": parent,
-        "sizes": tree.sizes,
-        "inside": tree.inside,
+        "sizes": held.sizes,
+        "inside": held.inside,
         "links": most,
         "top": top_of_node,
         "names": names,
-        "chunks": index,
-        "members": members,
+        "drawn": shown,
+        "members": members.as_ref().map(|(header, _)| header),
     }));
-    Ok((PyBytes::new(py, &bytes), tips))
+    let placer = Placer::new(&held, &top, forces, seed);
+    let n = held.ids.len();
+    drop(held);
+    Ok(LevelHost {
+        graph: graph.unbind(),
+        tree: tree.unbind(),
+        placer,
+        names,
+        labels: vec![String::new(); n],
+        labeled: vec![false; m],
+        heads,
+        colors,
+        shown,
+        slot,
+        member_colors,
+        members: members.map(|(_, table)| table),
+        least,
+    })
 }
 
-/// That the summary `scene` can open into `tree`'s blocks, as `level_chunks()` takes them
+/// The levels that `level_host()` makes, each block's chunk built as it is wanted, its piece
+/// laid out then: the same, byte for byte, whichever are wanted and in whatever order, since a
+/// piece's layout depends on those of the blocks that hold it alone (see `Placer`)
+#[pyclass(module = "edgecase._core")]
+pub struct LevelHost {
+    graph: Py<Graph>,
+    tree: Py<BlockTree>,
+    placer: Placer,
+    names: Vec<String>,
+    // The nodes' labels, of the blocks `labeled`
+    labels: Vec<String>,
+    labeled: Vec<bool>,
+    heads: Vec<Option<String>>,
+    colors: Vec<Option<Colors>>,
+    shown: Vec<bool>,
+    slot: Vec<u32>,
+    member_colors: Option<(Vec<usize>, Vec<usize>)>,
+    members: Option<Vec<u8>>,
+    least: usize,
+}
+
+impl LevelHost {
+    /// The labels of the nodes of the pieces of `blocks`
+    fn label(&mut self, graph: &Graph, tree: &BlockTree, blocks: &[usize]) -> PyResult<()> {
+        for &b in blocks {
+            if self.labeled[b] {
+                continue;
+            }
+            for &v in &tree.pieces[b].nodes {
+                self.labels[v] = label_of(graph, tree.ids[v])?;
+            }
+            self.labeled[b] = true;
+        }
+        Ok(())
+    }
+
+    /// The tooltips of the children of each of `blocks`, as JSON, their labels made
+    fn tips(
+        &self,
+        py: Python<'_>,
+        graph: &Graph,
+        tree: &BlockTree,
+        blocks: &[usize],
+    ) -> PyResult<Vec<String>> {
+        let keys = tip_keys(py);
+        let heads = tip_heads(py, &self.heads);
+        blocks
+            .iter()
+            .map(|&b| {
+                block_tips(py, graph, tree, b, &self.names, &self.labels, &heads, &keys)?
+                    .table(None)
+            })
+            .collect()
+    }
+
+    /// The chunks of `blocks` (each drawn), their pieces laid out and labeled
+    fn build(&self, tree: &BlockTree, blocks: &[usize]) -> Vec<Vec<u8>> {
+        let at = Chunks {
+            tree,
+            out: self.placer.positions(),
+            names: &self.names,
+            labels: &self.labels,
+            slot: &self.slot,
+            shown: &self.shown,
+            member_colors: self
+                .member_colors
+                .as_ref()
+                .map(|(fill, border)| (fill.as_slice(), border.as_slice())),
+        };
+        blocks
+            .par_iter()
+            .map(|&b| at.chunk(b, self.colors[b].expect("a block built is drawn")))
+            .collect()
+    }
+
+    /// That block `b` is one that the summary draws
+    fn check_drawn(&self, b: usize) -> PyResult<()> {
+        if self.shown.get(b).copied().unwrap_or(false) {
+            return Ok(());
+        }
+        Err(PyValueError::new_err(format!(
+            "block {b} isn't drawn, of the {} blocks",
+            self.shown.len()
+        )))
+    }
+}
+
+#[pymethods]
+impl LevelHost {
+    /// Block `b`'s chunk, and the tooltips of its children as JSON; ValueError for a block that
+    /// the summary doesn't draw
+    fn chunk<'py>(&mut self, py: Python<'py>, b: usize) -> PyResult<(Bound<'py, PyBytes>, String)> {
+        self.check_drawn(b)?;
+        let tree = self.tree.clone_ref(py).into_bound(py).borrow();
+        let graph = self.graph.clone_ref(py).into_bound(py).borrow();
+        self.label(&graph, &tree, &[b])?;
+        let tips = self.tips(py, &graph, &tree, &[b])?.remove(0);
+        let tree_ref: &BlockTree = &tree;
+        let chunk = py.allow_threads(|| {
+            self.placer.lay(tree_ref, b);
+            self.build(tree_ref, &[b]).remove(0)
+        });
+        Ok((PyBytes::new(py, &chunk), tips))
+    }
+
+    /// Every block's chunk and tooltips, as `chunk()` gives them, or None for a block not drawn:
+    /// the pieces laid out a level at a time and the chunks built at once, across the threads
+    fn chunks<'py>(
+        &mut self,
+        py: Python<'py>,
+    ) -> PyResult<Vec<Option<(Bound<'py, PyBytes>, String)>>> {
+        let tree = self.tree.clone_ref(py).into_bound(py).borrow();
+        let graph = self.graph.clone_ref(py).into_bound(py).borrow();
+        let blocks: Vec<usize> = (0..self.shown.len()).filter(|&b| self.shown[b]).collect();
+        self.label(&graph, &tree, &blocks)?;
+        let tips = self.tips(py, &graph, &tree, &blocks)?;
+        let tree_ref: &BlockTree = &tree;
+        let built = py.allow_threads(|| {
+            self.placer.lay_all(tree_ref);
+            self.build(tree_ref, &blocks)
+        });
+        let mut out: Vec<Option<(Bound<'py, PyBytes>, String)>> =
+            (0..self.shown.len()).map(|_| None).collect();
+        for ((b, chunk), tips) in blocks.into_iter().zip(built).zip(tips) {
+            out[b] = Some((PyBytes::new(py, &chunk), tips));
+        }
+        Ok(out)
+    }
+
+    /// The members' table (see above), or None where nothing reaches the members
+    fn members<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyBytes>> {
+        self.members.as_ref().map(|t| PyBytes::new(py, t))
+    }
+
+    /// About the least that the chunks and the members' table take, in bytes, as they are
+    /// counted before they are built
+    fn least(&self) -> usize {
+        self.least
+    }
+
+    /// The top blocks drawn, each with its disc's radius, in the scene's units
+    fn tops(&self, py: Python<'_>) -> Vec<(usize, f64)> {
+        let tree = self.tree.bind(py).borrow();
+        tree.top
+            .iter()
+            .filter(|&&t| self.shown[t])
+            .map(|&t| (t, self.placer.disc(t).1))
+            .collect()
+    }
+
+    /// Block `b`'s child blocks, each with its disc's radius, in the scene's units, its piece
+    /// laid out
+    fn children(&mut self, py: Python<'_>, b: usize) -> PyResult<Vec<(usize, f64)>> {
+        self.check_drawn(b)?;
+        let tree = self.tree.clone_ref(py).into_bound(py).borrow();
+        let tree_ref: &BlockTree = &tree;
+        py.allow_threads(|| self.placer.lay(tree_ref, b));
+        Ok(tree.pieces[b]
+            .blocks
+            .iter()
+            .map(|&c| (c, self.placer.disc(c).1))
+            .collect())
+    }
+}
+
+/// That the summary `scene` can open into `tree`'s blocks, as `level_host()` takes them
 pub(super) fn check_levels(
     scene: &Scene,
     tree: &BlockTree,
@@ -240,8 +394,7 @@ pub(super) fn label_of(graph: &Graph, id: u64) -> PyResult<String> {
     Ok(graph.label_from_id(id)?.unwrap_or_else(|| id.to_string()))
 }
 
-/// The labels of `tree`'s nodes, and the names of its blocks: `names`, or for `None`, its hub's
-/// label
+/// The labels of `tree`'s nodes, and the names of its blocks (see `block_names()`)
 pub(super) fn level_names(
     graph: &Graph,
     tree: &BlockTree,
@@ -252,16 +405,24 @@ pub(super) fn level_names(
         .iter()
         .map(|&id| label_of(graph, id))
         .collect::<PyResult<_>>()?;
-    let names: Vec<String> = names
+    Ok((labels, block_names(graph, tree, names)?))
+}
+
+/// The names of `tree`'s blocks: `names`, or for `None`, its hub's label
+fn block_names(
+    graph: &Graph,
+    tree: &BlockTree,
+    names: Vec<Option<String>>,
+) -> PyResult<Vec<String>> {
+    names
         .into_iter()
         .zip(&tree.hubs)
         .map(|(name, &hub)| name.map_or_else(|| label_of(graph, hub), Ok))
-        .collect::<PyResult<_>>()?;
-    Ok((labels, names))
+        .collect()
 }
 
 /// The summary's top blocks as the scene draws them, for each of `tree.top()` its node (in
-/// `drawn`, see `level_chunks()`): each one's disc, as the payload has it, so that the levels
+/// `drawn`, see `level_host()`): each one's disc, as the payload has it, so that the levels
 /// follow from what the page holds; the colors of each drawn block's children (None for a block
 /// not drawn); and the top block of each of the scene's nodes
 pub(super) struct Tops {
@@ -431,8 +592,9 @@ pub(super) fn child_label_order(tree: &BlockTree, b: usize, shown: &[bool]) -> V
 }
 
 /// The members' table (see above), if the legend's swatches or the filters reach them, with the
-/// finest block of each member (`home`, as `BlockTree::home` has them)
-fn member_table(members: &Members, home: &[usize]) -> Option<Vec<u8>> {
+/// finest block of each member (`home`, as `BlockTree::home` has them), and its header, which
+/// the index has too
+fn member_table(members: &Members, home: &[usize]) -> Option<(Value, Vec<u8>)> {
     if members.keys.is_none() && members.filters.is_empty() {
         return None;
     }
@@ -464,14 +626,12 @@ fn member_table(members: &Members, home: &[usize]) -> Option<Vec<u8>> {
             })
         })
         .collect();
-    let Value::Object(fields) = json!({
-        "version": 1,
-        "members": count,
-        "filters": filters,
-    }) else {
+    let header = json!({"members": count, "filters": filters});
+    let Value::Object(mut fields) = header.clone() else {
         unreachable!("the header is an object")
     };
-    Some(ecv1(fields, columns))
+    fields.insert("version".to_string(), json!(1));
+    Some((header, ecv1(fields, columns)))
 }
 
 /// What each block's chunk is made from: the tree, its positions, the names of its blocks and
