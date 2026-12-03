@@ -266,13 +266,15 @@ class _Colors:
         home: Optional[Dict[str, float]] = None,
         state: Optional[Dict[str, Any]] = None,
         explore: Optional[Tuple[Path, str]] = None,
+        levels: Any = None,
     ) -> "StepPlayer":
         """The `StepPlayer` for the rendering, saved to `output=` when that is given. `png` makes
         its PNG image, if it has one, and `svg` the SVG that it holds, when that isn't the one
         that the HTML shows. `viewer` says that the HTML is the viewer's, without its runtime,
         of `graph` (whose selection the viewer's sets), `home` is the view that fits the graph,
         and `state` has the view and the filters that the viewer starts with. `explore` is the
-        file that a figure's Explore button opens, and the link to it in the HTML."""
+        file that a figure's Explore button opens, and the link to it in the HTML. `levels` are
+        those that a summary opens into, for where the HTML goes (see `Levels`)."""
         for_files = None
         if self.save_light:
             for_files = (self._for_file(svg_str), self._for_file(html_str))
@@ -286,9 +288,8 @@ class _Colors:
 
         own = self._own(svg_str)
         scheme = "light dark" if self.auto else self.scheme()
-        result = StepPlayer(
-            own, html_str, for_files, png, own_svg, viewer, graph, home, state, explore, scheme
-        )
+        made = (own, html_str, for_files, png, own_svg, viewer, graph, home, state, explore)
+        result = StepPlayer(*made, scheme, levels)
         if output:
             result.save(output)
         return result
@@ -641,10 +642,13 @@ class StepPlayer:
         state: Optional[Dict[str, Any]] = None,
         explore: Optional[Tuple[Path, str]] = None,
         scheme: str = "light dark",
+        levels: Any = None,
     ) -> None:
         self._svg = svg_str
-        # Without the viewer's runtime, for a plot of the viewer's
-        self._html = html_str
+        # Without the viewer's runtime, for a plot of the viewer's, and for a summary that opens,
+        # with where its levels go (see `_placed()`), and the levels
+        self._marked = html_str
+        self._levels = levels
         self._viewer = viewer
         # The SVG and HTML that `save()` writes instead, if they differ (for the default theme)
         self._for_files = for_files
@@ -674,6 +678,26 @@ class StepPlayer:
         self._scheme = scheme
 
     @property
+    def _html(self) -> str:
+        """The HTML, with the levels of a summary that opens as a page has them, where nothing
+        has the rest (see `Levels.markup()`)."""
+        return self._placed(self._marked)
+
+    def _placed(self, html_str: str, levels: Optional[str] = None) -> str:
+        """`html_str` with the levels of a summary that opens, `levels` (as `Levels` gives
+        them), or those of a page."""
+        if self._levels is None:
+            return html_str
+        from edgecase.reduction import LEVELS_MARK
+
+        markup = self._levels.markup() if levels is None else levels
+        return html_str.replace(LEVELS_MARK, markup, 1)
+
+    def _hosted(self) -> bool:
+        """Whether a summary's levels are past what the page holds, for a host to give."""
+        return self._levels is not None and self._levels.hosted
+
+    @property
     def svg(self) -> str:
         """The SVG of the rendering: a plot's drawing, or a step player's last frame.
 
@@ -699,6 +723,9 @@ class StepPlayer:
     # A notebook keeps every output: the HTML, and the PNG image for where HTML doesn't show.
     # Not the SVG, which would double what the HTML takes
     def _repr_html_(self) -> str:
+        # In a notebook's kernel, the widget's page, which the kernel gives the levels of
+        if self._hosted() and _widget_host():
+            return self._with_runtime(self._placed(self._marked, self._levels.kernel()))
         return self.as_raw_html()
 
     def as_raw_html(self, runtime: Optional[str] = None) -> str:
@@ -707,7 +734,10 @@ class StepPlayer:
         A plot drawn with `backend="viewer"` is an `<ec-graph>` element, which the viewer's
         runtime draws (see `runtime_tags()`). With the runtime, the HTML works wherever it goes;
         a page that has the runtime once can take its plots without it, about 100 kB smaller
-        each. The other renderings hold their own code, and `runtime=` doesn't change them.
+        each. The other renderings hold their own code, and `runtime=` doesn't change them. A
+        summary whose levels are past what the page holds (see `reduce=` of `Graph.plot()`) has
+        those that fit, the largest blocks first, and the rest don't open; `save()` writes a page
+        that has them all.
 
         Parameters
         ----------
@@ -753,7 +783,11 @@ class StepPlayer:
         notebook shows when it shows the plot, so this is for putting the plot in a layout of
         widgets of one's own. Its module is the viewer's runtime, about 100 kB, so it works
         offline, and in a notebook saved with its widgets' state. A step player drawn with the
-        viewer has one too. It is `None` for a rendering that isn't the viewer's.
+        viewer has one too. It is `None` for a rendering that isn't the viewer's. For a summary
+        whose levels are past what its page holds (see `reduce=` of `Graph.plot()`), the widget
+        asks the kernel for each block as it opens, which the kernel builds then, so its levels
+        open while the kernel runs; the notebook's HTML of it, for where widgets don't show, has
+        the top level.
 
         Examples
         --------
@@ -769,8 +803,14 @@ class StepPlayer:
         if not self._viewer:
             return None
         if self._widget is None:
-            widget = _widget_class()(html=self._html, **self._state)
+            html_str = self._marked
+            if self._levels is not None:
+                html_str = self._placed(html_str, self._levels.kernel())
+            widget = _widget_class()(html=html_str, **self._state)
             widget.observe(lambda change: self._changed(change["name"]), names=list(STATES))
+            # Which asks the kernel for the levels past those in the page
+            if self._hosted():
+                widget.on_msg(self._levels.reply)
             self._widget = widget
         return self._widget
 
@@ -995,14 +1035,18 @@ class StepPlayer:
         """Write the rendering to `path`, in the format of its extension: `.html` (or `.htm`) for
         the HTML with its tooltips and controls, `.svg` for the SVG (see `svg`), and `.png` for
         the PNG image of a plot. A step player has no PNG image, and `.png` raises `ValueError`
-        for one, as does any other extension."""
+        for one, as does any other extension. A summary whose levels are past what its page holds
+        (see `reduce=` of `Graph.plot()`) has them in files beside the page, in the folder named
+        after it (`<name>_files`, for `<name>.html`), which goes with the page, from a server or
+        the file system alike. Files of levels in it from before are replaced, and the rest of
+        it is left as it was."""
         p = Path(path)
         suffix = p.suffix.lower()
         if suffix == ".svg":
             self._draw_svg()
-        svg_str, html_str = self._for_files or (self._svg, self._html)
+        svg_str, html_str = self._for_files or (self._svg, self._marked)
         if suffix in (".html", ".htm"):
-            p.write_text(self._html_at(html_str, p), encoding="utf-8")
+            p.write_text(self._html_at(self._with_levels(html_str, p), p), encoding="utf-8")
         elif suffix == ".svg":
             p.write_text(svg_str, encoding="utf-8")
         elif suffix == ".png":
@@ -1016,6 +1060,17 @@ class StepPlayer:
             raise ValueError(
                 f"Can't save to {str(path)!r}: the extension must be .html, .svg or .png"
             )
+
+    def _with_levels(self, html_str: str, page: Path) -> str:
+        """`html_str` (with `LEVELS_MARK`) for a file at `page`, with the levels of a summary that
+        opens: in it, or past what it holds, in files beside it, in the folder named after it
+        (`<name>_files`), which a browser opens from a server and from the file system alike."""
+        if not self._hosted():
+            return self._placed(html_str)
+        folder = page.with_name(f"{page.stem}_files")
+        href = urllib.parse.quote(folder.name) + "/"
+        v = hashlib.sha1(html_str.encode("utf-8")).hexdigest()[:12]
+        return self._placed(html_str, self._levels.write(folder, href, v))
 
     def _html_at(self, html_str: str, page: Path) -> str:
         """`html_str` with the runtime, for a file at `page`: with the Explore button's link
@@ -1034,8 +1089,10 @@ class StepPlayer:
         which the browser opens. The page is as the plot shows on screen: in the automatic
         theme, unless `theme=` set one, it follows the browser's color scheme, where a file
         that `save()` writes is light. A plot of the viewer's starts as it was drawn, rather
-        than at a selection, view or filters set since. Where no browser can be opened, as on a
-        server without a display, a warning says where the file is.
+        than at a selection, view or filters set since; a summary's levels past what the page
+        holds are in files beside it, as `save()` writes them, in a temporary folder of its own.
+        Where no browser can be opened, as on a server without a display, a warning says where
+        the file is.
 
         Examples
         --------
@@ -1045,10 +1102,15 @@ class StepPlayer:
         ec.karate_club().plot(color_by="faction", backend="viewer").show()
         ```
         """
-        fd, name = tempfile.mkstemp(prefix="edgecase-", suffix=".html")
-        os.close(fd)
-        path = Path(name)
-        path.write_text(_page(self._html_at(self._html, path), self._scheme), encoding="utf-8")
+        if self._hosted():
+            # In a folder of its own, with its levels' files
+            path = Path(tempfile.mkdtemp(prefix="edgecase-")) / "plot.html"
+        else:
+            fd, name = tempfile.mkstemp(prefix="edgecase-", suffix=".html")
+            os.close(fd)
+            path = Path(name)
+        html_str = self._with_levels(self._marked, path)
+        path.write_text(_page(self._html_at(html_str, path), self._scheme), encoding="utf-8")
         if not webbrowser.open(path.as_uri()):
             warnings.warn(f"No web browser could be opened; the plot is at {path}", stacklevel=2)
 
@@ -2480,7 +2542,7 @@ def render_plot(
     sums up, with what places it, to draw behind it (see `_core.draw_backdrop()`), but not in
     the viewer: the graph, the anchors and the blocks. `opened`, for a summary of communities
     that opens, is the graph and what `reduced()` notes of its levels, which are drawn in 2D: by
-    the viewer as it opens them (see `level_chunks()`), and in SVG and images as they are open
+    the viewer as it opens them (see `level_host()`), and in SVG and images as they are open
     at the view (see `build_scene()`)."""
     _check_style(options.get("layout", "force"), theme, stored_ok=True)
     if backend not in BACKENDS:
@@ -2578,17 +2640,18 @@ def render_plot(
         # "auto" is the tone of the plot that backend="auto" would draw
         auto_tone = "log" if _draws_images(scene, colors) else "over"
         tone = auto_tone if edge_tone == "auto" else edge_tone
-        # The levels that the summary's blocks open into, all of them in the page
-        chunks = None
+        # The levels that the summary's blocks open into: in the page while they fit, as a
+        # notebook's output should, else built as they open (see `Levels`)
+        host = None
         if tree is not None:
             if scene.dim == 3:
                 raise ValueError(
                     "reduce: 'open' opens the summary's blocks in 2D; use dim=2, or leave 'open' "
                     "out for dim=3"
                 )
-            from edgecase.reduction import level_chunks
+            from edgecase.reduction import level_host
 
-            chunks = level_chunks(scene, *opened, tree, options.get("seed"), options.get("forces"))
+            host = level_host(scene, *opened, tree, options.get("seed"), options.get("forces"))
         html_str, home, state = _viewer_html(
             scene,
             colors,
@@ -2599,25 +2662,21 @@ def render_plot(
             auto_tone,
             shade,
             unit=kept["unit"],
-            chunks=chunks,
+            levels=host is not None,
         )
         # With the runtime, as a notebook has it
         total = len(html_str) + len(_runtime_js())
+        levels = None
+        if host is not None:
+            from edgecase.reduction import Levels
+
+            levels = Levels(host, NOTEBOOK_BYTES_MAX - total)
         if total > NOTEBOOK_BYTES_MAX:
-            smaller = (
-                "backend='png' makes it smaller, as does plotting less of the graph with "
-                "reduce=, such as reduce='communities' or reduce='sample'"
-            )
-            if chunks:
-                # As base64 has them
-                smaller = (
-                    f"The levels that its blocks open into are {len(chunks[0]) * 4 / 3e6:,.0f} MB "
-                    "of it, which 'open': False leaves out"
-                )
             warnings.warn(
                 f"The plot is {total / 1e6:,.0f} MB, past the "
                 f"{NOTEBOOK_BYTES_MAX / 1e6:.0f} MB a notebook output should stay within. "
-                f"{smaller}",
+                "backend='png' makes it smaller, as does plotting less of the graph with "
+                "reduce=, such as reduce='communities' or reduce='sample'",
                 stacklevel=3,
             )
         # The SVG is drawn when it's first wanted. The image's edges are in the viewer's tone
@@ -2633,6 +2692,7 @@ def render_plot(
             graph=graph,
             home=home,
             state=state,
+            levels=levels,
         )
     picked = built
     if built == "auto":
@@ -2691,15 +2751,15 @@ def _viewer_html(
     stable: bool = False,
     unit: Optional[float] = None,
     player: Optional[str] = None,
-    chunks: Optional[Tuple[bytes, List[Optional[str]]]] = None,
+    levels: bool = False,
 ) -> Tuple[str, Dict[str, float], Dict[str, Any]]:
     """The viewer's HTML for `scene`, built from the `plot()` arguments `options` (see
     `emit_viewer()`), with `auto_tone` the tone that `edge_tone="auto"` is; the view that fits
     the graph; and the state that it starts with, as `StepPlayer` keeps it, the view (with the
     positions that `plot()` was given, and their frame) and the filters. `stable` gives it an
     ID that is the same on each run, and `unit` is the force layout's (see
-    `_force_directed_layout()`), for the simulation, `player` a player's frames and `chunks` the
-    levels that a summary opens into (see `emit_viewer()`)."""
+    `_force_directed_layout()`), for the simulation, `player` a player's frames, and `levels`
+    whether a summary opens into levels (see `emit_viewer()`)."""
     # Overlap removal lays the nodes out for their size, but not those the view places
     view = options.get("view")
     placed = view is not None and view.get("positions") is not None
@@ -2730,7 +2790,7 @@ def _viewer_html(
     shown = {**state, "view": camera, "placed": placed}
     forces = _check_forces(options.get("forces"))
     html_str = emit_viewer(
-        scene, colors, css_width, call, moves, look, shown, stable, forces, unit, player, chunks
+        scene, colors, css_width, call, moves, look, shown, stable, forces, unit, player, levels
     )
     return html_str, home, state
 
@@ -3647,7 +3707,7 @@ def emit_viewer(
     forces: Optional[Dict[str, Any]] = None,
     unit: Optional[float] = None,
     player: Optional[str] = None,
-    chunks: Optional[Tuple[bytes, List[Optional[str]]]] = None,
+    levels: bool = False,
 ) -> str:
     """The HTML that shows `scene` in the viewer (`static/viewer.js`), in the colors of
     `colors`'s theme: an `<ec-graph>` element, in which WebGL draws its edges and nodes, from
@@ -3685,10 +3745,11 @@ def emit_viewer(
     player's chrome: the plot is then as wide as the player's box, `scene`'s shape, without its
     panel.
 
-    `chunks` are the levels that a summary of communities opens into, from `level_chunks()`,
-    whose index is in the payload's header, and their tooltips: in base64 after the payload, for
-    the viewer to decode each one as its block opens, and each block's tooltips as its children
-    are hovered."""
+    With `levels`, a summary of communities opens into levels, whose index is in the payload's
+    header (see `level_host()`), and the HTML has `LEVELS_MARK` after the payload where the
+    levels go, as each place has them (see `Levels`): the chunks in base64, for the viewer to
+    decode each one as its block opens, and each block's tooltips as its children are hovered,
+    or where to ask for them."""
     global _viewer_counter
     payload = scene.payload()
     _viewer_counter += 1
@@ -3775,26 +3836,10 @@ def emit_viewer(
     if player is not None:
         frames = player.replace("<", "\\u003c")
         texts += f'<script type="application/json" class="ec-frames">{frames}</script>\n'
-    if chunks:
-        data, block_tips = chunks
-        levels = base64.b64encode(data).decode("ascii")
-        chunks_tag = f'<script type="application/octet-stream" class="ec-chunks">{levels}</script>'
-        # Each block's tooltips gzipped on their own, from a multiple of 3 bytes, so that each is
-        # a run of the base64 that decodes alone, and where each starts and its length
-        runs, at = bytearray(), []
-        for table in block_tips:
-            if table is None:
-                at.append(None)
-                continue
-            run = gzip.compress(table.encode("utf-8"), compresslevel=6, mtime=0)
-            at.append([len(runs), len(run)])
-            runs += run + bytes(-len(run) % 3)
-        index = json.dumps(at, separators=(",", ":"))
-        tips_tag = (
-            f'<script type="application/octet-stream" class="ec-level-tips" data-index="{index}">'
-            f"{base64.b64encode(bytes(runs)).decode('ascii')}</script>"
-        )
-        texts = f"{chunks_tag}\n{tips_tag}\n{texts}"
+    if levels:
+        from edgecase.reduction import LEVELS_MARK
+
+        texts = f"{LEVELS_MARK}\n{texts}"
     return f"""<ec-graph id="{root_id}" style="{box}">
 <style>{chrome.scoped("#" + root_id, colors)}</style>
 {legend}
