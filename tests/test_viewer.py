@@ -1021,21 +1021,32 @@ def test_a_large_graphs_viewer_has_the_groups_of_its_stand_ins(monkeypatch):
     assert svg_renderer.build_scene(g, backend="png", seed=1).groups is None
     scene = svg_renderer.build_scene(g, backend="viewer", seed=1, stand_ins=False)
     assert scene.groups is None and _payload(scene.payload())[0]["groups"] is None
+    html = g.plot(backend="viewer", seed=1, stand_ins=False)._repr_html_()
+    assert _html_payload(html)[0]["groups"] is None
     monkeypatch.setattr(svg_renderer, "STAND_MIN", n)
     header, columns = _html_payload(g.plot(backend="viewer", seed=1)._repr_html_())
     assert header["groups"] is None and "node_group" not in columns
     assert "node_group" not in header["constants"] and "group_parent" not in header["constants"]
+    assert "stand_ins" not in dict(_options(g.plot(backend="viewer")._repr_html_())["call"]["args"])
+    # And as plot(stand_ins=) has them, which the copied code writes where it isn't the default
+    for given in (True, False):
+        html = g.plot(backend="viewer", seed=1, dim=3, stand_ins=given)._repr_html_()
+        assert (_html_payload(html)[0]["groups"] is not None) == given
+        assert dict(_options(html)["call"]["args"])["stand_ins"] == str(given)
+    with pytest.raises(ValueError, match="stand_ins must be None, True or False"):
+        g.plot(backend="viewer", stand_ins=1)
     # Nor for a step player, nor for a summary that opens, whose levels draw it
     monkeypatch.setattr(svg_renderer, "STAND_MIN", 0)
     g.bfs(ids[0])
     header, _ = _html_payload(g.play(backend="viewer").as_raw_html())
     assert header["groups"] is None
-    html = (
-        ec.les_miserables()
-        .plot(reduce={"to": "communities", "open": True}, backend="viewer", seed=1)
-        ._repr_html_()
-    )
-    assert _html_payload(html)[0]["groups"] is None
+    for given in (None, True):
+        html = (
+            ec.les_miserables()
+            .plot(reduce={"to": "communities", "open": True}, backend="viewer", stand_ins=given)
+            ._repr_html_()
+        )
+        assert _html_payload(html)[0]["groups"] is None
     with pytest.raises(ValueError, match="stand_ins must be None, True or False"):
         svg_renderer.build_scene(g, backend="viewer", stand_ins="yes")
 
@@ -1230,8 +1241,8 @@ def test_the_viewer_works_out_the_groups_as_the_scene_does(tmp_path):
         ("const linear = (c) =>", ";\n"),
         ("function oklab(rgb) {", "\n}\n"),
         ("function groupTree(d) {", "\n}\n"),
-        ("function groupStats(tree, x, y, z) {", "\n}\n"),
-        ("function groupColors(tree, colors, table, count) {", "\n}\n"),
+        ("function groupStats(tree, x, y, z, hidden = 0) {", "\n}\n"),
+        ("function groupColors(tree, colors, table, count, hidden = 0) {", "\n}\n"),
     ]
     (script := tmp_path / "groups.mjs").write_text(_viewer_parts(parts) + _GROUPS)
     g = ec.football()
@@ -1255,6 +1266,131 @@ def test_the_viewer_works_out_the_groups_as_the_scene_does(tmp_path):
         # One color for all, or with color_by= and highlighting, the groups' own
         fills = {tuple(round(v, 3) for v in c) for c in groups["fill"]["light"]}
         assert (len(fills) > 1) == bool(kwargs)
+
+
+# The stand-ins of the payload's groups, with some nodes hidden, cut at sizes on screen made up
+# from the groups' spreads, from all of them large to all of them small: the cut as the rule has
+# it, each node shown drawn once whole (its stand-in's weight and its own adding up to 1), and
+# each edge whose ends are shown drawn once in each drawing of its ends that isn't inside a
+# stand-in, as itself between two nodes and else counted with those like it
+_STANDS = """
+import { readFileSync } from "node:fs";
+const data = parse(fromBase64(readFileSync(process.argv[2], "utf8")).buffer);
+const n = data.header.nodes, m = data.header.edges, directed = data.header.directed;
+data.hidden = Float32Array.from({ length: n }, (_, i) => (i % 17 === 5 ? 1 : 0));
+const tree = groupTree(data), G = tree.count, end = groupEnds(tree);
+const s = groupStats(tree, data.x, data.y, data.z, data.hidden);
+const look = { fill: 100, border: 100 + G, width: new Float64Array(G).fill(2), opacity: new Float64Array(G).fill(0.5) };
+const spreads = Array.from(s.spread).filter((v, g) => s.count[g] && v > 0).sort((a, b) => a - b);
+const typical = spreads[Math.floor(spreads.length / 2)], out = [];
+for (const scale of [0.01, 0.6, 1.1, 1.4, 3, 1000]) {
+  const size = (g) => (s.count[g] ? (s.spread[g] / typical) * scale * STAND_PX : 0);
+  const cut = standCut(tree, end, size);
+  // The cut by the rule, each group's state going down: free, in one fading, or in one drawn
+  let cutRight = true;
+  const state = new Array(G);
+  for (let g = 0; g < G; g++) {
+    const p = tree.parent[g] - 1, st = p < 0 ? "free" : state[p], z = size(g);
+    let want = 0;
+    if (st === "free" && z < STAND_BAND * STAND_PX) want = z < STAND_PX ? 2 : 1;
+    else if (st === "in" && z < STAND_PX) want = 2;
+    state[g] = want === 2 || st === "done" ? "done" : want === 1 || st === "in" ? "in" : "free";
+    cutRight &&= cut[g] === want;
+  }
+  const scene = standScene(data, tree, s, cut, look);
+  const grown = placeStands(scene, (g) => standFade(size(g)), (g) => g + 1);
+  // What draws node i whole, and what it is drawn as in the group fading in that holds it
+  const holder = (i, c) => { for (let g = tree.of[i] - 1; g >= 0; g = tree.parent[g] - 1) if (cut[g] === c) return g; return -1; };
+  const inner = (i) => (holder(i, 2) >= 0 ? n + holder(i, 2) : i);
+  const outer = (i) => (holder(i, 1) >= 0 ? n + holder(i, 1) : inner(i));
+  const listed = new Set(scene.list);
+  let weightsRight = true, hiddenRight = true;
+  for (let i = 0; i < n; i++) {
+    if (data.hidden[i] >= 1) { weightsRight &&= !listed.has(i); continue; }
+    const a = inner(i), b = outer(i), w = scene.weight[a] + (b !== a ? scene.weight[b] : 0);
+    weightsRight &&= listed.has(a) && (b === a || listed.has(b)) && Math.abs(w - 1) < 1e-6;
+  }
+  for (let k = 0; k < n + G; k++) hiddenRight &&= listed.has(k) ? Math.abs(scene.hidden[k] - (1 - scene.weight[k])) < 1e-6 : scene.hidden[k] === 1;
+  // Each edge's drawings, and the counted ones by their ends
+  const counted = new Map(), own = new Map();
+  for (let j = 0; j < m; j++) {
+    const u = data.src[j], v = data.tgt[j];
+    if (data.hidden[u] >= 1 || data.hidden[v] >= 1) continue;
+    const pairs = [[inner(u), inner(v)]];
+    if (outer(u) !== inner(u) || outer(v) !== inner(v)) pairs.push([outer(u), outer(v)]);
+    for (let [a, b] of pairs) {
+      if (a < n && b < n) { own.set(j, (own.get(j) ?? 0) + 1); continue; }
+      if (a === b) continue;
+      if (!directed && a > b) [a, b] = [b, a];
+      counted.set(`${a} ${b}`, (counted.get(`${a} ${b}`) ?? 0) + 1);
+    }
+  }
+  const M = scene.header.edges, seenOwn = new Map(), seenCounted = new Map();
+  let edgesRight = true;
+  for (let q = 0; q < M; q++) {
+    const j = scene.edgeBase[q], a = scene.src[q], b = scene.tgt[q];
+    if (j >= 0) {
+      edgesRight &&= a === data.src[j] && b === data.tgt[j] && scene.links[q] === 1;
+      seenOwn.set(j, (seenOwn.get(j) ?? 0) + 1);
+    } else {
+      edgesRight &&= a !== b && (a >= n || b >= n) && !seenCounted.has(`${a} ${b}`);
+      seenCounted.set(`${a} ${b}`, scene.links[q]);
+    }
+  }
+  const same = (x, y) => x.size === y.size && [...x].every(([k, v]) => y.get(k) === v);
+  edgesRight &&= same(own, seenOwn) && same(counted, seenCounted);
+  const stands = scene.list.filter((k) => k >= n);
+  out.push({ scale, cutRight, weightsRight, hiddenRight, edgesRight, grown,
+    cut: [0, 1, 2].map((c) => cut.filter((v) => v === c).length), drawn: scene.list.length, edges: M,
+    radii: stands.every((k) => scene.r[k] === k - n + 1), middles: stands.every((k) => scene.x[k] === s.middle[3 * (k - n)]),
+    looks: stands.every((k) => scene.fill[k] === 100 + k - n && scene.border[k] === 100 + G + k - n),
+    roots: stands.every((k) => tree.parent[k - n] === 0), shown: data.hidden.filter((h) => h < 1).length,
+    shownEdges: Array.from({ length: m }, (_, j) => data.hidden[data.src[j]] < 1 && data.hidden[data.tgt[j]] < 1).filter(Boolean).length });
+}
+console.log(JSON.stringify(out));
+"""  # noqa: E501
+
+
+@pytest.mark.skipif(NODE is None, reason="needs node")
+def test_the_viewers_stand_ins_draw_each_node_and_edge_once(tmp_path):
+    parts = [
+        ("function ecv1(buffer) {", "\n}\n"),
+        ("function parse(buffer) {", "\n}\n"),
+        ("const fromBase64 = (text) => {", "\n};\n"),
+        ("const at = (col, i) =>", ";\n"),
+        ("const SLICE_WORK = ", ";\n"),
+        ("function groupTree(d) {", "\n}\n"),
+        ("function groupStats(tree, x, y, z, hidden = 0) {", "\n}\n"),
+        ("function groupMean(tree, value, count, hidden = 0) {", "\n}\n"),
+        ("function groupEnds(tree) {", "\n}\n"),
+        ("const STAND_PX = ", ";\n"),
+        ("function standCut(tree, end, size) {", "\n}\n"),
+        ("const standFade = (size) =>", ";\n"),
+        ("function standScene(base, tree, stats, cut, look) {", "\n}\n"),
+        ("function* standSteps(base, tree, stats, cut, look) {", "\n}\n"),
+        ("function placeStands(s, fade, radius) {", "\n}\n"),
+    ]
+    (script := tmp_path / "stands.mjs").write_text(_viewer_parts(parts) + _STANDS)
+    g = ec.football()
+    for h, kwargs in [(g, {}), (g.to_directed(), {}), (g, {"color_by": "conference"})]:
+        scene = svg_renderer.build_scene(
+            h, backend="viewer", seed=1, dim=3, stand_ins=True, **kwargs
+        )
+        (path := tmp_path / "payload.txt").write_text(base64.b64encode(scene.payload()).decode())
+        run = subprocess.run([NODE, script, path], capture_output=True, text=True, check=True)
+        out = json.loads(run.stdout)
+        for at in out:
+            assert at["cutRight"] and at["weightsRight"] and at["hiddenRight"] and at["edgesRight"]
+            assert at["radii"] and at["middles"] and at["looks"]
+        # All small: the roots, drawn whole, and the few nodes in none
+        small, large = out[0], out[-1]
+        assert small["cut"][1] == 0 and small["roots"] and small["drawn"] < small["shown"] / 5
+        # All large: everything drawn as itself
+        assert large["cut"][1] == 0 and large["drawn"] == large["shown"]
+        assert large["edges"] == large["shownEdges"]
+        # Between, some fading (drawn both ways) and fewer drawn
+        assert any(at["cut"][1] > 0 for at in out)
+        assert all(at["drawn"] < at["shown"] and at["edges"] < at["shownEdges"] for at in out[:2])
 
 
 def _page_levels(html):
