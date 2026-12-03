@@ -3078,9 +3078,9 @@ def build_scene(
     `_force_directed_layout()`), or None for another layout, for the viewer's simulation.
 
     With `backend="viewer"` and `stand_ins` True, or None and past `STAND_MIN` nodes, other than
-    for a summary that opens, the scene has the groups of the nodes that the viewer draws as one
-    stand-in each where they are small on screen (see `src/scene/groups.rs`), under the cluster
-    force's groups if it has them.
+    for a summary (whose levels draw it), the scene has the groups of the nodes that the viewer
+    draws as one stand-in each where they are small on screen (see `src/scene/groups.rs`), under
+    the cluster force's groups if it has them.
 
     `edgecase._core.SceneBuilder` reads the graph and works these out, and makes the scene
     (`edgecase._core.Scene`), which holds them as columns, an entry for each node (in the order
@@ -3416,7 +3416,7 @@ def build_scene(
             space=HOME_TURN if dim == 3 else None,
             turn=None if opening else turn,
             opened=opening,
-            groups=(n > STAND_MIN and levels is None) if stand_ins is None else stand_ins,
+            groups=levels is None and (n > STAND_MIN if stand_ins is None else stand_ins),
         )
         if opening:
             from edgecase.reduction import open_levels
