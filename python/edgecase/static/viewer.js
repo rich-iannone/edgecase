@@ -1073,6 +1073,21 @@ function table(gl, n, fill, into) {
   return tex;
 }
 
+// The table `tex` (as `table()` makes it) filled again at `rows`, in order: in runs along its rows
+// of texels, each one from a row to the last within `RETABLE_GAP` of the one before it
+const RETABLE_GAP = 64;
+function retable(gl, tex, fill, rows) {
+  const data = new Float32Array(TEX_W * 4);
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  for (let p = 0; p < rows.length; ) {
+    const line = Math.floor(rows[p] / TEX_W), from = rows[p];
+    let to = from;
+    while (p < rows.length && Math.floor(rows[p] / TEX_W) === line && rows[p] - to <= RETABLE_GAP) to = rows[p++];
+    for (let i = from; i <= to; i++) fill(data, 4 * (i - from), i);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, from - line * TEX_W, line, to - from + 1, 1, gl.RGBA, gl.FLOAT, data);
+  }
+}
+
 const at = (col, i) => (typeof col === "number" ? col : col[i]);
 
 const isCurved = (data) => typeof data.bow !== "number" || data.bow !== 0;
@@ -1095,8 +1110,8 @@ const hasLoops = (data) => {
 
 // The drawing: `draw(view, count)` draws a view with the first `count` edges, `refine(chunk)`
 // adds the next ones, `setColors(colors, bg)` changes the color table and the background,
-// `update(names)` reads the columns of `data` with those names again, `setShade(on)` shades the
-// nodes as spheres or not, `setTone(tone)` tones the edges, "over" or "log" (which needs the
+// `update(names, rows)` reads the columns of `data` with those names again (of the nodes, at
+// `rows` where given), `setShade(on)` shades the nodes as spheres or not, `setTone(tone)` tones the edges, "over" or "log" (which needs the
 // density buffer, as `density` says), and `swap(d)` draws the scene `d` instead. A scene's nodes
 // are drawn less its `origin`, where it has one, so that a scene zoomed far into keeps its
 // precision in the shaders' floats
@@ -1121,20 +1136,36 @@ function renderer(canvas, data) {
     linked = true;
   }
 
-  const nodeTable = (into) => {
-    const [ox, oy] = data.origin ?? [0, 0];
-    return table(gl, n, (t, j, i) => t.set([at(data.x, i) - ox, at(data.y, i) - oy, at(data.r, i), at(data.fill, i)], j), into);
+  // Each row's columns, of the data as it is when they are made
+  const nodeFill = () => {
+    const { x, y, r, fill } = data, [ox, oy] = data.origin ?? [0, 0];
+    return (t, j, i) => {
+      t[j] = at(x, i) - ox;
+      t[j + 1] = at(y, i) - oy;
+      t[j + 2] = at(r, i);
+      t[j + 3] = at(fill, i);
+    };
   };
+  const nodeTable = (into) => table(gl, n, nodeFill(), into);
   let nodes = nodeTable();
   // The last is 1 for a node hidden
-  const styleTable = () => table(gl, n, (t, j, i) => t.set([at(data.border, i), at(data.border_width, i), at(data.border_opacity, i), at(data.hidden, i)], j));
+  const styleFill = () => {
+    const { border, border_width: width, border_opacity: opacity, hidden } = data;
+    return (t, j, i) => {
+      t[j] = at(border, i);
+      t[j + 1] = at(width, i);
+      t[j + 2] = at(opacity, i);
+      t[j + 3] = at(hidden, i);
+    };
+  };
+  const styleTable = () => table(gl, n, styleFill());
   let styles = styleTable();
   // A 3D scene's z, which the camera sees with x and y (see `SPACE`), made again where the plot
   // goes between 2D and 3D
   const zCount = () => (data.z === null ? 0 : n);
   const zTable = (into) => {
-    const oz = data.origin?.[2] ?? 0;
-    return table(gl, zCount(), (t, j, i) => t.set([at(data.z, i) - oz, 0, 0, 0], j), into);
+    const z = data.z, oz = data.origin?.[2] ?? 0;
+    return table(gl, zCount(), (t, j, i) => { t[j] = at(z, i) - oz; }, into);
   };
   let zs = zTable(), zOf = zCount();
   let colors = null;
@@ -1385,7 +1416,7 @@ function renderer(canvas, data) {
     gl.uniform3f(point.u.u_bg, ...bg);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.bindVertexArray(pointVao);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, data.order ? data.order.length : n);
     gl.bindVertexArray(null);
   }
 
@@ -1408,18 +1439,25 @@ function renderer(canvas, data) {
     setTone(name) {
       log = density && name === "log";
     },
-    update(names) {
+    // Of the nodes, only those at `rows` (in order) where it's given
+    update(names, rows = null) {
       if (["width", "opacity", "color"].some((name) => names.includes(name))) lone = null;
       // As the simulation moves the nodes, a frame at a time, in place
-      if (["x", "y", "r", "fill"].some((name) => names.includes(name))) nodes = nodeTable(nodes);
+      if (["x", "y", "r", "fill"].some((name) => names.includes(name))) {
+        if (rows) retable(gl, nodes, nodeFill(), rows);
+        else nodes = nodeTable(nodes);
+      }
       if (names.includes("z") && zCount() === zOf) zs = zTable(zs);
       else if (names.includes("z")) {
         gl.deleteTexture(zs);
         [zs, zOf] = [zTable(), zCount()];
       }
       if (["border", "border_width", "border_opacity", "hidden"].some((name) => names.includes(name))) {
-        gl.deleteTexture(styles);
-        styles = styleTable();
+        if (rows) retable(gl, styles, styleFill(), rows);
+        else {
+          gl.deleteTexture(styles);
+          styles = styleTable();
+        }
       }
       if (names.includes("order")) orderFor();
       for (const c of linkCols) if (names.includes(c.name)) edgeColumn(c);
@@ -1469,8 +1507,8 @@ function renderer(canvas, data) {
 
 // The drawing as `renderer()` makes it, made again from `data` (which holds the columns as last
 // changed), or the scene last swapped in, whenever its context comes back, with what was last
-// set, and then `back()` is called. `update(names, of)` reads the columns of `of` (`data`, unless
-// given) again, if it is the scene drawn.
+// set, and then `back()` is called. `update(names, of, rows)` reads the columns of `of` (`data`,
+// unless given) again, at `rows`, if it is the scene drawn.
 // The context goes by `lose()`, which lets it go for another plot, or when the browser takes it
 // (as it does past about 16 on a page), and then `gone()` is called; `restore()` asks for it
 // again. In between, it draws nothing
@@ -1528,7 +1566,7 @@ function lasting(canvas, data, back, gone) {
       set.tone = name;
       if (!lost) r.setTone(name);
     },
-    update(names, of = data) { if (!lost && of === scene) r.update(names); },
+    update(names, of = data, rows = null) { if (!lost && of === scene) r.update(names, rows); },
     swap(d) {
       scene = d;
       if (!lost) r.swap(d);
@@ -1751,14 +1789,16 @@ function groupTree(d) {
 
 // Each of the groups of `tree`'s number of nodes, middle (x, y and z, 3 to a group) and spread,
 // the root of their mean squared distance from it, of the nodes at `x`, `y` and `z` (columns, a
-// number for all, or for `z`, null in 2D), as `Groups::stats()` works them out
-function groupStats(tree, x, y, z) {
+// number for all, or for `z`, null in 2D), as `Groups::stats()` works them out; of those shown,
+// with `hidden` (as the payload has it, 1 for a node hidden), and a group with none shown has a
+// count of 0
+function groupStats(tree, x, y, z, hidden = 0) {
   const { count: len, of, parent } = tree;
   const p = [x, y, z ?? 0];
   const count = new Uint32Array(len), middle = new Float64Array(3 * len), spread = new Float64Array(len);
   for (let k = 0; k < of.length; k++) {
     const g = of[k] - 1;
-    if (g < 0) continue;
+    if (g < 0 || at(hidden, k) >= 1) continue;
     count[g]++;
     for (let a = 0; a < 3; a++) middle[3 * g + a] += at(p[a], k);
   }
@@ -1771,6 +1811,7 @@ function groupStats(tree, x, y, z) {
   }
   for (let g = 0; g < 3 * len; g++) middle[g] /= count[Math.floor(g / 3)];
   for (let k = 0; k < of.length; k++) {
+    if (at(hidden, k) >= 1) continue;
     for (let g = of[k] - 1; g >= 0; g = parent[g] - 1) {
       for (let a = 0; a < 3; a++) spread[g] += (at(p[a], k) - middle[3 * g + a]) ** 2;
     }
@@ -1781,14 +1822,15 @@ function groupStats(tree, x, y, z) {
 
 // The mean of the colors of each of the groups of `tree`'s nodes, `colors` (a column of indexes
 // of `table`, a theme's RGBA from 0 to 1, or a number for all), over `count` (as `groupStats()`
-// counts them): OKLab and an alpha, 4 to a group, as `Scene.groups` has them
-function groupColors(tree, colors, table, count) {
+// counts them): OKLab and an alpha, 4 to a group, as `Scene.groups` has them; of the nodes shown,
+// with `hidden`
+function groupColors(tree, colors, table, count, hidden = 0) {
   const { count: len, of, parent } = tree;
   const lab = table.map((c) => [...oklab(c.slice(0, 3)), c[3]]);
   const sum = new Float64Array(4 * len);
   for (let k = 0; k < of.length; k++) {
     const g = of[k] - 1;
-    if (g < 0) continue;
+    if (g < 0 || at(hidden, k) >= 1) continue;
     const c = lab[at(colors, k)];
     for (let i = 0; i < 4; i++) sum[4 * g + i] += c[i];
   }
@@ -1798,6 +1840,250 @@ function groupColors(tree, colors, table, count) {
   }
   for (let i = 0; i < 4 * len; i++) sum[i] /= count[Math.floor(i / 4)];
   return sum;
+}
+
+// The mean of `value(k)` over the nodes shown (with `hidden`) of each of the groups of `tree`,
+// over `count` (as `groupStats()` counts them)
+function groupMean(tree, value, count, hidden = 0) {
+  const { count: len, of, parent } = tree;
+  const sum = new Float64Array(len);
+  for (let k = 0; k < of.length; k++) {
+    const g = of[k] - 1;
+    if (g >= 0 && at(hidden, k) < 1) sum[g] += value(k);
+  }
+  for (let g = len - 1; g >= 0; g--) if (parent[g] > 0) sum[parent[g] - 1] += sum[g];
+  for (let g = 0; g < len; g++) sum[g] /= count[g];
+  return sum;
+}
+
+// Where each of the groups of `tree` ends in their preorder: the place after its last descendant
+function groupEnds(tree) {
+  const { count: len, parent } = tree;
+  const end = Uint32Array.from({ length: len }, (_, g) => g + 1);
+  for (let g = len - 1; g >= 0; g--) if (parent[g] > 0) end[parent[g] - 1] = Math.max(end[parent[g] - 1], end[g]);
+  return end;
+}
+
+// Where its groups are small on screen, a large graph is drawn with one stand-in for each of the
+// largest of them, a cut through the tree of `groupTree()` made again as the camera moves. A
+// group whose radius on screen (`size(g)`, in CSS pixels, Infinity where the eye doesn't see it)
+// is under `STAND_PX` is drawn as its stand-in (2 in the cut). One under `STAND_BAND` times that
+// is too (1), fading in as it nears `STAND_PX` (`standFade()`), while what is drawn of its nodes
+// fades out: the largest groups in it under `STAND_PX`, as their stand-ins, and the rest of its
+// nodes, as themselves. `end` is where each group ends (see `groupEnds()`)
+const STAND_PX = 8, STAND_BAND = 1.5;
+function standCut(tree, end, size) {
+  const len = tree.count, cut = new Uint8Array(len);
+  for (let g = 0; g < len; ) {
+    const s = size(g);
+    if (!(s < STAND_BAND * STAND_PX)) {
+      g++;
+      continue;
+    }
+    if (s < STAND_PX) cut[g] = 2;
+    else {
+      cut[g] = 1;
+      for (let h = g + 1; h < end[g]; ) {
+        if (size(h) < STAND_PX) {
+          cut[h] = 2;
+          h = end[h];
+        } else h++;
+      }
+    }
+    g = end[g];
+  }
+  return cut;
+}
+// How far in a group fading in is at `size` on screen: from 0 at `STAND_BAND` times `STAND_PX` to
+// 1 at `STAND_PX`
+const standFade = (size) => Math.min(1, Math.max(0, (STAND_BAND * STAND_PX - size) / ((STAND_BAND - 1) * STAND_PX)));
+
+// The scene that draws the graph `base` with the cut `cut` (see `standCut()`) through the groups
+// of `tree`: its nodes, then a stand-in for each group (node n + g), at its middle (of `stats`,
+// see `groupStats()`), in the colors of the table from `look.fill` and from `look.border` (g on
+// from each), with its border as wide and as opaque as its nodes' are on average (`look.width`,
+// `look.opacity`). It draws (`list`) the stand-ins of the cut, and the nodes shown that no group
+// drawn whole (2) holds: those in none, and those in a group fading in, which fade out as it
+// fades in (see `placeStands()`). Its edges draw each of the graph's edges once, between what is
+// drawn of its ends, and one inside a stand-in not at all: one between two nodes as itself, and
+// those between the same two where one is a stand-in as one edge, of the look of the first of
+// them, as wide as the square root of their count (up to 2.5 times) and as opaque as they are
+// together over its area. With a group fading in, both: those to its stand-in fade in with it,
+// and those to what it holds fade out
+function standScene(base, tree, stats, cut, look) {
+  const steps = standSteps(base, tree, stats, cut, look);
+  for (;;) {
+    const { done, value } = steps.next();
+    if (done) return value;
+  }
+}
+
+// The steps that make `standScene()`'s scene, a slice of about `SLICE_WORK` of its nodes or edges
+// each, as `levelSteps()` makes a summary's
+function* standSteps(base, tree, stats, cut, look) {
+  const { header } = base, n = header.nodes, m = header.edges, directed = header.directed;
+  const { count: G, of, parent } = tree, N = n + G;
+  let work = 0;
+  // Each group's place among those fading in, of the one that holds it or is it (-1 for none),
+  // and the group drawn whole that holds it or is it (-1)
+  const fading = [], fades = new Int32Array(G), whole = new Int32Array(G);
+  for (let g = 0; g < G; g++) {
+    const p = parent[g] - 1;
+    if (cut[g] === 1) fading.push(g);
+    fades[g] = cut[g] === 1 ? fading.length - 1 : p >= 0 ? fades[p] : -1;
+    whole[g] = cut[g] === 2 ? g : p >= 0 ? whole[p] : -1;
+  }
+  // What is drawn of node i, with the groups fading in drawn as what they hold, or as themselves
+  const inner = (i) => {
+    const g = of[i] - 1, w = g < 0 ? -1 : whole[g];
+    return w < 0 ? i : n + w;
+  };
+  const outer = (i) => {
+    const g = of[i] - 1, f = g < 0 ? -1 : fades[g];
+    return f < 0 ? inner(i) : n + fading[f];
+  };
+  // What is drawn, and the place of the group fading in that each one fades in with, or out
+  const fadeIn = new Int32Array(N).fill(-1), fadeOut = new Int32Array(N).fill(-1), list = [];
+  const shown = (i) => at(base.hidden, i) < 1;
+  for (let g = 0; g < G; g++) {
+    if (!cut[g] || !stats.count[g]) continue;
+    list.push(n + g);
+    if (cut[g] === 1) fadeIn[n + g] = fades[g];
+    else if (fades[g] >= 0) fadeOut[n + g] = fades[g];
+  }
+  for (let i = 0; i < n; i++) {
+    if (++work % SLICE_WORK === 0) yield;
+    const g = of[i] - 1;
+    if (!shown(i) || (g >= 0 && whole[g] >= 0)) continue;
+    list.push(i);
+    if (g >= 0 && fades[g] >= 0) fadeOut[i] = fades[g];
+  }
+
+  // The edges, by their ends: each one's ends, links, first of the graph's edges, and the graph's
+  // edge it is (-1 for one counted)
+  const index = new Map(), ea = [], eb = [], links = [], first = [], own = [];
+  const add = (a, b, j) => {
+    if (a < n && b < n) {
+      ea.push(a);
+      eb.push(b);
+      links.push(1);
+      first.push(j);
+      own.push(j);
+      return;
+    }
+    if (a === b) return;
+    if (!directed && a > b) [a, b] = [b, a];
+    const key = a * N + b;
+    let e = index.get(key);
+    if (e === undefined) {
+      e = ea.length;
+      index.set(key, e);
+      ea.push(a);
+      eb.push(b);
+      links.push(0);
+      first.push(j);
+      own.push(-1);
+    }
+    links[e]++;
+  };
+  for (let j = 0; j < m; j++) {
+    if (++work % SLICE_WORK === 0) yield;
+    const u = at(base.src, j), v = at(base.tgt, j);
+    if (!(at(base.opacity, j) > 0) || !shown(u) || !shown(v)) continue;
+    const iu = inner(u), iv = inner(v), ou = outer(u), ov = outer(v);
+    add(iu, iv, j);
+    if (ou !== iu || ov !== iv) add(ou, ov, j);
+  }
+  yield;
+  // In the graph's order, of their first edges, which is a random one past `BUDGET_MIN` (see
+  // `shuffleEdges()`)
+  const M = ea.length;
+  const src = Uint32Array.from(ea), tgt = Uint32Array.from(eb), color = new Uint32Array(M);
+  const width = new Float32Array(M), gain = new Float32Array(M), bow = new Float32Array(M);
+  const loopSize = new Float32Array(M), edgeBase = Int32Array.from(own), counts = Uint32Array.from(links);
+  for (let q = 0; q < M; q++) {
+    if (++work % SLICE_WORK === 0) yield;
+    const j = first[q], c = links[q], wide = Math.min(Math.sqrt(c), 2.5), alpha = Math.min(1, at(base.opacity, j));
+    color[q] = at(base.color, j);
+    width[q] = at(base.width, j) * wide;
+    gain[q] = own[q] >= 0 ? alpha : 1 - (1 - alpha) ** (c / wide);
+    bow[q] = at(base.bow ?? 0, j);
+    loopSize[q] = at(base.loop_size ?? 1, j);
+  }
+  const x = new Float64Array(N), y = new Float64Array(N), z = base.z == null ? null : new Float64Array(N);
+  const r = new Float64Array(N), fill = new Uint32Array(N), border = new Uint32Array(N);
+  const borderWidth = new Float32Array(N), borders = new Float32Array(N);
+  for (let i = 0; i < n; i++) {
+    if (++work % SLICE_WORK === 0) yield;
+    x[i] = at(base.x, i);
+    y[i] = at(base.y, i);
+    if (z) z[i] = at(base.z, i);
+    r[i] = at(base.r, i);
+    fill[i] = at(base.fill, i);
+    border[i] = at(base.border, i);
+    borderWidth[i] = at(base.border_width, i);
+    borders[i] = at(base.border_opacity, i);
+  }
+  for (let g = 0; g < G; g++) {
+    if (!stats.count[g]) continue;
+    const k = n + g;
+    x[k] = stats.middle[3 * g];
+    y[k] = stats.middle[3 * g + 1];
+    if (z) z[k] = stats.middle[3 * g + 2];
+    fill[k] = look.fill + g;
+    border[k] = look.border + g;
+    borderWidth[k] = look.width[g];
+    borders[k] = look.opacity[g];
+  }
+  // The rows drawn that fade, and the stand-ins', in order
+  const listed = Uint32Array.from(list);
+  const fadeRows = listed.filter((k) => fadeIn[k] >= 0 || fadeOut[k] >= 0).sort();
+  const standRows = listed.filter((k) => k >= n).sort();
+  return {
+    header: { nodes: N, edges: M, directed },
+    x, y, z, r, fill, border, border_width: borderWidth, border_opacity: borders.slice(), hidden: new Float32Array(N).fill(1),
+    order: listed.slice(), label_order: listed.filter((k) => k < n), label_color: base.label_color,
+    src, tgt, color, width, opacity: gain.slice(), bow: bow.every((b) => b === bow[0]) ? (bow[0] ?? 0) : bow,
+    loop_size: loopSize,
+    // What `placeStands()` needs, the groups' counts, and each edge's of the graph (or -1), or
+    // else the graph's edges it is; and none of a summary's blocks
+    stand: true, n, cut, list: listed, fadeRows, standRows, fading: Int32Array.from(fading), fadeIn, fadeOut, fades: null,
+    weight: new Float32Array(N), borders, gain, count: stats.count, edgeBase, links: counts,
+    block: null, first: new Map(), disc: new Map(),
+  };
+}
+
+// Where `standScene()`'s scene `s` draws its stand-ins, of radius `radius(g)`, and how far each
+// thing it draws is faded in, by how far its groups fading in are (`fade(g)`, see `standFade()`):
+// the stand-in of one as far, and what it holds the rest of the way; an edge as far as the
+// fainter of its ends. Gives whether the fades, and whether the radii, changed (of the rows drawn,
+// `s.fadeRows` and `s.standRows`, after the first time)
+function placeStands(s, fade, radius) {
+  const { fadeIn, fadeOut, weight, standRows } = s;
+  const now = Float64Array.from(s.fading, (g) => fade(g));
+  const faded = !s.fades || now.some((f, i) => f !== s.fades[i]);
+  if (faded) {
+    // What doesn't fade is drawn whole
+    const rows = s.fades ? s.fadeRows : s.list;
+    s.fades = now;
+    for (let p = 0; p < rows.length; p++) {
+      const k = rows[p], w = fadeIn[k] >= 0 ? now[fadeIn[k]] : fadeOut[k] >= 0 ? 1 - now[fadeOut[k]] : 1;
+      weight[k] = w;
+      s.hidden[k] = 1 - w;
+      s.border_opacity[k] = s.borders[k] * w;
+    }
+    const { src, tgt, gain, opacity } = s;
+    for (let q = 0; q < s.header.edges; q++) opacity[q] = gain[q] * Math.min(weight[src[q]], weight[tgt[q]]);
+  }
+  let grown = false;
+  for (let p = 0; p < standRows.length; p++) {
+    const k = standRows[p], r = radius(k - s.n);
+    if (r !== s.r[k]) {
+      s.r[k] = r;
+      grown = true;
+    }
+  }
+  return { faded, grown };
 }
 
 // `--ec-side` is the width that the docked panel takes from the drawing, `--ec-legend-h` the
@@ -2160,13 +2446,16 @@ export function mount(root, buffer, options = {}) {
   // order is made again each time for up to `ORDER_EVERY` nodes, and the priority for up to
   // `PRIORITY_EVERY`, and past that only where `exact` (as the camera settles), as they take
   // longer than a frame. With a summary's blocks open, those of the scene drawn (`scene`, see
-  // `openFor()`), all at one level, the labels in its own priority
+  // `openFor()`), all at one level, the labels in its own priority. With stand-ins (see
+  // `standFor()`), of what that scene draws (its `list`), each one shown where it is drawn more
+  // than half faded in
   const ORDER_EVERY = 100000, PRIORITY_EVERY = 5000;
   let seenAs = null, degree = null;
   const levelCol = () => styled.level ?? data.node_level;
   function seen(exact = false) {
-    const d = scene ?? data, n = d.header.nodes, m = d.header.edges;
-    const from = { x: d.x, y: d.y, z: d.z, r: d.r, hidden: d.hidden, opacity: d.opacity, level: scene ? null : levelCol() };
+    const d = scene ?? data, n = d.header.nodes, m = d.header.edges, list = d.list ?? null;
+    const count = list ? list.length : n, own = scene !== null && !scene.stand;
+    const from = { x: d.x, y: d.y, z: d.z, r: d.r, hidden: d.hidden, opacity: d.opacity, level: own ? null : levelCol() };
     // The scene's columns move in place, as its blocks open (`placings`)
     const key = `${cam.cx} ${cam.cy} ${cam.z} ${cam.yaw} ${cam.pitch} ${cam.zoom} ${scene ? placings : ""}`;
     const same = seenAs && seenAs.key === key && Object.keys(from).every((k) => seenAs.from[k] === from[k]);
@@ -2175,7 +2464,8 @@ export function mount(root, buffer, options = {}) {
     const x = new Float32Array(n), y = new Float32Array(n), r = new Float32Array(n);
     const depth = new Float32Array(n), step = new Uint8Array(n);
     let culled = null;
-    for (let i = 0; i < n; i++) {
+    for (let p = 0; p < count; p++) {
+      const i = list ? list[p] : p;
       const qx = at(d.x, i) - tx, qy = at(d.y, i) - ty, qz = at(d.z, i) - tz;
       const z = sy * qx + cy * qz, w = sp * qy + cp * z, ahead = dist - w;
       depth[i] = w;
@@ -2190,40 +2480,55 @@ export function mount(root, buffer, options = {}) {
       step[i] = Math.round(Math.min(Math.max(-w / space.radius, 0), 1) * FADE_STEPS);
     }
     const out = Object.assign(Object.create(d), { x, y, r, depth, step, key, from });
-    if (culled) {
+    if (d.stand) {
+      out.hidden = new Float32Array(n).fill(1);
+      for (let p = 0; p < count; p++) {
+        const i = list[p];
+        out.hidden[i] = culled?.[i] || d.hidden[i] > 0.5 ? 1 : 0;
+      }
+    } else if (culled) {
       out.hidden = Float32Array.from(culled, (c, i) => (c ? 1 : at(d.hidden, i)));
+    }
+    if (culled) {
       out.opacity = Float32Array.from({ length: m }, (_, j) => (culled[at(d.src, j)] || culled[at(d.tgt, j)] ? 0 : at(d.opacity, j)));
     }
-    const level = from.level, lv = (i) => (level === null ? 0 : at(level, i));
+    const level = from.level, lv = (i) => (level === null || i >= header.nodes ? 0 : at(level, i));
     const kept = same || (seenAs && seenAs.from.level === level && seenAs.header === d.header) ? seenAs : null;
+    // A stand-ins' scene's labels in the priority of the one before it, as they differ only where
+    // the cut does, until the camera stops
+    const keptLabels = kept ?? (seenAs?.stand && d.stand ? seenAs : null);
     // Packed into doubles, to sort as numbers: the level, the depth in 2^D steps and the index
-    if (n <= ORDER_EVERY || exact || !kept) {
+    if (count <= ORDER_EVERY || exact || !kept) {
       const I = Math.max(1, Math.ceil(Math.log2(n + 1))), D = 51 - I, P = 2 ** I;
       let lo = Infinity, hi = -Infinity;
-      for (const w of depth) [lo, hi] = [Math.min(lo, w), Math.max(hi, w)];
+      for (let p = 0; p < count; p++) {
+        const w = depth[list ? list[p] : p];
+        [lo, hi] = [Math.min(lo, w), Math.max(hi, w)];
+      }
       const q = hi > lo ? (2 ** D - 1) / (hi - lo) : 0;
-      const keys = Float64Array.from(depth, (w, i) => (lv(i) * 2 ** D + Math.floor((w - lo) * q)) * P + i);
+      const key = (i) => (lv(i) * 2 ** D + Math.floor((depth[i] - lo) * q)) * P + i;
+      const keys = list ? Float64Array.from(list, key) : Float64Array.from(depth, (_, i) => key(i));
       keys.sort();
       out.order = Uint32Array.from(keys, (k) => k % P);
     } else {
       out.order = kept.order;
     }
-    if (scene) {
+    if (own) {
       out.label_order = scene.label_order;
-    } else if (n <= PRIORITY_EVERY || exact || !kept) {
+    } else if (count <= PRIORITY_EVERY || exact || !keptLabels) {
       if (!degree) {
-        degree = new Uint32Array(n);
-        for (let j = 0; j < m; j++) {
+        degree = new Uint32Array(header.nodes);
+        for (let j = 0; j < header.edges; j++) {
           degree[at(data.src, j)]++;
           degree[at(data.tgt, j)]++;
         }
       }
-      out.label_order = Uint32Array.from({ length: n }, (_, i) => i)
+      out.label_order = (scene ? scene.label_order.slice() : Uint32Array.from({ length: n }, (_, i) => i))
         .sort((a, b) => lv(b) - lv(a) || r[b] - r[a] || degree[b] - degree[a] || a - b);
     } else {
-      out.label_order = kept.label_order;
+      out.label_order = keptLabels.label_order;
     }
-    out.exact = (n <= ORDER_EVERY || exact) && (scene !== null || n <= PRIORITY_EVERY || exact);
+    out.exact = (count <= ORDER_EVERY || exact) && (own || count <= PRIORITY_EVERY || exact);
     seenAs = out;
     return out;
   }
@@ -2239,9 +2544,11 @@ export function mount(root, buffer, options = {}) {
     let cells = null;
     return (k, b) => {
       if (!cells) {
+        // Of a stand-ins' scene, what it draws
         cells = Array.from({ length: cols * rows }, () => []);
-        for (let j = 0; j < n; j++) {
-          const rj = s.r[j] * v.grow, xj = X(j), yj = Y(j);
+        const list = s.list ?? null;
+        for (let p = 0; p < (list ? list.length : n); p++) {
+          const j = list ? list[p] : p, rj = s.r[j] * v.grow, xj = X(j), yj = Y(j);
           if (at(s.hidden, j) > 0 || xj + rj < -cell || xj - rj > v.cw + cell || yj + rj < -cell || yj - rj > v.ch + cell) continue;
           for (let c = ix(xj - rj); c <= ix(xj + rj); c++) for (let q = iy(yj - rj); q <= iy(yj + rj); q++) cells[q * cols + c].push(j);
         }
@@ -2441,6 +2748,99 @@ export function mount(root, buffer, options = {}) {
     }
     return false;
   }
+  // A large graph's stand-ins (see `standCut()`), with the payload's groups, in 3D, but not in a
+  // player or while the simulation runs: the scene of them (see `standScene()`) drawn in place of
+  // `data` where some group is small enough on screen, made again as the cut through the groups
+  // changes, a slice a frame (`SLICE_MS`) while the one before is drawn, and at once as the
+  // controls change the look. Its colors are those of the table from `stand.colorAt`, the means
+  // of the groups' fills and then of their borders, in both themes. Each frame places its
+  // stand-ins and fades them; true while a scene is on its way, or the cut is to change
+  const groups = groupTree(data), groupEnd = groups && groupEnds(groups);
+  const LOOK_OF = ["fill", "border", "border_width", "border_opacity", "hidden", "label_color", "color", "width", "opacity", "bow", "loop_size"];
+  const stand = { stats: null, statsOf: null, size: null, look: null, lookOf: null, colorAt: -1, building: null };
+  function standFor() {
+    const unstand = () => {
+      stand.building = null;
+      if (!scene?.stand) return false;
+      [scene, made, placed, sceneTexts, filled, scenePick] = [null, null, null, null, "", null];
+      r.swap(data);
+      return false;
+    };
+    if (!groups || !space || levels || options.player || sim.status === "running") return unstand();
+    // Of the nodes shown, where they are now
+    const statsOf = [data.x, data.y, data.z, data.r, data.hidden];
+    if (!stand.statsOf || statsOf.some((c, i) => c !== stand.statsOf[i])) {
+      const stats = groupStats(groups, data.x, data.y, data.z, data.hidden);
+      stand.size = groupMean(groups, (k) => at(data.r, k) ** 2, stats.count, data.hidden).map(Math.sqrt);
+      [stand.stats, stand.statsOf] = [stats, statsOf];
+    }
+    const { stats, size } = stand, G = groups.count;
+    const lookOf = [...LOOK_OF.map((name) => data[name]), stats];
+    const looked = stand.lookOf !== null && lookOf.every((c, i) => c === stand.lookOf[i]);
+    if (!looked) {
+      const { light, dark } = header.colors;
+      if (stand.colorAt < 0) {
+        stand.colorAt = light.length;
+        for (const t of [light, dark]) t.push(...Array.from({ length: 2 * G }, () => [0, 0, 0, 0]));
+      }
+      for (const t of [light, dark]) {
+        for (const [col, from] of [[data.fill, 0], [data.border, G]]) {
+          const mean = groupColors(groups, col, t, stats.count, data.hidden);
+          for (let g = 0; g < G; g++) {
+            const lab = mean.subarray(4 * g, 4 * g + 4);
+            t[stand.colorAt + from + g] = stats.count[g] ? [...fromOklab(lab), lab[3]] : [0, 0, 0, 0];
+          }
+        }
+      }
+      shown = null;
+      applyTheme();
+      stand.look = {
+        fill: stand.colorAt, border: stand.colorAt + G,
+        width: groupMean(groups, (k) => at(data.border_width, k), stats.count, data.hidden),
+        opacity: groupMean(groups, (k) => at(data.border_opacity, k), stats.count, data.hidden),
+      };
+      [stand.lookOf, stand.building] = [lookOf, null];
+    }
+    // Each group's radius as drawn, from its spread as the eye sees it across (the root of two
+    // thirds of it, in 3D) and its nodes', and on screen, in CSS pixels, by its middle
+    const unit = fit(canvas.clientWidth, canvas.clientHeight), e = eyeFor(cam);
+    const [tx, ty, tz] = e.target, [sy, cy, sp, cp] = e.turn, dist = e.eye[2], across = 2 / 3;
+    const radius = (g) => Math.sqrt(across * stats.spread[g] ** 2 * cam.zoom + size[g] ** 2);
+    const onScreen = (g) => {
+      if (!stats.count[g]) return 0;
+      const m = stats.middle, qx = m[3 * g] - tx, qy = m[3 * g + 1] - ty, qz = m[3 * g + 2] - tz;
+      const z = sy * qx + cy * qz, ahead = dist - (sp * qy + cp * z);
+      return ahead < NEAR * dist ? Infinity : radius(g) * e.root * (dist / ahead) * unit;
+    };
+    const cut = standCut(groups, groupEnd, onScreen);
+    if (!cut.some((c) => c > 0)) return unstand();
+    const same = (a) => a?.length === cut.length && a.every((c, g) => c === cut[g]);
+    const adopt = (s) => {
+      s.edgeRow = Int32Array.from(s.edgeBase, (j) => (j < 0 ? -1 : edgeRow ? edgeRow[j] : j));
+      [scene, made, placed, sceneTexts, filled, scenePick] = [s, null, null, null, "", null];
+      placeStands(s, (g) => standFade(onScreen(g)), radius);
+      placings++;
+      r.swap(s);
+    };
+    if (!looked && scene?.stand) adopt(standScene(data, groups, stats, cut, stand.look));
+    else if (!scene?.stand || !same(scene.cut)) {
+      stand.building ??= { steps: standSteps(data, groups, stats, cut, stand.look), of: stand.lookOf };
+      const until = performance.now() + SLICE_MS, b = stand.building;
+      let step;
+      do step = b.steps.next(); while (!step.done && performance.now() < until);
+      if (step.done) {
+        stand.building = null;
+        if (b.of === stand.lookOf) adopt(step.value);
+      }
+    }
+    if (scene?.stand) {
+      const { faded, grown } = placeStands(scene, (g) => standFade(onScreen(g)), radius);
+      if (faded || grown) placings++;
+      if (grown) r.update(["r"], scene, scene.standRows);
+      if (faded) r.update(["hidden", "border_opacity", "opacity"], scene, scene.fadeRows);
+    }
+    return stand.building !== null || !same(scene?.cut);
+  }
   // The blocks open all the way, as `view=` names them: each one that holds none of the others,
   // by its name and those of the blocks that hold it, from the top, in the blocks' order; or null
   // for none
@@ -2492,10 +2892,11 @@ export function mount(root, buffer, options = {}) {
   // makes the order and the labels' priority again (see `seen()`), and past `ORDER_EVERY` the
   // labels wait for it
   let settled = false, settleTimer = 0;
+  const drawnCount = () => (scene ?? data).list?.length ?? (scene ?? data).header.nodes;
   const redraw = () => {
     if (r.lost) wake();
     else hold(held);
-    if (space && (scene ?? data).header.nodes > PRIORITY_EVERY && !settled) {
+    if (space && drawnCount() > PRIORITY_EVERY && !settled) {
       clearTimeout(settleTimer);
       settleTimer = setTimeout(() => {
         settled = true;
@@ -2515,13 +2916,13 @@ export function mount(root, buffer, options = {}) {
       timed(now);
       const exact = settled;
       settled = false;
-      // The blocks first, as the camera sees what they open into
-      const opening = openFor(now);
+      // The blocks first, as the camera sees what they open into, or the stand-ins
+      const opening = openFor(now) || standFor();
       const d = scene ?? data;
-      const s = space && (d.header.nodes <= ORDER_EVERY || exact) ? seen(exact) : null;
+      const s = space && (drawnCount() <= ORDER_EVERY || exact) ? seen(exact) : null;
       if (s && d.order !== s.order) {
         d.order = s.order;
-        r.update(["order"]);
+        r.update(["order"], d);
       }
       if (blocksOpen !== opened.size > 0) {
         blocksOpen = !blocksOpen;
@@ -2554,15 +2955,17 @@ export function mount(root, buffer, options = {}) {
     };
     if (scene) {
       // With blocks open, the scene drawn, its children named as their chunks have them, as many
-      // as don't overlap, and its edges that are the summary's as their rows of it
+      // as don't overlap, and its edges that are the summary's as their rows of it. With stand-ins,
+      // the nodes drawn, as many as the labels' limit has
       if (sceneTexts?.of !== labelTexts) {
         const edgeAt = new Int32Array(header.edges).fill(-1);
         scene.edgeBase.forEach((j, q) => { if (j >= 0) edgeAt[j] = q; });
-        const texts = labelTexts && { ...labelTexts, nodes: labelTexts.nodes && [...labelTexts.nodes, ...scene.names] };
+        const texts = scene.stand ? labelTexts : labelTexts && { ...labelTexts, nodes: labelTexts.nodes && [...labelTexts.nodes, ...scene.names] };
         sceneTexts = { of: labelTexts, texts, edgeAt };
       }
       const { texts, edgeAt } = sceneTexts;
-      Object.assign(v, { data: scene, texts, limit: words.state.limit ?? Infinity, edgeRow: scene.edgeRow,
+      const limit = scene.stand ? undefined : words.state.limit ?? Infinity;
+      Object.assign(v, { data: scene, texts, limit, edgeRow: scene.edgeRow,
         edgeFirst: styled.edgeFirst?.map((j) => edgeAt[j]).filter((q) => q >= 0) });
     }
     // In 3D, as the camera sees them (the scene's, where it has blocks open)
@@ -2937,10 +3340,14 @@ export function mount(root, buffer, options = {}) {
   // The rows of the tooltip of what is hovered over in the scene of the blocks open: the
   // summary's own for its nodes and edges, a child's from its block's table, read the first time
   // one is hovered over (null until then), and for an edge between the levels, its ends and the
-  // graph's edges it is
+  // graph's edges it is. In the scene of the stand-ins, a stand-in's count of nodes
   function sceneTip(hit) {
     const n = header.nodes;
     const own = (k) => (k < n ? null : [scene.block[scene.up[k]], k - scene.first.get(scene.block[scene.up[k]])]);
+    if (hit.node !== undefined && scene.stand) {
+      const k = hit.node;
+      return k < n ? (tips ? tipRow(tips.nodes, k) : []) : [["nodes", String(scene.count[k - n])]];
+    }
     if (hit.node !== undefined) {
       const k = hit.node, place = own(k);
       if (!place) return tips ? tipRow(tips.nodes, k) : [];
@@ -2956,7 +3363,7 @@ export function mount(root, buffer, options = {}) {
     }
     const q = hit.edge, j = scene.edgeBase[q];
     if (j >= 0) return tips ? tipRow(tips.edges, scene.edgeRow[q]) : [];
-    const name = (k) => (k < n ? labelTexts?.nodes?.[k] ?? idOf(k) : scene.names[k - n]);
+    const name = (k) => (k < n ? labelTexts?.nodes?.[k] ?? idOf(k) : scene.stand ? `${scene.count[k - n]} nodes` : scene.names[k - n]);
     return [["edge", `${name(scene.src[q])} ${header.directed ? "\u2192" : "\u2014"} ${name(scene.tgt[q])}`], ["links", String(scene.links[q])]];
   }
   const blockTips = new Map();
@@ -3072,7 +3479,7 @@ export function mount(root, buffer, options = {}) {
     return { ids, pairs: [...ends.values()].sort((p, q) => byId(p[0], q[0]) || byId(p[1], q[1])) };
   }
   // The block that node k of what is drawn is the disc of, or -1
-  const blockOf = (k) => (scene ? scene.block[k] : opens() ? levels.top[k] ?? -1 : -1);
+  const blockOf = (k) => (scene ? scene.block?.[k] ?? -1 : opens() ? levels.top[k] ?? -1 : -1);
   // A click on a summary's block opens it, whatever its size, until a click on its outline closes
   // it (and those in it opened by a click); true if the click was taken, as one on the children
   // of a block open is, which aren't among the nodes to select, and one on a block with none of
@@ -3167,15 +3574,30 @@ export function mount(root, buffer, options = {}) {
     let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
     for (const [x, y] of loop) [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)];
     const nodes = new Set(chosen.nodes), d = space ? seen(true) : data;
-    for (let i = 0; i < header.nodes; i++) {
-      const x = at(d.x, i), y = at(d.y, i);
-      if (x < x0 || x > x1 || y < y0 || y > y1 || at(d.hidden, i) > 0) continue;
-      let inside = false;
+    const inside = (k) => {
+      const x = at(d.x, k), y = at(d.y, k);
+      if (x < x0 || x > x1 || y < y0 || y > y1 || at(d.hidden, k) > 0) return false;
+      let odd = false;
       for (let a = 0, z = loop.length - 1; a < loop.length; z = a++) {
         const [xa, ya] = loop[a], [xz, yz] = loop[z];
-        if (ya > y !== yz > y && x < ((xz - xa) * (y - ya)) / (yz - ya) + xa) inside = !inside;
+        if (ya > y !== yz > y && x < ((xz - xa) * (y - ya)) / (yz - ya) + xa) odd = !odd;
       }
-      if (inside) nodes.add(i);
+      return odd;
+    };
+    for (let i = 0; i < header.nodes; i++) if (inside(i)) nodes.add(i);
+    // With stand-ins, the nodes shown of those in the loop, drawn whole
+    if (scene?.stand) {
+      const n = header.nodes, { of, parent } = groupTree(data), taken = new Uint8Array(scene.header.nodes - n);
+      for (const k of scene.list) if (k >= n && inside(k)) taken[k - n] = 1;
+      for (let i = 0; i < n; i++) {
+        if (at(data.hidden, i) >= 1) continue;
+        for (let g = of[i] - 1; g >= 0; g = parent[g] - 1) {
+          if (taken[g]) {
+            nodes.add(i);
+            break;
+          }
+        }
+      }
     }
     choose(nodes, chosen.edges);
     return true;
@@ -3491,7 +3913,7 @@ export function mount(root, buffer, options = {}) {
         for (const text of labels ? [ids[i], labels[i]] : [ids[i]]) best = Math.min(best, rank(text, q));
         if (best < 3 && tiers[best].length < 8) tiers[best].push(i);
       }
-      if (scene) {
+      if (scene && !scene.stand) {
         if (names?.of !== scene) names = { of: scene, texts: scene.names.map((t) => String(t ?? "").toLowerCase()) };
         for (let k = n; k < scene.header.nodes && tiers[0].length < 8; k++) {
           // Not the discs open, whose children are there instead, nor the members hidden
@@ -5235,7 +5657,7 @@ function picker(data, segments, frame = data.header.viewbox, clip = false) {
   let nodes = null, rank = null, rmax = 0;
   function ranks() {
     rank = new Uint32Array(n);
-    for (let j = 0; j < n; j++) rank[data.order ? data.order[j] : j] = j;
+    for (let j = 0; j < (data.order ? data.order.length : n); j++) rank[data.order ? data.order[j] : j] = j;
   }
   function nodeGrid() {
     ranks();
