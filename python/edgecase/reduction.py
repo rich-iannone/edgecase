@@ -6,8 +6,10 @@ import heapq
 import json
 import math
 import re
+import threading
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from edgecase import _core as rust
 from edgecase.svg_renderer import SVG_ELEMENTS_MAX
@@ -149,7 +151,11 @@ class Levels:
 
     Whether they fit is told from about the least that they take, before any is built, so that
     a large summary's first frame waits for none of them; and otherwise from them all, built,
-    which are kept for wherever they go."""
+    which are kept for wherever they go.
+
+    The kernel, as the view says that a block opens, lays out its child blocks' pieces in the
+    background (see `_lay_ahead()`), so that they are only built when they are asked for. The
+    host is one caller's at a time (see `_held()`)."""
 
     def __init__(self, host: Any, budget: int) -> None:
         self._host = host
@@ -157,24 +163,119 @@ class Levels:
         # Each block's chunk and its tooltips gzipped, as they are built
         self._built: Dict[int, Tuple[bytes, bytes]] = {}
         self._markup: Optional[str] = None
-        self.hosted = _b64(host.least()) > budget
+        # Whether the host is in use, the callers waiting for it that aren't the layout ahead,
+        # the blocks opened whose children's pieces are to be laid out ahead, and the thread
+        # that lays them out
+        self._turn = threading.Condition()
+        self._busy = False
+        self._asking = 0
+        self._ahead: List[int] = []
+        self._worker: Optional[threading.Thread] = None
+        with self._held() as h:
+            least = h.least()
+        self.hosted = _b64(least) > budget
         if not self.hosted:
             self._build_all()
-            members = host.members()
+            members = self._members()
             total = sum(self._size(b) for b in self._built)
             self.hosted = total + (_b64(len(members)) if members else 0) > budget
+
+    @contextmanager
+    def _held(self, ahead: bool = False) -> Iterator[Any]:
+        """The host, once no one else has it; the layout ahead (`ahead`) has it only when no one
+        else is waiting for it, so that an answer comes in between its pieces."""
+        with self._turn:
+            if not ahead:
+                self._asking += 1
+            try:
+                self._turn.wait_for(lambda: not self._busy and not (ahead and self._asking))
+            finally:
+                if not ahead:
+                    self._asking -= 1
+            self._busy = True
+        try:
+            yield self._host
+        finally:
+            with self._turn:
+                self._busy = False
+                self._turn.notify_all()
 
     def chunk(self, b: int) -> Tuple[bytes, bytes]:
         """Block `b`'s chunk and its tooltips gzipped, built the first time it is asked for."""
         if b not in self._built:
-            chunk, tips = self._host.chunk(b)
+            with self._held() as h:
+                chunk, tips = h.chunk(b)
             self._built[b] = (chunk, _gzipped(tips))
         return self._built[b]
 
+    def _members(self) -> Optional[bytes]:
+        with self._held() as h:
+            return h.members()
+
     def _build_all(self) -> None:
-        for b, built in enumerate(self._host.chunks()):
-            if built is not None and b not in self._built:
-                self._built[b] = (built[0], _gzipped(built[1]))
+        with self._held() as h:
+            built = h.chunks()
+        for b, parts in enumerate(built):
+            if parts is not None and b not in self._built:
+                self._built[b] = (parts[0], _gzipped(parts[1]))
+
+    def _lay_ahead(self, b: int) -> None:
+        """Lay out the pieces of block `b`'s child blocks in the background (see `_lay()`)."""
+        with self._turn:
+            self._ahead.append(b)
+            if self._worker is None:
+                self._worker = threading.Thread(
+                    target=self._lay, name="edgecase-levels", daemon=True
+                )
+                self._worker.start()
+
+    def _lay(self) -> None:
+        """Lay out the pieces of the child blocks of those opened, of all of them the largest
+        first (by their discs, which open the soonest): a piece's layout runs across the
+        threads by itself, so the small ones are laid out together, as many as take about what
+        the largest does (by their discs' areas), and the host is free in between."""
+        # Each child block not laid out yet, with its disc's area
+        todo: Dict[int, float] = {}
+        try:
+            while True:
+                with self._turn:
+                    opened, self._ahead = self._ahead, []
+                    if not opened and not todo:
+                        self._worker = None
+                        self._turn.notify_all()
+                        return
+                for b in opened:
+                    with self._held(ahead=True) as h:
+                        try:
+                            todo.update((c, r * r) for c, r in h.children(b))
+                        except (ValueError, OverflowError):
+                            pass
+                order = sorted((c for c in todo if c not in self._built), key=lambda c: -todo[c])
+                group, area = [], 0.0
+                for c in order:
+                    if group and area + todo[c] > todo[group[0]]:
+                        break
+                    group.append(c)
+                    area += todo[c]
+                for c in [*group, *(c for c in todo if c in self._built)]:
+                    del todo[c]
+                if group:
+                    with self._held(ahead=True) as h:
+                        try:
+                            h.lay(group)
+                        except Exception:
+                            # It is laid out again as it is asked for, and fails then
+                            pass
+        except BaseException:
+            with self._turn:
+                self._worker = None
+                self._turn.notify_all()
+            raise
+
+    def wait(self) -> None:
+        """Wait for the layout ahead to finish."""
+        with self._turn:
+            self._turn.wait_for(lambda: self._worker is None)
 
     def _size(self, b: int) -> int:
         """What block `b`'s chunk and tooltips take in the page, with where they are."""
@@ -194,11 +295,12 @@ class Levels:
 
     def _fitting(self) -> Tuple[List[int], bool]:
         left = self._budget - _TAG_BYTES
-        members = self._host.members()
+        members = self._members()
         with_members = members is not None and _b64(len(members)) <= left
         if with_members:
             left -= _b64(len(members))
-        heap = [(-r, b) for b, r in self._host.tops()]
+        with self._held() as h:
+            heap = [(-r, b) for b, r in h.tops()]
         heapq.heapify(heap)
         chosen = []
         while heap:
@@ -208,7 +310,9 @@ class Levels:
                 break
             left -= size
             chosen.append(b)
-            for c, r in self._host.children(b):
+            with self._held() as h:
+                children = h.children(b)
+            for c, r in children:
                 heapq.heappush(heap, (-r, c))
         return sorted(chosen), with_members
 
@@ -231,7 +335,7 @@ class Levels:
             at.append([b, *add(chunk)])
             tips_at.append([b, len(runs), len(tips)])
             runs.extend(tips + bytes(-len(tips) % 3))
-        members = self._host.members() if with_members else None
+        members = self._members() if with_members else None
         compact = {"separators": (",", ":")}
         members_at = json.dumps(add(members) if members else None, **compact)
         index, tips_index = json.dumps(at, **compact), json.dumps(tips_at, **compact)
@@ -253,13 +357,20 @@ class Levels:
     def reply(self, widget: Any, content: Any, buffers: Any = None) -> None:
         """Answer the widget's view asking for a block's chunk (`{"type": "levels", "block": b}`)
         or the members' table (`"members": True`), with it in the message's buffers: a chunk
-        and its tooltips gzipped, or the table. What can't be sent says why (`"error"`)."""
+        and its tooltips gzipped, or the table. What can't be sent says why (`"error"`). As it
+        says that a block opens (`"opened": b`), its children are laid out ahead, unanswered."""
         if not isinstance(content, dict) or content.get("type") != "levels":
+            return
+        if "opened" in content:
+            try:
+                self._lay_ahead(int(content["opened"]))
+            except (ValueError, TypeError):
+                pass
             return
         key = {"members": True} if content.get("members") else {"block": content.get("block")}
         try:
             if "members" in key:
-                table = self._host.members()
+                table = self._members()
                 if table is None:
                     raise ValueError("nothing reaches the members, which have no table")
                 parts = [table]
@@ -284,7 +395,7 @@ class Levels:
                 old.unlink()
         for b, parts in self._built.items():
             (folder / f"level-{b}.js").write_text(_level_script(*parts), encoding="ascii")
-        members = self._host.members()
+        members = self._members()
         if members is not None:
             (folder / "members.js").write_text(_level_script(members), encoding="ascii")
         return _host_tag({"from": "files", "path": href, "v": v})
