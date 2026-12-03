@@ -464,9 +464,12 @@ The page holds every level while they fit in 10 MB, as those of the PGP network 
 asks the kernel for each community, which it builds and lays out then, as `plot()` would have, and
 a page that `save()` writes has them in files, in a folder named after it, `<name>_files`, which
 goes with the page; `show()` does the same. A community is asked for once it is half the size that
-opens it, so that it is mostly there in time, and the pointer over one still on its way shows
-that it is coming. The HTML elsewhere, as `as_raw_html()` gives it or an app shows it, holds the
-largest communities that fit, and the rest stay closed.
+opens it, so that it is mostly there in time. One with more than 2,000 members and communities
+directly in it, which takes longer to lay out, is asked for sooner, down to a quarter of that
+size at 20,000, and in a notebook the kernel lays out the communities in each one as it opens,
+before they are asked for. The pointer over one still on its way shows that it is coming. The
+HTML elsewhere, as `as_raw_html()` gives it or an app shows it, holds the largest communities
+that fit, and the rest stay closed.
 
 ## Step players
 
