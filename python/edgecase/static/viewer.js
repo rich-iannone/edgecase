@@ -887,9 +887,10 @@ uniform highp sampler2D u_nodes, u_styles, u_colors;
 uniform vec2 u_scale, u_offset, u_viewport;
 uniform float u_unit;        // pixels per unit of the scene's radii
 uniform float u_line;        // and of its borders' widths
+uniform uint u_stands;       // the first row of a stand-in (see standScene())
 out vec2 v_uv;
 flat out vec3 v_fill, v_border;
-flat out float v_r, v_fill_gain, v_bw, v_border_gain;
+flat out float v_r, v_fill_gain, v_bw, v_border_gain, v_stand;
 uniform vec3 u_bg;
 vec4 texel(highp sampler2D t, uint i) { return texelFetch(t, ivec2(int(i & 2047u), int(i >> 11)), 0); }${SPACE}
 // sRGB to OKLab and back, and a color mixed toward the background there, as color.rs mixes them
@@ -944,21 +945,25 @@ void main() {
   v_fill = toward_bg(fill.rgb, fade);
   v_border = toward_bg(border.rgb, fade);
   v_uv = a_quad * (v_r + v_bw + 1.0);
+  v_stand = a_index >= u_stands ? 1.0 : 0.0;
   vec2 c = nd.xy * u_scale + u_offset;
   gl_Position = vec4(c + v_uv / (0.5 * u_viewport), 0.0, 1.0);
 }`;
 
-// Shaded, a node is the gradient of `src/scene/shade.rs`, as the SVG and the PNG draw it
+// Shaded, a node is the gradient of `src/scene/shade.rs`, as the SVG and the PNG draw it. A
+// stand-in's fill thins from its middle to a third of its opacity at its edge, so that it reads
+// as a crowd rather than as one large node
 const POINT_FS = `#version 300 es
 precision highp float;
 in vec2 v_uv;
 flat in vec3 v_fill, v_border;
-flat in float v_r, v_fill_gain, v_bw, v_border_gain;
+flat in float v_r, v_fill_gain, v_bw, v_border_gain, v_stand;
 uniform bool u_shade;
 out vec4 o;
 void main() {
   float d = length(v_uv);
   float af = clamp(v_r + 0.5 - d, 0.0, 1.0) * v_fill_gain;
+  if (v_stand > 0.5) af *= 1.0 - (2.0 / 3.0) * min(d / v_r, 1.0);
   float ab = v_border_gain * clamp(v_bw + 0.5 - abs(d - v_r), 0.0, 1.0);
   if (af <= 0.0 && ab <= 0.0) discard;
   vec3 fill = v_fill;
@@ -1413,6 +1418,7 @@ function renderer(canvas, data) {
     gl.uniform1f(point.u.u_unit, v.radius);
     gl.uniform1f(point.u.u_line, v.line ?? v.radius);
     gl.uniform1i(point.u.u_shade, shade ? 1 : 0);
+    gl.uniform1ui(point.u.u_stands, data.stand ? data.n : 0xffffffff);
     gl.uniform3f(point.u.u_bg, ...bg);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.bindVertexArray(pointVao);
@@ -1864,6 +1870,37 @@ function groupEnds(tree) {
   return end;
 }
 
+// The root of each of the groups of `tree`, and the cluster that each one is or is in: its place
+// among the plot's clusters, by `roots` (each root's, from 1, 0 for none, as the header's
+// "groups" has them), or -1 for none
+function groupRoots(tree, roots) {
+  const { count: len, parent } = tree, root = new Uint32Array(len), cluster = new Int32Array(len);
+  for (let g = 0, r = 0; g < len; g++) {
+    root[g] = parent[g] ? root[parent[g] - 1] : g;
+    cluster[g] = parent[g] ? cluster[parent[g] - 1] : roots[r++] - 1;
+  }
+  return { root, cluster };
+}
+
+// What a stand-in says of its group g, of `count` (as `groupStats()` counts them), `roots` (see
+// `groupRoots()`) and `cluster` (the header's): the rows of its tooltip, the cluster that it is
+// or is in and its count of nodes, out of the cluster's where it is a part of one; and its name,
+// as a counted edge's tooltip names its end
+function standTip(count, roots, cluster, g) {
+  const c = roots.cluster[g], name = c >= 0 && cluster ? cluster.names[c] : null, root = roots.root[g];
+  if (name === null) return { rows: [["nodes", String(count[g])]], name: `${count[g]} nodes` };
+  if (root === g) return { rows: [[cluster.name, name], ["nodes", String(count[g])]], name };
+  return { rows: [[cluster.name, name], ["nodes", `${count[g]} of ${count[root]}`]], name: `${count[g]} nodes of ${name}` };
+}
+
+// The zoom at which a stand-in at the camera's target is `want` CSS pixels across in radius on a
+// canvas whose zoom 1 is `unit` pixels a unit, of a group of `spread` and its nodes' radii of RMS
+// `size`, as `standFor()` sizes it: where (2/3 spread^2 z + size^2) z is (want / unit)^2
+function standZoom(spread, size, want, unit) {
+  const a = (2 / 3) * spread ** 2, b = size ** 2, c = (want / unit) ** 2;
+  return a > 0 ? (Math.sqrt(b * b + 4 * a * c) - b) / (2 * a) : c / Math.max(b, 1e-12);
+}
+
 // Where its groups are small on screen, a large graph is drawn with one stand-in for each of the
 // largest of them, a cut through the tree of `groupTree()` made again as the camera moves. A
 // group whose radius on screen (`size(g)`, in CSS pixels, Infinity where the eye doesn't see it)
@@ -1902,7 +1939,8 @@ const standFade = (size) => Math.min(1, Math.max(0, (STAND_BAND * STAND_PX - siz
 // of `tree`: its nodes, then a stand-in for each group (node n + g), at its middle (of `stats`,
 // see `groupStats()`), in the colors of the table from `look.fill` and from `look.border` (g on
 // from each), with its border as wide and as opaque as its nodes' are on average (`look.width`,
-// `look.opacity`). It draws (`list`) the stand-ins of the cut, and the nodes shown that no group
+// `look.opacity`), and a label where it is a cluster's (`look.named`, 1 for each such group), in
+// `look.label`'s colors where the nodes' differ (one for each group). It draws (`list`) the stand-ins of the cut, and the nodes shown that no group
 // drawn whole (2) holds: those in none, and those in a group fading in, which fade out as it
 // fades in (see `placeStands()`). Its edges draw each of the graph's edges once, between what is
 // drawn of its ends, and one inside a stand-in not at all: one between two nodes as itself, and
@@ -2039,10 +2077,17 @@ function* standSteps(base, tree, stats, cut, look) {
   const listed = Uint32Array.from(list);
   const fadeRows = listed.filter((k) => fadeIn[k] >= 0 || fadeOut[k] >= 0).sort();
   const standRows = listed.filter((k) => k >= n).sort();
+  // The labels of the nodes, and of the stand-ins of the clusters, in the color of most of theirs
+  let labelColor = base.label_color;
+  if (labelColor != null && typeof labelColor !== "number") {
+    labelColor = new Uint32Array(N);
+    for (let i = 0; i < n; i++) labelColor[i] = at(base.label_color, i);
+    labelColor.set(look.label, n);
+  }
   return {
     header: { nodes: N, edges: M, directed },
     x, y, z, r, fill, border, border_width: borderWidth, border_opacity: borders.slice(), hidden: new Float32Array(N).fill(1),
-    order: listed.slice(), label_order: listed.filter((k) => k < n), label_color: base.label_color,
+    order: listed.slice(), label_order: listed.filter((k) => k < n || look.named[k - n]), label_color: labelColor,
     src, tgt, color, width, opacity: gain.slice(), bow: bow.every((b) => b === bow[0]) ? (bow[0] ?? 0) : bow,
     loop_size: loopSize,
     // What `placeStands()` needs, the groups' counts, and each edge's of the graph (or -1), or
@@ -2310,7 +2355,10 @@ export function mount(root, buffer, options = {}) {
     const rest = options.player
       ? "the arrow keys go to the frame before and the next, Space plays or pauses the frames, and Home and End go to the first and the last"
       : "click one to select it, with Shift to add it, Shift and drag to lasso nodes, Esc to clear; / to search the nodes; the Settings button opens the plot's controls, where the Layout tab runs a force layout, while which a node can be dragged, and switches between 2D and 3D";
-    canvas.setAttribute("aria-label", `Graph of ${header.nodes} nodes and ${header.edges} edges. ${moves}; zoom with the buttons, the keys + and -, or the wheel once clicked; F for full screen; hover over a node or an edge for its details; ${rest}`);
+    const stands = space && header.groups?.count && !options.player
+      ? "; where nodes are small on screen, a disc stands in for each group of them, which a click glides to and a click with Shift selects"
+      : "";
+    canvas.setAttribute("aria-label", `Graph of ${header.nodes} nodes and ${header.edges} edges. ${moves}; zoom with the buttons, the keys + and -, or the wheel once clicked; F for full screen; hover over a node or an edge for its details; ${rest}${stands}`);
   };
   // In 3D a touch turns the camera rather than scrolling the page
   if (header.space) canvas.style.touchAction = "none";
@@ -2524,7 +2572,7 @@ export function mount(root, buffer, options = {}) {
         }
       }
       out.label_order = (scene ? scene.label_order.slice() : Uint32Array.from({ length: n }, (_, i) => i))
-        .sort((a, b) => lv(b) - lv(a) || r[b] - r[a] || degree[b] - degree[a] || a - b);
+        .sort((a, b) => lv(b) - lv(a) || r[b] - r[a] || (degree[b] ?? 0) - (degree[a] ?? 0) || a - b);
     } else {
       out.label_order = keptLabels.label_order;
     }
@@ -2756,8 +2804,40 @@ export function mount(root, buffer, options = {}) {
   // of the groups' fills and then of their borders, in both themes. Each frame places its
   // stand-ins and fades them; true while a scene is on its way, or the cut is to change
   const groups = groupTree(data), groupEnd = groups && groupEnds(groups);
+  // Each group's root and cluster, and the clusters' groups, which are named (`groupNames`, null
+  // for the others) and labelled as a node is
+  const groupRoot = groups && groupRoots(groups, header.groups.roots);
+  const groupNames = groups && Array.from(groupRoot.cluster, (c, g) => (groupRoot.root[g] === g && c >= 0 && header.cluster ? header.cluster.names[c] : null));
+  const groupNamed = groups && Uint8Array.from(groupNames, (name) => (name === null ? 0 : 1));
+  // Where the nodes' labels differ in color, a cluster's stand-in's is that of most of its nodes
+  // shown
+  function labelColors() {
+    const col = data.label_color, G = groups.count;
+    if (col == null || typeof col === "number") return null;
+    const most = new Uint32Array(G), tally = new Map(), C = header.colors.light.length;
+    for (let k = 0; k < header.nodes; k++) {
+      const g = groups.of[k] - 1;
+      if (g < 0 || at(data.hidden, k) >= 1) continue;
+      const key = groupRoot.root[g] * C + at(col, k);
+      tally.set(key, (tally.get(key) ?? 0) + 1);
+    }
+    const top = new Uint32Array(G);
+    for (const [key, c] of tally) {
+      const g = Math.floor(key / C);
+      if (c > top[g]) [top[g], most[g]] = [c, key % C];
+    }
+    return most;
+  }
+  // The labels' texts with the clusters' names after the nodes', as a stand-in is node n + g
+  function standTexts() {
+    if (stand.texts?.of !== labelTexts) {
+      const nodes = labelTexts?.nodes;
+      stand.texts = { of: labelTexts, texts: labelTexts && { ...labelTexts, nodes: nodes && [...nodes, ...groupNames] } };
+    }
+    return stand.texts.texts;
+  }
   const LOOK_OF = ["fill", "border", "border_width", "border_opacity", "hidden", "label_color", "color", "width", "opacity", "bow", "loop_size"];
-  const stand = { stats: null, statsOf: null, size: null, look: null, lookOf: null, colorAt: -1, building: null };
+  const stand = { stats: null, statsOf: null, size: null, look: null, lookOf: null, colorAt: -1, building: null, texts: null };
   function standFor() {
     const unstand = () => {
       stand.building = null;
@@ -2798,6 +2878,7 @@ export function mount(root, buffer, options = {}) {
         fill: stand.colorAt, border: stand.colorAt + G,
         width: groupMean(groups, (k) => at(data.border_width, k), stats.count, data.hidden),
         opacity: groupMean(groups, (k) => at(data.border_opacity, k), stats.count, data.hidden),
+        named: groupNamed, label: labelColors(),
       };
       [stand.lookOf, stand.building] = [lookOf, null];
     }
@@ -2956,11 +3037,11 @@ export function mount(root, buffer, options = {}) {
     if (scene) {
       // With blocks open, the scene drawn, its children named as their chunks have them, as many
       // as don't overlap, and its edges that are the summary's as their rows of it. With stand-ins,
-      // the nodes drawn, as many as the labels' limit has
+      // the nodes drawn and the clusters' stand-ins, as many as the labels' limit has
       if (sceneTexts?.of !== labelTexts) {
         const edgeAt = new Int32Array(header.edges).fill(-1);
         scene.edgeBase.forEach((j, q) => { if (j >= 0) edgeAt[j] = q; });
-        const texts = scene.stand ? labelTexts : labelTexts && { ...labelTexts, nodes: labelTexts.nodes && [...labelTexts.nodes, ...scene.names] };
+        const texts = scene.stand ? standTexts() : labelTexts && { ...labelTexts, nodes: labelTexts.nodes && [...labelTexts.nodes, ...scene.names] };
         sceneTexts = { of: labelTexts, texts, edgeAt };
       }
       const { texts, edgeAt } = sceneTexts;
@@ -3340,13 +3421,14 @@ export function mount(root, buffer, options = {}) {
   // The rows of the tooltip of what is hovered over in the scene of the blocks open: the
   // summary's own for its nodes and edges, a child's from its block's table, read the first time
   // one is hovered over (null until then), and for an edge between the levels, its ends and the
-  // graph's edges it is. In the scene of the stand-ins, a stand-in's count of nodes
+  // graph's edges it is. In the scene of the stand-ins, what a stand-in says of its group (see
+  // `standTip()`)
   function sceneTip(hit) {
     const n = header.nodes;
     const own = (k) => (k < n ? null : [scene.block[scene.up[k]], k - scene.first.get(scene.block[scene.up[k]])]);
     if (hit.node !== undefined && scene.stand) {
       const k = hit.node;
-      return k < n ? (tips ? tipRow(tips.nodes, k) : []) : [["nodes", String(scene.count[k - n])]];
+      return k < n ? (tips ? tipRow(tips.nodes, k) : []) : standTip(scene.count, groupRoot, header.cluster, k - n).rows;
     }
     if (hit.node !== undefined) {
       const k = hit.node, place = own(k);
@@ -3363,7 +3445,7 @@ export function mount(root, buffer, options = {}) {
     }
     const q = hit.edge, j = scene.edgeBase[q];
     if (j >= 0) return tips ? tipRow(tips.edges, scene.edgeRow[q]) : [];
-    const name = (k) => (k < n ? labelTexts?.nodes?.[k] ?? idOf(k) : scene.stand ? `${scene.count[k - n]} nodes` : scene.names[k - n]);
+    const name = (k) => (k < n ? labelTexts?.nodes?.[k] ?? idOf(k) : scene.stand ? standTip(scene.count, groupRoot, header.cluster, k - n).name : scene.names[k - n]);
     return [["edge", `${name(scene.src[q])} ${header.directed ? "\u2192" : "\u2014"} ${name(scene.tgt[q])}`], ["links", String(scene.links[q])]];
   }
   const blockTips = new Map();
@@ -3527,10 +3609,23 @@ export function mount(root, buffer, options = {}) {
     return j >= 0 ? { edge: j } : null;
   }
   // A click chooses what is under it, or with `add` (Shift, Command or Ctrl) adds it to the
-  // selection or takes it out; on nothing, it clears the selection
+  // selection or takes it out; on nothing, it clears the selection. With `add`, a stand-in adds
+  // its group's nodes shown, or takes them out where all of them are in
   function clickAt(ex, ey, add) {
     if (!sel) return;
-    const hit = summaryOf(under(ex, ey));
+    const there = under(ex, ey), n = header.nodes;
+    if (add && scene?.stand && there?.node >= n) {
+      const taken = new Uint8Array(scene.header.nodes - n);
+      taken[there.node - n] = 1;
+      const them = standNodes(taken), nodes = new Set(chosen.nodes), all = them.every((i) => nodes.has(i));
+      for (const i of them) {
+        if (all) nodes.delete(i);
+        else nodes.add(i);
+      }
+      choose(nodes, chosen.edges);
+      return;
+    }
+    const hit = summaryOf(there);
     if (!hit) {
       if (!add && (chosen.nodes.size || chosen.edges.size)) choose([], []);
       return;
@@ -3587,20 +3682,27 @@ export function mount(root, buffer, options = {}) {
     for (let i = 0; i < header.nodes; i++) if (inside(i)) nodes.add(i);
     // With stand-ins, the nodes shown of those in the loop, drawn whole
     if (scene?.stand) {
-      const n = header.nodes, { of, parent } = groupTree(data), taken = new Uint8Array(scene.header.nodes - n);
+      const n = header.nodes, taken = new Uint8Array(scene.header.nodes - n);
       for (const k of scene.list) if (k >= n && inside(k)) taken[k - n] = 1;
-      for (let i = 0; i < n; i++) {
-        if (at(data.hidden, i) >= 1) continue;
-        for (let g = of[i] - 1; g >= 0; g = parent[g] - 1) {
-          if (taken[g]) {
-            nodes.add(i);
-            break;
-          }
-        }
-      }
+      for (const i of standNodes(taken)) nodes.add(i);
     }
     choose(nodes, chosen.edges);
     return true;
+  }
+  // The nodes shown in the groups `taken` (1 for each group of the stand-in scene's), or in groups
+  // inside them
+  function standNodes(taken) {
+    const { of, parent } = groupTree(data), out = [];
+    for (let i = 0; i < header.nodes; i++) {
+      if (at(data.hidden, i) >= 1) continue;
+      for (let g = of[i] - 1; g >= 0; g = parent[g] - 1) {
+        if (taken[g]) {
+          out.push(i);
+          break;
+        }
+      }
+    }
+    return out;
   }
   function setLasso(on) {
     lassoOn = on;
@@ -3615,12 +3717,35 @@ export function mount(root, buffer, options = {}) {
   // block stays open. `flight` is the frame of that, or of the camera's turning on (see `glide()`)
   let flight = 0;
   function flyTo(i, spot = null) {
-    cancelAnimationFrame(flight);
     const unit = fit(canvas.clientWidth, canvas.clientHeight), size = (spot ? spot.r : at(data.r, i)) * unit;
     const least = spot ? OPEN_PX / (spot.disc * unit) : 0;
     const zoom = size > 0 ? Math.min(zoomMax(), Math.max(cam.zoom, least, opens() ? 8 / size : (8 / size) ** 2)) : cam.zoom;
-    const from = { ...cam }, to = spot ? { cx: spot.x, cy: spot.y, zoom } : { cx: at(data.x, i), cy: at(data.y, i), zoom };
+    const to = spot ? { cx: spot.x, cy: spot.y, zoom } : { cx: at(data.x, i), cy: at(data.y, i), zoom };
     if (space) to.z = spot ? spot.z : at(data.z, i);
+    fly(to);
+  }
+  // Flies to the stand-in of group g, close enough that it fills a sixth of the view's shorter
+  // side across in radius, which draws its nodes (and at least where its group opens all the
+  // way, see `standCut()`), turning about its middle
+  const STAND_FLY = 1 / 6;
+  function flyToGroup(g) {
+    const cw = canvas.clientWidth, ch = canvas.clientHeight, m = stand.stats.middle;
+    const want = Math.max(STAND_FLY * Math.min(cw, ch), 2 * STAND_BAND * STAND_PX);
+    const zoom = Math.min(zoomMax(), Math.max(cam.zoom, standZoom(stand.stats.spread[g], stand.size[g], want, fit(cw, ch))));
+    fly({ cx: m[3 * g], cy: m[3 * g + 1], z: m[3 * g + 2], zoom });
+  }
+  // A click on a stand-in flies to it (see `flyToGroup()`); true if the click was taken
+  function standAt(ex, ey) {
+    if (!scene?.stand) return false;
+    const hit = under(ex, ey);
+    if (hit?.node === undefined || hit.node < header.nodes) return false;
+    flyToGroup(hit.node - header.nodes);
+    return true;
+  }
+  // The camera moved to `to` over 450 ms, eased, and at once where motion is reduced
+  function fly(to) {
+    cancelAnimationFrame(flight);
+    const from = { ...cam };
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
       Object.assign(cam, to);
       redraw();
@@ -3731,7 +3856,7 @@ export function mount(root, buffer, options = {}) {
     spin = null;
     if (lasso) {
       if (!lassoEnd(e.type === "pointerup") && click) clickAt(e.clientX, e.clientY, press.add);
-    } else if (click && (press.add || !openAt(e.clientX, e.clientY))) {
+    } else if (click && (press.add || !(openAt(e.clientX, e.clientY) || standAt(e.clientX, e.clientY)))) {
       clickAt(e.clientX, e.clientY, press.add);
     }
     press = null;
