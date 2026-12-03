@@ -4740,7 +4740,13 @@ class Graph:
             edges stand in for the edges to those nodes, one for those between the same two
             things drawn, wider and more opaque the more there are, and none for the edges
             among them, so that each edge is drawn once. A stand-in fades in as its radius goes
-            from 12 pixels to 8, as its nodes fade out. `None` draws them past 20,000 nodes, and
+            from 12 pixels to 8, as its nodes fade out. It is shaded as the nodes are (see
+            `shade=`), its fill thinning to a third toward its edge so that it reads as a
+            crowd, and a cluster's whole is labelled with the cluster's name, among the nodes'
+            labels. Hovering one shows its cluster and its count of nodes, and a click glides
+            the camera to it until its nodes are drawn, but for any too close together to tell
+            apart; with Shift, a click adds its nodes to the selection, or takes them out.
+            `None` draws them past 20,000 nodes, and
             `True` and `False` always and never. A summary that opens (see `reduce=`) has no
             stand-ins, since its levels draw it, nor does a figure. Anything else raises
             `ValueError`. Default is `None`.
