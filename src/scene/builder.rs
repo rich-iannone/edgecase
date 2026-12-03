@@ -6,6 +6,7 @@
 use super::color::{darken, mix, Pair, Scale, Stop};
 use super::css;
 use super::geometry::{fit_viewbox, py_max, py_min};
+use super::groups;
 use super::labels;
 use super::space::{Eye, Space, FADE_MAX, FADE_STEPS};
 use super::tips::{Cell, Tips};
@@ -1634,9 +1635,11 @@ impl SceneBuilder {
     /// `labels::AUTO_MAX`. More than `lean_min` nodes or edges make it lean, and `viewer` keeps
     /// what the viewer needs: the tooltips as tables, and what its controls change. A `frame`,
     /// (min x, min y, width, height), legend included, is the viewbox, in place of the one
-    /// fitted to the nodes. `cluster`, an attribute's name and each node's group (from 1, 0
-    /// for none), is what the viewer's cluster force pulls together, in place of the groups of a
-    /// categorical `color_by=`.
+    /// fitted to the nodes. `cluster`, an attribute's name, each node's group (from 1, 0 for
+    /// none) and the groups' values as text, is what the viewer's cluster force pulls together,
+    /// in place of the groups of a categorical `color_by=`. With `groups`, the viewer's scene has
+    /// the groups that it draws as one stand-in each where they are small on screen (see
+    /// `groups.rs`), under those clusters.
     ///
     /// With `space`, the home camera's yaw and pitch in degrees, the positions are (x, y, z),
     /// and the scene is drawn as that camera sees them in perspective (see `space.rs`): framed on
@@ -1669,6 +1672,7 @@ impl SceneBuilder {
         space=None,
         turn=None,
         opened=false,
+        groups=false,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn scene(
@@ -1690,10 +1694,11 @@ impl SceneBuilder {
         filters: Vec<(String, Option<String>, f64, f64)>,
         off: Vec<usize>,
         frame: Option<(f64, f64, f64, f64)>,
-        cluster: Option<(String, Vec<u32>)>,
+        cluster: Option<(String, Vec<u32>, Vec<String>)>,
         space: Option<(f64, f64)>,
         turn: Option<(Option<f64>, Option<f64>, Option<f64>)>,
         opened: bool,
+        groups: bool,
     ) -> PyResult<Scene> {
         let Some(enc) = &self.enc else {
             return Err(PyValueError::new_err("encode() comes before scene()"));
@@ -2564,10 +2569,24 @@ impl SceneBuilder {
                     .of
                     .iter()
                     .map(|g| g.map_or(0, |g| ranks[g] as u32 + 1));
-                Some((name.bind(py).str()?.to_string(), of.collect()))
+                let mut names = vec![String::new(); ranks.len()];
+                for (value, &rank) in groups.firsts.iter().zip(&ranks) {
+                    names[rank] = value.bind(py).str()?.to_string();
+                }
+                Some((name.bind(py).str()?.to_string(), of.collect(), names))
             }
             _ => None,
         };
+        // The groups of the nodes in the layout, in 3D, or as they are drawn in 2D
+        let groups = (viewer && groups).then(|| {
+            let of = cluster.as_ref().map(|(_, of, _)| of.as_slice());
+            if space.is_some() {
+                groups::groups(&at3, 3, of)
+            } else {
+                let at: Vec<[f64; 3]> = (0..n).map(|k| [xs[k], ys[k], 0.0]).collect();
+                groups::groups(&at, 2, of)
+            }
+        });
         let opening = if opening_on {
             let muted_border = darker(&mut pairs, &mut darkened, muted_node)?;
             // In 3D, the nodes before the eye sees them, their colors in a palette of their own
@@ -2700,6 +2719,7 @@ impl SceneBuilder {
             levels: None,
             members,
             opening,
+            groups,
         })
     }
 }
