@@ -1050,9 +1050,9 @@ def test_the_viewers_budget_follows_its_frames_times(tmp_path):
 # The chunks of a summary that opens, read by the viewer: each block's header and columns, each
 # chunk decoded once, when first asked for, and the page's script read once
 _CHUNKS = """
-const { index, text, tipIndex, tipText } = JSON.parse(process.argv[2]);
+const { index, at, text, members: membersAt, tipIndex, tipText } = JSON.parse(process.argv[2]);
 let reads = 0;
-const script = { get textContent() { reads++; return `  ${text}\n`; } };
+const script = { dataset: { index: at, members: membersAt }, get textContent() { reads++; return `  ${text}\n`; } };
 const levels = levelChunks(index, script);
 const before = reads, out = [];
 for (let b = 0; b < index.blocks; b++) {
@@ -1068,42 +1068,64 @@ const members = table && Object.fromEntries(Object.entries(table).map(([k, v]) =
 const tips = await Promise.all(Array.from({ length: index.blocks }, (_, b) => withTips.tips(b)));
 console.log(JSON.stringify({ before, reads: read, same: levels.chunk(1) === levels.chunk(1), out,
   none: levelChunks(null, script), blocks: levels.blocks, members, tips,
+  has: Array.from({ length: index.blocks }, (_, b) => levels.has(b)),
   again: withTips.tips(0) === withTips.tips(0), noTips: await levels.tips(0) }));
 """  # noqa: E501
+
+# The parts of the viewer that read a summary's levels
+_LEVEL_PARTS = [
+    ("function ecv1(buffer) {", "\n}\n"),
+    ("const CHUNK_COLUMNS = {", "\n};\n"),
+    ("function parseChunk(buffer) {", "\n}\n"),
+    ("function levelChunks(index, script, tipScript, host = null) {", "\n}\n"),
+    ("const LEVELS_ASKED = ", ";\n"),
+    ("const fromBase64 = (text) => {", "\n};\n"),
+]
+
+
+def _viewer_parts(parts):
+    js = (Path(svg_renderer.__file__).parent / "static" / "viewer.js").read_text()
+    out = []
+    for start, end in parts:
+        at = js.index(start)
+        out.append(js[at : js.index(end, at) + len(end)])
+    return "".join(out)
+
+
+def _page_levels(html):
+    """The scripts of a summary's levels in a page: the chunks' `data-index`, `data-members` and
+    base64, and the tooltips' `data-index` and base64."""
+    chunks = r'class="ec-chunks" data-index="([^"]*)" data-members="([^"]*)">([^<]*)<'
+    tips = r'class="ec-level-tips" data-index="([^"]*)">([^<]*)<'
+    return re.search(chunks, html).groups(), re.search(tips, html).groups()
 
 
 @pytest.mark.skipif(NODE is None, reason="needs node")
 def test_the_viewer_reads_a_summarys_levels(tmp_path):
-    js = (Path(svg_renderer.__file__).parent / "static" / "viewer.js").read_text()
-    parts = []
-    for start, end in [
-        ("function ecv1(buffer) {", "\n}\n"),
-        ("const CHUNK_COLUMNS = {", "\n};\n"),
-        ("function parseChunk(buffer) {", "\n}\n"),
-        ("function levelChunks(index, script, tipScript) {", "\n}\n"),
-        ("const fromBase64 = (text) => {", "\n};\n"),
-    ]:
-        at = js.index(start)
-        parts.append(js[at : js.index(end, at) + len(end)])
-    (script := tmp_path / "chunks.mjs").write_text("".join(parts) + _CHUNKS)
+    (script := tmp_path / "chunks.mjs").write_text(_viewer_parts(_LEVEL_PARTS) + _CHUNKS)
     reduce = {"to": "communities", "open": True}
     graph = ec.les_miserables()
     graph.set_node_attrs("score", {v: v / 2 for v in graph.get_node_ids()})
     html = graph.plot(reduce=reduce, backend="viewer", seed=1)._repr_html_()
     header, _ = _html_payload(html)
-    text = re.search(r'class="ec-chunks">([^<]+)<', html).group(1)
+    (at, members_at, text), (tip_index, tip_text) = _page_levels(html)
     data = base64.b64decode(text)
-    tips = r'class="ec-level-tips" data-index="([^"]*)">([^<]*)<'
-    tip_index, tip_text = re.search(tips, html).groups()
-    arg = {"index": header["levels"], "text": text, "tipIndex": tip_index, "tipText": tip_text}
-    arg = json.dumps(arg)
+    arg = {"index": header["levels"], "at": at, "members": members_at, "text": text}
+    arg = json.dumps({**arg, "tipIndex": tip_index, "tipText": tip_text})
     run = subprocess.run([NODE, script, arg], capture_output=True, text=True, check=True)
     out = json.loads(run.stdout)
     # The script is read when a chunk is first wanted, and once
     assert (out["before"], out["reads"], out["same"]) == (0, 1, True)
     assert out["none"] is None and out["blocks"] == header["levels"]["blocks"]
-    for at, chunk in zip(header["levels"]["chunks"], out["out"]):
-        want, columns = _payload(data[at[0] : at[0] + at[1]])
+    where = {b: (start, size) for b, start, size in json.loads(at)}
+    drawn = header["levels"]["drawn"]
+    assert sorted(where) == [b for b, d in enumerate(drawn) if d] and out["has"] == drawn
+    for b, chunk in enumerate(out["out"]):
+        assert (chunk is None) == (b not in where)
+        if chunk is None:
+            continue
+        start, size = where[b]
+        want, columns = _payload(data[start : start + size])
         assert chunk["header"] == want
         # Each column of its count, a constant filled in
         for name, (kind, values) in chunk["columns"].items():
@@ -1116,11 +1138,14 @@ def test_the_viewer_reads_a_summarys_levels(tmp_path):
         firsts = ("x", "block", "node_id", "src", "out_child")
         lengths = [len(chunk["columns"][k][1]) for k in firsts]
         assert lengths == counts
-    # The members' table, its swatches none, and their scores as the chunks' are
-    at = header["levels"]["members"]
-    want, columns = _payload(data[at[0] : at[0] + at[1]])
+    # The members' table, its swatches none, and their scores as the chunks' are, its header in
+    # the index
+    start, size = json.loads(members_at)
+    want, columns = _payload(data[start : start + size])
     members = out["members"]
-    assert members["header"] == want and members["key"] == 0
+    assert members["header"] == header["levels"]["members"]
+    assert members["header"] == {"members": want["members"], "filters": want["filters"]}
+    assert members["key"] == 0 and members["ready"]
     assert members["member_0"] == pytest.approx(columns["member_0"])
     # Each member's finest block, the one whose chunk lists it
     homes = {}
@@ -1131,12 +1156,183 @@ def test_the_viewer_reads_a_summarys_levels(tmp_path):
     assert homes and all(members["home"][m] == b for m, b in homes.items())
     # Each block's tooltips, as the page has them gzipped, the same promise each time
     runs = base64.b64decode(tip_text)
-    for at, tips in zip(json.loads(tip_index), out["tips"]):
-        assert tips == (at and json.loads(gzip.decompress(runs[at[0] : at[0] + at[1]])))
+    tips_at = {b: (start, size) for b, start, size in json.loads(tip_index)}
+    for b, tips in enumerate(out["tips"]):
+        start, size = tips_at.get(b, (0, 0))
+        assert tips == (size and json.loads(gzip.decompress(runs[start : start + size])) or None)
     assert any(out["tips"]) and out["again"] and out["noTips"] is None
-    # The viewer keeps them, as it mounts
+    # The viewer keeps them, as it mounts, with the host of those that the page doesn't have
+    js = (Path(svg_renderer.__file__).parent / "static" / "viewer.js").read_text()
     assert 'levelChunks(header.levels, root.querySelector?.("script.ec-chunks") ?? null,' in js
-    assert 'root.querySelector?.("script.ec-level-tips") ?? null);' in js
+    assert 'root.querySelector?.("script.ec-level-tips") ?? null, levelHost(root));' in js
+
+
+# The levels of a summary that opens, past what its page holds, from a host that answers as it is
+# asked (`release`), or fails a block's (`fails`): the blocks asked for, a few at a time, those
+# wanted most first; what each one's coming calls; each chunk as the host gave it; each block's
+# tooltips, which come with its chunk; and the members' table, which comes on its own
+_ASKED = """
+const { index, chunks, tips, members: table, fails } = JSON.parse(process.argv[2]);
+const asked = [], waiting = new Map(), loads = [];
+const bytes = (text) => (text == null ? null : fromBase64(text).buffer);
+const host = { ask: (key) => new Promise((resolve, reject) => { asked.push(key); waiting.set(key, { resolve, reject }); }) };
+const release = (key) => {
+  const w = waiting.get(key);
+  waiting.delete(key);
+  if (fails.includes(key)) w.reject(new Error("no"));
+  else w.resolve(key === "members" ? [bytes(table)] : [bytes(chunks[key]), bytes(tips[key])]);
+};
+const settle = () => new Promise((r) => setTimeout(r, 0));
+const levels = levelChunks(index, null, null, host);
+levels.onload = (what) => loads.push(what);
+const drawn = Object.keys(chunks).map(Number);
+const before = drawn.map((b) => [levels.has(b), levels.chunk(b), levels.loading(b)]);
+// Wanted, each by its key, the larger first, with a block wanted twice by the larger
+drawn.forEach((b, i) => levels.want(b, i));
+levels.want(drawn[0], 100);
+levels.want(index.drawn.indexOf(false), 1e9);
+await settle();
+const first = [...asked], loading = drawn.map((b) => levels.loading(b));
+// Those not asked for are forgotten, and wanted again
+drawn.forEach((b, i) => levels.want(b, i));
+await settle();
+const still = [...asked];
+for (const key of [...waiting.keys()]) release(key);
+await settle();
+const next = [...asked];
+// Every block, as it is wanted again at each frame, the next 3 wanted most
+drawn.forEach((b, i) => levels.want(b, i));
+await settle();
+const then = [...asked];
+for (let k = 0; k < drawn.length; k++) {
+  drawn.forEach((b, i) => levels.want(b, i));
+  await settle();
+  for (const key of [...waiting.keys()]) release(key);
+  await settle();
+}
+const parsed = (c) => c && Object.fromEntries(Object.entries(c).map(([k, v]) => [k, ArrayBuffer.isView(v) ? Array.from(v) : v]));
+const got = Object.fromEntries(drawn.map((b) => [b, parsed(levels.chunk(b))]));
+const has = drawn.map((b) => levels.has(b));
+// Each block's tooltips, those of one whose chunk is here without asking again
+const n = asked.length;
+const tipTables = await Promise.all(drawn.map((b) => levels.tips(b)));
+const tipAsks = asked.length - n;
+// The members' table: its header at once, its columns as it comes
+const m = levels.members(), early = { ...m };
+await settle();
+release("members");
+await settle();
+console.log(JSON.stringify({ before, first, loading, still, next, then, got, has, tipTables, tipAsks, loads,
+  early, members: parsed(m), again: levels.members() === m, all: asked.length }));
+"""  # noqa: E501
+
+
+@pytest.mark.skipif(NODE is None, reason="needs node")
+def test_the_viewer_asks_the_host_for_the_levels_past_the_page(tmp_path, monkeypatch):
+    monkeypatch.setattr(reduction, "LEVEL_MAX", 5)
+    (script := tmp_path / "asked.mjs").write_text(_viewer_parts(_LEVEL_PARTS) + _ASKED)
+    graph = ec.les_miserables()
+    graph.set_node_attrs("score", {v: v / 2 for v in graph.get_node_ids()})
+    plot = graph.plot(reduce={"to": "communities", "open": True}, backend="viewer", seed=1)
+    header, _ = _html_payload(plot._repr_html_())
+    index, host = header["levels"], plot._levels._host
+    drawn = [b for b, d in enumerate(index["drawn"]) if d]
+    assert len(drawn) > 6
+    chunks = {b: host.chunk(b) for b in drawn}
+    fails = [drawn[-1]]
+
+    def b64(data):
+        return base64.b64encode(data).decode("ascii")
+
+    arg = {
+        "index": index,
+        "chunks": {b: b64(chunk) for b, (chunk, _) in chunks.items()},
+        "tips": {b: b64(gzip.compress(tips.encode())) for b, (_, tips) in chunks.items()},
+        "members": b64(host.members()),
+        "fails": fails,
+    }
+    (tmp_path / "arg.json").write_text(json.dumps(arg))
+    run = subprocess.run(
+        [NODE, script, (tmp_path / "arg.json").read_text()],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    out = json.loads(run.stdout)
+    # Before any is asked for, each is had of the host, and none is here
+    assert out["before"] == [[True, None, False]] * len(drawn)
+    # The 3 wanted most, the block wanted twice first, none not drawn; and those wanted but not
+    # asked for forgotten, none asked for again
+    order = [drawn[0], *reversed(drawn[1:])]
+    assert out["first"] == order[:3]
+    assert out["loading"] == [b in order[:3] for b in drawn]
+    assert out["still"] == out["first"]
+    # As they come, none more until they are wanted again, at the frame that their coming draws
+    assert out["next"] == out["first"]
+    assert out["then"] == order[:3] + [b for b in reversed(drawn) if b not in order[:3]][:3]
+    # Each block asked for once, the members' table once
+    assert out["all"] == len(drawn) + 1 and sorted(out["loads"][:-1]) == drawn
+    assert out["loads"][-1] == "members"
+    # Each chunk as the host built it, and one the host failed not had
+    for b in drawn:
+        got = out["got"][str(b)]
+        if b in fails:
+            assert got is None
+            continue
+        want, columns = _payload(chunks[b][0])
+        assert got["header"] == want
+        for name, values in columns.items():
+            assert got[name] == pytest.approx(values)
+    assert out["has"] == [b not in fails for b in drawn]
+    # The tooltips came with each chunk
+    assert out["tipAsks"] == 0
+    for b, table in zip(drawn, out["tipTables"]):
+        assert table == (None if b in fails else json.loads(chunks[b][1]))
+    # The members' table, its header at once and its columns once it came
+    want, columns = _payload(host.members())
+    early = {"header": index["members"], "home": None, "key": 0, "ready": False}
+    assert out["early"] == early and index["members"]["members"] == want["members"]
+    assert out["members"]["ready"] and out["again"]
+    assert out["members"]["member_0"] == pytest.approx(columns["member_0"])
+
+
+# A widget's kernel as the viewer asks it for the levels: each ask one message, however often it
+# is made; each reply's buffers, as views of more than they hold, copied; and an error a refusal
+_KERNEL = """
+const sent = [], handlers = [];
+const model = { send: (m) => sent.push(m), on: (name, f) => handlers.push([name, f]) };
+const host = kernelLevels(model), same = kernelLevels(model) === host;
+const a = host.ask(3), b = host.ask(3), m = host.ask("members"), e = host.ask(4);
+const big = new Uint8Array([9, 1, 2, 3, 4, 9]);
+const reply = (msg, buffers) => handlers.forEach(([, f]) => f(msg, buffers));
+reply({ type: "other", block: 3 }, []);
+reply({ type: "levels", block: 3 }, [new DataView(big.buffer, 1, 4), new DataView(big.buffer, 5, 1)]);
+reply({ type: "levels", members: true }, [new DataView(big.buffer, 0, 2)]);
+reply({ type: "levels", block: 4, error: "no such block" }, []);
+const parts = await a, error = await e.then(() => null, (err) => err.message);
+console.log(JSON.stringify({ same, sent, names: handlers.map(([n]) => n), shared: a === b,
+  parts: parts.map((p) => [p instanceof ArrayBuffer, Array.from(new Uint8Array(p))]),
+  members: (await m).map((p) => Array.from(new Uint8Array(p))), error,
+  again: host.ask(3) !== a, sentAgain: sent.length }));
+"""  # noqa: E501
+
+
+@pytest.mark.skipif(NODE is None, reason="needs node")
+def test_the_viewer_asks_a_widgets_kernel_for_the_levels(tmp_path):
+    parts = [("const kernelHosts = new WeakMap();", "\n}\n")]
+    (script := tmp_path / "kernel.mjs").write_text(_viewer_parts(parts) + _KERNEL)
+    run = subprocess.run([NODE, script], capture_output=True, text=True, check=True)
+    out = json.loads(run.stdout)
+    assert out["same"] and out["shared"] and out["names"] == ["msg:custom"]
+    assert out["sent"][:3] == [
+        {"type": "levels", "block": 3},
+        {"type": "levels", "members": True},
+        {"type": "levels", "block": 4},
+    ]
+    assert out["parts"] == [[True, [1, 2, 3, 4]], [True, [9]]]
+    assert out["members"] == [[9, 1]] and out["error"] == "no such block"
+    # Answered, a block asked for again is asked of the kernel again
+    assert out["again"] and out["sentAgain"] == 4
 
 
 # A summary's scene with blocks open, for each case of them (how far each is open): each edge's
@@ -1148,7 +1344,8 @@ import { readFileSync } from "node:fs";
 const { payload, index, text, cases, views } = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const data = parse(fromBase64(payload).buffer);
 data.hidden = 0;
-const levels = levelChunks(index, { textContent: text }), tree = levelTree(levels);
+const script = { dataset: { index: text.at, members: text.members }, textContent: text.text };
+const levels = levelChunks(index, script), tree = levelTree(levels);
 const n = data.header.nodes;
 function who(s, k) {
   if (s.block[k] >= 0) return ["b", s.block[k]];
@@ -1195,21 +1392,23 @@ def _chunks_of(html):
     """A summary's payload header and columns, and each block's chunk (or None), with the
     payload and the chunks' script."""
     payload = re.search(r'class="ec-payload">([^<]+)<', html).group(1)
-    text = re.search(r'class="ec-chunks">([^<]+)<', html).group(1)
+    (at, members_at, text), _ = _page_levels(html)
     header, columns = _payload(base64.b64decode(payload))
     for name, value in header["constants"].items():
         columns.setdefault(name, (value,) * header["nodes"])
+    where = {b: (start, size) for b, start, size in json.loads(at)}
     chunks = []
-    for at in header["levels"]["chunks"]:
-        if not at:
+    for b in range(header["levels"]["blocks"]):
+        if b not in where:
             chunks.append(None)
             continue
-        chunk, part = _payload(base64.b64decode(text)[at[0] : at[0] + at[1]])
+        start, size = where[b]
+        chunk, part = _payload(base64.b64decode(text)[start : start + size])
         for name, value in chunk["constants"].items():
             count = "nodes" if name.startswith("node_id") or name == "member" else "children"
             part.setdefault(name, (value,) * chunk[count])
         chunks.append((chunk, part))
-    return payload, text, header, columns, chunks
+    return payload, {"at": at, "members": members_at, "text": text}, header, columns, chunks
 
 
 def _drawn_between(graph, index, chunks, open_):
@@ -1271,7 +1470,8 @@ def test_a_summarys_blocks_open_with_each_edge_drawn_once(tmp_path, monkeypatch)
         ("export function parse(buffer) {", "\n}\n"),
         ("const CHUNK_COLUMNS = {", "\n};\n"),
         ("function parseChunk(buffer) {", "\n}\n"),
-        ("function levelChunks(index, script, tipScript) {", "\n}\n"),
+        ("function levelChunks(index, script, tipScript, host = null) {", "\n}\n"),
+        ("const LEVELS_ASKED = ", ";\n"),
         ("const fromBase64 = (text) => {", "\n};\n"),
         ("function shuffled(m) {", "\n}\n"),
     ]:
