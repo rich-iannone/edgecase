@@ -259,7 +259,7 @@ fn coarsen(level: &Level, rng: &mut ChaCha8Rng) -> (Level, Vec<u32>) {
 }
 
 /// A direction at random, uniformly
-fn direction<const D: usize>(rng: &mut ChaCha8Rng) -> [f64; D] {
+pub(crate) fn direction<const D: usize>(rng: &mut ChaCha8Rng) -> [f64; D] {
     loop {
         let mut u = [0.0_f64; D];
         let mut l = 0.0_f64;
