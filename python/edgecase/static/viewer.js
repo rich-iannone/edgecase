@@ -124,58 +124,202 @@ function parseChunk(buffer) {
   return out;
 }
 
-// The levels of a summary that opens, from the index in its payload's header (`levels`) and the
-// page's scripts of their chunks (`ec-chunks`) and of their tooltips (`ec-level-tips`), all of
-// them in it: the index, with `chunk(b)`, block b's chunk, decoded the first time it is asked for
-// and then kept, or null for a block not drawn; `members()`, the members' table (its header, and
-// its columns by name: each member's finest block, swatch and values), or null without one; and `tips(b)`, the tooltips of block b's children,
-// as a promise of their table, or of null. Each chunk is a run of the script's base64 of its own,
-// as its start and length are multiples of 3, and each block's tooltips are gzipped on their own
-function levelChunks(index, script, tipScript) {
+// The levels of a summary that opens, from the index in its payload's header (`levels`), the
+// page's scripts of their chunks (`ec-chunks`) and of their tooltips (`ec-level-tips`), with
+// where each block's is in them (`data-index`), and the members' table's (`data-members`), and
+// `host`, which has those that the page doesn't (see `kernelLevels()` and
+// `fileLevels()`), or null: the index, with
+//
+// - `has(b)`, whether block b's chunk is in the page or the host has it;
+// - `chunk(b)`, block b's chunk, decoded the first time it is asked for and then kept, or null for
+//   a block not drawn, or one that the host hasn't sent yet;
+// - `want(b, key)`, block b's chunk asked for of the host, unless it is here, those wanted most
+//   (by `key`) first, a few at a time, and `loading(b)`, whether it is on its way. Those wanted
+//   but not asked for are forgotten, to be wanted again at the next frame, which each chunk's
+//   coming draws: `onload(b)` is called as block b's comes, or the members' table ("members");
+// - `members()`, the members' table, or null without one: its header, and once it is here
+//   (`ready`), its columns by name: each member's finest block, swatch and values;
+// - `tips(b)`, the tooltips of block b's children, as a promise of their table, or of null.
+//
+// In the page, each chunk is a run of the script's base64 of its own, as its start and length are
+// multiples of 3, and each block's tooltips are gzipped on their own
+function levelChunks(index, script, tipScript, host = null) {
   if (!index) return null;
-  const kept = new Map(), tipsKept = new Map();
-  let text = null, table, tipText = null, tipIndex = null;
+  const kept = new Map(), tipsKept = new Map(), sent = new Map(), wanted = new Map(), failed = new Set();
+  // Where each block's chunk and tooltips are in their scripts, as `[block, start, length]`
+  const runs = (s) => new Map(JSON.parse(s?.dataset.index ?? "[]").map(([b, ...at]) => [b, at]));
+  const where = runs(script), tipWhere = runs(tipScript);
+  let text = null, table, tipText = null, inflight = 0, pumping = false;
   const bytesOf = ([start, len]) => {
     text ??= script.textContent.trim();
     return fromBase64(text.slice((start / 3) * 4, ((start + len) / 3) * 4)).buffer;
   };
-  return {
+  const unzip = async (bytes) => {
+    if (!bytes || typeof DecompressionStream === "undefined") return null;
+    try {
+      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+      return JSON.parse(await new Response(stream).text());
+    } catch (_) {
+      return null;
+    }
+  };
+  // Block b's chunk and its tooltips gzipped, of the host
+  const ask = (b) => {
+    if (!sent.has(b)) {
+      inflight++;
+      sent.set(b, host.ask(b)
+        .then(([chunk, tips]) => {
+          kept.set(b, parseChunk(chunk));
+          return tips && tips.byteLength ? new Uint8Array(tips) : null;
+        })
+        .catch(() => {
+          failed.add(b);
+          return null;
+        })
+        .finally(() => {
+          inflight--;
+          levels.onload?.(b);
+          pump();
+        }));
+    }
+    return sent.get(b);
+  };
+  const pump = () => {
+    pumping = false;
+    while (inflight < LEVELS_ASKED && wanted.size) {
+      let best = -1, most = -Infinity;
+      for (const [b, key] of wanted) if (key > most) [best, most] = [b, key];
+      wanted.delete(best);
+      ask(best);
+    }
+    wanted.clear();
+  };
+  const levels = {
     ...index,
+    onload: null,
+    has: (b) => !!index.drawn[b] && (where.has(b) || (host !== null && !failed.has(b))),
     chunk(b) {
-      const at = index.chunks[b];
-      if (!at || !script) return null;
-      if (!kept.has(b)) kept.set(b, parseChunk(bytesOf(at)));
+      if (kept.has(b)) return kept.get(b);
+      const at = where.get(b);
+      if (!at) return null;
+      kept.set(b, parseChunk(bytesOf(at)));
       return kept.get(b);
     },
+    want(b, key) {
+      if (!host || !index.drawn[b] || kept.has(b) || where.has(b) || sent.has(b)) return;
+      wanted.set(b, Math.max(key, wanted.get(b) ?? -Infinity));
+      if (!pumping) {
+        pumping = true;
+        queueMicrotask(pump);
+      }
+    },
+    loading: (b) => sent.has(b) && !kept.has(b) && !failed.has(b),
     members() {
       if (table !== undefined) return table;
       table = null;
-      if (!index.members || !script) return table;
-      const { header, column } = ecv1(bytesOf(index.members));
-      table = { header, home: column("home"), key: column("key") ?? 0 };
-      for (const f of header.filters) table[f.column] = column(f.column);
+      if (!index.members) return table;
+      table = { header: index.members, home: null, key: 0, ready: false };
+      const fill = (buffer) => {
+        const { header, column } = ecv1(buffer);
+        Object.assign(table, { home: column("home"), key: column("key") ?? 0, ready: true });
+        for (const f of header.filters) table[f.column] = column(f.column);
+      };
+      const at = JSON.parse(script?.dataset.members ?? "null");
+      if (at) fill(bytesOf(at));
+      else if (host) {
+        host.ask("members").then(([buffer]) => {
+          fill(buffer);
+          levels.onload?.("members");
+        }, () => {});
+      }
       return table;
     },
     tips(b) {
       if (!tipsKept.has(b)) {
         tipsKept.set(b, (async () => {
-          if (!tipScript || typeof DecompressionStream === "undefined") return null;
-          tipIndex ??= JSON.parse(tipScript.dataset.index ?? "[]");
-          const at = tipIndex[b];
-          if (!at) return null;
+          const at = tipWhere.get(b);
+          if (!at) return unzip(host && index.drawn[b] ? await ask(b) : null);
           tipText ??= tipScript.textContent.trim();
           // The run's whole groups of 3 bytes, less the padding after the gzip's own
           const run = tipText.slice((at[0] / 3) * 4, Math.ceil((at[0] + at[1]) / 3) * 4);
-          try {
-            const bytes = fromBase64(run).subarray(0, at[1]);
-            const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
-            return JSON.parse(await new Response(stream).text());
-          } catch (_) {
-            return null;
-          }
+          return unzip(fromBase64(run).subarray(0, at[1]));
         })());
       }
       return tipsKept.get(b);
+    },
+  };
+  return levels;
+}
+
+// The host of the levels of the plot `root` that its page doesn't hold, as its `ec-level-host`
+// script names it: the kernel of the widget that `render()` put it in (`root.ecModel`), or the
+// files beside the saved page; or null for none
+function levelHost(root) {
+  const script = root.querySelector?.("script.ec-level-host");
+  if (!script) return null;
+  const spec = JSON.parse(script.textContent);
+  if (spec.from === "kernel") return root.ecModel?.send ? kernelLevels(root.ecModel) : null;
+  return spec.from === "files" ? fileLevels(spec) : null;
+}
+
+// The most chunks asked for of a host at once, and how near to opening a block is asked for
+// ahead: its disc this share of `OPEN_PX` in radius
+const LEVELS_ASKED = 3, LEVELS_AHEAD = 0.5;
+
+// The host of a widget's levels: its kernel, which builds each block's chunk as it is asked for
+// (see `Levels` in `reduction.py`), its replies as messages of the widget's model (`model`), the
+// chunk's bytes and its tooltips gzipped in their buffers. One for each model, which its views
+// share
+const kernelHosts = new WeakMap();
+function kernelLevels(model) {
+  if (kernelHosts.has(model)) return kernelHosts.get(model);
+  const waiting = new Map();
+  // Each buffer comes as a view, perhaps of more, which a chunk's columns can't be views of
+  const own = (v) => v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
+  model.on("msg:custom", (msg, buffers) => {
+    if (msg?.type !== "levels") return;
+    const key = msg.members ? "members" : msg.block, w = waiting.get(key);
+    if (!w) return;
+    waiting.delete(key);
+    if (msg.error) w.reject(new Error(msg.error));
+    else w.resolve((buffers ?? []).map(own));
+  });
+  const host = {
+    ask(key) {
+      if (!waiting.has(key)) {
+        let settle;
+        const promise = new Promise((resolve, reject) => (settle = { resolve, reject }));
+        waiting.set(key, { ...settle, promise });
+        model.send(key === "members" ? { type: "levels", members: true } : { type: "levels", block: key });
+      }
+      return waiting.get(key).promise;
+    },
+  };
+  kernelHosts.set(model, host);
+  return host;
+}
+
+// The host of a saved page's levels: its files beside it (`spec.path`, as `save()` writes them),
+// a script for each block's chunk and one for the members' table, each calling
+// `document.currentScript.ecLevel()` with its parts in base64, which work from a server and from
+// the file system alike; `spec.v` tells this page's from those of another saved there before
+function fileLevels(spec) {
+  return {
+    ask(key) {
+      return new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.ecLevel = (...parts) => resolve(parts.map((p) => (p == null ? null : fromBase64(p).buffer)));
+        s.onerror = () => {
+          s.remove();
+          reject(new Error(`No file ${s.src}`));
+        };
+        s.onload = () => {
+          s.remove();
+          reject(new Error(`No levels in ${s.src}`));
+        };
+        s.src = `${spec.path}${key === "members" ? "members" : `level-${key}`}.js?v=${encodeURIComponent(spec.v ?? "")}`;
+        document.head.append(s);
+      });
     },
   };
 }
@@ -205,7 +349,8 @@ function levelTree(levels) {
 // below half the size: the largest on screen first, those opened by a click (`pinned`) before
 // all, and none closed by one (`shut`, from which those drawn small are taken out), nor one with
 // none of its members shown (`empty`, 1 for each, or null), each one's parent before it, while
-// they fit in `OPEN_MAX`
+// they fit in `OPEN_MAX`. Where a host has the chunks, those that aren't here yet are asked for
+// (see `levelChunks()`), and those near opening ahead
 function levelWant(base, levels, v, pinned, shut, open, empty = null) {
   const want = new Set(), heap = [];
   const above = (i, j) => heap[i][0] > heap[j][0];
@@ -239,8 +384,15 @@ function levelWant(base, levels, v, pinned, shut, open, empty = null) {
     const size = r * v.px, sx = v.cw / 2 + (x - v.cx) * v.px, sy = v.ch / 2 + (y - v.cy) * v.px;
     if (size < OPEN_PX / 2) shut.delete(b);
     const seen = sx + size > 0 && sx - size < v.cw && sy + size > 0 && sy - size < v.ch;
-    if (empty?.[b] || (!pinned.has(b) && (shut.has(b) || !seen || size <= (open.has(b) ? OPEN_PX / 2 : OPEN_PX)))) continue;
+    if (empty?.[b]) continue;
+    if (!pinned.has(b) && (shut.has(b) || !seen || size <= (open.has(b) ? OPEN_PX / 2 : OPEN_PX))) {
+      // One coming near opening, asked for ahead where a host has the chunks
+      if (seen && !shut.has(b) && size > OPEN_PX * LEVELS_AHEAD) levels.want?.(b, size);
+      continue;
+    }
     const c = levels.chunk(b);
+    // One to open whose chunk isn't here yet, asked for before those ahead
+    if (!c) levels.want?.(b, pinned.has(b) ? Infinity : size + 1e12);
     if (!c || count + c.header.children > OPEN_MAX) continue;
     count += c.header.children;
     want.add(b);
@@ -1516,6 +1668,7 @@ const STYLE = `
 .ec-viewer canvas.ec-grab { cursor: grab; }
 .ec-viewer canvas.ec-grabbing { cursor: grabbing; }
 .ec-viewer canvas.ec-grab.ec-empty { cursor: not-allowed; }
+.ec-viewer canvas.ec-grab.ec-loading { cursor: progress; }
 .ec-viewer .ec-legend-layer { position: absolute; left: 6px !important; bottom: 6px !important; pointer-events: none; border-radius: 8px; background: var(--ec-glass); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
 .ec-viewer button { display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; color: inherit; background: color-mix(in srgb, currentColor 14%, transparent); cursor: pointer; opacity: 0.75; }
 .ec-viewer button:hover, .ec-viewer button:focus-visible { opacity: 1; }
@@ -1703,7 +1856,7 @@ export function mount(root, buffer, options = {}) {
   const { header } = data;
   // The levels that a summary's blocks open into, decoded as they open
   const levels = levelChunks(header.levels, root.querySelector?.("script.ec-chunks") ?? null,
-    root.querySelector?.("script.ec-level-tips") ?? null);
+    root.querySelector?.("script.ec-level-tips") ?? null, levelHost(root));
   // The members' table, where the legend or the filters reach them (see `src/scene/chunks.rs`)
   const members = levels?.members() ?? null;
   // The nodes that the legend hides, none at first
@@ -1750,7 +1903,7 @@ export function mount(root, buffer, options = {}) {
   const narrowed = (q) => q.lo > q.col.min || q.hi < q.col.max;
   // A filter's test of a node, an edge or a member, in the payload's floats, whose values are less
   // the least
-  const valuesOf = (col) => (col.of === "members" ? members[col.column] : data[col.column]);
+  const valuesOf = (col) => (col.of !== "members" ? data[col.column] : members.ready ? members[col.column] : NaN);
   function within(q) {
     const values = valuesOf(q.col), lo = Math.fround(q.lo - q.col.min), hi = Math.fround(q.hi - q.col.min);
     return (i) => {
@@ -2099,7 +2252,7 @@ export function mount(root, buffer, options = {}) {
     for (const path of paths) {
       let p = -1;
       for (const name of typeof path === "string" ? [path] : Array.isArray(path) ? path : []) {
-        const b = (childrenOf.get(p) ?? []).find((c) => levels.names[c] === String(name) && levels.chunks[c]);
+        const b = (childrenOf.get(p) ?? []).find((c) => levels.names[c] === String(name) && levels.drawn[c]);
         if (b === undefined) break;
         pinned.add(b);
         shut.delete(b);
@@ -2474,6 +2627,8 @@ export function mount(root, buffer, options = {}) {
     // Over a block with none of its members shown, which a click doesn't open, the pointer says so
     const disc = hovered?.node !== undefined ? blockOf(hovered.node) : -1;
     canvas.classList.toggle("ec-empty", disc >= 0 && styled.empty?.[disc] === 1);
+    // And over one whose chunk is on its way from the levels' host
+    canvas.classList.toggle("ec-loading", disc >= 0 && !!levels?.loading(disc));
     // In 3D, where the camera draws them, and with blocks open, the scene of them
     const d = space ? seen(true) : scene ?? data;
     if (!hovered) {
@@ -2591,7 +2746,7 @@ export function mount(root, buffer, options = {}) {
     // (`empty`, 1 for each), which don't open and are drawn muted, without their edges
     let memberHidden = null, shownIn = null, empty = null;
     const memberTests = active.filter((q) => q.col.of === "members").map(within);
-    if (members && (memberTests.length || (off.size && members.key !== 0))) {
+    if (members?.ready && (memberTests.length || (off.size && members.key !== 0))) {
       memberHidden = new Uint8Array(members.header.members);
       shownIn = new Uint32Array(levels.blocks);
       for (let v = 0; v < memberHidden.length; v++) {
@@ -2716,7 +2871,7 @@ export function mount(root, buffer, options = {}) {
       const [dist, rk] = near(k);
       if (at(d.hidden, k) >= 1 || dist > rk + HIT) continue;
       const block = blockOf(k);
-      if (block < 0 || !levels.chunk(block)) return k >= header.nodes;
+      if (block < 0 || !levels.has(block)) return k >= header.nodes;
       // One with none of its members shown, nothing
       if (styled.empty?.[block]) return true;
       // Inside an open one, nothing
@@ -3271,7 +3426,18 @@ export function mount(root, buffer, options = {}) {
     }
   }
 
-  const { setOpen, isOpen, panelControls, restyle, syncFilters, syncRun, filterControls, capture, syncCamera } = controlPanel();
+  const { setOpen, isOpen, panelControls, restyle, syncFilters, refreshFilters, syncRun, filterControls, capture, syncCamera } = controlPanel();
+  // Where a host has the levels, each chunk drawn as it comes, and the members' table filtered by
+  if (levels) {
+    levels.onload = (what) => {
+      if (what === "members") {
+        relook();
+        refreshFilters();
+      }
+      if (canvas.classList.contains("ec-loading")) hover();
+      redraw();
+    };
+  }
 
   // The simulation (see `simulation()`), in a worker where the page allows one (see `engine()`),
   // from where the payload has the nodes, and warm (`WARM`), as their layout is most of the way
@@ -4021,7 +4187,8 @@ export function mount(root, buffer, options = {}) {
           else all[(bin[i] = discrete ? Math.round(v) : Math.min(count - 1, Math.floor((v / span) * count)))]++;
         }
         const out = { discrete, count, bin, all, most: Math.max(...all) };
-        binned.set(col, out);
+        // The members' once their table is here
+        if (col.of !== "members" || members.ready) binned.set(col, out);
         return out;
       }
       // Values are shown to 6 digits, and a brushed end snaps to a hundredth of the span's power
@@ -4264,6 +4431,16 @@ export function mount(root, buffer, options = {}) {
         tab.classList.toggle("ec-changed", filters.some(narrowed));
       }
       addFilter(0);
+      // Each filter's field made again, as the members' table comes from the levels' host
+      function refresh() {
+        binned.clear();
+        views.forEach((v, index) => {
+          const fresh = view(filters[index]);
+          v.box.replaceWith(fresh.box);
+          views[index] = fresh;
+        });
+        sync();
+      }
       const controls = {
         list: () => filters.map((q) => ({ name: q.col.name, of: q.col.of, lo: q.lo, hi: q.hi })),
         add: (k) => addFilter(k),
@@ -4297,7 +4474,7 @@ export function mount(root, buffer, options = {}) {
           changed();
         },
       };
-      return { sync, controls };
+      return { sync, refresh, controls };
     }
 
     // "Copy as code": the call, with the changed controls' arguments, the forces that differ from
@@ -4432,8 +4609,9 @@ export function mount(root, buffer, options = {}) {
       capture,
     };
     const syncFilters = () => filterPage?.sync();
+    const refreshFilters = () => filterPage?.refresh();
     return {
-      setOpen, isOpen: () => shownOpen, panelControls, restyle, syncFilters, syncRun, filterControls: filterPage?.controls ?? null,
+      setOpen, isOpen: () => shownOpen, panelControls, restyle, syncFilters, refreshFilters, syncRun, filterControls: filterPage?.controls ?? null,
       capture, syncCamera,
     };
   }
@@ -6160,6 +6338,8 @@ function render({ model, el }) {
   const draw = () => {
     plot = place(el, model.get("html"));
     if (!plot) return;
+    // Whose kernel builds the levels that the page doesn't hold (see `levelHost()`)
+    plot.ecModel = model;
     for (const name of STATES) plot[name] = model.get(name);
     plot.addEventListener("ec-change", told);
   };
