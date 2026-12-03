@@ -177,6 +177,13 @@ impl Placer {
     /// Lay out every piece not laid out yet, those of a level of the tree at once, each on a
     /// thread (or across them, if it is big)
     pub fn lay_all(&mut self, tree: &BlockTree) {
+        let all: Vec<usize> = (0..tree.parent.len()).collect();
+        self.lay_these(tree, &all);
+    }
+
+    /// Lay out the pieces of `blocks`, and those of the blocks that hold them first, unless
+    /// they are laid out already, as `lay_all()` lays them out
+    pub fn lay_these(&mut self, tree: &BlockTree, blocks: &[usize]) {
         let m = tree.parent.len();
         let mut depth = vec![0usize; m];
         for b in 0..m {
@@ -185,11 +192,22 @@ impl Placer {
                 depth[b] = depth[tree.parent[b]] + 1;
             }
         }
+        let mut todo = vec![false; m];
+        for &b in blocks {
+            let mut x = b;
+            while x != NONE && !self.laid[x] && !todo[x] {
+                todo[x] = true;
+                x = tree.parent[x];
+            }
+        }
         let deepest = depth.iter().copied().max().unwrap_or(0);
         for level in 0..=deepest {
             let blocks: Vec<usize> = (0..m)
-                .filter(|&b| depth[b] == level && !self.laid[b])
+                .filter(|&b| depth[b] == level && todo[b] && !self.laid[b])
                 .collect();
+            if blocks.is_empty() {
+                continue;
+            }
             let work: Vec<usize> = blocks
                 .iter()
                 .map(|&b| {
