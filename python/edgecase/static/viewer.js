@@ -1895,9 +1895,10 @@ function standTip(count, roots, cluster, g) {
 
 // The zoom at which a stand-in at the camera's target is `want` CSS pixels across in radius on a
 // canvas whose zoom 1 is `unit` pixels a unit, of a group of `spread` and its nodes' radii of RMS
-// `size`, as `standFor()` sizes it: where (2/3 spread^2 z + size^2) z is (want / unit)^2
-function standZoom(spread, size, want, unit) {
-  const a = (2 / 3) * spread ** 2, b = size ** 2, c = (want / unit) ** 2;
+// `size`, as `standFor()` sizes it: where (across spread^2 z + size^2) z is (want / unit)^2, of
+// the spread as the eye sees it `across` (2/3 in 3D, 1 in 2D)
+function standZoom(spread, size, want, unit, across) {
+  const a = across * spread ** 2, b = size ** 2, c = (want / unit) ** 2;
   return a > 0 ? (Math.sqrt(b * b + 4 * a * c) - b) / (2 * a) : c / Math.max(b, 1e-12);
 }
 
@@ -1989,9 +1990,10 @@ function* standSteps(base, tree, stats, cut, look) {
     if (cut[g] === 1) fadeIn[n + g] = fades[g];
     else if (fades[g] >= 0) fadeOut[n + g] = fades[g];
   }
-  for (let i = 0; i < n; i++) {
+  // Then the nodes, in the order that the base draws them (in 2D, the builder's, by level)
+  for (let q = 0; q < n; q++) {
     if (++work % SLICE_WORK === 0) yield;
-    const g = of[i] - 1;
+    const i = base.order ? base.order[q] : q, g = of[i] - 1;
     if (!shown(i) || (g >= 0 && whole[g] >= 0)) continue;
     list.push(i);
     if (g >= 0 && fades[g] >= 0) fadeOut[i] = fades[g];
@@ -2129,6 +2131,31 @@ function placeStands(s, fade, radius) {
     }
   }
   return { faded, grown };
+}
+
+// In 2D, the labels of `standScene()`'s scene `s` in the payload's priority (`order`, or the
+// nodes' own), as the builder has the nodes' (by level, radius as drawn, degree and index, see
+// `labels::priority()`), with the clusters' stand-ins among them by their level (none, under
+// `level`) and radius as drawn, as `seen()` has them in 3D
+function flatLabels(s, level, order) {
+  const n = s.n, lv = (k) => (k >= n || level == null ? 0 : at(level, k));
+  const labelled = new Uint8Array(n), stands = [], nodes = [];
+  for (const k of s.label_order) {
+    if (k < n) labelled[k] = 1;
+    else stands.push(k);
+  }
+  for (let q = 0; q < n; q++) {
+    const i = order == null ? q : at(order, q);
+    if (labelled[i]) nodes.push(i);
+  }
+  stands.sort((a, b) => s.r[b] - s.r[a] || a - b);
+  const out = new Uint32Array(nodes.length + stands.length);
+  for (let q = 0, a = 0, b = 0; q < out.length; q++) {
+    const k = stands[a], i = nodes[b];
+    const first = b >= nodes.length || (a < stands.length && (lv(i) - lv(k) || s.r[i] - s.r[k]) <= 0);
+    out[q] = first ? stands[a++] : nodes[b++];
+  }
+  return out;
 }
 
 // `--ec-side` is the width that the docked panel takes from the drawing, `--ec-legend-h` the
@@ -2355,7 +2382,7 @@ export function mount(root, buffer, options = {}) {
     const rest = options.player
       ? "the arrow keys go to the frame before and the next, Space plays or pauses the frames, and Home and End go to the first and the last"
       : "click one to select it, with Shift to add it, Shift and drag to lasso nodes, Esc to clear; / to search the nodes; the Settings button opens the plot's controls, where the Layout tab runs a force layout, while which a node can be dragged, and switches between 2D and 3D";
-    const stands = space && header.groups?.count && !options.player
+    const stands = header.groups?.count && !options.player
       ? "; where nodes are small on screen, a disc stands in for each group of them, which a click glides to and a click with Shift selects"
       : "";
     canvas.setAttribute("aria-label", `Graph of ${header.nodes} nodes and ${header.edges} edges. ${moves}; zoom with the buttons, the keys + and -, or the wheel once clicked; F for full screen; hover over a node or an edge for its details; ${rest}${stands}`);
@@ -2796,8 +2823,8 @@ export function mount(root, buffer, options = {}) {
     }
     return false;
   }
-  // A large graph's stand-ins (see `standCut()`), with the payload's groups, in 3D, but not in a
-  // player or while the simulation runs: the scene of them (see `standScene()`) drawn in place of
+  // A large graph's stand-ins (see `standCut()`), with the payload's groups, in 3D and in 2D, but
+  // not in a player or while the simulation runs: the scene of them (see `standScene()`) drawn in place of
   // `data` where some group is small enough on screen, made again as the cut through the groups
   // changes, a slice a frame (`SLICE_MS`) while the one before is drawn, and at once as the
   // controls change the look. Its colors are those of the table from `stand.colorAt`, the means
@@ -2836,6 +2863,21 @@ export function mount(root, buffer, options = {}) {
     }
     return stand.texts.texts;
   }
+  // The share of a group's spread that the eye sees across, in 3D and in 2D
+  const standAcross = () => (space ? 2 / 3 : 1);
+  // In 2D, a stand-ins' scene as the picker, hover, the lasso and the labels take it, each row
+  // that it draws shown where it is drawn more than half faded in, as `seen()` has it in 3D; and
+  // otherwise the scene drawn
+  let flatAs = null;
+  function flatScene() {
+    if (!scene?.stand || space) return scene;
+    if (flatAs?.of !== scene || flatAs.placings !== placings) {
+      const hidden = new Float32Array(scene.header.nodes).fill(1);
+      for (const k of scene.list) hidden[k] = scene.hidden[k] > 0.5 ? 1 : 0;
+      flatAs = { of: scene, placings, s: Object.assign(Object.create(scene), { hidden }) };
+    }
+    return flatAs.s;
+  }
   const LOOK_OF = ["fill", "border", "border_width", "border_opacity", "hidden", "label_color", "color", "width", "opacity", "bow", "loop_size"];
   const stand = { stats: null, statsOf: null, size: null, look: null, lookOf: null, colorAt: -1, building: null, texts: null };
   function standFor() {
@@ -2846,7 +2888,7 @@ export function mount(root, buffer, options = {}) {
       r.swap(data);
       return false;
     };
-    if (!groups || !space || levels || options.player || sim.status === "running") return unstand();
+    if (!groups || levels || options.player || sim.status === "running") return unstand();
     // Of the nodes shown, where they are now
     const statsOf = [data.x, data.y, data.z, data.r, data.hidden];
     if (!stand.statsOf || statsOf.some((c, i) => c !== stand.statsOf[i])) {
@@ -2883,12 +2925,14 @@ export function mount(root, buffer, options = {}) {
       [stand.lookOf, stand.building] = [lookOf, null];
     }
     // Each group's radius as drawn, from its spread as the eye sees it across (the root of two
-    // thirds of it, in 3D) and its nodes', and on screen, in CSS pixels, by its middle
-    const unit = fit(canvas.clientWidth, canvas.clientHeight), e = eyeFor(cam);
-    const [tx, ty, tz] = e.target, [sy, cy, sp, cp] = e.turn, dist = e.eye[2], across = 2 / 3;
+    // thirds of it, in 3D) and its nodes', and on screen, in CSS pixels, in 3D by its middle
+    const unit = fit(canvas.clientWidth, canvas.clientHeight), across = standAcross();
     const radius = (g) => Math.sqrt(across * stats.spread[g] ** 2 * cam.zoom + size[g] ** 2);
+    const e = space ? eyeFor(cam) : { target: [], turn: [], eye: [], root: growth(cam.zoom) };
+    const [tx, ty, tz] = e.target, [sy, cy, sp, cp] = e.turn, dist = e.eye[2];
     const onScreen = (g) => {
       if (!stats.count[g]) return 0;
+      if (!space) return radius(g) * e.root * unit;
       const m = stats.middle, qx = m[3 * g] - tx, qy = m[3 * g + 1] - ty, qz = m[3 * g + 2] - tz;
       const z = sy * qx + cy * qz, ahead = dist - (sp * qy + cp * z);
       return ahead < NEAR * dist ? Infinity : radius(g) * e.root * (dist / ahead) * unit;
@@ -2900,6 +2944,7 @@ export function mount(root, buffer, options = {}) {
       s.edgeRow = Int32Array.from(s.edgeBase, (j) => (j < 0 ? -1 : edgeRow ? edgeRow[j] : j));
       [scene, made, placed, sceneTexts, filled, scenePick] = [s, null, null, null, "", null];
       placeStands(s, (g) => standFade(onScreen(g)), radius);
+      if (!space) s.label_order = flatLabels(s, levelCol(), data.label_order);
       placings++;
       r.swap(s);
     };
@@ -3046,7 +3091,7 @@ export function mount(root, buffer, options = {}) {
       }
       const { texts, edgeAt } = sceneTexts;
       const limit = scene.stand ? undefined : words.state.limit ?? Infinity;
-      Object.assign(v, { data: scene, texts, limit, edgeRow: scene.edgeRow,
+      Object.assign(v, { data: flatScene(), texts, limit, edgeRow: scene.edgeRow,
         edgeFirst: styled.edgeFirst?.map((j) => edgeAt[j]).filter((q) => q >= 0) });
     }
     // In 3D, as the camera sees them (the scene's, where it has blocks open)
@@ -3299,11 +3344,11 @@ export function mount(root, buffer, options = {}) {
     if (!(b.width > 0)) return null;
     const unit = fit(b.width, b.height), c = flat();
     if (scene && !space) {
-      const px = unit * c.zoom, box = `${b.width} ${b.height} ${c.cx} ${c.cy} ${c.zoom}`;
-      if (scenePick?.of !== scene || scenePick.placed !== placed || scenePick.box !== box) {
+      const s = flatScene(), px = unit * c.zoom, box = `${b.width} ${b.height} ${c.cx} ${c.cy} ${c.zoom}`;
+      if (scenePick?.of !== s || scenePick.placed !== placed || scenePick.box !== box) {
         const w = b.width / px, h = b.height / px, margin = (HIT + 2) / px;
-        scenePick = picker(scene, isCurved(scene) ? 16 : 1, [c.cx - w / 2 - margin, c.cy - h / 2 - margin, w + 2 * margin, h + 2 * margin], true);
-        Object.assign(scenePick, { of: scene, placed, box });
+        scenePick = picker(s, isCurved(scene) ? 16 : 1, [c.cx - w / 2 - margin, c.cy - h / 2 - margin, w + 2 * margin, h + 2 * margin], true);
+        Object.assign(scenePick, { of: s, placed, box });
       }
       const [x, y] = toScene(ex, ey);
       return scenePick(x, y, { px, radius: unit * growth(c.zoom), unit, thin: b.width / Math.max(canvas.width, 1) });
@@ -3668,7 +3713,7 @@ export function mount(root, buffer, options = {}) {
     if (!take || loop.length < 3) return false;
     let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
     for (const [x, y] of loop) [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)];
-    const nodes = new Set(chosen.nodes), d = space ? seen(true) : data;
+    const nodes = new Set(chosen.nodes), d = space ? seen(true) : scene?.stand ? flatScene() : data;
     const inside = (k) => {
       const x = at(d.x, k), y = at(d.y, k);
       if (x < x0 || x > x1 || y < y0 || y > y1 || at(d.hidden, k) > 0) return false;
@@ -3726,13 +3771,15 @@ export function mount(root, buffer, options = {}) {
   }
   // Flies to the stand-in of group g, close enough that it fills a sixth of the view's shorter
   // side across in radius, which draws its nodes (and at least where its group opens all the
-  // way, see `standCut()`), turning about its middle
+  // way, see `standCut()`), in 3D turning about its middle
   const STAND_FLY = 1 / 6;
   function flyToGroup(g) {
     const cw = canvas.clientWidth, ch = canvas.clientHeight, m = stand.stats.middle;
     const want = Math.max(STAND_FLY * Math.min(cw, ch), 2 * STAND_BAND * STAND_PX);
-    const zoom = Math.min(zoomMax(), Math.max(cam.zoom, standZoom(stand.stats.spread[g], stand.size[g], want, fit(cw, ch))));
-    fly({ cx: m[3 * g], cy: m[3 * g + 1], z: m[3 * g + 2], zoom });
+    const zoom = Math.min(zoomMax(), Math.max(cam.zoom, standZoom(stand.stats.spread[g], stand.size[g], want, fit(cw, ch), standAcross())));
+    const to = { cx: m[3 * g], cy: m[3 * g + 1], zoom };
+    if (space) to.z = m[3 * g + 2];
+    fly(to);
   }
   // A click on a stand-in flies to it (see `flyToGroup()`); true if the click was taken
   function standAt(ex, ey) {
