@@ -10,7 +10,7 @@ use super::labels;
 use super::space::{Eye, Space, FADE_MAX, FADE_STEPS};
 use super::tips::{Cell, Tips};
 use super::{
-    Base, Controls, Edges, Filter, Labels, Members, Nodes, Opening, Scene, Selection, Unseen,
+    Base, Controls, Edges, Filter, Labels, Members, Nodes, Opening, Scene, Selection, Unseen, World,
 };
 use crate::algorithms::levels::BlockTree;
 use crate::graph::Graph;
@@ -1644,9 +1644,10 @@ impl SceneBuilder {
     /// what lies behind the target faded toward the background. `turn`, a view's (z, yaw, pitch),
     /// each None for the home camera's, goes with `camera`, whose (x, y) are then the target's.
     ///
-    /// `opened`, for a summary that opens drawn in 2D as SVG or as an image, keeps what
+    /// `opened`, for a summary that opens drawn as SVG or as an image, keeps what
     /// `open_levels()` opens its blocks with (see `opened.rs`): the members' colors and what the
-    /// filters and the legend's swatches turned off hide of them
+    /// filters and the legend's swatches turned off hide of them, and in 3D, the nodes in the
+    /// layout and their colors before their depth fades them
     #[pyo3(signature = (
         positions,
         width,
@@ -1885,7 +1886,7 @@ impl SceneBuilder {
         // attribute of the name), and the range shown, in the attribute's own; and with `off`,
         // the legend's swatches turned off, by their places among them. The viewer has them as
         // its state, to hide them itself, and the members' are for the levels that open
-        let opening_on = opened && !viewer && space.is_none() && self.members.is_some();
+        let opening_on = opened && !viewer && self.members.is_some();
         let columns = if viewer || !filters.is_empty() {
             self.filter_columns(py)?
         } else {
@@ -2177,7 +2178,7 @@ impl SceneBuilder {
             }
             // In 3D, an edge fades by the depth of its middle, in the nodes' steps, so that the
             // edges of a step share their style
-            if viewer && eye.is_some() {
+            if (viewer || opening_on) && eye.is_some() {
                 unfaded_opacity.push(opacity);
             }
             if let Some(eye) = &eye {
@@ -2250,8 +2251,9 @@ impl SceneBuilder {
         let mut border_width = Vec::with_capacity(n);
         let mut border_opacity = Vec::with_capacity(n);
         // For the viewer in 3D, the nodes' colors and border widths before their depth faded
-        // and grew them
+        // and grew them, as the levels that open in 3D draw them from too
         let unseen = viewer && space.is_some();
+        let plain = space.is_some() && (viewer || opening_on);
         let (mut plain_fill, mut plain_border, mut plain_width) =
             (Vec::new(), Vec::new(), Vec::new());
         for k in 0..n {
@@ -2286,7 +2288,7 @@ impl SceneBuilder {
                 Some(r) => r,
                 None => darker(&mut pairs, &mut darkened, c)?,
             };
-            if unseen {
+            if plain {
                 plain_fill.push(c);
                 plain_border.push(edge);
             }
@@ -2297,7 +2299,7 @@ impl SceneBuilder {
             // Borders are at most half as wide as the nodes' radii, as the viewer's are, and grow
             // with them
             bw = py_min(bw, 0.5 * enc.radii[k]);
-            if unseen {
+            if plain {
                 plain_width.push(bw);
             }
             if space.is_some() {
@@ -2342,7 +2344,7 @@ impl SceneBuilder {
         let mut plain_label = Vec::new();
         for k in 0..n {
             let muted = levels.is_some_and(|(node_level, _)| node_level[k] == 0);
-            if unseen {
+            if plain {
                 plain_label.push(if muted { muted_label } else { label });
             }
             // In 3D, faded with their nodes
@@ -2454,11 +2456,11 @@ impl SceneBuilder {
                 y: at3.iter().map(|p| p[1]).collect(),
                 z: at3.iter().map(|p| p[2]).collect(),
                 r: enc.radii.clone(),
-                border_width: plain_width,
+                border_width: std::mem::take(&mut plain_width),
                 fill: index(&plain_fill, &mut table),
                 border: index(&plain_border, &mut table),
                 label_color: index(&plain_label, &mut table),
-                opacity: unfaded_opacity,
+                opacity: std::mem::take(&mut unfaded_opacity),
                 level: levels.map(|(node_level, _)| node_level.clone()),
             }
         });
@@ -2568,6 +2570,39 @@ impl SceneBuilder {
         };
         let opening = if opening_on {
             let muted_border = darker(&mut pairs, &mut darkened, muted_node)?;
+            // In 3D, the nodes before the eye sees them, their colors in a palette of their own
+            let world = space.map(|_| {
+                let mut palette: Vec<Pair> = Vec::new();
+                let mut at: FxHashMap<usize, usize> = FxHashMap::default();
+                let mut index = |cs: &[usize]| -> Vec<usize> {
+                    cs.iter()
+                        .map(|&c| {
+                            *at.entry(c).or_insert_with(|| {
+                                palette.push(pairs.list[c].clone());
+                                palette.len() - 1
+                            })
+                        })
+                        .collect()
+                };
+                let (fill, border, label) = (
+                    index(&plain_fill),
+                    index(&plain_border),
+                    index(&plain_label),
+                );
+                World {
+                    x: at3.iter().map(|p| p[0]).collect(),
+                    y: at3.iter().map(|p| p[1]).collect(),
+                    z: at3.iter().map(|p| p[2]).collect(),
+                    r: enc.radii.clone(),
+                    border_width: std::mem::take(&mut plain_width),
+                    fill,
+                    border,
+                    label,
+                    palette,
+                    surface: surface.clone(),
+                    opacity: std::mem::take(&mut unfaded_opacity),
+                }
+            });
             Some(Opening {
                 nodes: n,
                 edges: m,
@@ -2584,6 +2619,7 @@ impl SceneBuilder {
                 texts: self.labels.clone(),
                 lean_min,
                 edge_tips: edge_tips.written()?,
+                world,
             })
         } else {
             None
