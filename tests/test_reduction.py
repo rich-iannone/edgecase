@@ -313,6 +313,33 @@ class TestBlockTree:
         assert tree.positions(*top, seed=2)[1] != xs
         assert tree.positions(*top, seed=1, forces={"gravity": 1.0})[1] != xs
 
+    def test_positions_fit_their_spheres_in_3d(self):
+        graph = _planted()
+        group = graph.get_node_attrs("group")
+        members = (list(group), [g // 4 for g in group.values()])
+        tree = block_tree(graph._graph, block_summary(graph._graph, members)[5], level_max=12)
+        top = ([0.0, 50.0], [0.0, 0.0], [20.0, 10.0])
+        offsets, xs, ys, rs, zs = tree.positions(*top, seed=1, z=[0.0, 5.0])
+        _, _, sizes, _, _ = tree.blocks()
+        deep = 0.0
+        for b in range(len(tree)):
+            lo, hi = offsets[b], offsets[b + 1]
+            # Inside the sphere less its border, apart in depth too, and by area as in 2D
+            for i in range(lo, hi):
+                assert math.hypot(xs[i], ys[i], zs[i]) + rs[i] <= 0.94 + 1e-9
+                deep = max(deep, abs(zs[i]))
+                for j in range(lo, i):
+                    apart = math.hypot(xs[i] - xs[j], ys[i] - ys[j], zs[i] - zs[j])
+                    assert apart >= 0.99 * (rs[i] + rs[j])
+            blocks, nodes, _, _ = tree.piece(b)
+            kids = [sizes[c] for c in blocks] + [1] * len(nodes)
+            for i, n in zip(range(lo, hi), kids):
+                assert rs[i] ** 2 == pytest.approx(0.12 * 0.94**2 * n / sizes[b])
+        assert deep > 0.1
+        # The same each time, and not as in 2D
+        assert tree.positions(*top, seed=1, z=[0.0, 5.0]) == (offsets, xs, ys, rs, zs)
+        assert tree.positions(*top, seed=1)[1] != xs
+
     def test_positions_lean_toward_what_they_link_to(self):
         # Four cliques in a row, each joined to the next by five edges from its last nodes to
         # the next one's first, the first two in one top block and the last two in another
@@ -353,8 +380,12 @@ class TestBlockTree:
         k = len(tree.top())
         with pytest.raises(ValueError, match=f"one for each of the {k} top blocks, not 1, "):
             tree.positions([0.0], [0.0] * k, [1.0] * k)
-        with pytest.raises(ValueError, match="x, y and r must be finite"):
+        with pytest.raises(ValueError, match="x, y, z and r must be finite"):
             tree.positions([math.nan] * k, [0.0] * k, [1.0] * k)
+        with pytest.raises(ValueError, match="x, y, z and r must be finite"):
+            tree.positions([0.0] * k, [0.0] * k, [1.0] * k, z=[math.inf] * k)
+        with pytest.raises(ValueError, match=f"z: one for each of the {k} top blocks, not 1"):
+            tree.positions([0.0] * k, [0.0] * k, [1.0] * k, z=[0.0])
         with pytest.raises(ValueError, match="unknown force 'pull'"):
             tree.positions([0.0] * k, [0.0] * k, [1.0] * k, forces={"pull": 1.0})
 
@@ -873,7 +904,7 @@ def _chunk(data):
     """A chunk's header and columns, a column left out of it filled with its value."""
     header, columns = _payload(data)
     counts = {
-        "children": ["x", "y", "r", "size", "fill", "border", "label_color", "label_order"],
+        "children": ["x", "y", "z", "r", "size", "fill", "border", "label_color", "label_order"],
         "blocks": ["block"],
         "nodes": ["node_id", "node_id_hi", "member"],
         "edges": ["src", "tgt", "links"],
@@ -1124,13 +1155,95 @@ class TestOpen:
         graph.plot(reduce=reduce, seed=1, explore=tmp_path / "explore.html")
         assert 'class="ec-chunks"' not in (tmp_path / "explore.html").read_text()
 
-    def test_not_in_3d(self):
-        with pytest.raises(ValueError, match="opens the summary's blocks in 2D; use dim=2"):
-            ec.les_miserables().plot(
-                reduce={"to": "communities", "open": True}, backend="viewer", dim=3
-            )
-        # A figure in 3D draws the top level
-        ec.les_miserables().plot(reduce={"to": "communities", "open": True}, dim=3)
+    def test_in_3d_the_chunks_are_laid_out_in_the_spheres(self, monkeypatch):
+        monkeypatch.setattr(reduction, "LEVEL_MAX", 12)
+        graph = ec.les_miserables()
+        header, columns, chunks = _opened(graph, seed=1, dim=3)
+        _, note = reduced(graph, {"to": "communities", "open": True})
+        tree = block_tree(graph._graph, note["open"]["blocks"], level_max=12)
+        index = header["levels"]
+        assert header["space"] and len(tree) > len(tree.top()) and all(chunks)
+        # Each piece in its parent's sphere, at the top the scene's nodes
+        top = [index["top"].index(b) for b in tree.top()]
+        discs = [[columns[c][i] for i in top] for c in ("x", "y", "r", "z")]
+        offsets, xs, ys, rs, zs = tree.positions(*discs[:3], seed=1, z=discs[3])
+        assert any(zs)
+        for b, (_, part) in enumerate(chunks):
+            lo, hi = offsets[b], offsets[b + 1]
+            for name, want in (("x", xs), ("y", ys), ("z", zs), ("r", rs)):
+                assert part[name] == pytest.approx(want[lo:hi], abs=1e-6)
+        # A 2D page's chunks have no depths
+        _, _, flat = _opened(graph, seed=1)
+        assert all("z" not in part for _, part in flat)
+
+    def test_in_3d_the_figures_draw_the_top_level_without_a_view(self):
+        graph = ec.les_miserables()
+        reduce = {"to": "communities", "open": True}
+        plain = graph.plot(reduce="communities", seed=1, dim=3)
+        assert graph.plot(reduce=reduce, seed=1, dim=3).svg == plain.svg
+        png = graph.plot(reduce=reduce, seed=1, dim=3, backend="png")._repr_png_()
+        assert png == graph.plot(reduce="communities", seed=1, dim=3, backend="png")._repr_png_()
+
+    def test_in_3d_blocks_open_by_their_size_as_seen(self):
+        # Turned so that Valjean's block is near, it opens, and turned around, far behind the
+        # target, it is drawn smaller and stays closed
+        graph = ec.les_miserables()
+        reduce = {"to": "communities", "open": True}
+        valjean = {}
+        for yaw in (90, 270):
+            svg = graph.plot(reduce=reduce, seed=1, dim=3, view={"zoom": 2, "yaw": yaw}).svg
+            (circle,) = [c for t, c in _figure_nodes(svg) if t.get("hub") == "Valjean"]
+            valjean[yaw] = (float(re.search(' r="([^"]*)"', circle)[1]), _FAINT in circle)
+        assert valjean[270][1] and not valjean[90][1]
+        assert valjean[90][0] < valjean[270][0]
+
+    def test_in_3d_the_figures_draw_the_levels_open_at_the_view(self):
+        graph = _regions()
+        reduce = {"to": "communities", "open": True, "by": ["region", "group"]}
+        view = {"open": ["r0", ("r1", 5)]}
+        svg = graph.plot(reduce=reduce, seed=1, dim=3, view=view).svg
+        nodes = _figure_nodes(svg)
+        tops = sorted(t.get("label", t.get("name")) for t, _ in nodes if "score" not in t)
+        assert tops == [str(g) for g in range(8)] + ["r0", "r1"]
+        assert len(nodes) == 45
+        assert sorted(t.get("label", t.get("name")) for t, c in nodes if _FAINT in c) == [
+            "5",
+            "r0",
+            "r1",
+        ]
+        png = graph.plot(reduce=reduce, seed=1, dim=3, view=view, backend="png")._repr_png_()
+        closed = graph.plot(reduce=reduce, seed=1, dim=3, view={}, backend="png")._repr_png_()
+        assert png[0] != closed[0]
+
+    def test_in_3d_the_filters_mute_the_figures_blocks(self):
+        graph = _regions()
+        reduce = {"to": "communities", "open": True, "by": ["region", "group"]}
+        filters = [{"attr": "score", "of": "members", "range": (0, 40)}]
+        view = {"open": ["r0", "r1"]}
+
+        def fills(**arguments):
+            svg = graph.plot(reduce=reduce, seed=1, dim=3, view=view, **arguments).svg
+            return {
+                t.get("label", t.get("name")): re.search('fill="([^"]*)"', c)[1]
+                for t, c in _figure_nodes(svg)
+            }
+
+        # Shaded as spheres, the muted blocks in the muted color
+        fill, plain = fills(filters=filters), fills()
+        assert sorted(fill) == ["0", "1", "2", "3", "r0", "r1"]
+        assert fill["2"] == fill["3"] != fill["0"] == fill["1"]
+        assert fill["r1"] not in (fill["r0"], plain["r1"]) and fill["r0"] == plain["r0"]
+        assert len(plain) == 10
+
+    def test_a_turn_is_of_a_3d_scene(self, monkeypatch):
+        open_levels = reduction.rust.open_levels
+
+        def turned(*arguments):
+            return open_levels(*arguments[:-1], (10.0, None, None))
+
+        monkeypatch.setattr(reduction.rust, "open_levels", turned)
+        with pytest.raises(ValueError, match="a turn is of a 3D scene, with a space"):
+            _regions().plot(reduce={"to": "communities", "open": True}, view={"open": ["r0"]})
 
     def test_each_blocks_children_have_tooltips(self, monkeypatch):
         monkeypatch.setattr(reduction, "LEVEL_MAX", 5)
@@ -1348,11 +1461,15 @@ def _host_spec(html):
 def _deep(monkeypatch):
     # Les Miserables' communities split down to the characters, and a summary with members' values
     monkeypatch.setattr(reduction, "LEVEL_MAX", 5)
-    return [(ec.les_miserables(), {}, {}), (_regions(), {"by": ["region", "group"]}, {})]
+    return [
+        (ec.les_miserables(), {}, {}),
+        (_regions(), {"by": ["region", "group"]}, {}),
+        (ec.les_miserables(), {}, {"dim": 3}),
+    ]
 
 
 class TestHosted:
-    @pytest.mark.parametrize("which", [0, 1])
+    @pytest.mark.parametrize("which", [0, 1, 2])
     def test_the_host_builds_each_chunk_as_the_page_has_it(self, monkeypatch, which):
         graph, reduce, arguments = _deep(monkeypatch)[which]
         plot, past = _past(monkeypatch, graph, 0, reduce, seed=1, **arguments)
@@ -1385,12 +1502,14 @@ class TestHosted:
             with pytest.raises(ValueError, match=f"block {missing} isn't drawn"):
                 host.chunk(missing)
 
-    def test_the_host_knows_its_blocks_discs(self, monkeypatch):
+    @pytest.mark.parametrize("dim", [2, 3])
+    def test_the_host_knows_its_blocks_discs(self, monkeypatch, dim):
         monkeypatch.setattr(reduction, "LEVEL_MAX", 12)
         graph = ec.les_miserables()
-        plot = graph.plot(reduce={"to": "communities", "open": True}, backend="viewer", seed=1)
+        reduce = {"to": "communities", "open": True}
+        plot = graph.plot(reduce=reduce, backend="viewer", seed=1, dim=dim)
         host = plot._levels._host
-        header, columns, chunks = _opened(graph, seed=1)
+        header, columns, chunks = _opened(graph, seed=1, dim=dim)
         index = header["levels"]
         # The top blocks drawn, each with its disc's radius in the scene
         tops = [(b, columns["r"][i]) for i, b in enumerate(index["top"]) if b is not None]
