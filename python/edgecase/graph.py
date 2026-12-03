@@ -4351,9 +4351,10 @@ class Graph:
             `view=`. Its Layout tab runs the force layout in 3D as in 2D, a node dragged as it
             runs moving across the screen at its depth, and switches a plot between the two:
             into 3D the nodes start on the plane they were drawn on and the layout lifts them
-            off it, and into 2D they stay where the camera shows them. Its "Copy as code" then
-            writes `dim=`, without what `dim=3` can't take. `dim=3` with `"circular"`,
-            positions in 2D or the `"backdrop"` of `reduce=` raises `ValueError`.
+            off it, and into 2D they stay where the camera shows them. A summary's blocks that
+            open (see `reduce=`) open in the plot's own dimensions, and close in the other. Its
+            "Copy as code" then writes `dim=`, without what `dim=3` can't take. `dim=3` with
+            `"circular"`, positions in 2D or the `"backdrop"` of `reduce=` raises `ValueError`.
         color_by
             Node attribute to map to colors (e.g., `"community"`, `"type"` or `"pagerank"`). How
             values become colors is set by `color_scale=`: by default, an attribute holding
@@ -4567,13 +4568,13 @@ class Graph:
             then `(x, y, z)`. The view can also have `"open"`, the blocks open, each as a list of
             its name and those of the blocks that hold it, from the top (or its name alone, for a
             top block), which the viewer opens where `reduce=` has `"open": True`, and SVG and
-            images draw open too, in 2D, with those that the viewer would open at the view for
-            being large enough on screen, so that a view found by zooming in prints as it was
-            seen (a 3D plot draws them closed). A dict of other keys, a zoom of 0 or less, a
-            frame without positions, positions without a node of the graph, or `"z"`, `"yaw"` or
-            `"pitch"` in a 2D plot raise `ValueError` (IDs not in the graph are left out), and a
-            value that isn't a finite number `TypeError`. Default is `None`, for the graph fitted
-            to the box, framed as usual.
+            images draw open too, with those that the viewer would open at the view for being
+            large enough on screen (in 3D, as the camera sees them, so that one far behind the
+            target stays closed), so that a view found by zooming in prints as it was seen. A
+            dict of other keys, a zoom of 0 or less, a frame without positions, positions without
+            a node of the graph, or `"z"`, `"yaw"` or `"pitch"` in a 2D plot raise `ValueError`
+            (IDs not in the graph are left out), and a value that isn't a finite number
+            `TypeError`. Default is `None`, for the graph fitted to the box, framed as usual.
         filters
             What to leave out of the plot, as the viewer's filters do (see
             `StepPlayer.filters`): a list of dicts, each with `"attr"`, an attribute's name,
@@ -4685,9 +4686,9 @@ class Graph:
             which with `True` lets each community open, in the viewer, into its members: a block
             of more than 20,000 nodes into the communities that `cmty_louvain()` finds in it (at
             `"resolution"`), and so on down, and the rest into their nodes, each laid out in its
-            community's disc with the edges among them (by default `False`). With `"open"`,
-            `"by"` can be a list of attributes, a known hierarchy from the top (such as a
-            country's regions, then their towns), whose levels the blocks open into before
+            community's disc (in 3D, its sphere) with the edges among them (by default `False`).
+            With `"open"`, `"by"` can be a list of attributes, a known hierarchy from the top (such
+            as a country's regions, then their towns), whose levels the blocks open into before
             `cmty_louvain()`'s. The viewer's page holds every level while they fit in its 10 MB;
             past that, it holds the top level, and the blocks come as they open, each built and
             laid out then as it would have been in the page: in a notebook's kernel, the widget
@@ -4763,8 +4764,8 @@ class Graph:
             kind, has an unknown option or one out of range, names a core, a node or (as `"by"`)
             an attribute the graph doesn't have, finds no core small enough, asks for
             `"backdrop"` with `backend="viewer"`, gives `"open"` to a kind other than
-            `"communities"`, or with `dim=3` and `backend="viewer"`, or a list as `"by"` of more
-            than one attribute without it, or the graph is so large that its SVG would
+            `"communities"`, or a list as `"by"` of more than one attribute without it, or the
+            graph is so large that its SVG would
             pass 200 MB (with `backend="svg"`, or for the `.svg` of a plot that `backend="auto"`
             drew as images or that the viewer draws).
         TypeError
