@@ -1273,7 +1273,9 @@ def test_the_viewer_works_out_the_groups_as_the_scene_does(tmp_path):
 # it, each node shown drawn once whole (its stand-in's weight and its own adding up to 1), and
 # each edge whose ends are shown drawn once in each drawing of its ends that isn't inside a
 # stand-in, as itself between two nodes and else counted with those like it; and labels for the
-# nodes drawn and the stand-ins of the clusters, in the groups' label colors
+# nodes drawn and the stand-ins of the clusters, in the groups' label colors. The nodes are listed
+# in the order that the payload draws them, after the stand-ins; and in 2D, the labels are taken
+# in the payload's priority with the stand-ins among them by radius (`flatLabels()`)
 _STANDS = """
 import { readFileSync } from "node:fs";
 const data = parse(fromBase64(readFileSync(process.argv[2], "utf8")).buffer);
@@ -1349,7 +1351,21 @@ for (const scale of [0.01, 0.6, 1.1, 1.4, 3, 1000]) {
   const labelsRight = labelled.length === scene.label_order.length && labelled.every((k, q) => scene.label_order[q] === k)
     && (typeof data.label_color === "number" ? scene.label_color === data.label_color
       : Array.from({ length: n + G }, (_, k) => k < n ? scene.label_color[k] === at(data.label_color, k) : scene.label_color[k] === 200 + k - n).every(Boolean));
-  out.push({ scale, cutRight, weightsRight, hiddenRight, edgesRight, labelsRight, grown,
+  const drawOrder = data.order ? Array.from(data.order) : Array.from({ length: n }, (_, i) => i), rank = new Int32Array(n);
+  drawOrder.forEach((i, q) => (rank[i] = q));
+  const nodesListed = scene.list.filter((k) => k < n);
+  const orderRight = scene.list.slice(0, stands.length).every((k) => k >= n) && nodesListed.every((i, q) => q === 0 || rank[nodesListed[q - 1]] < rank[i]);
+  // By level (none for a stand-in), radius as drawn, then a stand-in before a node, and in their own order
+  let flatRight = null;
+  if (data.z == null) {
+    const level = data.node_level ?? null, lv = (k) => (k >= n || level == null ? 0 : at(level, k)), priority = new Int32Array(n);
+    for (let q = 0; q < n; q++) priority[data.label_order == null ? q : at(data.label_order, q)] = q;
+    const key = (k) => [-lv(k), -scene.r[k], k >= n ? 0 : 1, k >= n ? k : priority[k]];
+    const want = Array.from(scene.label_order).sort((a, b) => { const x = key(a), y = key(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || x[3] - y[3]; });
+    const flat = Array.from(flatLabels(scene, level, data.label_order));
+    flatRight = flat.length === want.length && flat.every((k, q) => k === want[q]);
+  }
+  out.push({ scale, cutRight, weightsRight, hiddenRight, edgesRight, labelsRight, orderRight, flatRight, grown,
     named: stands.filter((k) => named[k - n]).length, labelColumn: typeof data.label_color !== "number",
     cut: [0, 1, 2].map((c) => cut.filter((v) => v === c).length), drawn: scene.list.length, edges: M,
     radii: stands.every((k) => scene.r[k] === k - n + 1), middles: stands.every((k) => scene.x[k] === s.middle[3 * (k - n)]),
@@ -1380,6 +1396,7 @@ def test_the_viewers_stand_ins_draw_each_node_and_edge_once(tmp_path):
         ("function standScene(base, tree, stats, cut, look) {", "\n}\n"),
         ("function* standSteps(base, tree, stats, cut, look) {", "\n}\n"),
         ("function placeStands(s, fade, radius) {", "\n}\n"),
+        ("function flatLabels(s, level, order) {", "\n}\n"),
     ]
     (script := tmp_path / "stands.mjs").write_text(_viewer_parts(parts) + _STANDS)
     g = ec.football()
@@ -1390,9 +1407,11 @@ def test_the_viewers_stand_ins_draw_each_node_and_edge_once(tmp_path):
         (g.to_directed(), {}),
         (g, {"color_by": "conference"}),
         (g, cluster | {"highlight": [1, 2]}),
+        (g, cluster | {"highlight": [1, 2], "dim": 2}),
+        (g.to_directed(), {"dim": 2}),
     ]:
         scene = svg_renderer.build_scene(
-            h, backend="viewer", seed=1, dim=3, stand_ins=True, **kwargs
+            h, backend="viewer", seed=1, stand_ins=True, **({"dim": 3} | kwargs)
         )
         (path := tmp_path / "payload.txt").write_text(base64.b64encode(scene.payload()).decode())
         run = subprocess.run([NODE, script, path], capture_output=True, text=True, check=True)
@@ -1400,6 +1419,8 @@ def test_the_viewers_stand_ins_draw_each_node_and_edge_once(tmp_path):
         for at in out:
             assert at["cutRight"] and at["weightsRight"] and at["hiddenRight"] and at["edgesRight"]
             assert at["radii"] and at["middles"] and at["looks"] and at["labelsRight"]
+            assert at["orderRight"]
+            assert at["flatRight"] is (True if kwargs.get("dim") == 2 else None)
         named.append((max(at["named"] for at in out), out[0]["labelColumn"]))
         # All small: the roots, drawn whole, and the few nodes in none
         small, large = out[0], out[-1]
@@ -1411,11 +1432,12 @@ def test_the_viewers_stand_ins_draw_each_node_and_edge_once(tmp_path):
         assert any(at["cut"][1] > 0 for at in out)
         assert all(at["drawn"] < at["shown"] and at["edges"] < at["shownEdges"] for at in out[:2])
     # With clusters, their roots' stand-ins labelled, and in their own colors where the nodes' differ
-    assert named == [(0, False), (0, False), (12, False), (12, True)]
+    assert named == [(0, False), (0, False), (12, False), (12, True), (12, True), (0, False)]
 
 
 # The root and cluster of each of the payload's groups, what each one's stand-in says of it, and
 # the zoom at which a stand-in is a size asked for on screen, by the radius that the viewer gives it
+# in 3D and in 2D
 _NAMES = """
 import { readFileSync } from "node:fs";
 const data = parse(fromBase64(readFileSync(process.argv[2], "utf8")).buffer);
@@ -1423,9 +1445,11 @@ const tree = groupTree(data), s = groupStats(tree, data.x, data.y, data.z);
 const roots = groupRoots(tree, data.header.groups.roots);
 const tips = Array.from({ length: tree.count }, (_, g) => standTip(s.count, roots, data.header.cluster, g));
 const zooms = [];
-for (const [spread, size, want, unit] of [[0.3, 2, 80, 100], [0.01, 5, 120, 300], [0, 4, 50, 100], [2, 0, 60, 50]]) {
-  const z = standZoom(spread, size, want, unit);
-  zooms.push(unit * Math.sqrt((2 / 3) * spread ** 2 * z * z + size ** 2 * z) / want);
+for (const across of [2 / 3, 1]) {
+  for (const [spread, size, want, unit] of [[0.3, 2, 80, 100], [0.01, 5, 120, 300], [0, 4, 50, 100], [2, 0, 60, 50]]) {
+    const z = standZoom(spread, size, want, unit, across);
+    zooms.push(unit * Math.sqrt(across * spread ** 2 * z * z + size ** 2 * z) / want);
+  }
 }
 console.log(JSON.stringify({ root: Array.from(roots.root), cluster: Array.from(roots.cluster), tips, zooms, count: Array.from(s.count) }));
 """  # noqa: E501
@@ -1442,7 +1466,7 @@ def test_the_viewer_names_its_stand_ins_by_their_clusters(tmp_path):
         ("function groupStats(tree, x, y, z, hidden = 0) {", "\n}\n"),
         ("function groupRoots(tree, roots) {", "\n}\n"),
         ("function standTip(count, roots, cluster, g) {", "\n}\n"),
-        ("function standZoom(spread, size, want, unit) {", "\n}\n"),
+        ("function standZoom(spread, size, want, unit, across) {", "\n}\n"),
     ]
     (script := tmp_path / "names.mjs").write_text(_viewer_parts(parts) + _NAMES)
     # Two clusters large enough to be split, one of a single node (in no group), and the rest in none
@@ -1479,7 +1503,7 @@ def test_the_viewer_names_its_stand_ins_by_their_clusters(tmp_path):
             assert tip == {"rows": [[kind, names[c]], ["nodes", of]], "name": name}
     assert seen == {"none", "root", "part"}
     # The zoom found gives the radius asked for, with and without a spread
-    assert out["zooms"] == pytest.approx([1, 1, 1, 1], rel=1e-9)
+    assert out["zooms"] == pytest.approx([1] * 8, rel=1e-9)
 
 
 def _page_levels(html):
