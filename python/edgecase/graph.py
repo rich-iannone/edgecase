@@ -4731,10 +4731,11 @@ class Graph:
             `ValueError`, as does a `"k"` of no core, and anything but a string or a dict
             `TypeError`. Default is `None`, for the whole graph.
         stand_ins
-            Whether the viewer (`backend="viewer"`, in 3D) draws the groups of nodes that are
-            small on screen as one disc each, a stand-in, so that a large graph draws as fast
-            at any zoom: the nodes of each cluster (of a categorical `color_by=`, or the cluster
-            force's) in the cells of an octree over their positions, down to 16 nodes, of which
+            Whether the viewer (`backend="viewer"`, in 3D and in 2D) draws the groups of nodes
+            that are small on screen as one disc each, a stand-in, so that a large graph draws as
+            fast at any zoom, and its whole reads at the fit: the nodes of each cluster (of a
+            categorical `color_by=`, or the cluster force's) in the cells of an octree over their
+            positions (a quadtree in 2D), down to 16 nodes, of which
             the largest whose radius on screen is under 8 pixels stand in for their nodes, each
             at its nodes' middle, as large as they spread, in the mean of their colors. Its
             edges stand in for the edges to those nodes, one for those between the same two
