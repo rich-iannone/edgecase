@@ -3,7 +3,7 @@
 //! enough to lay out and draw at once.
 
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyTuple};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
@@ -587,8 +587,11 @@ impl BlockTree {
     /// 1. The pieces are laid out under `forces` (over `PIECE_FORCES`) from `seed`, or at random
     /// without one. A top block of radius 0 isn't drawn: its pieces aren't laid out (their
     /// children all at 0, of radius 0), and links to it pull nothing.
-    #[pyo3(signature = (x, y, r, seed=None, forces=None))]
-    #[allow(clippy::type_complexity)]
+    ///
+    /// With `z`, the top blocks are spheres at depths `z` and the pieces are laid out in 3D
+    /// inside them, the middles' depths `zs` returned last: `(offsets, xs, ys, rs, zs)`.
+    #[pyo3(signature = (x, y, r, seed=None, forces=None, z=None))]
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
     fn positions(
         &self,
         py: Python<'_>,
@@ -597,7 +600,8 @@ impl BlockTree {
         r: Vec<f64>,
         seed: Option<Seed>,
         forces: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<(Vec<usize>, Vec<f64>, Vec<f64>, Vec<f64>)> {
+        z: Option<Vec<f64>>,
+    ) -> PyResult<Py<PyTuple>> {
         let k = self.top.len();
         if x.len() != k || y.len() != k || r.len() != k {
             return Err(pyo3::exceptions::PyValueError::new_err(format!(
@@ -607,17 +611,41 @@ impl BlockTree {
                 r.len()
             )));
         }
-        if x.iter().chain(&y).chain(&r).any(|v| !v.is_finite()) || r.iter().any(|&v| v < 0.0) {
+        if let Some(z) = &z {
+            if z.len() != k {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "z: one for each of the {k} top blocks, not {}",
+                    z.len()
+                )));
+            }
+        }
+        let zs = z.as_deref().unwrap_or(&[]);
+        if x.iter()
+            .chain(&y)
+            .chain(&r)
+            .chain(zs)
+            .any(|v| !v.is_finite())
+            || r.iter().any(|&v| v < 0.0)
+        {
             return Err(pyo3::exceptions::PyValueError::new_err(
-                "x, y and r must be finite, and r not negative",
+                "x, y, z and r must be finite, and r not negative",
             ));
         }
         let forces = forces_from(PIECE_FORCES, forces)?;
         let seed = seed.map_or_else(rand::random, u64::from);
-        let top: Vec<([f64; 2], f64)> = (0..k).map(|i| ([x[i], y[i]], r[i])).collect();
-        let out = py.allow_threads(|| place(self, &top, forces, seed));
-        let (xs, ys) = out.at.iter().map(|p| (p[0], p[1])).unzip();
-        Ok((out.offsets, xs, ys, out.radius))
+        let dim = if z.is_some() { 3 } else { 2 };
+        let top: Vec<([f64; 3], f64)> = (0..k)
+            .map(|i| ([x[i], y[i], zs.get(i).copied().unwrap_or(0.0)], r[i]))
+            .collect();
+        let out = py.allow_threads(|| place(self, &top, dim, forces, seed));
+        let col = |d: usize| out.at.iter().map(|p| p[d]).collect::<Vec<f64>>();
+        let (offsets, xs, ys) = (out.offsets.clone(), col(0), col(1));
+        let tuple = if dim == 3 {
+            (offsets, xs, ys, out.radius, col(2)).into_pyobject(py)?
+        } else {
+            (offsets, xs, ys, out.radius).into_pyobject(py)?
+        };
+        Ok(tuple.unbind())
     }
 }
 
