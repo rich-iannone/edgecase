@@ -4746,8 +4746,10 @@ class Graph:
             crowd, and a cluster's whole is labelled with the cluster's name, among the nodes'
             labels. Hovering one shows its cluster and its count of nodes, and a click glides
             the camera to it until its nodes are drawn, but for any too close together to tell
-            apart; with Shift, a click adds its nodes to the selection, or takes them out.
-            `None` draws them past 20,000 nodes, and
+            apart; with Shift, a click adds its nodes to the selection, or takes them out. As
+            the Layout tab's simulation moves the nodes, the stand-ins follow them every few of
+            its steps, with the cells kept as the octree first had them. `None` draws them past
+            20,000 nodes, and
             `True` and `False` always and never. A summary that opens (see `reduce=`) has no
             stand-ins, since its levels draw it, nor does a figure. Anything else raises
             `ValueError`. Default is `None`.
