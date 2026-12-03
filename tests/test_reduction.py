@@ -1491,6 +1491,11 @@ class TestHosted:
         assert [c and c[0] for c in again.chunks()] == [
             host.chunk(b)[0] if b in chunks else None for b in range(header["levels"]["blocks"])
         ]
+        # And as their pieces are laid out ahead, a few at a time, a child before its parent
+        ahead = _past(monkeypatch, graph, 0, reduce, seed=1, **arguments)[1]._levels._host
+        for i in range(0, len(order), 3):
+            ahead.lay(order[i : i + 3])
+        assert all(ahead.chunk(b)[0] == host.chunk(b)[0] for b in drawn)
         # And the members' table
         if members is None:
             assert host.members() is None
@@ -1501,6 +1506,8 @@ class TestHosted:
             missing = next(b for b in range(header["levels"]["blocks"]) if b not in chunks)
             with pytest.raises(ValueError, match=f"block {missing} isn't drawn"):
                 host.chunk(missing)
+            with pytest.raises(ValueError, match=f"block {missing} isn't drawn"):
+                host.lay([drawn[0], missing])
 
     @pytest.mark.parametrize("dim", [2, 3])
     def test_the_host_knows_its_blocks_discs(self, monkeypatch, dim):
@@ -1583,6 +1590,7 @@ class TestHosted:
                         {"type": "levels", "block": 10**6}, {"type": "levels", "block": "x"},
                         {"type": "other"}, ["levels"]]:  # fmt: skip
             widget._handle_custom_msg(content, [])
+        past._levels.wait()
         (got, chunk), (got_m, table), (bad, none), (worse, _) = sent
         chunk_b, tips_b = host.chunk(b)
         assert got == {"type": "levels", "block": b} and chunk[0] == chunk_b
@@ -1590,6 +1598,25 @@ class TestHosted:
         assert got_m == {"type": "levels", "members": True} and table == [host.members()]
         assert bad["error"] == "block 1000000 isn't drawn, of the 10 blocks" and none is None
         assert worse["block"] == "x" and "error" in worse
+        # As the view says that the block opens, its children laid out ahead, unanswered, and
+        # their chunks the same as built cold, as asked for while the others are laid out
+        kids = [c for c, _ in host.children(b)]
+        cold = _past(monkeypatch, graph, 0, {"by": ["region", "group"]}, seed=1)[1]._levels
+        cold = [cold.chunk(c) for c in kids]
+        monkeypatch.setattr(svg_renderer, "_widget_host", lambda: True)
+        _, again = _past(monkeypatch, graph, 0, {"by": ["region", "group"]}, seed=1)
+        monkeypatch.setattr(
+            again.widget, "send", lambda content, buffers=None: sent.append((content, buffers))
+        )
+        before = len(sent)
+        for content in [{"type": "levels", "opened": b}, {"type": "levels", "opened": 10**6},
+                        {"type": "levels", "opened": "x"}]:  # fmt: skip
+            again.widget._handle_custom_msg(content, [])
+        again.widget._handle_custom_msg({"type": "levels", "block": kids[-1]}, [])
+        again._levels.wait()
+        assert len(sent) == before + 1
+        assert len(kids) > 1 and sent[-1][1] == list(cold[-1])
+        assert [again._levels.chunk(c) for c in kids] == cold
         # Within the budget, the widget's page has them all, and asks for none
         monkeypatch.undo()
         plot = graph.plot(reduce={"to": "communities", "open": True}, backend="viewer", seed=1)
