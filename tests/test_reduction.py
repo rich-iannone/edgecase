@@ -7,7 +7,9 @@ import json
 import math
 import random
 import re
+import urllib.parse
 from collections import Counter
+from pathlib import Path
 
 import edgecase as ec
 import edgecase.reduction as reduction
@@ -894,27 +896,41 @@ def _opened(graph, reduce=None, **arguments):
     header, columns = _payload(base64.b64decode(payload))
     for name, value in header["constants"].items():
         columns.setdefault(name, (value,) * header["nodes"])
-    data = re.search(r'class="ec-chunks">([^<]+)<', html).group(1)
-    # Each chunk is a run of the base64 that decodes alone
+    in_page = _in_page(html)
     chunks = [
-        at and _chunk(base64.b64decode(data[at[0] // 3 * 4 : (at[0] + at[1]) // 3 * 4]))
-        for at in header["levels"]["chunks"]
+        _chunk(in_page[0][b]) if b in in_page[0] else None
+        for b in range(header["levels"]["blocks"])
     ]
     return header, columns, chunks
 
 
-def _level_tips(html):
-    """Each block's tooltips, as the page has them (or None), and the members' table."""
+def _in_page(html):
+    """The levels in a page: each block's chunk and its tooltips' table, by the block, and the
+    members' table (or None)."""
+    chunks = r'class="ec-chunks" data-index="([^"]*)" data-members="([^"]*)">([^<]*)<'
+    found = re.search(chunks, html)
+    data = found.group(3)
+    # Each chunk is a run of the base64 that decodes alone
+    chunks = {
+        b: base64.b64decode(data[start // 3 * 4 : (start + size) // 3 * 4])
+        for b, start, size in json.loads(found.group(1))
+    }
+    at = json.loads(found.group(2))
+    members = at and base64.b64decode(data)[at[0] : at[0] + at[1]]
     found = re.search(r'class="ec-level-tips" data-index="([^"]*)">([^<]*)<', html)
     runs = base64.b64decode(found.group(2))
-    tips = [
-        at and json.loads(gzip.decompress(runs[at[0] : at[0] + at[1]]))
-        for at in json.loads(found.group(1))
-    ]
+    tips = {
+        b: json.loads(gzip.decompress(runs[start : start + size]))
+        for b, start, size in json.loads(found.group(1))
+    }
+    return chunks, tips, members
+
+
+def _level_tips(html):
+    """Each block's tooltips, as the page has them (or None), and the members' table."""
     header, _ = _payload(base64.b64decode(re.search(r'class="ec-payload">([^<]+)<', html)[1]))
-    data = base64.b64decode(re.search(r'class="ec-chunks">([^<]+)<', html).group(1))
-    at = header["levels"]["members"]
-    return tips, at and _payload(data[at[0] : at[0] + at[1]])
+    _, tips, members = _in_page(html)
+    return [tips.get(b) for b in range(header["levels"]["blocks"])], members and _payload(members)
 
 
 def _rows(table, count):
@@ -1086,7 +1102,7 @@ class TestOpen:
         graph = ec.les_miserables()
         reduce = {"to": "communities", "open": True}
         pages = [graph.plot(reduce=reduce, backend="viewer", seed=3)._repr_html_() for _ in "ab"]
-        chunks = [re.search(r'class="ec-chunks">([^<]+)<', page).group(1) for page in pages]
+        chunks = [re.search(r'class="ec-chunks"[^>]*>([^<]+)<', page).group(1) for page in pages]
         assert chunks[0] == chunks[1]
         # Without one, a seed is drawn and noted
         seeds = {_opened(graph)[0]["levels"]["seed"] for _ in "ab"}
@@ -1304,11 +1320,218 @@ class TestOpen:
         # Not lean with the top level alone, which has fewer
         assert "data-edge=" in graph.plot(reduce=reduce, seed=1).svg
 
-    def test_a_large_page_says_how_much_the_levels_are(self, monkeypatch):
+    def test_a_large_page_warns_and_hosts_its_levels(self, monkeypatch):
         monkeypatch.setattr(svg_renderer, "NOTEBOOK_BYTES_MAX", 1000)
         reduce = {"to": "communities", "open": True}
-        with pytest.warns(UserWarning, match="that its blocks open into are 0 MB of it"):
-            ec.les_miserables().plot(reduce=reduce, backend="viewer", seed=1)
+        with pytest.warns(UserWarning, match="The plot is 0 MB, past the 0 MB"):
+            plot = ec.les_miserables().plot(reduce=reduce, backend="viewer", seed=1)
+        assert plot._levels.hosted
+
+
+def _past(monkeypatch, graph, room, reduce=None, **arguments):
+    """The viewer's plot of `graph`'s summary of communities that opens (with the options of
+    `reduce`), and the same plot with `room` bytes left in its page for the levels."""
+    reduce = {"to": "communities", "open": True, **(reduce or {})}
+    plot = graph.plot(reduce=reduce, backend="viewer", **arguments)
+    page = svg_renderer.NOTEBOOK_BYTES_MAX - plot._levels._budget
+    monkeypatch.setattr(svg_renderer, "NOTEBOOK_BYTES_MAX", page + room)
+    return plot, graph.plot(reduce=reduce, backend="viewer", **arguments)
+
+
+def _host_spec(html):
+    found = re.search(
+        r'<script type="application/json" class="ec-level-host">([^<]*)</script>', html
+    )
+    return found and json.loads(found.group(1))
+
+
+def _deep(monkeypatch):
+    # Les Miserables' communities split down to the characters, and a summary with members' values
+    monkeypatch.setattr(reduction, "LEVEL_MAX", 5)
+    return [(ec.les_miserables(), {}, {}), (_regions(), {"by": ["region", "group"]}, {})]
+
+
+class TestHosted:
+    @pytest.mark.parametrize("which", [0, 1])
+    def test_the_host_builds_each_chunk_as_the_page_has_it(self, monkeypatch, which):
+        graph, reduce, arguments = _deep(monkeypatch)[which]
+        plot, past = _past(monkeypatch, graph, 0, reduce, seed=1, **arguments)
+        assert not plot._levels.hosted and past._levels.hosted
+        chunks, tips, members = _in_page(plot._html)
+        host = past._levels._host
+        header, _, _ = _opened(graph, reduce, seed=1, **arguments)
+        drawn = [b for b, d in enumerate(header["levels"]["drawn"]) if d]
+        assert sorted(chunks) == sorted(tips) == drawn and len(drawn) > 6
+        # Byte for byte, in any order: the deepest first, each one's ancestors not yet laid out
+        order = sorted(drawn, reverse=True)
+        random.Random(which).shuffle(order[2:])
+        for b in order:
+            chunk, tip = host.chunk(b)
+            assert chunks[b] == chunk + bytes(-len(chunk) % 12)
+            assert json.loads(tip) == tips[b]
+        # As all of them are built at once
+        again = _past(monkeypatch, graph, 0, reduce, seed=1, **arguments)[1]._levels._host
+        assert [c and c[0] for c in again.chunks()] == [
+            host.chunk(b)[0] if b in chunks else None for b in range(header["levels"]["blocks"])
+        ]
+        # And the members' table
+        if members is None:
+            assert host.members() is None
+        else:
+            assert members == host.members() + bytes(-len(host.members()) % 12)
+        # A block not drawn has none
+        if len(drawn) < header["levels"]["blocks"]:
+            missing = next(b for b in range(header["levels"]["blocks"]) if b not in chunks)
+            with pytest.raises(ValueError, match=f"block {missing} isn't drawn"):
+                host.chunk(missing)
+
+    def test_the_host_knows_its_blocks_discs(self, monkeypatch):
+        monkeypatch.setattr(reduction, "LEVEL_MAX", 12)
+        graph = ec.les_miserables()
+        plot = graph.plot(reduce={"to": "communities", "open": True}, backend="viewer", seed=1)
+        host = plot._levels._host
+        header, columns, chunks = _opened(graph, seed=1)
+        index = header["levels"]
+        # The top blocks drawn, each with its disc's radius in the scene
+        tops = [(b, columns["r"][i]) for i, b in enumerate(index["top"]) if b is not None]
+        assert sorted(host.tops()) == pytest.approx(sorted(tops))
+        # Each block's children blocks, with their discs' radii, as its chunk has them in its
+        # disc's
+        radius = dict(host.tops())
+        for b, chunk in enumerate(chunks):
+            if chunk:
+                (head, part), kids = chunk, host.children(b)
+                assert [c for c, _ in kids] == list(part["block"])
+                inside = [r * radius[b] for r in part["r"][: head["blocks"]]]
+                assert [r for _, r in kids] == pytest.approx(inside, rel=1e-6)
+                radius.update(kids)
+        assert len(radius) > len(tops)
+        # At most what the chunks take, before any is built
+        assert 0 < host.least() <= sum(len(c[0]) for c in host.chunks() if c)
+
+    def test_past_the_budget_the_page_has_the_largest_blocks_that_fit(self, monkeypatch):
+        graph = ec.les_miserables()
+        monkeypatch.setattr(reduction, "LEVEL_MAX", 12)
+        plot, past = _past(monkeypatch, graph, 6000, seed=1)
+        levels = past._levels
+        assert levels.hosted and _host_spec(past._html) is None
+        assert len(levels.markup()) <= levels._budget
+        chunks, tips, members = _in_page(past.as_raw_html())
+        full, _, _ = _in_page(plot._html)
+        assert 0 < len(chunks) < len(full) and members is None
+        assert sorted(tips) == sorted(chunks) and all(chunks[b] == full[b] for b in chunks)
+        # Each one's parent before it, and none left out larger than one in
+        header, _, _ = _opened(graph, seed=1)
+        parent = header["levels"]["parent"]
+        assert all(parent[b] is None or parent[b] in chunks for b in chunks)
+        host = levels._host
+        radius = dict(host.tops())
+        for b in chunks:
+            radius.update(host.children(b))
+        out = [r for b, r in radius.items() if b not in chunks]
+        assert out and max(out) <= min(radius[b] for b in chunks)
+        # With no room, none; the members' table first, where it fits
+        assert _in_page(_past(monkeypatch, graph, 0, seed=1)[1]._html)[0] == {}
+        monkeypatch.undo()
+        reduce = {"by": ["region", "group"]}
+        plot, past = _past(monkeypatch, _regions(), 12000, reduce, seed=1)
+        chunks, _, members = _in_page(past._html)
+        assert past._levels.hosted and members == _in_page(plot._html)[2] is not None
+        assert len(chunks) < len(_in_page(plot._html)[0])
+
+    def test_the_widget_asks_the_kernel(self, monkeypatch):
+        graph = _regions()
+        _, past = _past(monkeypatch, graph, 0, {"by": ["region", "group"]}, seed=1)
+        host = past._levels._host
+        widget = past.widget
+        # Its page has none of the levels, but where they come from; and so does the HTML of the
+        # widget in the kernel
+        assert (
+            _host_spec(widget.html) == {"from": "kernel"} and 'class="ec-chunks"' not in widget.html
+        )
+        monkeypatch.setattr(svg_renderer, "_widget_host", lambda: True)
+        assert _host_spec(past._repr_html_()) == {"from": "kernel"}
+        monkeypatch.setattr(svg_renderer, "_widget_host", lambda: False)
+        assert _host_spec(past._repr_html_()) is None and 'class="ec-chunks"' in past._repr_html_()
+        # Its view's messages answered with the chunk and its tooltips gzipped, or the members'
+        # table, in their buffers
+        sent = []
+        monkeypatch.setattr(
+            widget, "send", lambda content, buffers=None: sent.append((content, buffers))
+        )
+        b = host.tops()[0][0]
+        for content in [{"type": "levels", "block": b}, {"type": "levels", "members": True},
+                        {"type": "levels", "block": 10**6}, {"type": "levels", "block": "x"},
+                        {"type": "other"}, ["levels"]]:  # fmt: skip
+            widget._handle_custom_msg(content, [])
+        (got, chunk), (got_m, table), (bad, none), (worse, _) = sent
+        chunk_b, tips_b = host.chunk(b)
+        assert got == {"type": "levels", "block": b} and chunk[0] == chunk_b
+        assert json.loads(gzip.decompress(chunk[1])) == json.loads(tips_b)
+        assert got_m == {"type": "levels", "members": True} and table == [host.members()]
+        assert bad["error"] == "block 1000000 isn't drawn, of the 10 blocks" and none is None
+        assert worse["block"] == "x" and "error" in worse
+        # Within the budget, the widget's page has them all, and asks for none
+        monkeypatch.undo()
+        plot = graph.plot(reduce={"to": "communities", "open": True}, backend="viewer", seed=1)
+        assert _host_spec(plot.widget.html) is None and 'class="ec-chunks"' in plot.widget.html
+        assert not plot.widget._msg_callbacks.callbacks
+
+    def test_save_writes_the_levels_beside_the_page(self, monkeypatch, tmp_path):
+        graph = _regions()
+        reduce = {"by": ["region", "group"]}
+        _, past = _past(monkeypatch, graph, 0, reduce, seed=1, color_by="group")
+        host = past._levels._host
+        folder = tmp_path / "my plot_files"
+        folder.mkdir()
+        for name in ("level-9999.js", "members.js", "keep.txt", "level-x.js"):
+            (folder / name).write_text("old")
+        past.save(tmp_path / "my plot.html")
+        page = (tmp_path / "my plot.html").read_text()
+        spec = _host_spec(page)
+        assert spec["from"] == "files" and spec["path"] == "my%20plot_files/"
+        assert re.fullmatch("[0-9a-f]{12}", spec["v"]) and 'class="ec-chunks"' not in page
+        # A script for each block drawn and the members' table; those of levels before gone, and
+        # nothing else
+        drawn = [b for b, c in enumerate(host.chunks()) if c]
+        names = {f"level-{b}.js" for b in drawn} | {"members.js", "keep.txt", "level-x.js"}
+        assert {f.name for f in folder.iterdir()} == names
+        assert (folder / "keep.txt").read_text() == "old"
+
+        def parts(name):
+            text = (folder / name).read_text()
+            found = re.fullmatch(r"document\.currentScript\.ecLevel\(([^)]*)\);\n", text)
+            return [base64.b64decode(json.loads(p)) for p in found.group(1).split(",")]
+
+        for b in drawn:
+            chunk, tips = parts(f"level-{b}.js")
+            assert chunk == host.chunk(b)[0]
+            assert json.loads(gzip.decompress(tips)) == json.loads(host.chunk(b)[1])
+        assert parts("members.js") == [host.members()]
+        # Another plot saved there has its own version, and the same plot the same
+        other = graph.plot(reduce={"to": "communities", "open": True, **reduce}, backend="viewer",
+                           seed=2, color_by="group")  # fmt: skip
+        assert other._levels.hosted
+        other.save(tmp_path / "my plot.html")
+        assert _host_spec((tmp_path / "my plot.html").read_text())["v"] != spec["v"]
+        past.save(tmp_path / "my plot.html")
+        assert _host_spec((tmp_path / "my plot.html").read_text()) == spec
+        # Within the budget, the page has them all, with no folder
+        monkeypatch.undo()
+        plot = graph.plot(reduce={"to": "communities", "open": True, **reduce}, backend="viewer")
+        plot.save(tmp_path / "in.html")
+        assert 'class="ec-chunks"' in (tmp_path / "in.html").read_text()
+        assert not (tmp_path / "in_files").exists()
+
+    def test_show_writes_the_levels_beside_its_page(self, monkeypatch):
+        _, past = _past(monkeypatch, ec.les_miserables(), 0, seed=1)
+        urls = []
+        monkeypatch.setattr(svg_renderer.webbrowser, "open", lambda url: urls.append(url) or True)
+        past.show()
+        (url,) = urls
+        page = Path(urllib.parse.urlparse(url).path)
+        assert page.name == "plot.html" and _host_spec(page.read_text())["path"] == "plot_files/"
+        assert (page.parent / "plot_files" / "level-0.js").exists()
 
 
 class TestNote:
