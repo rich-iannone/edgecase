@@ -422,6 +422,52 @@ A browser keeps only about 16 WebGL contexts on a page, so a plot lets its conte
 out of view, and the plots in view hold 12 at most. A plot without its context shows a still image
 of its last frame, and draws again as it comes back into view or the pointer moves over it.
 
+## Zooming into a summary
+
+A summary of communities with `"open": True` (see
+[Static plots](plotting.qmd#opening-the-summary)) opens as the viewer zooms in on it. A community
+opens once its disc is 64 pixels in radius on screen: over a quarter of a second, its members grow
+out from the middle of the disc, laid out with the edges among them, while the disc fades to its
+outline, and their edges to the rest of the graph run to the communities that hold the other ends.
+It closes again once it is zoomed out to half that size. A large community opens into communities
+of its own, and those into their members, and with levels the viewer zooms up to 1,000 times, the
+nodes growing with the zoom, so that the deepest members are drawn as nodes too. The 95 communities
+of the PGP web of trust, each opening into its users:
+
+```{python}
+ec.pgp().plot(reduce={"to": "communities", "open": True}, seed=1, backend="viewer")
+```
+
+A click on a closed community opens it, however small it is on screen, and keeps it open while
+zooming out; a click on the outline of an open one closes it, with what was opened inside it by a
+click, and it stays closed until it is zoomed out to half the size that opens it. Shift and a
+click adds a community to the selection, or takes it out, and the selection, the panel and "Copy
+as code" stay with the summary's nodes: a member isn't selected. The hover reaches the members:
+a community's tooltip has its name, its numbers of nodes and edges, and its hub, a member's has
+its own attributes, as in a plot of the whole graph, and an edge between a member and a
+community has the number of edges it stands for. The search finds the members of the open
+communities too, by ID and label, each shown with its community's name, and choosing one flies
+to it and rings it, without selecting it.
+
+`color_by=` an attribute of the graph's nodes colors the members, while the communities keep the
+summary's colors. The Filter tab has a section for the members, whose filters, or `filters=` with
+`"of": "members"`, hide them, with their edges; a community's tooltip then counts those shown, and
+one with none shown doesn't open and is drawn muted. "Capture view" writes the communities open,
+in `view=`'s `"open"`, each as a list of its name and those of the communities that hold it, from
+the top, so that the SVG and the PNG image draw them open too. The Layout tab's simulation is off
+while any community is open, as the members' places are fitted to their communities'. A 3D summary
+opens in the same way, each community a sphere with its members laid out inside it, opening by its
+size as the camera sees it, so that one far behind the point the camera turns about stays closed.
+
+The page holds every level while they fit in 10 MB, as those of the PGP network do, in about
+1 MB. Past that, it holds the top level, and the rest come as they open. In a notebook, the widget
+asks the kernel for each community, which it builds and lays out then, as `plot()` would have, and
+a page that `save()` writes has them in files, in a folder named after it, `<name>_files`, which
+goes with the page; `show()` does the same. A community is asked for once it is half the size that
+opens it, so that it is mostly there in time, and the pointer over one still on its way shows
+that it is coming. The HTML elsewhere, as `as_raw_html()` gives it or an app shows it, holds the
+largest communities that fit, and the rest stay closed.
+
 ## Step players
 
 The last kind of interactive plot replays a process rather than showing a finished graph. A *step
@@ -463,6 +509,7 @@ plays graphs of tens of thousands of nodes (see
 | run the layout | the Layout tab, then "Capture view" for the positions |
 | turn a graph in 3D | `plot(dim=3, backend="viewer")`, or the Layout tab's Dimensions, then a drag |
 | draw a summary of a large graph | `reduce=`, such as `reduce="communities"` |
+| zoom into a summary | `reduce={"to": "communities", "open": True}`, then the wheel, or a click on a community |
 | draw what the viewer shows as a figure | "Copy as code", "Capture view", `view=` and `filters=`, with `backend="svg"` or `"png"` |
 | keep the viewer by a figure | `explore=True` |
 | read and set the viewer's state | the plot's `selection`, `view` and `filters`, `on_change()`, and `widget` |
