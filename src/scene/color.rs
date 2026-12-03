@@ -30,8 +30,12 @@ fn to_hex(rgb: [i64; 3]) -> String {
 }
 
 fn srgb_to_oklab(hex: &str) -> PyResult<[f64; 3]> {
-    let [r, g, b] = channels(hex)?.map(|v| {
-        let c = v as f64 / 255.0;
+    Ok(oklab(channels(hex)?.map(|v| v as f64 / 255.0)))
+}
+
+/// The OKLab of a color's red, green and blue, from 0 to 1
+pub fn oklab(rgb: [f64; 3]) -> [f64; 3] {
+    let [r, g, b] = rgb.map(|c| {
         if c <= 0.04045 {
             c / 12.92
         } else {
@@ -41,11 +45,11 @@ fn srgb_to_oklab(hex: &str) -> PyResult<[f64; 3]> {
     let l_ = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).powf(1.0 / 3.0);
     let m_ = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).powf(1.0 / 3.0);
     let s_ = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).powf(1.0 / 3.0);
-    Ok([
+    [
         0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
         1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
         0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_,
-    ])
+    ]
 }
 
 fn oklab_to_srgb([l, a, b]: [f64; 3]) -> String {
