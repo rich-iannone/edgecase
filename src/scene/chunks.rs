@@ -294,6 +294,19 @@ impl LevelHost {
         Ok(out)
     }
 
+    /// Lay out the pieces of `blocks` (each drawn), and those of the blocks that hold them, a
+    /// level of the tree at a time and across the threads, as `chunks()` lays them all out, so
+    /// that their chunks are then only built; those laid out already stay as they are
+    fn lay(&mut self, py: Python<'_>, blocks: Vec<usize>) -> PyResult<()> {
+        for &b in &blocks {
+            self.check_drawn(b)?;
+        }
+        let tree = self.tree.clone_ref(py).into_bound(py).borrow();
+        let tree_ref: &BlockTree = &tree;
+        py.allow_threads(|| self.placer.lay_these(tree_ref, &blocks));
+        Ok(())
+    }
+
     /// The members' table (see above), or None where nothing reaches the members
     fn members<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyBytes>> {
         self.members.as_ref().map(|t| PyBytes::new(py, t))
