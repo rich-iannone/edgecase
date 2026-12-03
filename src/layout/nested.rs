@@ -16,6 +16,10 @@
 //!   border, about the middle of its bounds, and overlapping children are pushed apart (with a
 //!   gap of `GAP` of their radii), in a few rounds.
 //!
+//! In 3D, a block is a sphere, and its piece is laid out in 3D and fitted inside it the same way
+//! (the children's sizes still by area, as the 3D summary's are, so that a sphere seen from
+//! afar is covered as a disc is).
+//!
 //! A piece's positions are relative to its block's disc, its middle at the origin and its radius
 //! 1, so the levels agree wherever the block is drawn. They depend on the tree, the top level's
 //! places and the seed alone, whatever the number of threads. A top block of radius 0 isn't
@@ -29,7 +33,7 @@ use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 use super::forces::Forces;
-use super::multilevel::{anchored_layout, Options};
+use super::multilevel::{anchored_layout, direction, Options};
 use super::overlap::push_apart;
 use crate::algorithms::levels::{BlockTree, NONE};
 
@@ -67,12 +71,16 @@ pub const PIECE_FORCES: Forces = Forces {
 };
 
 /// Each block's children's places in its disc: those of block `b`'s piece (its child blocks,
-/// then its child nodes) are `offsets[b]..offsets[b + 1]`, each its middle and radius
+/// then its child nodes) are `offsets[b]..offsets[b + 1]`, each its middle (its `z` 0 in 2D)
+/// and radius
 pub struct Positions {
     pub offsets: Vec<usize>,
-    pub at: Vec<[f64; 2]>,
+    pub at: Vec<[f64; 3]>,
     pub radius: Vec<f64>,
 }
+
+/// A block's disc (or sphere, in 3D): its middle and radius
+pub type Disc = ([f64; 3], f64);
 
 /// The seed of block `b`'s layout, from the tree's (SplitMix64's mix of the two)
 fn block_seed(seed: u64, b: usize) -> u64 {
@@ -83,10 +91,10 @@ fn block_seed(seed: u64, b: usize) -> u64 {
 }
 
 /// The positions of every piece of `tree`, its top blocks' discs at the middles and radii of
-/// `top` (in the order of `tree.top`, in any units), the pieces laid out under `forces` from
-/// `seed`
-pub fn place(tree: &BlockTree, top: &[([f64; 2], f64)], forces: Forces, seed: u64) -> Positions {
-    let mut placer = Placer::new(tree, top, forces, seed);
+/// `top` (in the order of `tree.top`, in any units), the pieces laid out in `dim` dimensions
+/// (2 or 3) under `forces` from `seed`
+pub fn place(tree: &BlockTree, top: &[Disc], dim: usize, forces: Forces, seed: u64) -> Positions {
+    let mut placer = Placer::new(tree, top, dim, forces, seed);
     placer.lay_all(tree);
     placer.out
 }
@@ -95,32 +103,34 @@ pub fn place(tree: &BlockTree, top: &[([f64; 2], f64)], forces: Forces, seed: u6
 /// a piece's places are the same either way, since they depend on those of the levels above it
 /// alone. Each method takes the tree that it was made for.
 pub struct Placer {
+    dim: usize,
     forces: Forces,
     seed: u64,
     out: Positions,
     // Each block's disc in the top level's units, once its parent's piece is laid out
-    disc: Vec<([f64; 2], f64)>,
+    disc: Vec<Disc>,
     laid: Vec<bool>,
 }
 
 impl Placer {
     /// For the pieces of `tree`, its top blocks' discs at `top`, as `place()` takes them
-    pub fn new(tree: &BlockTree, top: &[([f64; 2], f64)], forces: Forces, seed: u64) -> Self {
+    pub fn new(tree: &BlockTree, top: &[Disc], dim: usize, forces: Forces, seed: u64) -> Self {
         let m = tree.parent.len();
         let mut offsets = vec![0usize; m + 1];
         for b in 0..m {
             let piece = &tree.pieces[b];
             offsets[b + 1] = offsets[b] + piece.blocks.len() + piece.nodes.len();
         }
-        let mut disc = vec![([0.0; 2], 0.0); m];
+        let mut disc = vec![([0.0; 3], 0.0); m];
         for (&t, &d) in tree.top.iter().zip(top) {
             disc[t] = d;
         }
         Placer {
+            dim,
             forces,
             seed,
             out: Positions {
-                at: vec![[0.0; 2]; offsets[m]],
+                at: vec![[0.0; 3]; offsets[m]],
                 radius: vec![0.0; offsets[m]],
                 offsets,
             },
@@ -130,20 +140,23 @@ impl Placer {
     }
 
     /// Block `b`'s piece laid out, its parent's laid out already
-    fn piece(&self, tree: &BlockTree, b: usize) -> (Vec<[f64; 2]>, Vec<f64>) {
+    fn piece(&self, tree: &BlockTree, b: usize) -> (Vec<[f64; 3]>, Vec<f64>) {
         let seed = block_seed(self.seed, b);
-        lay_piece(tree, b, &self.disc, &self.out, self.forces, seed)
+        if self.dim == 3 {
+            lay_piece::<3>(tree, b, &self.disc, &self.out, self.forces, seed)
+        } else {
+            lay_piece::<2>(tree, b, &self.disc, &self.out, self.forces, seed)
+        }
     }
 
     /// Block `b`'s piece as laid out, which places its child blocks' discs
-    fn keep(&mut self, tree: &BlockTree, b: usize, (at, radius): (Vec<[f64; 2]>, Vec<f64>)) {
+    fn keep(&mut self, tree: &BlockTree, b: usize, (at, radius): (Vec<[f64; 3]>, Vec<f64>)) {
         let start = self.out.offsets[b];
         self.out.at[start..start + at.len()].copy_from_slice(&at);
         self.out.radius[start..start + radius.len()].copy_from_slice(&radius);
         let (middle, r) = self.disc[b];
         for (i, &c) in tree.pieces[b].blocks.iter().enumerate() {
-            let p = [middle[0] + r * at[i][0], middle[1] + r * at[i][1]];
-            self.disc[c] = (p, r * radius[i]);
+            self.disc[c] = (at_in(middle, r, at[i]), r * radius[i]);
         }
         self.laid[b] = true;
     }
@@ -193,14 +206,14 @@ impl Placer {
 
     /// The places of block `b`'s children in its disc (as `Positions` has them), once its
     /// piece is laid out
-    pub fn children(&self, b: usize) -> (&[[f64; 2]], &[f64]) {
+    pub fn children(&self, b: usize) -> (&[[f64; 3]], &[f64]) {
         let (lo, hi) = (self.out.offsets[b], self.out.offsets[b + 1]);
         (&self.out.at[lo..hi], &self.out.radius[lo..hi])
     }
 
     /// Block `b`'s disc, its middle and radius in the top level's units, once its parent's
     /// piece is laid out
-    pub fn disc(&self, b: usize) -> ([f64; 2], f64) {
+    pub fn disc(&self, b: usize) -> Disc {
         self.disc[b]
     }
 
@@ -260,21 +273,51 @@ fn across_threads<T: Send>(work: &[usize], lay: impl Fn(usize) -> T + Sync) -> V
         .collect()
 }
 
-/// The places of block `b`'s children in its disc, with `disc` and `placed` holding those of
-/// the levels above it
-fn lay_piece(
+/// The point at `at` in the disc of `middle` and radius `r`
+fn at_in(middle: [f64; 3], r: f64, at: [f64; 3]) -> [f64; 3] {
+    [
+        middle[0] + r * at[0],
+        middle[1] + r * at[1],
+        middle[2] + r * at[2],
+    ]
+}
+
+/// The length of `u` (by `hypot()` in 2D, as before 3D)
+fn length<const D: usize>(u: &[f64; D]) -> f64 {
+    if D == 2 {
+        u[0].hypot(u[1])
+    } else {
+        u.iter().map(|x| x * x).sum::<f64>().sqrt()
+    }
+}
+
+/// A direction at random, for the fit to push two children at the same point apart
+fn way<const D: usize>(rng: &mut ChaCha8Rng) -> [f64; D] {
+    if D == 2 {
+        let angle = rng.gen_range(0.0..std::f64::consts::TAU);
+        let mut u = [0.0; D];
+        (u[0], u[1]) = (angle.cos(), angle.sin());
+        u
+    } else {
+        direction::<D>(rng)
+    }
+}
+
+/// The places of block `b`'s children in its disc, laid out in `D` dimensions, with `disc` and
+/// `placed` holding those of the levels above it
+fn lay_piece<const D: usize>(
     tree: &BlockTree,
     b: usize,
-    disc: &[([f64; 2], f64)],
+    disc: &[Disc],
     placed: &Positions,
     forces: Forces,
     seed: u64,
-) -> (Vec<[f64; 2]>, Vec<f64>) {
+) -> (Vec<[f64; 3]>, Vec<f64>) {
     let piece = &tree.pieces[b];
     let nb = piece.blocks.len();
     let k = nb + piece.nodes.len();
     if disc[b].1 == 0.0 {
-        return (vec![[0.0; 2]; k], vec![0.0; k]);
+        return (vec![[0.0; 3]; k], vec![0.0; k]);
     }
     let total = tree.sizes[b].max(1) as f64;
     let reach = 1.0 - BORDER;
@@ -289,7 +332,7 @@ fn lay_piece(
         })
         .collect();
     if k < 2 {
-        return (vec![[0.0; 2]; k], radius);
+        return (vec![[0.0; 3]; k], radius);
     }
 
     let (mut src, mut tgt) = (Vec::new(), Vec::new());
@@ -306,7 +349,7 @@ fn lay_piece(
     // Where what each child links to outside is, as of this level: a block that holds `b`
     // (whose node children are placed, but not where in it the rest are) is no direction
     let holds_b = |x: usize| x <= b && b < tree.ends[x];
-    let where_is = |block: usize, node: usize| -> Option<[f64; 2]> {
+    let where_is = |block: usize, node: usize| -> Option<[f64; 3]> {
         if holds_b(block) {
             if node == NONE {
                 return None;
@@ -315,7 +358,7 @@ fn lay_piece(
             let i = home.nodes.binary_search(&node).ok()?;
             let at = placed.at[placed.offsets[block] + home.blocks.len() + i];
             let (middle, r) = disc[block];
-            return Some([middle[0] + r * at[0], middle[1] + r * at[1]]);
+            return Some(at_in(middle, r, at));
         }
         let mut o = block;
         while tree.parent[o] != NONE && !holds_b(tree.parent[o]) {
@@ -325,19 +368,20 @@ fn lay_piece(
     };
     let middle = disc[b].0;
     let mut placed_links = vec![0.0; k];
-    let mut toward = vec![[0.0; 2]; k];
+    let mut toward = vec![[0.0; D]; k];
     for &(c, block, node, from, into) in &piece.outside {
         let w = (from + into) as f64;
         links[c] += w;
         let Some(p) = where_is(block, node) else {
             continue;
         };
-        let u = [p[0] - middle[0], p[1] - middle[1]];
-        let l = u[0].hypot(u[1]);
+        let u: [f64; D] = std::array::from_fn(|d| p[d] - middle[d]);
+        let l = length(&u);
         if l > 0.0 {
             placed_links[c] += w;
-            toward[c][0] += w * u[0] / l;
-            toward[c][1] += w * u[1] / l;
+            for d in 0..D {
+                toward[c][d] += w * u[d] / l;
+            }
         }
     }
     let mut share = vec![0.0; k];
@@ -352,7 +396,7 @@ fn lay_piece(
         .any(|&s| s > 0.0)
         .then_some((&share[..], &toward[..], ANCHOR));
 
-    let layout = anchored_layout::<2>(
+    let layout = anchored_layout::<D>(
         k,
         &src,
         &tgt,
@@ -366,49 +410,54 @@ fn lay_piece(
         Options::default(),
     );
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    (fit(layout.pos, &radius, reach, &mut rng), radius)
+    let at = fit(layout.pos, &radius, reach, &mut rng)
+        .into_iter()
+        .map(|p| std::array::from_fn(|d| if d < D { p[d] } else { 0.0 }))
+        .collect();
+    (at, radius)
 }
 
 /// The positions `pos` (in a layout's units) scaled about the middle of their bounds to put
-/// circles of `radius` at them inside the disc of radius `reach` about the origin, those that
-/// overlap pushed apart first in `ROUNDS` rounds (`rng` picking the way to push two at a point)
-fn fit(pos: Vec<[f64; 2]>, radius: &[f64], reach: f64, rng: &mut ChaCha8Rng) -> Vec<[f64; 2]> {
-    let (mut xs, mut ys): (Vec<f64>, Vec<f64>) = pos.into_iter().map(|p| (p[0], p[1])).unzip();
-    let order: Vec<usize> = (0..xs.len()).collect();
-    let mut angle = || Ok::<f64, Infallible>(rng.gen_range(0.0..std::f64::consts::TAU));
+/// circles (or balls) of `radius` at them inside the one of radius `reach` about the origin, those
+/// that overlap pushed apart first in `ROUNDS` rounds (`rng` picking the way to push two at a
+/// point)
+fn fit<const D: usize>(
+    mut pos: Vec<[f64; D]>,
+    radius: &[f64],
+    reach: f64,
+    rng: &mut ChaCha8Rng,
+) -> Vec<[f64; D]> {
+    let order: Vec<usize> = (0..pos.len()).collect();
+    let mut pick = || Ok::<[f64; D], Infallible>(way::<D>(rng));
     let mut round = 0;
     loop {
-        let bounds = |v: &[f64]| {
-            let (lo, hi) = v
+        let middle: [f64; D] = std::array::from_fn(|d| {
+            let (lo, hi) = pos
                 .iter()
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &x| {
-                    (lo.min(x), hi.max(x))
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                    (lo.min(p[d]), hi.max(p[d]))
                 });
             (lo + hi) / 2.0
-        };
-        let middle = [bounds(&xs), bounds(&ys)];
+        });
         let mut scale = f64::INFINITY;
-        for i in 0..xs.len() {
-            let d = (xs[i] - middle[0]).hypot(ys[i] - middle[1]);
+        for (p, r) in pos.iter().zip(radius) {
+            let d = length(&std::array::from_fn::<f64, D, _>(|e| p[e] - middle[e]));
             if d > 0.0 {
-                scale = scale.min((reach - radius[i]) / d);
+                scale = scale.min((reach - r) / d);
             }
         }
         if !scale.is_finite() {
             scale = 1.0;
         }
         if round == ROUNDS {
-            return xs
+            return pos
                 .iter()
-                .zip(&ys)
-                .map(|(&x, &y)| [(x - middle[0]) * scale, (y - middle[1]) * scale])
+                .map(|p| std::array::from_fn(|d| (p[d] - middle[d]) * scale))
                 .collect();
         }
         let radii: Vec<f64> = radius.iter().map(|r| r / scale * (1.0 + GAP)).collect();
         let cell = 2.2 * radii.iter().copied().fold(f64::MIN_POSITIVE, f64::max);
-        let Ok(()) = push_apart(
-            &mut xs, &mut ys, &radii, &order, 0.0, PASSES, cell, &mut angle,
-        );
+        let Ok(()) = push_apart(&mut pos, &radii, &order, 0.0, PASSES, cell, &mut pick);
         round += 1;
     }
 }
@@ -444,12 +493,17 @@ mod tests {
         let pairs = row(6, 20, 3);
         let top_of: Vec<usize> = (0..120).map(|v| v / 40).collect();
         let tree = build(&top_of, 3, &[], &pairs, false, 25, 1.0);
-        let top = [([0.0, 0.0], 10.0), ([30.0, 0.0], 10.0), ([60.0, 0.0], 10.0)];
-        let out = place(&tree, &top, PIECE_FORCES, 7);
+        let top = [
+            ([0.0; 3], 10.0),
+            ([30.0, 0.0, 0.0], 10.0),
+            ([60.0, 0.0, 0.0], 10.0),
+        ];
+        let out = place(&tree, &top, 2, PIECE_FORCES, 7);
         for b in 0..tree.parent.len() {
             let (lo, hi) = (out.offsets[b], out.offsets[b + 1]);
             for i in lo..hi {
-                let [x, y] = out.at[i];
+                let [x, y, z] = out.at[i];
+                assert_eq!(z, 0.0);
                 assert!(x.hypot(y) + out.radius[i] <= 1.0 - BORDER + 1e-9, "{b} {i}");
                 for j in lo..i {
                     let d = (x - out.at[j][0]).hypot(y - out.at[j][1]);
@@ -461,9 +515,9 @@ mod tests {
             assert!((area - COVER * (1.0 - BORDER).powi(2)).abs() < 1e-9, "{b}");
         }
         // The same each time, and another seed gives another layout
-        let again = place(&tree, &top, PIECE_FORCES, 7);
+        let again = place(&tree, &top, 2, PIECE_FORCES, 7);
         assert_eq!(out.at, again.at);
-        assert_ne!(out.at, place(&tree, &top, PIECE_FORCES, 8).at);
+        assert_ne!(out.at, place(&tree, &top, 2, PIECE_FORCES, 8).at);
     }
 
     #[test]
@@ -471,10 +525,14 @@ mod tests {
         let pairs = row(6, 20, 3);
         let top_of: Vec<usize> = (0..120).map(|v| v / 40).collect();
         let tree = build(&top_of, 3, &[], &pairs, false, 25, 1.0);
-        let top = [([0.0, 0.0], 10.0), ([30.0, 0.0], 10.0), ([60.0, 0.0], 10.0)];
-        let out = place(&tree, &top, PIECE_FORCES, 7);
+        let top = [
+            ([0.0; 3], 10.0),
+            ([30.0, 0.0, 0.0], 10.0),
+            ([60.0, 0.0, 0.0], 10.0),
+        ];
+        let out = place(&tree, &top, 2, PIECE_FORCES, 7);
         // The deepest block first, which lays out the blocks that hold it
-        let mut placer = Placer::new(&tree, &top, PIECE_FORCES, 7);
+        let mut placer = Placer::new(&tree, &top, 2, PIECE_FORCES, 7);
         let deepest = tree.parent.len() - 1;
         assert_ne!(tree.parent[deepest], NONE);
         placer.lay(&tree, deepest);
@@ -486,7 +544,7 @@ mod tests {
             assert_eq!(radius, &out.radius[lo..hi], "{b}");
         }
         // Those left, laid out all at once after some
-        let mut placer = Placer::new(&tree, &top, PIECE_FORCES, 7);
+        let mut placer = Placer::new(&tree, &top, 2, PIECE_FORCES, 7);
         placer.lay(&tree, deepest);
         placer.lay_all(&tree);
         assert_eq!(placer.positions().at, out.at);
@@ -500,8 +558,8 @@ mod tests {
         let pairs = row(4, 20, 5);
         let top_of: Vec<usize> = (0..80).map(|v| v / 40).collect();
         let tree = build(&top_of, 2, &[], &pairs, false, 25, 1.0);
-        let top = [([-20.0, 0.0], 10.0), ([20.0, 0.0], 10.0)];
-        let out = place(&tree, &top, PIECE_FORCES, 1);
+        let top = [([-20.0, 0.0, 0.0], 10.0), ([20.0, 0.0, 0.0], 10.0)];
+        let out = place(&tree, &top, 2, PIECE_FORCES, 1);
         // The clique of each top block that links across, by its lowest node
         let x_of = |b: usize, node: usize| {
             let piece = &tree.pieces[b];
@@ -537,26 +595,90 @@ mod tests {
         let tree = build(&top_of, 2, &[], &pairs, false, 25, 1.0);
         let (left, right) = (tree.top[0], tree.top[1]);
         // The right one undrawn, and with it at the left one's middle, where it is no direction
+        let left_disc = ([-20.0, 0.0, 0.0], 10.0);
         let out = place(
             &tree,
-            &[([-20.0, 0.0], 10.0), ([20.0, 0.0], 0.0)],
+            &[left_disc, ([20.0, 0.0, 0.0], 0.0)],
+            2,
             PIECE_FORCES,
             1,
         );
-        let at_middle = place(
-            &tree,
-            &[([-20.0, 0.0], 10.0), ([-20.0, 0.0], 10.0)],
-            PIECE_FORCES,
-            1,
-        );
+        let at_middle = place(&tree, &[left_disc, left_disc], 2, PIECE_FORCES, 1);
         for b in right..tree.ends[right] {
             let (lo, hi) = (out.offsets[b], out.offsets[b + 1]);
             assert!(out.radius[lo..hi].iter().all(|&r| r == 0.0));
-            assert!(out.at[lo..hi].iter().all(|&p| p == [0.0, 0.0]));
+            assert!(out.at[lo..hi].iter().all(|&p| p == [0.0; 3]));
         }
         // The left one's own piece is pulled by neither
         let (lo, hi) = (out.offsets[left], out.offsets[left + 1]);
         assert_eq!(out.at[lo..hi], at_middle.at[lo..hi]);
         assert!(out.radius[lo..hi].iter().all(|&r| r > 0.0));
+    }
+
+    #[test]
+    fn test_children_fit_their_sphere_apart_in_3d() {
+        let pairs = row(6, 20, 3);
+        let top_of: Vec<usize> = (0..120).map(|v| v / 40).collect();
+        let tree = build(&top_of, 3, &[], &pairs, false, 25, 1.0);
+        let top = [
+            ([0.0; 3], 10.0),
+            ([30.0, 0.0, 5.0], 10.0),
+            ([60.0, 0.0, -5.0], 10.0),
+        ];
+        let out = place(&tree, &top, 3, PIECE_FORCES, 7);
+        let dist = |p: [f64; 3], q: [f64; 3]| {
+            ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
+        };
+        let mut deep = 0.0_f64;
+        for b in 0..tree.parent.len() {
+            let (lo, hi) = (out.offsets[b], out.offsets[b + 1]);
+            for i in lo..hi {
+                let p = out.at[i];
+                deep = deep.max(p[2].abs());
+                assert!(
+                    dist(p, [0.0; 3]) + out.radius[i] <= 1.0 - BORDER + 1e-9,
+                    "{b} {i}"
+                );
+                for j in lo..i {
+                    let d = dist(p, out.at[j]);
+                    assert!(d >= (out.radius[i] + out.radius[j]) * 0.99, "{b} {i} {j}");
+                }
+            }
+            // The sizes are by area, as in 2D
+            let area: f64 = out.radius[lo..hi].iter().map(|r| r * r).sum();
+            assert!((area - COVER * (1.0 - BORDER).powi(2)).abs() < 1e-9, "{b}");
+        }
+        // Laid out in depth, the same each time
+        assert!(deep > 0.1, "{deep}");
+        assert_eq!(out.at, place(&tree, &top, 3, PIECE_FORCES, 7).at);
+        // One at a time, as placed
+        let mut placer = Placer::new(&tree, &top, 3, PIECE_FORCES, 7);
+        for b in (0..tree.parent.len()).rev() {
+            placer.lay(&tree, b);
+            let (lo, hi) = (out.offsets[b], out.offsets[b + 1]);
+            assert_eq!(placer.children(b).0, &out.at[lo..hi], "{b}");
+        }
+    }
+
+    #[test]
+    fn test_children_sit_on_the_side_of_what_they_link_to_in_3d() {
+        // Two top spheres one behind the other, the cliques that link across nearest
+        let pairs = row(4, 20, 5);
+        let top_of: Vec<usize> = (0..80).map(|v| v / 40).collect();
+        let tree = build(&top_of, 2, &[], &pairs, false, 25, 1.0);
+        let top = [([0.0, 0.0, -20.0], 10.0), ([0.0, 0.0, 20.0], 10.0)];
+        let out = place(&tree, &top, 3, PIECE_FORCES, 1);
+        let z_of = |b: usize, node: usize| {
+            let piece = &tree.pieces[b];
+            let i = piece
+                .blocks
+                .iter()
+                .position(|&c| tree.pieces[c].nodes.contains(&node))
+                .unwrap();
+            out.at[out.offsets[b] + i][2]
+        };
+        let (front, back) = (tree.top[0], tree.top[1]);
+        assert!(z_of(front, 20) > z_of(front, 0));
+        assert!(z_of(back, 40) < z_of(back, 60));
     }
 }
