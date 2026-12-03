@@ -1355,13 +1355,23 @@ function who(s, k) {
   return ["n", c.node_id[k - s.first.get(b) - c.header.blocks]];
 }
 const out = cases.map((open) => {
-  const s = levelScene(data, levels, tree, new Map(open), { width: 2, color: 0, opacity: 0.5, bow: 0 });
+  const look = { width: 2, color: 0, opacity: 0.5, bow: 0 };
+  const s = levelScene(data, levels, tree, new Map(open), look);
   placeLevels(s, new Map(open));
   const edges = Array.from(s.src, (a, q) => [who(s, a), who(s, s.tgt[q]), s.links[q], s.edgeBase[q], s.kinds[q],
     s.opacity[q], s.gain[q], s.src[q], s.tgt[q]]);
   const col = (c) => Array.from(c);
+  // Made a slice at a time, the same, though the blocks open change as it is made
+  const live = new Map(open), steps = levelSteps(data, levels, tree, live, look);
+  let step = steps.next(), slices = 1;
+  live.clear();
+  for (; !step.done; slices++) step = steps.next();
+  const t = step.value;
+  placeLevels(t, new Map(open));
+  const same = ["src", "tgt", "links", "edgeBase", "kinds", "gain", "opacity", "up", "block", "x", "y", "r", "rel", "hidden"]
+    .every((k) => String(col(s[k])) === String(col(t[k])));
   return { edges, n: s.header.nodes, up: col(s.up), block: col(s.block), x: col(s.x), y: col(s.y), r: col(s.r),
-    rel: col(s.rel), hidden: col(s.hidden) };
+    rel: col(s.rel), hidden: col(s.hidden), same, slices, blocks: [...s.blocks], moving: [...s.moving] };
 });
 const wants = views.map(([v, pinned, shut, open]) => {
   const closed = new Set(shut), want = levelWant(data, levels, v, new Set(pinned), closed, new Map(open));
@@ -1385,7 +1395,10 @@ const want = levelWant(data, levels, views[0][0], new Set(drawable), new Set(), 
 const e = levelScene(data, levels, tree, all, { width: 2, color: 0, opacity: 0.5, bow: 0, empty, muted: [7, 8] });
 const empties = { want: [...want], drawable, block: Array.from(e.block), fill: Array.from(e.fill), border: Array.from(e.border),
   edges: Array.from(e.src, (a, q) => [a, e.tgt[q], e.edgeBase[q], e.gain[q]]) };
-console.log(JSON.stringify({ out, wants, hides, empties }));
+// How near to opening a block is asked for ahead, by its size
+const ahead = [0, 2000, 2000 * 10 ** 0.5, 20000, 1e6].map(aheadAt);
+const pieces = drawable.map((b) => [pieceSize(levels, b), levels.chunk(b).header.children]);
+console.log(JSON.stringify({ out, wants, hides, empties, ahead, pieces }));
 """  # noqa: E501
 
 
@@ -1476,12 +1489,16 @@ def _open_script(path, tail):
         ("const LEVELS_ASKED = ", ";\n"),
         ("const fromBase64 = (text) => {", "\n};\n"),
         ("function shuffled(m) {", "\n}\n"),
+        ("function* shuffling(m) {", "\n}\n"),
     ]:
         at = js.index(start)
         parts.append(js[at : js.index(end, at) + len(end)])
-    # From the constants of opening to `placeLevels()`
+    # From the constants of opening to `placeLevels()`, the scenes made in slices of a few nodes
+    # or edges
     at = js.index("const OPEN_PX = ")
-    parts.append(js[at : js.index("\n}\n", js.index("function placeLevels(")) + 3])
+    opening = js[at : js.index("\n}\n", js.index("function placeLevels(")) + 3]
+    assert "SLICE_WORK = 4096," in opening
+    parts.append(opening.replace("SLICE_WORK = 4096,", "SLICE_WORK = 7,"))
     path.write_text("".join(parts).replace("export ", "") + tail)
     return path
 
@@ -1559,6 +1576,11 @@ def test_a_summarys_blocks_open_with_each_edge_drawn_once(tmp_path, monkeypatch)
                     assert (own >= 0) == top
                     if not top and (kind == tag or kind == 3):
                         assert links == want[pair]
+            # The same made in slices, and with the blocks moving that aren't open all the way,
+            # or are in one that isn't
+            assert got["same"] and got["slices"] > 1
+            assert sorted(got["blocks"]) == sorted(case)
+            assert set(got["moving"]) == set(case) - steady
             # The children where their parents' discs open, and the discs open faded
             up, block, xs, ys, rs, rel = (got[k] for k in ("up", "block", "x", "y", "r", "rel"))
             grown = [1.0] * got["n"]
@@ -1586,6 +1608,11 @@ def test_a_summarys_blocks_open_with_each_edge_drawn_once(tmp_path, monkeypatch)
         assert b0 in pinned and set(pinned) == {b0}
         assert b0 not in shut100 and left100 == [b0] and left20 == [] and b0 not in shut20
         assert b0 not in away
+        # Asked for ahead at half of 64 pixels, and a block whose piece has more than 2,000
+        # children further ahead, at a quarter for 20,000 and more, its children told from the
+        # sizes
+        assert out["ahead"] == pytest.approx([32, 32, 32 / 2**0.5, 16, 16])
+        assert all(size == children for size, children in out["pieces"])
         # The members that the filters hide are hidden, and the edges to them drawn clear
         hides = out["hides"]
         member, hidden = hides["member"], hides["hidden"]
