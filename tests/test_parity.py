@@ -458,3 +458,58 @@ def test_the_legends_line_of_more_shows_and_hides_the_rest(page, tmp_path):
     assert sorted(page.evaluate(OFF)) == list(range(1, 12))
     args = _run(page.evaluate(CODE), graph)
     assert args["filters"] == [{"attr": "kind", "of": "nodes", "values": rest}]
+
+
+# Once a summary's blocks that open are open all the way, with none of their chunks on its way;
+# and what is open, the scene's nodes and each open block's tooltips
+OPENED = """() => {
+  const v = document.querySelector("ec-graph")?.viewer;
+  if (!v || v.renderer.compiling || !v.opening.opened.size) return false;
+  const levels = v.levels, all = [...Array(levels.blocks).keys()];
+  return [...v.opening.opened.values()].every((q) => q >= 1) && !all.some((b) => levels.loading(b));
+}"""
+OPEN_STATE = """async () => {
+  const v = document.querySelector("ec-graph").viewer;
+  const opened = [...v.opening.opened.keys()].sort((a, b) => a - b);
+  const tips = await Promise.all(opened.map((b) => v.levels.tips(b)));
+  return { opened, nodes: v.opening.scene().header.nodes, tips, ready: v.levels.members().ready };
+}"""
+
+
+def test_a_saved_page_opens_its_blocks_from_the_files_beside_it(page, tmp_path, monkeypatch):
+    # Not a drawing either: past what the page holds, the levels are in files beside it, which
+    # the viewer opens the blocks from, from the file system, drawing them as the page that
+    # holds them all does
+    from edgecase import svg_renderer
+
+    from tests.test_reduction import _regions
+
+    graph = _regions()
+    reduce = {"to": "communities", "open": True, "by": ["region", "group"]}
+    kw = {"reduce": reduce, "seed": 1, "theme": "light", "color_by": "group"}
+    kw["view"] = {"open": ["r0", ["r1", "5"]]}
+    plot = graph.plot(backend="viewer", **kw)
+    page_bytes = svg_renderer.NOTEBOOK_BYTES_MAX - plot._levels._budget
+    plot.save(str(tmp_path / "all.html"))
+    monkeypatch.setattr(svg_renderer, "NOTEBOOK_BYTES_MAX", page_bytes)
+    hosted = graph.plot(backend="viewer", **kw)
+    assert hosted._levels.hosted
+    hosted.save(str(tmp_path / "a plot.html"))
+    asked = []
+    page.on("request", lambda r: asked.append(r.url) if "_files/" in r.url else None)
+    seen = {}
+    for name in ("all.html", "a plot.html"):
+        page.goto((tmp_path / name).as_uri())
+        page.wait_for_function(OPENED, timeout=30_000)
+        page.evaluate(SETTLE)
+        page.wait_for_function(OPENED, timeout=30_000)
+        seen[name] = (page.evaluate(OPEN_STATE), page.locator("ec-graph").screenshot())
+    state, image = seen["a plot.html"]
+    assert state == seen["all.html"][0] and len(state["opened"]) == 3 and state["ready"]
+    assert all(state["tips"])
+    assert image == seen["all.html"][1]
+    # The blocks opened, and the members' table, each asked for once, as this page's
+    v = re.search(r'"v":"([0-9a-f]{12})"', (tmp_path / "a plot.html").read_text()).group(1)
+    files = sorted(url.rsplit("/", 1)[1] for url in asked)
+    want = sorted([f"level-{b}.js?v={v}" for b in state["opened"]] + [f"members.js?v={v}"])
+    assert files == want
