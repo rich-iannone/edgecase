@@ -6,6 +6,7 @@ mod chunks;
 mod color;
 mod css;
 mod geometry;
+mod groups;
 mod highlight;
 mod labels;
 mod opened;
@@ -29,7 +30,7 @@ pub use tips::{tooltip_attrs, tooltip_table};
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyDict};
 
 #[derive(Default)]
 struct Nodes {
@@ -107,7 +108,7 @@ impl Edges {
 /// attributes that its Filter tab filters by, and the groups that the Layout tab's cluster force
 /// pulls together: an attribute's name and each node's group (from 1, 0 for none), those of
 /// `plot(forces={"cluster_by": ...})`, or with a categorical `color_by=`, its values' (each
-/// one's place among them sorted plus 1)
+/// one's place among them sorted plus 1), with the values' names in the groups' order
 struct Controls {
     node_size: f64,
     edge_width: f64,
@@ -115,7 +116,7 @@ struct Controls {
     highlight: Option<(Vec<u8>, Vec<f64>)>,
     selection: Selection,
     filters: Vec<Filter>,
-    cluster: Option<(String, Vec<u32>)>,
+    cluster: Option<(String, Vec<u32>, Vec<String>)>,
 }
 
 /// A numeric attribute of the nodes or of the edges (`edges`), for the viewer's filters: its
@@ -315,6 +316,9 @@ pub struct Scene {
     levels: Option<serde_json::Value>,
     members: Option<Members>,
     opening: Option<Opening>,
+    /// For the viewer of a large graph, the groups that it draws as one stand-in each where they
+    /// are small on screen (see `groups.rs`)
+    groups: Option<groups::Groups>,
 }
 
 #[pymethods]
@@ -375,6 +379,7 @@ impl Scene {
             levels: None,
             members: None,
             opening: None,
+            groups: None,
         }
     }
 
@@ -396,6 +401,64 @@ impl Scene {
             let [x, y, z] = s.center;
             ((x, y, z), s.radius, s.yaw, s.pitch)
         })
+    }
+
+    /// For the viewer of a large graph, the groups that it draws as one stand-in each where they
+    /// are small on screen (see `groups.rs`), as the payload has them, and what the viewer works
+    /// out from them: a dict of each group's "parent" plus 1 (0 for a root), each node's group
+    /// plus 1 ("of", 0 for none), the roots' clusters ("roots"), and each group's "count",
+    /// "middle" (x, y, z, in the payload's positions), "spread", and the mean of its nodes'
+    /// "fill" and "border" in each theme ({"light": [...], "dark": [...]}), each as OKLab and an
+    /// alpha. None for a scene without them
+    #[getter]
+    fn groups<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let Some(g) = &self.groups else {
+            return Ok(None);
+        };
+        let (at, fill, border): (Vec<[f64; 3]>, _, _) = match &self.unseen {
+            Some(u) => (
+                (0..u.x.len()).map(|k| [u.x[k], u.y[k], u.z[k]]).collect(),
+                &u.fill,
+                &u.border,
+            ),
+            None => {
+                let n = &self.nodes;
+                (
+                    (0..n.x.len()).map(|k| [n.x[k], n.y[k], 0.0]).collect(),
+                    &n.fill,
+                    &n.border,
+                )
+            }
+        };
+        let stats = g.stats(&at);
+        let extra = self
+            .controls
+            .as_ref()
+            .map_or(&[][..], |c| c.selection.extra.as_slice());
+        let mut table: [Vec<[f64; 4]>; 2] = [Vec::new(), Vec::new()];
+        for (lt, dk) in self.colors.iter().chain(extra) {
+            for (theme, c) in table.iter_mut().zip([lt, dk]) {
+                let [r, g, b, a] = css::parse(c)?.map(f64::from);
+                let [l, a_, b_] = color::oklab([r, g, b]);
+                theme.push([l, a_, b_, a]);
+            }
+        }
+        let out = PyDict::new(py);
+        out.set_item("parent", &g.parent)?;
+        out.set_item("of", &g.of)?;
+        out.set_item("roots", &g.roots)?;
+        out.set_item("count", &stats.count)?;
+        out.set_item("middle", &stats.middle)?;
+        out.set_item("spread", &stats.spread)?;
+        for (name, of) in [("fill", fill), ("border", border)] {
+            let themes = PyDict::new(py);
+            for (theme, colors) in ["light", "dark"].iter().zip(&table) {
+                let colors: Vec<[f64; 4]> = of.iter().map(|&c| colors[c]).collect();
+                themes.set_item(theme, g.mean_colors(&colors, &stats.count))?;
+            }
+            out.set_item(name, themes)?;
+        }
+        Ok(Some(out))
     }
 
     /// For the viewer, the legend's swatches in the order it draws them: each one's attribute,
