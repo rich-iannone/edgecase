@@ -318,13 +318,16 @@ def open_levels(
     forces: Any,
     paths: List[List[str]],
     camera: Any,
+    turn: Any = None,
 ) -> None:
     """The levels of the summary `scene` of `graph` opened in it for SVG and images, as the
-    viewer opens them at `camera` (see `_core.open_levels()`): the blocks that `paths` names, as
-    `view=`'s `"open"` does, and those large enough on screen, laid out as `level_host()` lays
-    them out."""
+    viewer opens them at `camera` (see `_core.open_levels()`), in 3D turned by `turn`: the
+    blocks that `paths` names, as `view=`'s `"open"` does, and those large enough on screen,
+    laid out as `level_host()` lays them out."""
     drawn, names, heads, pieces = _level_args(opened, tree, forces)
-    rust.open_levels(graph._graph, scene, tree, drawn, names, heads, camera, paths, seed, pieces)
+    rust.open_levels(
+        graph._graph, scene, tree, drawn, names, heads, camera, paths, seed, pieces, turn
+    )
 
 
 def _level_args(
