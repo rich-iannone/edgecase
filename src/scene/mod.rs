@@ -148,7 +148,8 @@ struct Members {
 /// the scene's table once they're drawn; those edges' width (before the links they are for
 /// widen it), opacity and bow; the
 /// nodes' labels, which name the edges' ends in their tooltips; the most nodes or edges drawn
-/// before the SVG is lean; and the edges' tooltips, written for either
+/// before the SVG is lean; the edges' tooltips, written for either; and in 3D, the nodes as
+/// they are before the eye sees them
 struct Opening {
     nodes: usize,
     edges: usize,
@@ -162,6 +163,26 @@ struct Opening {
     texts: Vec<String>,
     lean_min: usize,
     edge_tips: tips::Written,
+    world: Option<World>,
+}
+
+/// A 3D summary that opens, as SVG or as an image, before the eye sees it, for `open_levels()`
+/// to draw at its camera: the nodes' positions in the layout, their radii and border
+/// widths before their perspective grows them, and their fills, borders and label colors
+/// before their depth fades them, as indexes of `palette`; the background, which they fade
+/// toward; and the edges' opacities before their depth fades them
+struct World {
+    x: Vec<f64>,
+    y: Vec<f64>,
+    z: Vec<f64>,
+    r: Vec<f64>,
+    border_width: Vec<f64>,
+    fill: Vec<usize>,
+    border: Vec<usize>,
+    label: Vec<usize>,
+    palette: Vec<color::Pair>,
+    surface: color::Pair,
+    opacity: Vec<f64>,
 }
 
 /// What the viewer draws a selection with, as `highlight=` would draw what is selected: the
