@@ -9,6 +9,7 @@ import gzip
 import hashlib
 import html as html_mod
 import json
+import math
 import random
 import re
 import shutil
@@ -1458,12 +1459,13 @@ def _levels_graphs():
         yield graph, {"by": ["group", "subgroup"]}
 
 
-@pytest.mark.skipif(NODE is None, reason="needs node")
-def test_a_summarys_blocks_open_with_each_edge_drawn_once(tmp_path, monkeypatch):
-    monkeypatch.setattr(reduction, "LEVEL_MAX", 5)
+def _open_script(path, tail):
+    """A script at `path` of the viewer's opening of blocks, from parsing the chunks to
+    `placeLevels()`, then `tail`."""
     js = (Path(svg_renderer.__file__).parent / "static" / "viewer.js").read_text()
     parts = []
     for start, end in [
+        ("const NEAR = ", ";\n"),
         ("const BUDGET_MIN = ", ";\n"),
         ("const at = (col, i) =>", ";\n"),
         ("function ecv1(buffer) {", "\n}\n"),
@@ -1480,7 +1482,14 @@ def test_a_summarys_blocks_open_with_each_edge_drawn_once(tmp_path, monkeypatch)
     # From the constants of opening to `placeLevels()`
     at = js.index("const OPEN_PX = ")
     parts.append(js[at : js.index("\n}\n", js.index("function placeLevels(")) + 3])
-    (script := tmp_path / "open.mjs").write_text("".join(parts).replace("export ", "") + _OPEN)
+    path.write_text("".join(parts).replace("export ", "") + tail)
+    return path
+
+
+@pytest.mark.skipif(NODE is None, reason="needs node")
+def test_a_summarys_blocks_open_with_each_edge_drawn_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(reduction, "LEVEL_MAX", 5)
+    script = _open_script(tmp_path / "open.mjs", _OPEN)
     rng = random.Random(1)
     for graph, reduce in _levels_graphs():
         reduce = {"to": "communities", "open": True, **reduce}
@@ -1555,9 +1564,9 @@ def test_a_summarys_blocks_open_with_each_edge_drawn_once(tmp_path, monkeypatch)
             grown = [1.0] * got["n"]
             for k in range(n, got["n"]):
                 u, p = up[k], case[block[up[k]]]
-                assert xs[k] == pytest.approx(xs[u] + rs[u] * rel[3 * k] * p, abs=1e-6)
-                assert ys[k] == pytest.approx(ys[u] + rs[u] * rel[3 * k + 1] * p, abs=1e-6)
-                assert rs[k] == pytest.approx(rs[u] * rel[3 * k + 2] * p, abs=1e-6)
+                assert xs[k] == pytest.approx(xs[u] + rs[u] * rel[4 * k] * p, abs=1e-6)
+                assert ys[k] == pytest.approx(ys[u] + rs[u] * rel[4 * k + 1] * p, abs=1e-6)
+                assert rs[k] == pytest.approx(rs[u] * rel[4 * k + 3] * p, abs=1e-6)
                 grown[k] = grown[u] * p
             for k, b in enumerate(block):
                 if b in case:
@@ -1610,6 +1619,99 @@ def test_a_summarys_blocks_open_with_each_edge_drawn_once(tmp_path, monkeypatch)
             assert all(parent[b] is None or parent[b] in want[: want.index(b)] for b in want)
 
 
+# A 3D summary's scene with blocks open, for each case of them: its nodes' places and their
+# parents; and the blocks wanted for each view, each with an eye
+_OPEN_3D = """
+import { readFileSync } from "node:fs";
+const { payload, index, text, cases, views } = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const data = parse(fromBase64(payload).buffer);
+data.hidden = 0;
+const script = { dataset: { index: text.at, members: text.members }, textContent: text.text };
+const levels = levelChunks(index, script), tree = levelTree(levels);
+const col = (c) => Array.from(c);
+const out = cases.map((open) => {
+  const s = levelScene(data, levels, tree, new Map(open), { width: 2, color: 0, opacity: 0.5, bow: 0 });
+  placeLevels(s, new Map(open));
+  return { n: s.header.nodes, up: col(s.up), block: col(s.block), x: col(s.x), y: col(s.y), z: col(s.z),
+    r: col(s.r), rel: col(s.rel), origin: s.origin };
+});
+const wants = views.map(([v, pinned]) => [...levelWant(data, levels, v, new Set(pinned), new Set(), new Map())]);
+console.log(JSON.stringify({ out, wants, z: col(data.z) }));
+"""  # noqa: E501
+
+
+@pytest.mark.skipif(NODE is None, reason="needs node")
+def test_a_3d_summarys_blocks_open_by_their_size_as_seen(tmp_path, monkeypatch):
+    monkeypatch.setattr(reduction, "LEVEL_MAX", 5)
+    script = _open_script(tmp_path / "open.mjs", _OPEN_3D)
+    graph = ec.les_miserables()
+    html = graph.plot(reduce={"to": "communities", "open": True}, backend="viewer", seed=1, dim=3)
+    payload, text, header, columns, chunks = _chunks_of(html._repr_html_())
+    index, n = header["levels"], header["nodes"]
+    tops = [b for b in index["top"] if b is not None and chunks[b]]
+    drawable = [b for b, chunk in enumerate(chunks) if chunk]
+    big = max(range(n), key=lambda i: columns["r"][i] if index["top"][i] is not None else -1)
+    b0 = index["top"][big]
+    x, y, z, r = (columns[c][big] for c in "xyzr")
+    # The child block of the largest top block's that is largest of those well toward the eye
+    head, part = chunks[b0]
+    j = max((j for j in range(head["blocks"]) if part["z"][j] > 0.1), key=lambda j: part["r"][j])
+    c0, rc, cz = part["block"][j], r * part["r"][j], part["z"][j]
+    child = [x + r * part["x"][j], y + r * part["y"][j], z + r * cz]
+
+    def view(target, size, dist, yaw=0.0):
+        # The eye `dist` from `target`, toward +z turned by `yaw`, and the target drawn in the
+        # middle, `size` pixels to a unit
+        turn = [math.sin(math.radians(yaw)), math.cos(math.radians(yaw)), 0.0, 1.0]
+        eye = {"target": target, "turn": turn, "eye": [0, 0, dist, dist], "root": 1}
+        return {"cx": 0, "cy": 0, "px": size, "cw": 800, "ch": 600, "eye": eye}
+
+    d = 4 * r
+    views = [
+        [view([x, y, z], 100 / r, d), []],
+        [view([x, y, z + d], 100 / r, d), []],
+        [view([x, y, z - d / 2], 40 / r, d), []],
+        [view([x, y, z - d / 2], 40 / r, d, yaw=180), []],
+        [view([x, y, z - 2 * d], 1000 / r, d), []],
+        [view([x, y, z - 2 * d], 1000 / r, d), [b0]],
+        [view(child, 80 / rc, 2 * r * cz), []],
+        [view([*child[:2], child[2] + r * cz], 80 / rc, 2 * r * cz), []],
+    ]
+    cases = [{b: 1 for b in tops}, {b: 0.5 if index["parent"][b] is None else 1 for b in drawable}]
+    arg = {"payload": payload, "index": index, "text": text, "views": views}
+    arg["cases"] = [list(c.items()) for c in cases]
+    (tmp_path / "arg.json").write_text(json.dumps(arg))
+    run = subprocess.run(
+        [NODE, script, tmp_path / "arg.json"], capture_output=True, text=True, check=True
+    )
+    out = json.loads(run.stdout)
+    # A block drawn 100 pixels across opens, and twice as far from the eye, behind the target,
+    # it is drawn 50 and stays closed; half as far, toward the eye, it is drawn 80 and opens, but
+    # not with the eye turned around, past it
+    at, far, near, turned, behind, pinned, kid, past = (set(w) for w in out["wants"])
+    assert b0 in at and b0 not in far and b0 in near and b0 not in turned
+    # Behind the eye, none opens, but for one opened by a click
+    assert not behind and pinned == {b0}
+    # A child opens by its own depth in its parent's sphere: drawn 80 there, and 53 a little
+    # behind it, as it would be there too were it at its parent's depth
+    assert {b0, c0} <= kid and b0 in past and c0 not in past
+    # The children at their places in their parents' spheres, as far as each is open
+    for case, got in zip(cases, out["out"]):
+        assert got["origin"] == [0, 0, 0]
+        assert got["z"][:n] == pytest.approx(out["z"], abs=1e-4)
+        up, block, xs, ys, zs, rs, rel = (
+            got[k] for k in ("up", "block", "x", "y", "z", "r", "rel")
+        )
+        assert got["n"] > n
+        for k in range(n, got["n"]):
+            u, p = up[k], case[block[up[k]]]
+            assert xs[k] == pytest.approx(xs[u] + rs[u] * rel[4 * k] * p, abs=1e-4)
+            assert ys[k] == pytest.approx(ys[u] + rs[u] * rel[4 * k + 1] * p, abs=1e-4)
+            assert zs[k] == pytest.approx(zs[u] + rs[u] * rel[4 * k + 2] * p, abs=1e-4)
+            assert rs[k] == pytest.approx(rs[u] * rel[4 * k + 3] * p, abs=1e-4)
+        assert any(rel[4 * k + 2] for k in range(n, got["n"]))
+
+
 def test_the_rest_of_the_viewer_knows_the_open_blocks():
     js = (Path(svg_renderer.__file__).parent / "static" / "viewer.js").read_text()
     # A member's hover shows its own tooltip, and the selection stays on the summary's nodes
@@ -1620,7 +1722,7 @@ def test_the_rest_of_the_viewer_knows_the_open_blocks():
     # A block wanted opens once its parent is open all the way
     assert "opened.get(levels.parent[b]) >= 1) moving = true;" in js
     # The simulation is off while blocks are open
-    assert "if (opened.size && !space) return;" in js and '"Off while blocks are open"' in js
+    assert "if (opened.size) return;" in js and '"Off while blocks are open"' in js
     # The view has the blocks open, and takes them back
     assert "const paths = openNames();" in js and "...open].join" in js
     assert "if (v?.open !== undefined) openTo(v.open ?? []);" in js
