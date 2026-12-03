@@ -92,7 +92,7 @@ export function parse(buffer) {
   const names = ["x", "y", "z", "r", "fill", "border", "border_width", "border_opacity", "order", "node_level",
     "src", "tgt", "color", "width", "opacity", "bow", "loop_size", "level", "base_width", "label_order",
     "label_color", "node_id", "node_id_hi", "base_fill", "base_border", "base_color", "base_label_order",
-    "node_key", "edge_key", "cluster"];
+    "node_key", "edge_key", "cluster", "node_group", "group_parent"];
   for (const f of header.filters ?? []) names.push(f.column);
   return { header, ...Object.fromEntries(names.map((name) => [name, column(name)])) };
 }
@@ -1736,6 +1736,68 @@ function fromOklab([L, A, B]) {
 function towardBg(rgb, bg, t) {
   const a = oklab(rgb), b = oklab(bg);
   return fromOklab(a.map((v, i) => v + (b[i] - v) * t));
+}
+
+// The groups of a large graph's nodes that are drawn as one stand-in each where they are small
+// on screen (see `src/scene/groups.rs`), from the payload `d`: their number, each node's group
+// plus 1 (0 for none) and each group's parent plus 1 (0 for a root), which comes before it, its
+// descendants right after it. Null for none
+function groupTree(d) {
+  const count = d.header.groups?.count;
+  if (!count) return null;
+  const whole = (col, len) => (typeof col === "number" ? new Uint32Array(len).fill(col) : col);
+  return { count, of: whole(d.node_group, d.header.nodes), parent: whole(d.group_parent, count) };
+}
+
+// Each of the groups of `tree`'s number of nodes, middle (x, y and z, 3 to a group) and spread,
+// the root of their mean squared distance from it, of the nodes at `x`, `y` and `z` (columns, a
+// number for all, or for `z`, null in 2D), as `Groups::stats()` works them out
+function groupStats(tree, x, y, z) {
+  const { count: len, of, parent } = tree;
+  const p = [x, y, z ?? 0];
+  const count = new Uint32Array(len), middle = new Float64Array(3 * len), spread = new Float64Array(len);
+  for (let k = 0; k < of.length; k++) {
+    const g = of[k] - 1;
+    if (g < 0) continue;
+    count[g]++;
+    for (let a = 0; a < 3; a++) middle[3 * g + a] += at(p[a], k);
+  }
+  // A group's descendants are after it, so each one's own sums are whole when it's reached
+  for (let g = len - 1; g >= 0; g--) {
+    const up = parent[g] - 1;
+    if (up < 0) continue;
+    count[up] += count[g];
+    for (let a = 0; a < 3; a++) middle[3 * up + a] += middle[3 * g + a];
+  }
+  for (let g = 0; g < 3 * len; g++) middle[g] /= count[Math.floor(g / 3)];
+  for (let k = 0; k < of.length; k++) {
+    for (let g = of[k] - 1; g >= 0; g = parent[g] - 1) {
+      for (let a = 0; a < 3; a++) spread[g] += (at(p[a], k) - middle[3 * g + a]) ** 2;
+    }
+  }
+  for (let g = 0; g < len; g++) spread[g] = Math.sqrt(spread[g] / count[g]);
+  return { count, middle, spread };
+}
+
+// The mean of the colors of each of the groups of `tree`'s nodes, `colors` (a column of indexes
+// of `table`, a theme's RGBA from 0 to 1, or a number for all), over `count` (as `groupStats()`
+// counts them): OKLab and an alpha, 4 to a group, as `Scene.groups` has them
+function groupColors(tree, colors, table, count) {
+  const { count: len, of, parent } = tree;
+  const lab = table.map((c) => [...oklab(c.slice(0, 3)), c[3]]);
+  const sum = new Float64Array(4 * len);
+  for (let k = 0; k < of.length; k++) {
+    const g = of[k] - 1;
+    if (g < 0) continue;
+    const c = lab[at(colors, k)];
+    for (let i = 0; i < 4; i++) sum[4 * g + i] += c[i];
+  }
+  for (let g = len - 1; g >= 0; g--) {
+    const up = parent[g] - 1;
+    if (up >= 0) for (let i = 0; i < 4; i++) sum[4 * up + i] += sum[4 * g + i];
+  }
+  for (let i = 0; i < 4 * len; i++) sum[i] /= count[Math.floor(i / 4)];
+  return sum;
 }
 
 // `--ec-side` is the width that the docked panel takes from the drawing, `--ec-legend-h` the
