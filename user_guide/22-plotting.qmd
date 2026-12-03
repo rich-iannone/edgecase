@@ -528,6 +528,42 @@ examples on this page are drawn in about a second each, at most, including the l
 plot would be too large to draw, at more than 200 MB of SVG, raises an error that suggests
 `reduce=`.
 
+### Opening the summary
+
+A summary of communities can also open, in the viewer, into the graph it stands for.
+`"open": True` lets each community open into its members as the viewer zooms in on it: once its
+disc is 64 pixels in radius on screen, the members are drawn inside it, laid out with the edges
+among them, and their edges to the rest of the graph run to the communities that hold the other
+ends. A community of more than 20,000 nodes opens into the communities that `cmty_louvain()`
+finds in it instead, and those into their members, so that a graph of a million nodes opens
+level by level (see [Interactive plots](interactive.qmd#zooming-into-a-summary)). With
+`"open"`, `"by"` can also be a list of node attributes, a hierarchy known from the top, whose
+levels come before `cmty_louvain()`'s: `"by": ["region", "town"]` opens each region into its
+towns, and each town into its people.
+
+SVG and images draw the summary closed, unless `view=` says otherwise (see
+[Interactive plots](interactive.qmd#from-the-viewer-to-a-figure)). At a view, they draw the blocks
+open that the viewer would open there, those large enough on screen, and the blocks that the
+view's `"open"` names, each by its name (that of its hub, for a community), or by a list of its
+name and those of the blocks that hold it, from the top. The viewer's "Capture view" writes the
+view with its blocks open. The largest community of the PGP network, whose hub is user 56, open, at
+three times the zoom:
+
+```{python}
+pgp.plot(
+    reduce={"to": "communities", "open": True},
+    view={"x": 376, "y": 346, "zoom": 3, "open": ["56"]},
+    seed=1,
+)
+```
+
+The 687 users of the community are drawn in its disc, which is faint, with the signatures among
+them. A signature to a user of another community is drawn to that community's disc: one edge for
+each user and community, as wide as the number of signatures it stands for. The other communities
+stay closed. Zoomed in a little further, to 5, the disc would be large enough on screen to open
+without being named. A 3D summary opens in the same way: each community is a sphere, with its
+members laid out in 3D inside it, and it opens by its size as the camera sees it.
+
 ## A profile of the graph
 
 Some of what a reader wants to know of a large graph can't be seen in any drawing of it: how many
@@ -591,7 +627,7 @@ takes a hundredth of a second or so. It takes `width=` and `height=`, 720 and 24
 | `shade=` | nodes shaded as spheres rather than flat | `None` (shaded in 3D) |
 | `edge_tone=` | how crossing edges show: `"over"`, or `"log"` for images and the viewer | `"auto"` |
 | `backend=` | SVG elements (`"svg"`), images (`"png"`) or the viewer (`"viewer"`) for the edges and nodes | `"auto"` |
-| `reduce=` | a summary to draw instead: `"communities"`, `"core"`, `"ego"` or `"sample"`, or a dict with options | `None` |
+| `reduce=` | a summary to draw instead: `"communities"`, `"core"`, `"ego"` or `"sample"`, or a dict with options, such as `"open": True` to open the communities | `None` |
 | `output=` | a path to save to, as `.svg`, `.html` or `.png` | `None` |
 
 The arguments for colors and sizes, `color_by=`, `size_by=`, `edge_color_by=`, `palette=`, and
