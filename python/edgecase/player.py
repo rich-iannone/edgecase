@@ -1135,6 +1135,7 @@ def _in_viewer(
         legend=False,
         backend="viewer",
         keep=kept,
+        stand_ins=False,
     )
     payload["ink"] = [LIGHT.label_color, DARK.label_color]
     options = {"layout": layout, "node_overlap": node_overlap}
