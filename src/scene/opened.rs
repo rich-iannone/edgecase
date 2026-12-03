@@ -32,7 +32,7 @@ const OPEN_MAX: usize = 200_000;
 /// The opacity of an open block's fill, its disc faded to its outline (see `OPEN_FADE`)
 const OPEN_FILL: f64 = 0.08;
 
-/// The blocks of `tree` that the summary `scene` opens into (see `level_chunks()`, which takes
+/// The blocks of `tree` that the summary `scene` opens into (see `level_host()`, which takes
 /// `drawn`, `names`, `heads`, `seed` and `forces` as this does), opened in it as the viewer
 /// opens them at `camera`, (x, y, zoom) as `SceneBuilder.scene()` takes it: those that `paths`
 /// names, each by its name and those of the blocks that hold it, from the top, and those whose
@@ -666,7 +666,7 @@ struct View {
 #[allow(clippy::too_many_arguments)]
 fn level_want(
     tree: &BlockTree,
-    placer: &mut Placer<'_>,
+    placer: &mut Placer,
     seeds: &[(usize, f64, f64, f64)],
     n: usize,
     v: &View,
@@ -699,7 +699,7 @@ fn level_want(
         }
         count += children;
         want.push(b);
-        placer.lay(b);
+        placer.lay(tree, b);
         let (at, radius) = placer.children(b);
         for (j, &c) in piece.blocks.iter().enumerate() {
             let (cx, cy, cr) = (at[j][0] as f32, at[j][1] as f32, radius[j] as f32);
