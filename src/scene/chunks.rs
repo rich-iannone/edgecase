@@ -9,10 +9,11 @@
 //! are, for
 //!
 //! - each child: its middle and radius, relative to the block's disc ("x", "y" and "r", see
-//!   `layout::nested`), its nodes ("size", 1 for a node), its colors, its top block's in the
-//!   scene, or a node's own where `color_by=` colors the members ("fill", "border" and, with
-//!   labels, "label_color"), and the children in order of their labels' priority
-//!   ("label_order": the blocks, then the nodes by their edges, the most first);
+//!   `layout::nested`, and in 3D, "z", the block a sphere), its nodes ("size", 1 for a node),
+//!   its colors, its top block's in the scene, or a node's own where `color_by=` colors the
+//!   members ("fill", "border" and, with labels, "label_color"), and the children in order of
+//!   their labels' priority ("label_order": the blocks, then the nodes by their edges, the most
+//!   first);
 //! - each child block, its number ("block"), and each child node, its ID ("node_id" and
 //!   "node_id_hi", the low and high 32 bits) and its place among the tree's nodes ("member");
 //! - each edge among the children, its ends ("src" and "tgt", as children) and the graph's edges
@@ -105,6 +106,7 @@ pub fn level_host(
         colors,
         top_of_node,
     } = tops(&scene, &held, &drawn);
+    let dim = if scene.space.is_some() { 3 } else { 2 };
     let slot = slots(&held);
     let most = most_links(&held, &colors);
     let shown: Vec<bool> = colors.iter().map(Option::is_some).collect();
@@ -140,13 +142,14 @@ pub fn level_host(
         "drawn": shown,
         "members": members.as_ref().map(|(header, _)| header),
     }));
-    let placer = Placer::new(&held, &top, forces, seed);
+    let placer = Placer::new(&held, &top, dim, forces, seed);
     let n = held.ids.len();
     drop(held);
     Ok(LevelHost {
         graph: graph.unbind(),
         tree: tree.unbind(),
         placer,
+        dim,
         names,
         labels: vec![String::new(); n],
         labeled: vec![false; m],
@@ -168,6 +171,7 @@ pub struct LevelHost {
     graph: Py<Graph>,
     tree: Py<BlockTree>,
     placer: Placer,
+    dim: usize,
     names: Vec<String>,
     // The nodes' labels, of the blocks `labeled`
     labels: Vec<String>,
@@ -220,6 +224,7 @@ impl LevelHost {
         let at = Chunks {
             tree,
             out: self.placer.positions(),
+            dim: self.dim,
             names: &self.names,
             labels: &self.labels,
             slot: &self.slot,
@@ -334,9 +339,10 @@ pub(super) fn check_levels(
     heads: &[Option<String>],
 ) -> PyResult<()> {
     let value_error = PyValueError::new_err;
-    if scene.space.is_some() {
+    if scene.space.is_some() && world(scene).is_none() {
         return Err(value_error(
-            "a summary's levels open in 2D only".to_string(),
+            "a 3D summary's levels open in the viewer's scene, or SceneBuilder.scene(opened=True)'s"
+                .to_string(),
         ));
     }
     let (k, m) = (tree.top.len(), tree.parent.len());
@@ -421,12 +427,46 @@ fn block_names(
         .collect()
 }
 
+/// A 3D summary's nodes before the eye sees them, for its levels: their middles in the layout
+/// and radii, and their fills, borders and label colors before their depth fades them. For the
+/// viewer (`Unseen`), the colors are indexes of the payload's colors; for SVG and images
+/// (`World`), of the world's own palette
+pub(super) struct Before<'a> {
+    pub at: [&'a [f64]; 3],
+    pub r: &'a [f64],
+    pub fill: &'a [usize],
+    pub border: &'a [usize],
+    pub label: &'a [usize],
+}
+
+/// The scene's nodes before the eye sees them, in 3D (see `Before`)
+pub(super) fn world(scene: &Scene) -> Option<Before<'_>> {
+    if let Some(u) = &scene.unseen {
+        return Some(Before {
+            at: [&u.x, &u.y, &u.z],
+            r: &u.r,
+            fill: &u.fill,
+            border: &u.border,
+            label: &u.label_color,
+        });
+    }
+    let w = scene.opening.as_ref()?.world.as_ref()?;
+    Some(Before {
+        at: [&w.x, &w.y, &w.z],
+        r: &w.r,
+        fill: &w.fill,
+        border: &w.border,
+        label: &w.label,
+    })
+}
+
 /// The summary's top blocks as the scene draws them, for each of `tree.top()` its node (in
 /// `drawn`, see `level_host()`): each one's disc, as the payload has it, so that the levels
-/// follow from what the page holds; the colors of each drawn block's children (None for a block
-/// not drawn); and the top block of each of the scene's nodes
+/// follow from what the page holds (in 3D, its sphere in the layout, and the colors before the
+/// depth fades them, see `world()`); the colors of each drawn block's children (None for a
+/// block not drawn); and the top block of each of the scene's nodes
 pub(super) struct Tops {
-    pub top: Vec<([f64; 2], f64)>,
+    pub top: Vec<([f64; 3], f64)>,
     pub colors: Vec<Option<Colors>>,
     pub top_of_node: Vec<Option<usize>>,
 }
@@ -434,19 +474,32 @@ pub(super) struct Tops {
 pub(super) fn tops(scene: &Scene, tree: &BlockTree, drawn: &[Option<usize>]) -> Tops {
     let (k, m) = (tree.top.len(), tree.parent.len());
     let nodes = &scene.nodes;
-    let label_colors = scene.labels.as_ref().map(|l| &l.colors);
-    let mut top = vec![([0.0; 2], 0.0); k];
+    let world = world(scene);
+    let label_colors = scene.labels.as_ref().map(|l| match &world {
+        Some(w) => w.label,
+        None => &l.colors[..],
+    });
+    let mut top = vec![([0.0; 3], 0.0); k];
     let mut colors: Vec<Option<Colors>> = vec![None; m];
     let mut top_of_node: Vec<Option<usize>> = vec![None; scene.summary().0];
     for (t, &d) in drawn.iter().enumerate() {
         let Some(i) = d else { continue };
         top_of_node[i] = Some(tree.top[t]);
-        if nodes.r[i] > 0.0 {
-            let f = |v: f64| v as f32 as f64;
-            top[t] = ([f(nodes.x[i]), f(nodes.y[i])], f(nodes.r[i]));
+        let f = |v: f64| v as f32 as f64;
+        let (at, r, fill, border) = match &world {
+            Some(w) => (w.at.map(|c| f(c[i])), f(w.r[i]), w.fill[i], w.border[i]),
+            None => (
+                [f(nodes.x[i]), f(nodes.y[i]), 0.0],
+                f(nodes.r[i]),
+                nodes.fill[i],
+                nodes.border[i],
+            ),
+        };
+        if r > 0.0 {
+            top[t] = (at, r);
             colors[tree.top[t]] = Some((
-                nodes.fill[i] as u32,
-                nodes.border[i] as u32,
+                fill as u32,
+                border as u32,
                 label_colors.map(|c| c[i] as u32),
             ));
         }
@@ -640,6 +693,7 @@ fn member_table(members: &Members, home: &[usize]) -> Option<(Value, Vec<u8>)> {
 struct Chunks<'a> {
     tree: &'a BlockTree,
     out: &'a Positions,
+    dim: usize,
     names: &'a [String],
     labels: &'a [String],
     slot: &'a [u32],
@@ -696,11 +750,17 @@ impl Chunks<'_> {
                 "y",
                 Column::F32(out.at[lo..hi].iter().map(|p| p[1] as f32).collect()),
             ),
+        ];
+        if self.dim == 3 {
+            let z = out.at[lo..hi].iter().map(|p| p[2] as f32).collect();
+            columns.push(("z", Column::F32(z)));
+        }
+        columns.extend([
             ("r", f32s(&out.radius[lo..hi])),
             ("size", u32s(&size)),
             ("fill", self.colors_of(piece, fill, 0)),
             ("border", self.colors_of(piece, border, 1)),
-        ];
+        ]);
         if let Some(label) = label {
             columns.push(("label_color", Column::U32(vec![label; k])));
         }
