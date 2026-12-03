@@ -2438,6 +2438,9 @@ _LEAN_EDGE_BYTES = 40
 # The most elements that `backend="auto"` draws as SVG, a page's worth: past it, the page that
 # holds the plot is slow to draw and to hover over. Each node and each edge takes one at least
 SVG_ELEMENTS_MAX = 20_000
+# Past this many nodes, the viewer draws the groups of them that are small on screen as one
+# stand-in each (see `src/scene/groups.rs`), unless `stand_ins=` says otherwise
+STAND_MIN = 20_000
 _TAG_RE = re.compile(r"<[A-Za-z]")
 # What `plot()` draws the edges and nodes as: SVG elements, images (see `_raster_layers()`), or
 # by default SVG while its HTML fits `NOTEBOOK_BYTES_MAX` and its elements `SVG_ELEMENTS_MAX`,
@@ -3027,6 +3030,7 @@ def build_scene(
     legend_note: Optional[Dict[str, Any]] = None,
     members: Optional[Tuple[Any, Any]] = None,
     levels: Optional[Dict[str, Any]] = None,
+    stand_ins: Optional[bool] = None,
 ) -> Scene:
     """The scene for `plot()` of `graph`, which takes the same arguments: the layout, and the
     colors, sizes, highlighting, shapes, labels, tooltips and legend that the arguments give.
@@ -3073,12 +3077,19 @@ def build_scene(
     draw the nodes where and as the figure does, and the `"unit"` of the force layout (see
     `_force_directed_layout()`), or None for another layout, for the viewer's simulation.
 
+    With `backend="viewer"` and `stand_ins` True, or None and past `STAND_MIN` nodes, other than
+    for a summary that opens, the scene has the groups of the nodes that the viewer draws as one
+    stand-in each where they are small on screen (see `src/scene/groups.rs`), under the cluster
+    force's groups if it has them.
+
     `edgecase._core.SceneBuilder` reads the graph and works these out, and makes the scene
     (`edgecase._core.Scene`), which holds them as columns, an entry for each node (in the order
     of the graph's node IDs) or each edge, and draws itself with `emit_svg()`."""
     from edgecase._core import Scene, SceneBuilder
 
     _check_style(layout, None, stored_ok=True)
+    if stand_ins is not None and not isinstance(stand_ins, bool):
+        raise ValueError(f"stand_ins must be None, True or False, not {stand_ins!r}")
     if dim is not None and (isinstance(dim, bool) or not isinstance(dim, int) or dim not in (2, 3)):
         raise ValueError(f"dim must be 2 or 3 (or None, for the layout's), not {dim!r}")
     # The levels' pieces are laid out under the forces as given, as the viewer's are
@@ -3139,7 +3150,7 @@ def build_scene(
             except TypeError:
                 value = repr(value)
             groups.append(numbers.setdefault(value, len(numbers) + 1))
-        cluster = (forces["cluster_by"], groups)
+        cluster = (forces["cluster_by"], groups, [str(value) for value in numbers])
     if backend == "svg":
         _check_svg_size(n, n_edges)
     elif backend == "auto" and (
@@ -3405,6 +3416,7 @@ def build_scene(
             space=HOME_TURN if dim == 3 else None,
             turn=None if opening else turn,
             opened=opening,
+            groups=(n > STAND_MIN and levels is None) if stand_ins is None else stand_ins,
         )
         if opening:
             from edgecase.reduction import open_levels
