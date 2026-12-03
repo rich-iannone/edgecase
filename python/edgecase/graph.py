@@ -4268,6 +4268,7 @@ class Graph:
         backend: str = "auto",
         explore: Union[bool, str] = False,
         reduce: Union[str, dict, None] = None,
+        stand_ins: Optional[bool] = None,
     ):
         """
         Render the graph as a static SVG image.
@@ -4729,6 +4730,20 @@ class Graph:
             unless `legend=False`. An unknown kind or option, or one out of range, raises
             `ValueError`, as does a `"k"` of no core, and anything but a string or a dict
             `TypeError`. Default is `None`, for the whole graph.
+        stand_ins
+            Whether the viewer (`backend="viewer"`, in 3D) draws the groups of nodes that are
+            small on screen as one disc each, a stand-in, so that a large graph draws as fast
+            at any zoom: the nodes of each cluster (of a categorical `color_by=`, or the cluster
+            force's) in the cells of an octree over their positions, down to 16 nodes, of which
+            the largest whose radius on screen is under 8 pixels stand in for their nodes, each
+            at its nodes' middle, as large as they spread, in the mean of their colors. Its
+            edges stand in for the edges to those nodes, one for those between the same two
+            things drawn, wider and more opaque the more there are, and none for the edges
+            among them, so that each edge is drawn once. A stand-in fades in as its radius goes
+            from 12 pixels to 8, as its nodes fade out. `None` draws them past 20,000 nodes, and
+            `True` and `False` always and never. A summary that opens (see `reduce=`) has no
+            stand-ins, since its levels draw it, nor does a figure. Anything else raises
+            `ValueError`. Default is `None`.
 
         Returns
         -------
@@ -5000,6 +5015,7 @@ class Graph:
             legend_note=noted,
             backdrop=backdrop,
             opened=opened,
+            stand_ins=stand_ins,
         )
 
     def play(
