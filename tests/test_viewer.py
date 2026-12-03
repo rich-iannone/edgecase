@@ -897,10 +897,12 @@ def test_the_payload_has_the_groups_of_the_cluster_force():
     g = ec.karate_club()
     html = g.plot(backend="viewer", seed=1, color_by="faction")._repr_html_()
     header, columns = _html_payload(html)
-    # Each node's group of a categorical `color_by=`: its value's place among them, plus 1
-    assert header["cluster"] == {"name": "faction", "count": 2}
+    # Each node's group of a categorical `color_by=`: its value's place among them, plus 1, and
+    # the values as text in that order
     faction = g.get_node_attrs("faction")
-    places = {v: k + 1 for k, v in enumerate(sorted(set(faction.values())))}
+    values = sorted(set(faction.values()))
+    assert header["cluster"] == {"name": "faction", "count": 2, "names": list(map(str, values))}
+    places = {v: k + 1 for k, v in enumerate(values)}
     assert list(columns["cluster"]) == [places[faction[i]] for i in columns["node_id"]]
     # And the legend's band, which the viewer fits a moved layout above
     assert header["legend_h"] > 0
@@ -921,8 +923,121 @@ def test_the_payload_has_the_groups_of_the_cluster_force():
     for kwargs in [{}, {"color_by": "faction"}]:
         html = g.plot(backend="viewer", seed=1, forces={"cluster_by": "side"}, **kwargs)
         header, columns = _html_payload(html._repr_html_())
-        assert header["cluster"] == {"name": "side", "count": 2}
+        assert header["cluster"] == {"name": "side", "count": 2, "names": ["b", "a"]}
         assert list(columns["cluster"]) == [1, 2, 1] + [0] * (len(ids) - 3)
+
+
+def _group_members(groups):
+    """Each group's nodes, by each node's group and the groups' parents."""
+    members = [[] for _ in groups["parent"]]
+    for k, g in enumerate(groups["of"]):
+        while g:
+            members[g - 1].append(k)
+            g = groups["parent"][g - 1]
+    return members
+
+
+def _check_groups(scene, cluster=None):
+    """That `scene`'s groups make a tree of the nodes, as `src/scene/groups.rs` makes it, under
+    `cluster` (each node's cluster, 0 for none), and that their stats are of their nodes."""
+    groups = scene.groups
+    header, columns = _payload(scene.payload())
+    n = header["nodes"]
+    parent, count = groups["parent"], groups["count"]
+    members = _group_members(groups)
+    children = [[] for _ in parent]
+    for g, p in enumerate(parent):
+        if p:
+            # In preorder: a group's parent before it, and the groups between them in the parent
+            assert p - 1 < g and all(set(members[k]) <= set(members[p - 1]) for k in range(p, g))
+            children[p - 1].append(g)
+    for g, nodes in enumerate(members):
+        # Of 2 nodes at least, none the same nodes as the one it's in, and a group not split of
+        # at most `GROUP_LEAF`
+        assert count[g] == len(nodes) >= 2
+        assert not parent[g] or len(nodes) < count[parent[g] - 1]
+        assert children[g] or len(nodes) <= header["groups"]["leaf"] == 16
+    # The roots, each a cluster's nodes, those in none last
+    roots = [g for g, p in enumerate(parent) if not p]
+    assert header["groups"] == {"count": len(parent), "roots": groups["roots"], "leaf": 16}
+    cluster = cluster or [0] * n
+    for g, c in zip(roots, groups["roots"]):
+        assert members[g] == [k for k in range(n) if cluster[k] == c]
+    clusters = [c for c in sorted(set(cluster)) if cluster.count(c) >= 2]
+    assert groups["roots"] == [c for c in clusters if c] + [0] * (0 in clusters)
+    # The middles and spreads of the payload's positions
+    at = [columns[a] if a in columns else [header["constants"].get(a, 0.0)] * n for a in "xyz"]
+    for g, nodes in enumerate(members):
+        middle = [sum(at[a][k] for k in nodes) / len(nodes) for a in range(3)]
+        spread = math.sqrt(
+            sum(sum((at[a][k] - middle[a]) ** 2 for a in range(3)) for k in nodes) / len(nodes)
+        )
+        assert groups["middle"][g] == pytest.approx(middle, rel=1e-5, abs=1e-3)
+        assert groups["spread"][g] == pytest.approx(spread, rel=1e-5, abs=1e-3)
+    # In the payload as the scene has them
+    assert (
+        list(columns.get("group_parent") or [header["constants"]["group_parent"]] * len(parent))
+        == parent
+    )
+    assert (
+        list(columns.get("node_group") or [header["constants"]["node_group"]] * n) == groups["of"]
+    )
+    return groups
+
+
+def test_a_large_graphs_viewer_has_the_groups_of_its_stand_ins(monkeypatch):
+    g = ec.football()
+    n = g.count_nodes()
+    for dim in (2, 3):
+        scene = svg_renderer.build_scene(g, backend="viewer", seed=1, dim=dim, stand_ins=True)
+        groups = _check_groups(scene)
+        assert scene.dim == dim and len(groups["parent"]) > 4
+        # The same each time
+        again = svg_renderer.build_scene(g, backend="viewer", seed=1, dim=dim, stand_ins=True)
+        assert again.payload() == scene.payload()
+    # Under the clusters of a categorical color_by=, in their order, or of the cluster force
+    conference = g.get_node_attrs("conference")
+    names = sorted(set(conference.values()))
+    for kwargs in [{"color_by": "conference"}, {"forces": {"cluster_by": "conference"}}]:
+        scene = svg_renderer.build_scene(g, backend="viewer", seed=1, stand_ins=True, **kwargs)
+        header, columns = _payload(scene.payload())
+        cluster = list(columns["cluster"])
+        _check_groups(scene, cluster)
+        if "color_by" in kwargs:
+            assert header["cluster"]["names"] == names
+    # Some nodes in none, and a cluster of one node, which is in no group
+    ids = g.get_node_ids(limit=None)
+    g.set_node_attrs("side", {ids[k]: "ab"[k % 2] for k in range(60)} | {ids[60]: "c"})
+    scene = svg_renderer.build_scene(
+        g, backend="viewer", seed=1, forces={"cluster_by": "side"}, stand_ins=True
+    )
+    groups = _check_groups(scene, list(_payload(scene.payload())[1]["cluster"]))
+    assert groups["roots"] == [1, 2, 0] and groups["of"][60] == 0
+    # By default past STAND_MIN nodes, only in the viewer, and not without stand-ins
+    monkeypatch.setattr(svg_renderer, "STAND_MIN", n - 1)
+    html = g.plot(backend="viewer", seed=1)._repr_html_()
+    header, columns = _html_payload(html)
+    assert header["groups"]["count"] > 0 and "node_group" in columns
+    assert svg_renderer.build_scene(g, backend="png", seed=1).groups is None
+    scene = svg_renderer.build_scene(g, backend="viewer", seed=1, stand_ins=False)
+    assert scene.groups is None and _payload(scene.payload())[0]["groups"] is None
+    monkeypatch.setattr(svg_renderer, "STAND_MIN", n)
+    header, columns = _html_payload(g.plot(backend="viewer", seed=1)._repr_html_())
+    assert header["groups"] is None and "node_group" not in columns
+    assert "node_group" not in header["constants"] and "group_parent" not in header["constants"]
+    # Nor for a step player, nor for a summary that opens, whose levels draw it
+    monkeypatch.setattr(svg_renderer, "STAND_MIN", 0)
+    g.bfs(ids[0])
+    header, _ = _html_payload(g.play(backend="viewer").as_raw_html())
+    assert header["groups"] is None
+    html = (
+        ec.les_miserables()
+        .plot(reduce={"to": "communities", "open": True}, backend="viewer", seed=1)
+        ._repr_html_()
+    )
+    assert _html_payload(html)[0]["groups"] is None
+    with pytest.raises(ValueError, match="stand_ins must be None, True or False"):
+        svg_renderer.build_scene(g, backend="viewer", stand_ins="yes")
 
 
 def test_the_viewer_has_a_layout_tab():
@@ -1091,6 +1206,55 @@ def _viewer_parts(parts):
         at = js.index(start)
         out.append(js[at : js.index(end, at) + len(end)])
     return "".join(out)
+
+
+# The groups' stats and mean colors as the viewer works them out from the payload, in each theme
+_GROUPS = """
+import { readFileSync } from "node:fs";
+const data = parse(fromBase64(readFileSync(process.argv[2], "utf8")).buffer);
+const tree = groupTree(data), s = groupStats(tree, data.x, data.y, data.z);
+const colors = (col, theme) => Array.from(groupColors(tree, col, data.header.colors[theme], s.count));
+console.log(JSON.stringify({ count: Array.from(s.count), middle: Array.from(s.middle), spread: Array.from(s.spread),
+  fill: ["light", "dark"].map((t) => colors(data.fill, t)), border: ["light", "dark"].map((t) => colors(data.border, t)),
+  none: groupTree(parse(fromBase64(readFileSync(process.argv[3], "utf8")).buffer)) }));
+"""  # noqa: E501
+
+
+@pytest.mark.skipif(NODE is None, reason="needs node")
+def test_the_viewer_works_out_the_groups_as_the_scene_does(tmp_path):
+    parts = [
+        ("function ecv1(buffer) {", "\n}\n"),
+        ("function parse(buffer) {", "\n}\n"),
+        ("const fromBase64 = (text) => {", "\n};\n"),
+        ("const at = (col, i) =>", ";\n"),
+        ("const linear = (c) =>", ";\n"),
+        ("function oklab(rgb) {", "\n}\n"),
+        ("function groupTree(d) {", "\n}\n"),
+        ("function groupStats(tree, x, y, z) {", "\n}\n"),
+        ("function groupColors(tree, colors, table, count) {", "\n}\n"),
+    ]
+    (script := tmp_path / "groups.mjs").write_text(_viewer_parts(parts) + _GROUPS)
+    g = ec.football()
+    none = svg_renderer.build_scene(g, backend="viewer", seed=1)
+    (tmp_path / "none.txt").write_text(base64.b64encode(none.payload()).decode())
+    for dim, kwargs in [(2, {}), (3, {"color_by": "conference"}), (3, {"highlight": [1, 2]})]:
+        scene = svg_renderer.build_scene(
+            g, backend="viewer", seed=1, dim=dim, stand_ins=True, **kwargs
+        )
+        (path := tmp_path / "payload.txt").write_text(base64.b64encode(scene.payload()).decode())
+        run = subprocess.run(
+            [NODE, script, path, tmp_path / "none.txt"], capture_output=True, text=True, check=True
+        )
+        out, groups = json.loads(run.stdout), scene.groups
+        assert out["count"] == groups["count"] and out["none"] is None
+        assert out["middle"] == pytest.approx(sum(groups["middle"], []), rel=1e-5, abs=1e-3)
+        assert out["spread"] == pytest.approx(groups["spread"], rel=1e-5, abs=1e-3)
+        for name in ("fill", "border"):
+            for theme, mean in zip(("light", "dark"), out[name]):
+                assert mean == pytest.approx(sum(groups[name][theme], []), abs=1e-6)
+        # One color for all, or with color_by= and highlighting, the groups' own
+        fills = {tuple(round(v, 3) for v in c) for c in groups["fill"]["light"]}
+        assert (len(fills) > 1) == bool(kwargs)
 
 
 def _page_levels(html):
