@@ -1275,7 +1275,8 @@ def test_the_viewer_works_out_the_groups_as_the_scene_does(tmp_path):
 # stand-in, as itself between two nodes and else counted with those like it; and labels for the
 # nodes drawn and the stand-ins of the clusters, in the groups' label colors. The nodes are listed
 # in the order that the payload draws them, after the stand-ins; and in 2D, the labels are taken
-# in the payload's priority with the stand-ins among them by radius (`flatLabels()`)
+# in the payload's priority with the stand-ins among them by radius (`flatLabels()`). With the
+# nodes moved, the scene moved in place draws what one made where they are now would
 _STANDS = """
 import { readFileSync } from "node:fs";
 const data = parse(fromBase64(readFileSync(process.argv[2], "utf8")).buffer);
@@ -1365,10 +1366,22 @@ for (const scale of [0.01, 0.6, 1.1, 1.4, 3, 1000]) {
     const flat = Array.from(flatLabels(scene, level, data.label_order));
     flatRight = flat.length === want.length && flat.every((k, q) => k === want[q]);
   }
-  out.push({ scale, cutRight, weightsRight, hiddenRight, edgesRight, labelsRight, orderRight, flatRight, grown,
+  const middles = stands.every((k) => scene.x[k] === s.middle[3 * (k - n)]);
+  // The nodes moved, unevenly, and the scene moved in place with them (`placeNodes()`): as one
+  // made where they are now, with the same cut, draws them, its stand-ins at the new middles
+  const moved = { ...data, x: Float32Array.from({ length: n }, (_, i) => at(data.x, i) + 3 * Math.sin(i)),
+    y: Float32Array.from({ length: n }, (_, i) => 1.5 * at(data.y, i) - 0.2 * at(data.x, i)),
+    z: data.z == null ? null : Float32Array.from({ length: n }, (_, i) => at(data.z, i) + 2 * Math.cos(i)) };
+  const after = groupStats(tree, moved.x, moved.y, moved.z, data.hidden), again = standScene(moved, tree, after, cut, look);
+  const before = Float64Array.from(stands, (k) => scene.x[k]);
+  placeNodes(scene, moved, after.middle);
+  const placedRight = (scene.z == null) === (again.z == null) && Array.from(scene.list).every((k) =>
+    ["x", "y", "z"].every((c) => scene[c] == null || scene[c][k] === again[c][k]) && (k >= n || scene.r[k] === again.r[k]));
+  const placedMoved = !stands.length || stands.some((k, q) => scene.x[k] !== before[q]);
+  out.push({ scale, cutRight, weightsRight, hiddenRight, edgesRight, labelsRight, orderRight, flatRight, grown, placedRight, placedMoved,
     named: stands.filter((k) => named[k - n]).length, labelColumn: typeof data.label_color !== "number",
     cut: [0, 1, 2].map((c) => cut.filter((v) => v === c).length), drawn: scene.list.length, edges: M,
-    radii: stands.every((k) => scene.r[k] === k - n + 1), middles: stands.every((k) => scene.x[k] === s.middle[3 * (k - n)]),
+    radii: stands.every((k) => scene.r[k] === k - n + 1), middles,
     looks: stands.every((k) => scene.fill[k] === 100 + k - n && scene.border[k] === 100 + G + k - n),
     roots: stands.every((k) => tree.parent[k - n] === 0), shown: data.hidden.filter((h) => h < 1).length,
     shownEdges: Array.from({ length: m }, (_, j) => data.hidden[data.src[j]] < 1 && data.hidden[data.tgt[j]] < 1).filter(Boolean).length });
@@ -1396,6 +1409,7 @@ def test_the_viewers_stand_ins_draw_each_node_and_edge_once(tmp_path):
         ("function standScene(base, tree, stats, cut, look) {", "\n}\n"),
         ("function* standSteps(base, tree, stats, cut, look) {", "\n}\n"),
         ("function placeStands(s, fade, radius) {", "\n}\n"),
+        ("function placeNodes(s, base, middle) {", "\n}\n"),
         ("function flatLabels(s, level, order) {", "\n}\n"),
     ]
     (script := tmp_path / "stands.mjs").write_text(_viewer_parts(parts) + _STANDS)
@@ -1419,7 +1433,7 @@ def test_the_viewers_stand_ins_draw_each_node_and_edge_once(tmp_path):
         for at in out:
             assert at["cutRight"] and at["weightsRight"] and at["hiddenRight"] and at["edgesRight"]
             assert at["radii"] and at["middles"] and at["looks"] and at["labelsRight"]
-            assert at["orderRight"]
+            assert at["orderRight"] and at["placedRight"] and at["placedMoved"]
             assert at["flatRight"] is (True if kwargs.get("dim") == 2 else None)
         named.append((max(at["named"] for at in out), out[0]["labelColumn"]))
         # All small: the roots, drawn whole, and the few nodes in none
