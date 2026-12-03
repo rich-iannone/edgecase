@@ -4688,8 +4688,13 @@ class Graph:
             community's disc with the edges among them (by default `False`). With `"open"`,
             `"by"` can be a list of attributes, a known hierarchy from the top (such as a
             country's regions, then their towns), whose levels the blocks open into before
-            `cmty_louvain()`'s. The viewer's page holds every level, so the size of a large
-            graph's page is its own. SVG and images draw the top level, or with `view=`, the
+            `cmty_louvain()`'s. The viewer's page holds every level while they fit in its 10 MB;
+            past that, it holds the top level, and the blocks come as they open, each built and
+            laid out then as it would have been in the page: in a notebook's kernel, the widget
+            asks the kernel for them, and a page that `save()` writes (or `show()` opens) has them
+            in files beside it, in the folder named after it (`<name>_files`), which goes with
+            it. The HTML elsewhere, as `as_raw_html()` gives it or an app shows it, holds the
+            largest blocks that fit. SVG and images draw the top level, or with `view=`, the
             levels open at it, as the viewer draws them there. Those of
             `"core"` are `"k"`, to draw that core, and `"max"`, the most nodes and edges to choose
             `k` by (by default `20000`). Those of `"ego"` are `"nodes"`, the node, or a list of
