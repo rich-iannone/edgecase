@@ -1013,7 +1013,8 @@ def test_a_large_graphs_viewer_has_the_groups_of_its_stand_ins(monkeypatch):
     )
     groups = _check_groups(scene, list(_payload(scene.payload())[1]["cluster"]))
     assert groups["roots"] == [1, 2, 0] and groups["of"][60] == 0
-    # By default past STAND_MIN nodes, only in the viewer, and not without stand-ins
+    # By default past STAND_MIN nodes, in the viewer's payload only (a figure draws its own from
+    # its camera), and not without stand-ins
     monkeypatch.setattr(svg_renderer, "STAND_MIN", n - 1)
     html = g.plot(backend="viewer", seed=1)._repr_html_()
     header, columns = _html_payload(html)
@@ -1049,6 +1050,113 @@ def test_a_large_graphs_viewer_has_the_groups_of_its_stand_ins(monkeypatch):
         assert _html_payload(html)[0]["groups"] is None
     with pytest.raises(ValueError, match="stand_ins must be None, True or False"):
         svg_renderer.build_scene(g, backend="viewer", stand_ins="yes")
+
+
+def _towns(dim, towns=24, size=30):
+    """Towns of `size` people each, tight blobs on a grid far apart, with edges within each and a
+    few between them, placed in `dim` dimensions by a stored `pos`."""
+    rnd = random.Random(3)
+    g = ec.Graph()
+    names = [f"p{i}" for i in range(towns * size)]
+    for i, name in enumerate(names):
+        c = i // size
+        at = [(c % 6) * 100 + rnd.gauss(0, 2), (c // 6) * 100 + rnd.gauss(0, 2)]
+        g.add_node(name, town=f"T{c:02d}", pos=at + [rnd.gauss(0, 2)] * (dim == 3))
+    for c in range(towns):
+        members = names[c * size : (c + 1) * size]
+        for _ in range(2 * size):
+            g.add_edge(*rnd.sample(members, 2))
+    for _ in range(200):
+        g.add_edge(*rnd.sample(names, 2))
+    return g
+
+
+def _stand_ins(svg):
+    """An SVG's stand-ins, as (name, attributes); its links between them, as a count by the pair
+    of their names; and its edges between nodes, by their labels."""
+    stands = [
+        (name, json.loads(a))
+        for name, a in re.findall(r"<g data-node=\"([^\"]*)\" data-attrs='([^']*)'>", svg)
+    ]
+    links, edges = {}, []
+    for a in re.findall(r"<line [^>]*data-attrs='([^']*)'", svg):
+        a = json.loads(a)
+        if "links" in a:
+            pair = tuple(sorted(a["edge"].split(" — ")))
+            links[pair] = links.get(pair, 0) + a["links"]
+        else:
+            edges.append(a["edge"])
+    return stands, links, edges
+
+
+def test_a_figure_draws_stand_ins_from_its_camera(monkeypatch):
+    g = _towns(3)
+    town = g.get_node_attrs("town")
+    names = sorted(set(town.values()))
+    plot = dict(seed=1, layout="pos", color_by="town", show_labels=False)
+
+    def between(kept):
+        count = {}
+        for e in g.get_edge_df().iter_rows(named=True):
+            pair = tuple(sorted((town[e["source"]], town[e["target"]])))
+            if pair[0] != pair[1] and set(pair) <= set(kept):
+                count[pair] = count.get(pair, 0) + 1
+        return count
+
+    # At the fit in 3D each town is small enough to be one stand-in, whole, with its count, and
+    # every edge between two towns is drawn once, in the count of the one edge between them, and
+    # none within a town
+    svg = g.plot(backend="svg", dim=3, stand_ins=True, **plot).svg
+    stands, links, edges = _stand_ins(svg)
+    assert sorted(name for name, _ in stands) == names
+    assert all(a == {"town": name, "nodes": 30} for name, a in stands)
+    assert svg.count("data-node=") == len(names) and 'mask="url(#ec-stand)"' in svg
+    assert links == between(names) and edges == []
+    # Only what the filters leave in
+    kept = names[::2]
+    svg = g.plot(
+        backend="svg", dim=3, stand_ins=True, filters=[{"attr": "town", "values": kept}], **plot
+    ).svg
+    stands, links, edges = _stand_ins(svg)
+    assert sorted(name for name, _ in stands) == kept and links == between(kept) and edges == []
+    # From the camera: turned and nearer, some towns are parts of themselves, as many nodes as
+    # they have, and some nodes are their own; nearer still, they are all their own, and their
+    # edges to the towns out of sight go to those towns' stand-ins, which aren't drawn
+    svg = g.plot(
+        backend="svg", dim=3, stand_ins=True, view={"zoom": 4, "yaw": 60, "pitch": 20}, **plot
+    ).svg
+    stands, links, edges = _stand_ins(svg)
+    assert {a["nodes"] for _, a in stands} - {30} and all(
+        a["nodes"] == 30 or re.fullmatch(r"\d+ of 30", a["nodes"]) for _, a in stands
+    )
+    assert edges and links
+    svg = g.plot(backend="svg", dim=3, stand_ins=True, view={"zoom": 8}, **plot).svg
+    stands, links, edges = _stand_ins(svg)
+    assert stands == [] and edges and links
+    # In 2D as well, here with groups in the band where their stand-ins fade in over their nodes
+    g2 = _towns(2)
+    svg = g2.plot(backend="svg", stand_ins=True, **plot).svg
+    stands, links, edges = _stand_ins(svg)
+    assert stands and 'mask="url(#ec-stand)"' in svg and "fill-opacity" in svg
+    assert svg != g2.plot(backend="svg", stand_ins=False, **plot).svg
+    # A PNG draws them too, and by default past STAND_MIN nodes; without them, or by default
+    # below it, every node is drawn as before
+    for graph, dim in ((g2, 2), (g, 3)):
+        png = {
+            s: graph.plot(backend="png", dim=dim, stand_ins=s, **plot)._png_bytes()
+            for s in (True, False)
+        }
+        assert png[True] != png[False]
+        assert graph.plot(backend="png", dim=dim, **plot)._png_bytes() == png[False]
+        svg = graph.plot(backend="svg", dim=dim, stand_ins=False, **plot).svg
+        assert svg == graph.plot(backend="svg", dim=dim, **plot).svg
+        assert "ec-stand" not in svg and svg.count("data-node=") == graph.count_nodes()
+    monkeypatch.setattr(svg_renderer, "STAND_MIN", g.count_nodes() - 1)
+    # (`png` being the 3D graph's)
+    assert g.plot(backend="png", dim=3, **plot)._png_bytes() == png[True]
+    svg = g.plot(backend="svg", dim=3, **plot).svg
+    assert svg == g.plot(backend="svg", dim=3, stand_ins=True, **plot).svg
+    assert "ec-stand" in svg
 
 
 def test_the_viewer_has_a_layout_tab():
