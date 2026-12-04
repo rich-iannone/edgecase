@@ -4326,7 +4326,8 @@ class Graph:
             joined nodes sit near each other and the graph's overall shape shows. Each connected
             piece is laid out alone, and the pieces are packed to fill the canvas, largest
             first, in rows, or with `dim=3` in a ball, the largest in the middle; with a
-            `"cluster_by"` in `forces=`, by cluster (see `forces=`). `"circular"` places nodes
+            `"cluster_by"` in `forces=`, by cluster, and with `"pieces"` of `"together"`, the
+            pieces are laid out together instead (see `forces=`). `"circular"` places nodes
             evenly on a circle in depth-first order (see `layout_circular()`), and `"random"`
             scatters them uniformly over the canvas. Any other string names a node attribute holding
             `(x, y)` positions, such as the `"pos"` attribute the `layout_*()` methods set, or
@@ -4491,20 +4492,27 @@ class Graph:
             The forces of the `"force"` layout, as a dict of any of `layout_force()`'s: `"gravity"`
             (by default `0.05`), `"repulsion"` (`1.0`), `"link_strength"` (`1.0`),
             `"link_distance"` (`10.0`), `"friction"` (`0.85`), `"collision"` (`0.0`),
-            `"cluster_by"` (`None`) and `"cluster_strength"` (`0.1`); those left out keep their
-            defaults. The gravity is a fifth of `layout_force()`'s, as the pieces of the graph
-            are laid out apart, and more of it curls long paths and cycles up. `"cluster_by"`
-            names a node attribute whose values group the nodes, which `"cluster_strength"` pulls
-            together within each piece, and the pieces are packed by it: each with the group
-            most of its nodes are in, the groups' pieces together, the largest groups first. In
-            3D, each group's pieces make a ball of their own, its single nodes in the middle and
-            its larger pieces around them, with room between the groups' balls, and a piece
-            with nodes of another group sits at the side that faces that group. `"collision"` keeps
-            the nodes apart by their radii as drawn (and the padding of `node_overlap=`), from a
-            first run that sets the scale; the overlap removal afterwards settles what is left.
-            The viewer's Layout tab starts with these forces, and its "Copy as code" writes those
-            it changes as `forces=`. A key other than these, a force that is negative or not a
-            number, a `"link_distance"` of `0` or a `"friction"` above `1` raises `ValueError`,
+            `"cluster_by"` (`None`) and `"cluster_strength"` (`0.1`), and how the pieces are
+            laid out, `"pieces"` (`"apart"`); those left out keep their defaults. The gravity is
+            a fifth of `layout_force()`'s, as the pieces of the graph are laid out apart, and
+            more of it curls long paths and cycles up. `"cluster_by"` names a node attribute
+            whose values group the nodes, which `"cluster_strength"` pulls together within each
+            piece, and the pieces are packed by it: each with the group most of its nodes are in,
+            the groups' pieces together, the largest groups first. In 3D, each group's pieces
+            make a ball of their own, its single nodes in the middle and its larger pieces around
+            them, with room between the groups' balls, and a piece with nodes of another group
+            sits at the side that faces that group. With `"pieces"` of `"together"`, the pieces aren't laid
+            out apart and packed but in one simulation over the whole graph, as `layout_force()`
+            lays it out, with its gravity of `0.25` (unless given) to hold them in one cloud; the
+            cluster force then pulls each group together across the pieces, its single nodes with
+            it. That suits a graph of many small pieces in many groups, drawn in 3D; for a graph
+            of a large piece and small ones, apart draws the large one larger, the others around
+            it. `"collision"` keeps the nodes apart by their radii as drawn (and the padding of
+            `node_overlap=`), from a first run that sets the scale; the overlap removal
+            afterwards settles what is left. The viewer's Layout tab starts with these forces,
+            and its "Copy as code" writes those it changes as `forces=`. A key other than these,
+            a force that is negative or not a number, a `"link_distance"` of `0`, a `"friction"`
+            above `1` or a `"pieces"` other than `"apart"` or `"together"` raises `ValueError`,
             as does a `"cluster_by"` that no node has, and anything but a dict, or a
             `"cluster_by"` other than a string, `TypeError`.
             Default is `None`, for the defaults.
