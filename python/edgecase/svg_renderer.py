@@ -2438,7 +2438,7 @@ _LEAN_EDGE_BYTES = 40
 # The most elements that `backend="auto"` draws as SVG, a page's worth: past it, the page that
 # holds the plot is slow to draw and to hover over. Each node and each edge takes one at least
 SVG_ELEMENTS_MAX = 20_000
-# Past this many nodes, the viewer draws the groups of them that are small on screen as one
+# Past this many nodes, every backend draws the groups of them that are small on screen as one
 # stand-in each (see `src/scene/groups.rs`), unless `stand_ins=` says otherwise
 STAND_MIN = 20_000
 _TAG_RE = re.compile(r"<[A-Za-z]")
@@ -3077,10 +3077,11 @@ def build_scene(
     draw the nodes where and as the figure does, and the `"unit"` of the force layout (see
     `_force_directed_layout()`), or None for another layout, for the viewer's simulation.
 
-    With `backend="viewer"` and `stand_ins` True, or None and past `STAND_MIN` nodes, other than
-    for a summary (whose levels draw it), the scene has the groups of the nodes that the viewer
-    draws as one stand-in each where they are small on screen (see `src/scene/groups.rs`), under
-    the cluster force's groups if it has them.
+    With `stand_ins` True, or None and past `STAND_MIN` nodes, other than for a summary (whose
+    levels draw it), the scene has the groups of the nodes drawn as one stand-in each where they
+    are small on screen (see `src/scene/groups.rs`), under the cluster force's groups if it has
+    them: for the viewer, which draws them as its camera moves, or else drawn in the scene from
+    its camera (see `src/scene/stands.rs`).
 
     `edgecase._core.SceneBuilder` reads the graph and works these out, and makes the scene
     (`edgecase._core.Scene`), which holds them as columns, an entry for each node (in the order
@@ -3863,12 +3864,15 @@ def plot_png(
     tone: str = "log",
     shade: bool = False,
     backdrop: Optional[Any] = None,
+    palette: bool = True,
 ) -> bytes:
     """`scene` as a PNG image, in `theme`, or the light one for the automatic theme (an image
     can't follow the page). The edges and nodes are drawn as `Scene.png()` draws them, with the
     edges' density in `tone` and the nodes shaded with `shade`, and the labels and the legend
     over them from their SVG, and `backdrop` (from `_core.draw_backdrop()`) under them, in
-    `BACKDROP_COLORS`. It is `RASTER_SCALE` pixels to a pixel of the plot, and indexed."""
+    `BACKDROP_COLORS`. It is `RASTER_SCALE` pixels to a pixel of the plot, and indexed, unless
+    `palette` is False (as the parity tests have it where the indexing would be most of what
+    they measure)."""
     colors = _Colors(theme if theme in ("light", "dark") else "light")
     th = colors.theme
     picked = [colors.pick(*pair) for pair in scene.colors]
@@ -3878,7 +3882,8 @@ def plot_png(
     overlay = overlay.replace(f'fill="{th.bg}"/>', 'fill="none"/>', 1)
     under = None if backdrop is None else (backdrop, colors.pick(*BACKDROP_COLORS))
     return scene.png(
-        picked, th.bg, RASTER_SCALE, tone, palette=True, overlay=overlay, shade=shade, under=under
+        picked, th.bg, RASTER_SCALE, tone, palette=palette, overlay=overlay, shade=shade,
+        under=under
     )
 
 
