@@ -144,6 +144,14 @@ def metro() -> Graph:
     Graph
         The metro network.
 
+    See Also
+    --------
+    towns : Towns and the roads between them, for routes over distances.
+    pipeline : Another network of infrastructure, for flows rather than routes.
+    Graph.bridges : The stretches of track the network can't lose.
+    Graph.betweenness_centrality : Why Market, not Central, has the most trips through it.
+    Graph.shortest_path : The fastest route between two stations.
+
     Examples
     --------
     Draw the metro as a map, with the stations colored by fare zone:
@@ -295,6 +303,14 @@ def payments() -> Graph:
     Graph
         The payments network.
 
+    See Also
+    --------
+    currency : Money in a loop, as exchange rates rather than payments.
+    citations : Another directed network, ranked by who points to whom.
+    Graph.strongly_connected_components : The rings where money comes back around.
+    Graph.reciprocity : The share of payments that were returned.
+    Graph.match : Find the loops of large payments with a Cypher pattern.
+
     Examples
     --------
     Draw the payments, with businesses and people in different colors:
@@ -430,6 +446,14 @@ def courses() -> Graph:
     Graph
         The prerequisite DAG.
 
+    See Also
+    --------
+    project : Tasks in order, with durations and a critical path.
+    causal : A DAG read for causes rather than order.
+    Graph.topological_sort : An order to take the courses in.
+    Graph.transitive_reduction : Drop the redundant prerequisite.
+    Graph.ancestors : Every course that must come before a course.
+
     Examples
     --------
     Lay the courses out by level, colored by department:
@@ -550,6 +574,14 @@ def pipeline() -> Graph:
     Graph
         The pipeline network.
 
+    See Also
+    --------
+    metro : Another network of infrastructure, for routes rather than flows.
+    currency : Another directed network with costs on its edges.
+    Graph.maximum_flow : How much water gets from the reservoir to the city.
+    Graph.minimum_cut_value : The pipes across the valley that limit the flow.
+    Graph.minimum_cost_flow : The cheapest way to send a given amount.
+
     Examples
     --------
     Draw the network as a schematic, from the reservoir to the city:
@@ -669,6 +701,14 @@ def exams() -> Graph:
     Graph
         The conflict graph.
 
+    See Also
+    --------
+    offices : Another coloring problem, on the rooms of an office.
+    teams : Another assignment problem, of workers to tasks.
+    Graph.greedy_color : Assign the exams to slots.
+    Graph.maximum_clique : The exams that all clash, so each needs its own slot.
+    Graph.chromatic_number_upper_bound : How many slots a coloring uses.
+
     Examples
     --------
     Draw the conflicts, with each course sized by its enrollment:
@@ -781,6 +821,14 @@ def teams(contractor: bool = False) -> Graph:
     -------
     Graph
         The bipartite graph of workers and tasks.
+
+    See Also
+    --------
+    exams : Another assignment problem, of exams to slots.
+    offices : Another covering problem, of rooms by Wi-Fi access points.
+    Graph.is_bipartite : Check that the workers and the tasks form two sides.
+    Graph.bipartite_maximum_matching : Give as many tasks as possible a worker of their own.
+    Graph.bipartite_vertex_cover : The fewest people needed to review every estimate.
 
     Examples
     --------
@@ -972,6 +1020,14 @@ def friends(snapshot: int = 1) -> Graph:
     ValueError
         If `snapshot=` is not `1` or `2`.
 
+    See Also
+    --------
+    citations : Another network with two groups and a bridge between them.
+    proteins : Another network with a module to find.
+    Graph.adamic_adar_index : Predict the friendships made a year later.
+    Graph.differential_edges : The friendships made and lost between the snapshots.
+    Graph.dispersion : Find the couple whose friends span the clubs.
+
     Examples
     --------
     Draw the first snapshot, colored by club:
@@ -1111,6 +1167,14 @@ def citations() -> Graph:
     Graph
         The citation network.
 
+    See Also
+    --------
+    friends : Another network with two groups and a bridge between them.
+    courses : Another DAG, of courses and their prerequisites.
+    Graph.pagerank : The papers that matter, by the papers that cite them.
+    Graph.authority_centrality : The seminal paper, the top authority.
+    Graph.hub_centrality : The survey, by far the best hub.
+
     Examples
     --------
     Draw the papers as a timeline, colored by field, with every citation pointing back in
@@ -1229,6 +1293,14 @@ def currency(arbitrage: bool = True) -> Graph:
     -------
     Graph
         The exchange-rate network.
+
+    See Also
+    --------
+    payments : Money in loops, as payments rather than exchange rates.
+    towns : Shortest paths over distances, with no negative weights.
+    Graph.find_negative_cycle : Find the arbitrage loop.
+    Graph.bellman_ford_shortest_path : The best way to change one currency into another.
+    Graph.simple_cycles : Every loop of exchanges, profitable or not.
 
     Examples
     --------
@@ -1388,6 +1460,14 @@ def towns() -> Graph:
     Graph
         The road network.
 
+    See Also
+    --------
+    metro : Routes over travel times, with a bridge across a river.
+    offices : A floor plan, which can be drawn without crossings.
+    Graph.traveling_salesman : A short tour of every town.
+    Graph.metric_closure : The distance by road between every pair of towns.
+    Graph.check_planarity : Why the roads can't be drawn without crossings.
+
     Examples
     --------
     Draw the towns as a map, sized by population:
@@ -1516,6 +1596,14 @@ def offices() -> Graph:
     Graph
         The floor plan.
 
+    See Also
+    --------
+    exams : Another coloring problem, on a timetable.
+    towns : Roads that can't be drawn without crossings.
+    Graph.dominating_set : Rooms for Wi-Fi access points that reach every room.
+    Graph.is_planar : Check that the floor plan can be drawn flat.
+    Graph.planar_faces : The faces of the floor plan's drawing.
+
     Examples
     --------
     Draw the plan, colored by the kind of room:
@@ -1638,6 +1726,14 @@ def project() -> Graph:
     Graph
         The project plan.
 
+    See Also
+    --------
+    courses : Another DAG of what must come before what.
+    control_flow : Dominators on a graph of code rather than tasks.
+    Graph.dag_longest_path : The critical path.
+    Graph.all_topological_sorts : Every order the tasks can be done in.
+    Graph.antichain_width : The most tasks that can be done at once.
+
     Examples
     --------
     Find the critical path and draw it on the plan:
@@ -1738,6 +1834,14 @@ def causal() -> Graph:
     -------
     Graph
         The causal diagram.
+
+    See Also
+    --------
+    courses : A DAG read for order rather than causes.
+    project : Another DAG, of tasks and their order.
+    Graph.is_d_separator : Check whether a set of variables blocks every path.
+    Graph.colliders : The pairs of causes with a common effect.
+    Graph.moral_graph : Marry the parents, as for a junction tree.
 
     Examples
     --------
@@ -1855,6 +1959,14 @@ def molecules() -> dict[str, Graph]:
         The molecules, keyed by name: `"benzene"`, `"cyclohexane"`, `"ethanol"`,
         `"dimethyl_ether"`, `"butane"`, `"isobutane"` and `"caffeine"`.
 
+    See Also
+    --------
+    konigsberg : Another small graph from a classic problem.
+    proteins : A larger network from biology.
+    Graph.is_isomorphic : Check whether two molecules have the same structure.
+    Graph.weisfeiler_lehman_graph_hash : Group the molecules by shape, to find duplicates.
+    Graph.wiener_index : The sum of the distances between every pair of atoms.
+
     Examples
     --------
     Draw caffeine, colored by element, with its bonds labeled:
@@ -1960,6 +2072,14 @@ def konigsberg() -> Graph:
     Graph
         The bridges of Königsberg.
 
+    See Also
+    --------
+    molecules : More small graphs, compared by their structure.
+    metro : Another network with bridges, in the graph sense.
+    Graph.is_eulerian : Check whether a walk can cross every bridge once.
+    Graph.eulerize : Double the fewest bridges, so a walk can cross each once.
+    Graph.eulerian_path : A walk over the other six, with one bridge closed.
+
     Examples
     --------
     Draw the city as a map, with each bridge labeled:
@@ -2058,6 +2178,14 @@ def org_chart() -> Graph:
     -------
     Graph
         The organization chart.
+
+    See Also
+    --------
+    courses : A hierarchy where a course can have several prerequisites.
+    food_web : Another hierarchy, measured by trophic level.
+    Graph.is_tree : Check that the reporting lines form a tree.
+    Graph.is_arborescence : Check that everyone but the top has one manager.
+    Graph.layout_bfs : Draw the chart in layers from the top.
 
     Examples
     --------
@@ -2275,6 +2403,14 @@ def proteins() -> Graph:
     Graph
         The protein interaction network.
 
+    See Also
+    --------
+    friends : Another network with groups to find.
+    food_web : Another network from biology.
+    Graph.network_smooth : Smooth the noisy changes in expression over the partners.
+    Graph.network_proximity : How close a drug's targets are to the disease module.
+    Graph.expand_seed_set : Grow a disease module from the known disease genes.
+
     Examples
     --------
     Draw the network, colored by pathway:
@@ -2403,6 +2539,14 @@ def food_web() -> Graph:
     Graph
         The food web.
 
+    See Also
+    --------
+    org_chart : Another hierarchy, with one parent per node.
+    proteins : Another network from biology.
+    Graph.trophic_levels : The level of each species in the web.
+    Graph.attracting_components : Where the food ends up: the top predators.
+    Graph.global_reaching_centrality : How hierarchical the web is.
+
     Examples
     --------
     Draw the web from the plants up, colored by kind:
@@ -2425,6 +2569,9 @@ def food_web() -> Graph:
         .sort("trophic_levels", descending=True)
     )
     ```
+
+    [Aesthetics](../user-guide/aesthetics.qmd#coloring-edges-by-group) colors the web's edges
+    by the kind of food they carry.
     """
     nodes = [(name, name, {"kind": kind, "pos": (x, y)}) for name, (kind, x, y) in _SPECIES.items()]
     edges = [(u, v, None, {}) for u, v in _FEEDING]
@@ -2527,6 +2674,13 @@ def control_flow() -> Graph:
     -------
     Graph
         The control flow graph.
+
+    See Also
+    --------
+    project : Dominators on a graph of tasks rather than code.
+    courses : Another directed graph read for what must come first.
+    Graph.immediate_dominators : The last block every path to a block must pass through.
+    Graph.dominance_frontiers : Where the branches merge again.
 
     Examples
     --------
