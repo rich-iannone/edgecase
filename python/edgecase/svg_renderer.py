@@ -83,7 +83,9 @@ LAYOUT_MODES = ("progressive", "stable")
 # The forces of the force layout that `plot()` draws, by the names of the viewer's and of
 # `Graph.layout_force()`, whose defaults they are but for a fifth of the gravity. There, gravity
 # holds a graph's pieces together, which `plot()` lays out apart and packs, and at the viewer's
-# strength it curls long paths and cycles up
+# strength it curls long paths and cycles up. With `"pieces"` of "together", the pieces are laid
+# out in one simulation, as `layout_force()` lays them out, and the gravity is its
+# (`TOGETHER_GRAVITY`)
 PLOT_FORCES: Dict[str, Any] = {
     "gravity": 0.05,
     "repulsion": 1.0,
@@ -93,13 +95,24 @@ PLOT_FORCES: Dict[str, Any] = {
     "collision": 0.0,
     "cluster_by": None,
     "cluster_strength": 0.1,
+    "pieces": "apart",
 }
+PIECES = ("apart", "together")
+TOGETHER_GRAVITY = 0.25
+
+
+def _left_out_forces(pieces: str) -> Dict[str, Any]:
+    """The forces that `plot(forces=)` takes for those it leaves out, with `"pieces"` of
+    `pieces`."""
+    if pieces == "together":
+        return {**PLOT_FORCES, "gravity": TOGETHER_GRAVITY}
+    return dict(PLOT_FORCES)
 
 
 def _check_forces(forces: Any) -> Dict[str, Any]:
-    """`plot(forces=)` checked, and with those it leaves out from `PLOT_FORCES`: each one a
-    non-negative number (`link_distance` above 0, `friction` up to 1), and `cluster_by` None or
-    the name of a node attribute."""
+    """`plot(forces=)` checked, and with those it leaves out (see `_left_out_forces()`): each one
+    a non-negative number (`link_distance` above 0, `friction` up to 1), `cluster_by` None or
+    the name of a node attribute, and `pieces` one of `PIECES`."""
     if forces is None:
         return dict(PLOT_FORCES)
     if not isinstance(forces, dict):
@@ -109,8 +122,13 @@ def _check_forces(forces: Any) -> Dict[str, Any]:
             raise ValueError(
                 f"Unknown force {name!r} in forces=; use {', '.join(map(repr, PLOT_FORCES))}"
             )
-    out = {**PLOT_FORCES, **forces}
+    pieces = forces.get("pieces", "apart")
+    if not isinstance(pieces, str) or pieces not in PIECES:
+        raise ValueError(f"forces['pieces'] must be 'apart' or 'together', not {pieces!r}")
+    out = {**_left_out_forces(pieces), **forces}
     for name, value in out.items():
+        if name == "pieces":
+            continue
         if name == "cluster_by":
             if value is not None and not isinstance(value, str):
                 raise TypeError(
@@ -1415,7 +1433,7 @@ def _force_layout_raw(
     from edgecase._core import force_layout
 
     count = max(groups, default=0) if groups is not None else 0
-    model = {k: v for k, v in forces.items() if k != "cluster_by"}
+    model = {k: v for k, v in forces.items() if k not in ("cluster_by", "pieces")}
     model["cluster"] = count > 0
     cols, _ = force_layout(
         n,
@@ -1747,7 +1765,9 @@ def _force_directed_layout(
     """The force layout that `plot()` draws, fitted to a `width` by `height` frame: the
     multilevel force layout under `forces` (as `_check_forces()` gives them, `PLOT_FORCES` by
     default), of each component alone, turned to be drawn largest in the frame (see
-    `_turn_to_fill()`), and with more than one, packed (see `_pack_components()`).
+    `_turn_to_fill()`), and with more than one, packed (see `_pack_components()`). With the
+    `"pieces"` of `forces` "together", the whole graph is laid out at once and turned, as one
+    piece is.
 
     With `dim=3`, the layout is in 3D, each piece first turned to face the viewer (see
     `_turn_to_face()`) and the pieces packed in a ball, and z is scaled as x and y are, centered
@@ -1795,9 +1815,10 @@ def _force_directed_layout(
             )
             return _turn_to_face(raw) if dim == 3 else raw
 
-        if len(components) > 1:
+        if len(components) > 1 and forces["pieces"] == "apart":
             # Laid out together, the pieces push each other to the corners of the frame and
-            # each is drawn small, so each piece is laid out alone and the pieces are packed
+            # each is drawn small, so each piece is laid out alone and the pieces are packed,
+            # unless asked for together (where enough gravity holds them in one cloud)
             raw, unit = _pack_components(
                 components, indexed_edges, usable_w, usable_h, lay, dim, groups
             )
@@ -3847,7 +3868,7 @@ def emit_viewer(
     them; the legend's swatches are in its options as filters of values name them, to turn them
     off and to write them out. Its Layout tab starts with `forces`, as `_check_forces()` gives
     them (`PLOT_FORCES` by default), the force layout's, and writes those that differ from
-    `PLOT_FORCES` as `plot(forces=)`, and its simulation takes up the nodes' positions in the
+    those left out (see `_left_out_forces()`) as `plot(forces=)`, and its simulation takes up the nodes' positions in the
     units of the force layout, a `unit` of them to a unit of the layout, or where there is none,
     at a mean spacing of the default `link_distance`. With `stable`, its ID is made from the payload alone, so that a
     file of it is the same on each run, and whatever puts it on a page makes it unique there.
@@ -3945,7 +3966,11 @@ def emit_viewer(
             "keys": keys,
             **({"rest": rest} if rest else {}),
             "state": state or {"view": None, "filters": []},
-            "forces": {"start": forces or PLOT_FORCES, "default": PLOT_FORCES, "unit": unit},
+            "forces": {
+                "start": forces or PLOT_FORCES,
+                "default": _left_out_forces((forces or PLOT_FORCES)["pieces"]),
+                "unit": unit,
+            },
             **({"player": True} if player is not None else {}),
         }
     ).replace("<", "\\u003c")
