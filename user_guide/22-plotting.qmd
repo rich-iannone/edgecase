@@ -339,6 +339,15 @@ have it around them, with room between the values' balls. A piece with nodes of 
 at the side that faces that value's ball, so that a value's nodes gather across the pieces as they
 do within one.
 
+With `"pieces": "together"` in `forces=`, the pieces aren't laid out apart and packed but in one
+simulation over the whole graph, as `layout_force()` lays it out: its gravity, `0.25` unless
+`forces=` gives another, holds them in one cloud, and the cluster force pulls each value's nodes
+together across the pieces, its single nodes with them. That suits a graph of many small pieces in
+many groups, which it draws as a dense ball for each value. A graph of one large piece and small
+ones is better laid out apart, as by default: the large piece is drawn in the middle, at its
+largest, with the small ones around it, where laid out together they are pushed off to one side of
+it. The same holds in 2D.
+
 The `"random"` layout scatters the nodes in a cube, and positions in three dimensions, such as those
 of `layout_force(dim=3)` (see [Layouts](layouts.qmd#positions-from-vectors)), are drawn in 3D
 without `dim=`; `dim=2` draws them from above, by their `x` and `y`. The circular layout has no 3D
