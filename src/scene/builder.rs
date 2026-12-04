@@ -9,6 +9,7 @@ use super::geometry::{fit_viewbox, py_max, py_min};
 use super::groups;
 use super::labels;
 use super::space::{Eye, Space, FADE_MAX, FADE_STEPS};
+use super::stands;
 use super::tips::{Cell, Tips};
 use super::{
     Base, Controls, Edges, Filter, Labels, Members, Nodes, Opening, Scene, Selection, Unseen, World,
@@ -1639,7 +1640,8 @@ impl SceneBuilder {
     /// none) and the groups' values as text, is what the viewer's cluster force pulls together,
     /// in place of the groups of a categorical `color_by=`. With `groups`, the viewer's scene has
     /// the groups that it draws as one stand-in each where they are small on screen (see
-    /// `groups.rs`), under those clusters.
+    /// `groups.rs`), under those clusters, and SVG and images are drawn with those small at the
+    /// camera as their stand-ins, as the viewer draws them there (see `stands.rs`).
     ///
     /// With `space`, the home camera's yaw and pitch in degrees, the positions are (x, y, z),
     /// and the scene is drawn as that camera sees them in perspective (see `space.rs`): framed on
@@ -1892,6 +1894,9 @@ impl SceneBuilder {
         // the legend's swatches turned off, by their places among them. The viewer has them as
         // its state, to hide them itself, and the members' are for the levels that open
         let opening_on = opened && !viewer && self.members.is_some();
+        // SVG and images drawn with the stand-ins of the groups small at the camera, but not a
+        // summary's, which open
+        let stands = groups && !viewer && !opening_on;
         let columns = if viewer || !filters.is_empty() {
             self.filter_columns(py)?
         } else {
@@ -2055,6 +2060,17 @@ impl SceneBuilder {
             .filter(|_| !viewer)
             .map(|(x, y, zoom)| (x.unwrap_or(mid_x), y.unwrap_or(mid_y), zoom));
         let mut radii = enc.radii.clone();
+        // In 2D, the stand-ins' groups are of the nodes before the camera moves them, and the
+        // stand-ins are moved as they are
+        let flat_at: Vec<[f64; 3]> = if stands && space.is_none() {
+            (0..n).map(|k| [xs[k], ys[k], 0.0]).collect()
+        } else {
+            Vec::new()
+        };
+        let flat = match camera {
+            Some((cx, cy, zoom)) if space.is_none() => (hx, hy, cx, cy, zoom),
+            _ => (hx, hy, hx, hy, 1.0),
+        };
         if let (Some(sp), Some((cx, cy, zoom))) = (&space, camera) {
             let (z, yaw, pitch) = turn.unwrap_or((None, None, None));
             let target = [cx, cy, z.unwrap_or(sp.center[2])];
@@ -2183,7 +2199,7 @@ impl SceneBuilder {
             }
             // In 3D, an edge fades by the depth of its middle, in the nodes' steps, so that the
             // edges of a step share their style
-            if (viewer || opening_on) && eye.is_some() {
+            if (viewer || opening_on || stands) && eye.is_some() {
                 unfaded_opacity.push(opacity);
             }
             if let Some(eye) = &eye {
@@ -2256,9 +2272,9 @@ impl SceneBuilder {
         let mut border_width = Vec::with_capacity(n);
         let mut border_opacity = Vec::with_capacity(n);
         // For the viewer in 3D, the nodes' colors and border widths before their depth faded
-        // and grew them, as the levels that open in 3D draw them from too
+        // and grew them, as the levels that open in 3D draw them from too, and the stand-ins
         let unseen = viewer && space.is_some();
-        let plain = space.is_some() && (viewer || opening_on);
+        let plain = space.is_some() && (viewer || opening_on) || stands;
         let (mut plain_fill, mut plain_border, mut plain_width) =
             (Vec::new(), Vec::new(), Vec::new());
         for k in 0..n {
@@ -2561,7 +2577,7 @@ impl SceneBuilder {
         // For the viewer's cluster force, the groups given, or those of a categorical
         // `color_by=`
         let cluster = match (&enc.node_groups, &self.color_by) {
-            _ if !viewer => None,
+            _ if !viewer && !stands => None,
             _ if cluster.is_some() => cluster,
             (Some(groups), Some(name)) => {
                 let ranks = groups.ranks(py)?;
@@ -2643,6 +2659,48 @@ impl SceneBuilder {
         } else {
             None
         };
+        // The stand-ins' groups, of the nodes in the layout, and what they are drawn with
+        let stand = if stands {
+            let of = cluster.as_ref().map(|(_, of, _)| of.as_slice());
+            let (at, dim) = if space.is_some() {
+                (&at3, 3)
+            } else {
+                (&flat_at, 2)
+            };
+            Some(stands::Stand {
+                groups: groups::groups(at, dim, of),
+                at,
+                eye,
+                flat,
+                camera: camera.is_some(),
+                seen,
+                u,
+                radii: &enc.radii,
+                border_width: &plain_width,
+                fill: &plain_fill,
+                border: &plain_border,
+                label: &plain_label,
+                pairs: &pairs.list,
+                surface,
+                opacity: &unfaded_opacity,
+                node_hidden: &node_hidden,
+                edge_hidden: &edge_hidden,
+                depth: &depth,
+                behind: &behind,
+                grow: &grow,
+                texts: &self.labels,
+                node_level,
+                edge_level: levels.map(|(_, edge_level)| edge_level.as_slice()),
+                degree: &degree,
+                cluster: cluster
+                    .as_ref()
+                    .map(|(name, _, names)| (name.clone(), names.clone())),
+                edge_tips: edge_tips.written()?,
+                lean_min,
+            })
+        } else {
+            None
+        };
         let controls = selection.map(|selection| Controls {
             node_size: enc.node_size,
             edge_width: enc.edge_width,
@@ -2653,7 +2711,7 @@ impl SceneBuilder {
             cluster,
         });
 
-        Ok(Scene {
+        let mut scene = Scene {
             width,
             height,
             directed: self.directed,
@@ -2688,6 +2746,7 @@ impl SceneBuilder {
                 order: node_order,
                 tips: node_tips.attrs_json()?,
                 fill_opacity: Vec::new(),
+                stands: None,
             },
             // The viewer has them without `show_labels`, for its controls
             labels: (show_labels || viewer).then(|| Labels {
@@ -2720,7 +2779,11 @@ impl SceneBuilder {
             members,
             opening,
             groups,
-        })
+        };
+        if let Some(stand) = stand {
+            stands::stand_in(&mut scene, stand)?;
+        }
+        Ok(scene)
     }
 }
 
