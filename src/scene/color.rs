@@ -72,6 +72,18 @@ fn oklab_to_srgb([l, a, b]: [f64; 3]) -> String {
     }))
 }
 
+/// The hex of the OKLab `lab` and the alpha `alpha`, with the alpha's two digits where it is
+/// under 1
+pub fn oklab_hex(lab: [f64; 3], alpha: f64) -> String {
+    let hex = oklab_to_srgb(lab);
+    if alpha < 1.0 {
+        let a = (py_max(alpha, 0.0) * 255.0).round_ties_even() as i64;
+        format!("{hex}{a:02x}")
+    } else {
+        hex
+    }
+}
+
 /// The color `t` of the way from hex `c1` to hex `c2`, mixed in OKLab
 pub fn mix(c1: &str, c2: &str, t: f64) -> PyResult<String> {
     let (a, b) = (srgb_to_oklab(c1)?, srgb_to_oklab(c2)?);
@@ -142,6 +154,9 @@ mod tests {
         assert_eq!(mix("#000000", "#ffffff", 0.5).unwrap(), "#636363");
         assert_eq!(darken("#4e79a7", 0.3).unwrap(), "#365474");
         assert_eq!(darken("#ffffff", 0.3).unwrap(), "#b2b2b2");
+        let lab = srgb_to_oklab("#4e79a7").unwrap();
+        assert_eq!(oklab_hex(lab, 1.0), "#4e79a7");
+        assert_eq!(oklab_hex(lab, 0.5), "#4e79a780");
         let mut sequential = Scale::new(stops(&[
             (0.0, "#86b6ef", "#184f95"),
             (1.0, "#0d366b", "#cde2fb"),
