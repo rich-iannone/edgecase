@@ -467,6 +467,14 @@ def test_the_layout_tab_starts_with_the_forces_and_writes_them(page, tmp_path):
     page.evaluate(SET, ["gravity", 0.05])
     page.evaluate(SET, ["link_distance", 10])
     assert "forces=" not in page.evaluate(CODE)
+    # With the pieces together, which has no control, from its gravity, which is then left out
+    graph.plot(backend="viewer", forces={"pieces": "together"}, **kw).save(str(tmp_path / "v.html"))
+    page.goto((tmp_path / "v.html").as_uri())
+    page.wait_for_function(DRAWN, arg=False, timeout=30_000)
+    assert page.evaluate(CONTROLS)["gravity"] == 0.25
+    assert 'forces={"pieces": "together"}' in page.evaluate(CODE)
+    page.evaluate(SET, ["gravity", 0.05])
+    assert 'forces={"gravity": 0.05, "pieces": "together"}' in page.evaluate(CODE)
 
 
 LAYOUT = "() => document.querySelector('ec-graph').viewer.layout.state()"
