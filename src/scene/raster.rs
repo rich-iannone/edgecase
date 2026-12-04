@@ -237,6 +237,9 @@ struct Tri {
     color: u32,
 }
 
+/// How much of a stand-in's fill is gone at its edge
+const STAND_THIN: f32 = 2.0 / 3.0;
+
 /// A node, in pixels
 struct Disc {
     x: f32,
@@ -248,6 +251,8 @@ struct Disc {
     bw: f32,
     border: u32,
     border_opacity: f32,
+    /// A group's stand-in, whose fill thins toward its edge (see `stands.rs`)
+    stand: bool,
 }
 
 /// From the scene's frame to pixels: the viewBox fitted into the image and centered, as the
@@ -499,6 +504,7 @@ fn shapes(scene: &Scene, view: &View, style: &Style) -> Shapes {
             bw: (nodes.border_width[k] as f32 * s / 2.0).max(0.0),
             border: nodes.border[k] as u32,
             border_opacity: nodes.border_opacity[k] as f32 * style.alphas[nodes.border[k]],
+            stand: nodes.is_stand(k),
         });
     }
     shapes
@@ -675,7 +681,11 @@ fn draw_discs(
             for (i, px) in row.iter_mut().enumerate().take(i1 as usize + 1).skip(i0) {
                 let dx = i as f32 + 0.5 - disc.x;
                 let d = (dx * dx + dy * dy).sqrt();
-                let a = (r + 0.5 - d).clamp(0.0, 1.0) * fill_gain;
+                let mut a = (r + 0.5 - d).clamp(0.0, 1.0) * fill_gain;
+                // A stand-in's fill, to a third at its edge, as the viewer's shader thins it
+                if disc.stand {
+                    a *= 1.0 - STAND_THIN * (d / r).min(1.0);
+                }
                 if a > 0.0 && shade {
                     let t = (dx - h).hypot(dy - h) / reach_shade;
                     let [r, g, b, _] = shade::at([fr, fg, fb, 1.0], stops, t as f64);
@@ -929,6 +939,7 @@ pub fn backdrop(
             bw: 0.0,
             border: 0,
             border_opacity: 0.0,
+            stand: false,
         })
         .collect();
     let mut pixels = ink;
