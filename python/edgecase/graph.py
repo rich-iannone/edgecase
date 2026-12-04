@@ -4752,7 +4752,10 @@ class Graph:
             (SVG or PNG) draws them by the same rule from its camera (see `view=`), so that a
             view captured in the viewer prints as the viewer shows it, but only what is in sight,
             and in an SVG a stand-in's tooltip is its cluster and its count. `None` draws them
-            past 20,000 nodes, and `True` and `False` always and never. A summary that opens (see
+            past 20,000 nodes where they pay, where at the home camera they draw at most half of
+            the nodes and half of the edges, as where the edges keep to the clusters, and not
+            for a graph whose edges go anywhere across its layout; `True` and `False` draw them
+            always and never. A summary that opens (see
             `reduce=`) has no stand-ins, since its levels draw it. Anything else raises
             `ValueError`. Default is `None`.
 
