@@ -15,7 +15,7 @@ def to_adjacency_matrix(graph, nonedge: float = 0.0) -> tuple[list[list[float]],
     graph
         The EdgeCase Graph object to convert.
     nonedge
-        Value to use for non-edges in the matrix. Common choices are: (1) `0.0` (tdefault) for a
+        Value to use for non-edges in the matrix. Common choices are: (1) `0.0` (the default) for a
         standard adjacency matrix, (2) `float('inf')` for distance/shortest path algorithms, and (3)
         `-1` for algorithms that need to distinguish non-edges.
 
@@ -26,45 +26,46 @@ def to_adjacency_matrix(graph, nonedge: float = 0.0) -> tuple[list[list[float]],
         node i to j, and (2) node_ids comprising a list of node IDs in the order they appear in the
         matrix.
 
-    Examples
+    See Also
     --------
-    ```python
-    import edgecase as ec
-    from edgecase.matrix_utils import to_adjacency_matrix
-
-    # Simple undirected graph
-    graph = ec.Graph()
-    graph.add_node(label="A")
-    graph.add_node(label="B")
-    graph.add_node(label="C")
-    graph.add_edge("A", "B")
-    graph.add_edge("B", "C")
-
-    matrix, node_ids = to_adjacency_matrix(graph)
-    # matrix is symmetric for undirected graphs
-
-    # Weighted graph
-    graph = ec.Graph(weighted=True)
-    graph.add_node(label="X")
-    graph.add_node(label="Y")
-    graph.add_node(label="Z")
-    graph.add_edge("X", "Y", weight=2.5)
-    graph.add_edge("Y", "Z", weight=1.0)
-
-    matrix, node_ids = to_adjacency_matrix(graph)
-    # matrix contains actual edge weights
-
-    # Use infinity for non-edges (useful for shortest path)
-    matrix, node_ids = to_adjacency_matrix(graph, nonedge=float('inf'))
-    ```
+    from_adjacency_matrix : Build a graph from a square matrix of weights.
+    to_numpy_array : Convert a graph to a NumPy adjacency array.
+    to_scipy_sparse_array : Convert a graph to a SciPy sparse adjacency matrix.
 
     Notes
     -----
     - for undirected graphs, the matrix is symmetric
     - for directed graphs, matrix[i][j] represents edge from i to j
     - self-loops appear on the diagonal
-    - the node ordering is determined by the internal node ID order
+    - the rows and columns follow the returned `node_ids`, which aren't in sorted order
 
+    Examples
+    --------
+    The rows and columns follow the node IDs returned with the matrix, which aren't in sorted
+    order, so they're the way to put labels on the rows. Here are the land masses of Königsberg:
+
+    ```{python}
+    import edgecase as ec
+
+    konigsberg = ec.konigsberg()
+    matrix, node_ids = ec.to_adjacency_matrix(konigsberg)
+
+    labels = [konigsberg.get_label_from_id(i) for i in node_ids]
+    for label, row in zip(labels, matrix):
+        print(f"{label:>10}", row)
+    ```
+
+    A matrix has one cell for each pair, so it can't hold parallel edges. Kneiphof has two bridges
+    to each bank, but each pair's cell holds a single `1.0`, so the seven bridges become five edges.
+
+    With `nonedge=float("inf")`, a pair without an edge reads as infinitely far apart rather than
+    0, as shortest-path code expects. Here is the South Bank's row:
+
+    ```{python}
+    far, node_ids = ec.to_adjacency_matrix(konigsberg, nonedge=float("inf"))
+
+    far[node_ids.index(konigsberg.get_id_from_label("South Bank"))]
+    ```
     """
     matrix, node_ids = _ec.to_adjacency_matrix(graph._graph, None, nonedge)
     return matrix, node_ids
@@ -107,39 +108,11 @@ def from_adjacency_matrix(
     ValueError
         If the matrix is not square, or if node_labels length doesn't match the matrix dimension.
 
-    Examples
+    See Also
     --------
-    ```python
-    from edgecase.matrix_utils import from_adjacency_matrix
-
-    # Simple triangle graph
-    matrix = [
-        [0, 1, 1],
-        [1, 0, 1],
-        [1, 1, 0]
-    ]
-    graph = from_adjacency_matrix(matrix)
-    print(graph.count_edges())  # 3
-
-    # With custom node labels
-    graph = from_adjacency_matrix(matrix, node_labels=["A", "B", "C"])
-
-    # Directed graph
-    matrix = [
-        [0, 1, 0],
-        [0, 0, 1],
-        [1, 0, 0]
-    ]
-    graph = from_adjacency_matrix(matrix, directed=True)
-
-    # Weighted graph
-    matrix = [
-        [0.0, 2.5, 0.0],
-        [2.5, 0.0, 1.5],
-        [0.0, 1.5, 0.0]
-    ]
-    graph = from_adjacency_matrix(matrix, weighted=True)
-    ```
+    to_adjacency_matrix : Convert a graph to a square matrix, with its node order.
+    from_numpy_array : Build a graph from a NumPy adjacency array.
+    from_scipy_sparse_array : Build a graph from a SciPy sparse matrix.
 
     Notes
     -----
@@ -148,6 +121,40 @@ def from_adjacency_matrix(
     - the diagonal represents self-loops
     - works with numpy arrays (they are converted to lists internally)
 
+    Examples
+    --------
+    Values other than 0 and 1 make the graph weighted. In an undirected graph only the upper
+    triangle is read, so the lower one can be left empty:
+
+    ```{python}
+    import edgecase as ec
+
+    km = [
+        [0, 26, 50],
+        [0, 0, 33],
+        [0, 0, 0],
+    ]
+    towns = ["Harwick", "Lowmoor", "Penstone"]
+    roads = ec.from_adjacency_matrix(km, node_labels=towns)
+
+    print(roads.is_weighted(), roads.get_edges_str_repr(use_labels=True))
+    roads.get_edge_df()["weight"].to_list()
+    ```
+
+    A matrix from `to_adjacency_matrix()` comes back with its node labels taken from the node IDs
+    returned with it. Everything else is lost: the attributes, and any parallel edges, so
+    Königsberg's seven bridges come back as five:
+
+    ```{python}
+    konigsberg = ec.konigsberg()
+    matrix, node_ids = ec.to_adjacency_matrix(konigsberg)
+    labels = [konigsberg.get_label_from_id(i) for i in node_ids]
+
+    copy = ec.from_adjacency_matrix(matrix, node_labels=labels)
+
+    print(copy.count_nodes(), copy.count_edges())
+    copy.get_node_df().columns
+    ```
     """
     from edgecase import Graph
 
