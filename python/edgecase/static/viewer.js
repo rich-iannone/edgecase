@@ -2039,10 +2039,14 @@ function* standSteps(base, tree, stats, cut, look) {
   // `shuffleEdges()`)
   const M = ea.length;
   const src = Uint32Array.from(ea), tgt = Uint32Array.from(eb), color = new Uint32Array(M);
+  yield;
   const width = new Float32Array(M), gain = new Float32Array(M), bow = new Float32Array(M);
   const loopSize = new Float32Array(M), edgeBase = Int32Array.from(own), counts = Uint32Array.from(links);
+  const fadeEdges = [];
+  yield;
   for (let q = 0; q < M; q++) {
     if (++work % SLICE_WORK === 0) yield;
+    if (fadeIn[ea[q]] >= 0 || fadeOut[ea[q]] >= 0 || fadeIn[eb[q]] >= 0 || fadeOut[eb[q]] >= 0) fadeEdges.push(q);
     const j = first[q], c = links[q], wide = Math.min(Math.sqrt(c), 2.5), alpha = Math.min(1, at(base.opacity, j));
     color[q] = at(base.color, j);
     width[q] = at(base.width, j) * wide;
@@ -2075,15 +2079,20 @@ function* standSteps(base, tree, stats, cut, look) {
     borderWidth[k] = look.width[g];
     borders[k] = look.opacity[g];
   }
-  // The rows drawn that fade, and the stand-ins', in order
+  yield;
+  // The rows drawn that fade, and the stand-ins', in order (and the edges that fade, by an end)
   const listed = Uint32Array.from(list);
   const fadeRows = listed.filter((k) => fadeIn[k] >= 0 || fadeOut[k] >= 0).sort();
   const standRows = listed.filter((k) => k >= n).sort();
+  yield;
   // The labels of the nodes, and of the stand-ins of the clusters, in the color of most of theirs
   let labelColor = base.label_color;
   if (labelColor != null && typeof labelColor !== "number") {
     labelColor = new Uint32Array(N);
-    for (let i = 0; i < n; i++) labelColor[i] = at(base.label_color, i);
+    for (let i = 0; i < n; i++) {
+      if (++work % SLICE_WORK === 0) yield;
+      labelColor[i] = at(base.label_color, i);
+    }
     labelColor.set(look.label, n);
   }
   return {
@@ -2094,7 +2103,7 @@ function* standSteps(base, tree, stats, cut, look) {
     loop_size: loopSize,
     // What `placeStands()` needs, the groups' counts, and each edge's of the graph (or -1), or
     // else the graph's edges it is; and none of a summary's blocks
-    stand: true, n, cut, list: listed, fadeRows, standRows, fading: Int32Array.from(fading), fadeIn, fadeOut, fades: null,
+    stand: true, n, cut, list: listed, fadeRows, fadeEdges: Uint32Array.from(fadeEdges), standRows, fading: Int32Array.from(fading), fadeIn, fadeOut, fades: null,
     weight: new Float32Array(N), borders, gain, count: stats.count, edgeBase, links: counts,
     block: null, first: new Map(), disc: new Map(),
   };
@@ -2104,14 +2113,14 @@ function* standSteps(base, tree, stats, cut, look) {
 // thing it draws is faded in, by how far its groups fading in are (`fade(g)`, see `standFade()`):
 // the stand-in of one as far, and what it holds the rest of the way; an edge as far as the
 // fainter of its ends. Gives whether the fades, and whether the radii, changed (of the rows drawn,
-// `s.fadeRows` and `s.standRows`, after the first time)
+// `s.fadeRows` and `s.standRows`, and of the edges, `s.fadeEdges`, after the first time)
 function placeStands(s, fade, radius) {
   const { fadeIn, fadeOut, weight, standRows } = s;
   const now = Float64Array.from(s.fading, (g) => fade(g));
   const faded = !s.fades || now.some((f, i) => f !== s.fades[i]);
   if (faded) {
     // What doesn't fade is drawn whole
-    const rows = s.fades ? s.fadeRows : s.list;
+    const [rows, edges] = s.fades ? [s.fadeRows, s.fadeEdges] : [s.list, null];
     s.fades = now;
     for (let p = 0; p < rows.length; p++) {
       const k = rows[p], w = fadeIn[k] >= 0 ? now[fadeIn[k]] : fadeOut[k] >= 0 ? 1 - now[fadeOut[k]] : 1;
@@ -2120,7 +2129,10 @@ function placeStands(s, fade, radius) {
       s.border_opacity[k] = s.borders[k] * w;
     }
     const { src, tgt, gain, opacity } = s;
-    for (let q = 0; q < s.header.edges; q++) opacity[q] = gain[q] * Math.min(weight[src[q]], weight[tgt[q]]);
+    for (let p = 0, M = edges ? edges.length : s.header.edges; p < M; p++) {
+      const q = edges ? edges[p] : p;
+      opacity[q] = gain[q] * Math.min(weight[src[q]], weight[tgt[q]]);
+    }
   }
   let grown = false;
   for (let p = 0; p < standRows.length; p++) {
@@ -2413,6 +2425,12 @@ export function mount(root, buffer, options = {}) {
   // random order, to be a fair share; `edgeRow` is each one's place in the scene's order, its row
   // of the tooltips
   const edgeRow = header.edges > BUDGET_MIN ? shuffleEdges(data) : null;
+  // And a scene's edges', of the graph's edges they are (`base`, -1 for one counted)
+  const rowsOf = (base) => {
+    const rows = new Int32Array(base.length);
+    for (let q = 0; q < base.length; q++) rows[q] = base[q] < 0 ? -1 : edgeRow ? edgeRow[base[q]] : base[q];
+    return rows;
+  };
   // The selection, drawn as `highlight=` would draw what is selected, which "Copy as code"
   // writes: the nodes chosen, and the edges (j, in the drawing order), whose ends are highlighted
   // with them as `highlight_edges=` has them. An edge is chosen with the others between its ends,
@@ -2583,16 +2601,35 @@ export function mount(root, buffer, options = {}) {
     } else if (culled) {
       out.hidden = Float32Array.from(culled, (c, i) => (c ? 1 : at(d.hidden, i)));
     }
+    // The edges' opacities when first read (by the picker), as they take as long as the rest
     if (culled) {
-      out.opacity = Float32Array.from({ length: m }, (_, j) => (culled[at(d.src, j)] || culled[at(d.tgt, j)] ? 0 : at(d.opacity, j)));
+      let opacity = null;
+      Object.defineProperty(out, "opacity", {
+        get() {
+          if (!opacity) {
+            opacity = new Float32Array(m);
+            for (let j = 0; j < m; j++) opacity[j] = culled[at(d.src, j)] || culled[at(d.tgt, j)] ? 0 : at(d.opacity, j);
+          }
+          return opacity;
+        },
+      });
     }
     const level = from.level, lv = (i) => (level === null || i >= header.nodes ? 0 : at(level, i));
     const kept = same || (seenAs && seenAs.from.level === level && seenAs.header === d.header) ? seenAs : null;
     // A stand-ins' scene's labels in the priority of the one before it, as they differ only where
     // the cut does, until the camera stops
     const keptLabels = kept ?? (seenAs?.stand && d.stand ? seenAs : null);
+    // The order is the same while the camera only pans and zooms, as the depths all move alike, but
+    // for their rounding, and the nodes keep still (a scene's, as `moves` counts): kept past
+    // `PRIORITY_EVERY` nodes until the camera stops
+    const turn = `${cam.yaw} ${cam.pitch} ${scene ? moves : ""}`;
+    const along = !exact && count > PRIORITY_EVERY && seenAs && Object.getPrototypeOf(seenAs) === d && seenAs.turn === turn &&
+      ["x", "y", "z", "level"].every((k) => seenAs.from[k] === from[k]);
+    out.turn = turn;
     // Packed into doubles, to sort as numbers: the level, the depth in 2^D steps and the index
-    if (count <= ORDER_EVERY || exact || !kept) {
+    if (along) {
+      out.order = seenAs.order;
+    } else if (count <= ORDER_EVERY || exact || !kept) {
       const I = Math.max(1, Math.ceil(Math.log2(n + 1))), D = 51 - I, P = 2 ** I;
       let lo = Infinity, hi = -Infinity;
       for (let p = 0; p < count; p++) {
@@ -2622,7 +2659,7 @@ export function mount(root, buffer, options = {}) {
     } else {
       out.label_order = keptLabels.label_order;
     }
-    out.exact = (count <= ORDER_EVERY || exact) && (own || count <= PRIORITY_EVERY || exact);
+    out.exact = !along && (count <= ORDER_EVERY || exact) && (own || count <= PRIORITY_EVERY || exact);
     seenAs = out;
     return out;
   }
@@ -2711,7 +2748,7 @@ export function mount(root, buffer, options = {}) {
   const edgeLook = { width: 1, opacity: null };
   const MADE_OF = ["fill", "border", "border_width", "border_opacity", "hidden", "label_color", "label_order", "color", "width", "opacity", "bow", "order"];
   let scene = null, made = null, placed = null, stepped = null, sceneTexts = null, blocksOpen = false;
-  let building = null, placings = 0;
+  let building = null, placings = 0, moves = 0;
   // Opens and closes the blocks a step, and makes the scene to draw; true while they move, or
   // while a scene is on its way. The scene drawn has the blocks of `opened`: one with others is
   // made a slice a frame while it is drawn, and a block comes in (at 0), or goes once closed, as
@@ -2743,7 +2780,7 @@ export function mount(root, buffer, options = {}) {
       // Drawn about the camera, so that the deepest blocks keep their places in 32-bit floats
       const drawn = (s) => {
         s.origin = camAt;
-        s.edgeRow = Int32Array.from(s.edgeBase, (j) => (j < 0 ? -1 : edgeRow ? edgeRow[j] : j));
+        s.edgeRow = rowsOf(s.edgeBase);
         [scene, made, placed, sceneTexts, filled] = [s, of, null, null, ""];
       };
       // The look changed, at once
@@ -2828,6 +2865,7 @@ export function mount(root, buffer, options = {}) {
           const fresh = !placed;
           placeLevels(scene, opened, easeInOut);
           placings++;
+          moves++;
           placed = at0;
           if (fresh) r.swap(scene);
           else r.update(["x", "y", "z", "r", "hidden", "opacity"], scene);
@@ -2972,7 +3010,7 @@ export function mount(root, buffer, options = {}) {
       // As they are now, where the nodes moved while it was made
       placeNodes(s, data, stats.middle);
       s.placeOf = placeOf;
-      s.edgeRow = Int32Array.from(s.edgeBase, (j) => (j < 0 ? -1 : edgeRow ? edgeRow[j] : j));
+      s.edgeRow = rowsOf(s.edgeBase);
       [scene, made, placed, sceneTexts, filled, scenePick] = [s, null, null, null, "", null];
       placeStands(s, (g) => standFade(onScreen(g)), radius);
       if (!space) s.label_order = flatLabels(s, levelCol(), data.label_order);
@@ -2995,6 +3033,7 @@ export function mount(root, buffer, options = {}) {
         placeNodes(scene, data, stats.middle);
         scene.placeOf = placeOf;
         placings++;
+        moves++;
         r.update(["x", "y", "z", "r"], scene);
       }
       const { faded, grown } = placeStands(scene, (g) => standFade(onScreen(g)), radius);
