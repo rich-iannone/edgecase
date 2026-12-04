@@ -5394,12 +5394,13 @@ export function mount(root, buffer, options = {}) {
       ];
       if (fs.length) args.set("filters", `[${fs.join(", ")}]`);
       else args.delete("filters");
-      // Those without a control, as with no groups to cluster by, as they started
+      // Those without a control, as with no groups to cluster by or "pieces", as they started;
+      // and those left out as the plot's "pieces" leaves them out (its gravity)
       const usual = { ...FORCES, ...options.forces?.default };
       const forced = Object.keys(usual).flatMap((name) => {
         const v = byName[name]?.value ?? forcesAt[name] ?? usual[name];
         if (v === usual[name] || (name === "cluster_by" && (v ?? "") === "")) return [];
-        return [`"${name}": ${name === "cluster_by" ? JSON.stringify(v) : pyNumber(v)}`];
+        return [`"${name}": ${typeof v === "string" ? JSON.stringify(v) : pyNumber(v)}`];
       });
       if (forced.length) args.set("forces", `{${forced.join(", ")}}`);
       else args.delete("forces");
@@ -5699,7 +5700,7 @@ const sameValue = (a, b) => a === b || (a !== null && b !== null && typeof a !==
 // The forces of `plot()`'s force layout (`PLOT_FORCES` in `svg_renderer.py`), where the options
 // don't have them
 const FORCES = { gravity: 0.05, repulsion: 1, link_strength: 1, link_distance: 10, friction: 0.85, collision: 0,
-  cluster_by: null, cluster_strength: 0.1 };
+  cluster_by: null, cluster_strength: 0.1, pieces: "apart" };
 // A value as it reads in Python
 const show = (v) => String(Math.round(v * 100) / 100);
 const pyNumber = (v) => (/[.e]/.test(String(v)) ? String(v) : `${v}.0`);
