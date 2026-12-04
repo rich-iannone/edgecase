@@ -1293,31 +1293,34 @@ class TestComponentPacking:
         assert min(spreads) / max(spreads) > 0.7
 
     def test_pieces_in_3d_are_packed_by_cluster(self):
-        # The single nodes of a group make a ball of their own, a larger piece sits by that of
-        # the group most of its nodes are in, and a group with nodes in the pieces before sits
-        # by them
+        # The single nodes of a group make a ball of their own, with room around it, a larger
+        # piece sits by that of the group most of its nodes are in, and at the side of it that
+        # faces the group of the rest, turned to put them on that side
         from edgecase.svg_renderer import _pack_components
 
         components, edges, lay = self._rings([10] + [1] * 450, 3)
         groups = [2] * 7 + [1] * 3 + [3] * 300 + [2] * 100 + [1] * 50
         at, _ = _pack_components(components, edges, 600.0, 400.0, lay, dim=3, groups=groups)
-        # The nearest other single node is mostly of the same group (where the balls meet, a
-        # few fill the gaps of the other's side)
         alone = range(10, 460)
-        same = [
-            groups[min((j for j in alone if j != i), key=lambda j: math.dist(at[i], at[j]))]
-            == groups[i]
-            for i in alone
-        ]
-        assert sum(same) >= 0.9 * len(same)
+        # No two nodes of different pieces nearer than the gap, the ring turned as it is
+        for a in range(460):
+            for b in range(max(a + 1, 10), 460):
+                assert math.dist(at[a], at[b]) >= 1.2 * (1 - 1e-9), (a, b)
 
         def gap_to(g, nodes):
             return min(math.dist(at[i], at[j]) for i in nodes for j in alone if groups[j] == g)
 
-        # The ring by group 2's ball (its ball a little wider than it), and group 1's ball by
-        # the ring's nodes of group 1, not just anywhere
+        # The groups' balls apart, by more than the gap between nodes
+        for g in (1, 2, 3):
+            mine = [i for i in alone if groups[i] == g]
+            assert min(gap_to(h, mine) for h in (1, 2, 3) if h != g) > 4 * 1.2
+        # The ring by group 2's ball (its ball a little wider than it), on the side of it that
+        # faces group 1's, and with its nodes of group 1 nearer that ball than the rest of it
         assert gap_to(2, range(10)) < 2.5
-        assert gap_to(1, range(7, 10)) < 2.0
+        ones = self._middle(at, [i for i in alone if groups[i] == 1])
+        twos = self._middle(at, [i for i in alone if groups[i] == 2])
+        assert math.dist(self._middle(at, list(range(10))), ones) < math.dist(twos, ones) - 3
+        assert gap_to(1, range(7, 10)) < gap_to(1, range(7))
 
     def test_pieces_in_2d_are_shelved_by_cluster(self):
         # Each group's pieces are shelved together, so the groups' boxes don't overlap
