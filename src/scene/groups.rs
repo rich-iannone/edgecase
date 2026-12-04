@@ -144,13 +144,15 @@ impl Groups {
         }
     }
 
-    /// Each group's number of nodes, middle and spread, of the nodes at `at`
-    pub fn stats(&self, at: &[[f64; 3]]) -> Stats {
+    /// Each group's number of nodes, middle and spread, of the nodes at `at`; of those `shown`
+    /// (all of them for None), as the viewer has them, a group with none shown having a count of 0
+    pub fn stats(&self, at: &[[f64; 3]], shown: Option<&[bool]>) -> Stats {
         let len = self.parent.len();
+        let shown = |k: usize| shown.is_none_or(|s| s[k]);
         let mut count = vec![0u32; len];
         let mut sum = vec![[0.0f64; 3]; len];
         for (k, &g) in self.of.iter().enumerate() {
-            if g > 0 {
+            if g > 0 && shown(k) {
                 count[g as usize - 1] += 1;
                 for a in 0..3 {
                     sum[g as usize - 1][a] += at[k][a];
@@ -172,7 +174,7 @@ impl Groups {
         // Each node's squared distance from the middle of each group that holds it
         let mut squares = vec![0.0f64; len];
         for (k, &g) in self.of.iter().enumerate() {
-            let mut g = g as usize;
+            let mut g = if shown(k) { g as usize } else { 0 };
             while g > 0 {
                 let m = middle[g - 1];
                 squares[g - 1] += (0..3).map(|a| (at[k][a] - m[a]).powi(2)).sum::<f64>();
@@ -190,12 +192,17 @@ impl Groups {
     }
 
     /// Each group's mean of the nodes' `colors`, as they are given (OKLab, and an alpha), over
-    /// `count` (as `stats()` counts them)
-    pub fn mean_colors(&self, colors: &[[f64; 4]], count: &[u32]) -> Vec<[f64; 4]> {
+    /// `count` (as `stats()` counts them, of those `shown`)
+    pub fn mean_colors(
+        &self,
+        colors: &[[f64; 4]],
+        count: &[u32],
+        shown: Option<&[bool]>,
+    ) -> Vec<[f64; 4]> {
         let len = self.parent.len();
         let mut sum = vec![[0.0f64; 4]; len];
         for (k, &g) in self.of.iter().enumerate() {
-            if g > 0 {
+            if g > 0 && shown.is_none_or(|s| s[k]) {
                 for c in 0..4 {
                     sum[g as usize - 1][c] += colors[k][c];
                 }
@@ -211,6 +218,29 @@ impl Groups {
         (0..len)
             .map(|g| std::array::from_fn(|c| sum[g][c] / count[g] as f64))
             .collect()
+    }
+
+    /// Each group's mean of `value(k)` over its nodes `shown`, over `count` (as `stats()` counts
+    /// them)
+    pub fn mean(
+        &self,
+        value: impl Fn(usize) -> f64,
+        count: &[u32],
+        shown: Option<&[bool]>,
+    ) -> Vec<f64> {
+        let len = self.parent.len();
+        let mut sum = vec![0.0f64; len];
+        for (k, &g) in self.of.iter().enumerate() {
+            if g > 0 && shown.is_none_or(|s| s[k]) {
+                sum[g as usize - 1] += value(k);
+            }
+        }
+        for g in (0..len).rev() {
+            if let Some(p) = (self.parent[g] as usize).checked_sub(1) {
+                sum[p] += sum[g];
+            }
+        }
+        (0..len).map(|g| sum[g] / count[g] as f64).collect()
     }
 }
 
@@ -303,7 +333,7 @@ mod tests {
         let g = groups(&at, 2, None);
         assert_eq!(g.parent, vec![0]);
         assert!(g.of.iter().all(|&v| v == 1));
-        let s = g.stats(&at);
+        let s = g.stats(&at, None);
         assert_eq!(
             (s.count[0], s.middle[0], s.spread[0]),
             (40, [1.0, 2.0, 0.0], 0.0)
@@ -314,9 +344,9 @@ mod tests {
     fn the_stats_are_of_each_groups_nodes() {
         let at = grid(500);
         let g = groups(&at, 3, None);
-        let s = g.stats(&at);
+        let s = g.stats(&at, None);
         let colors: Vec<[f64; 4]> = (0..500).map(|k| [k as f64, 0.0, 1.0, 0.5]).collect();
-        let mean = g.mean_colors(&colors, &s.count);
+        let mean = g.mean_colors(&colors, &s.count, None);
         for (k, nodes) in members(&g).iter().enumerate() {
             let c = nodes.len() as f64;
             let m: [f64; 3] =
@@ -330,6 +360,36 @@ mod tests {
             assert!((s.spread[k] - (sq / c).sqrt()).abs() < 1e-9);
             let l = nodes.iter().map(|&v| v as f64).sum::<f64>() / c;
             assert!((mean[k][0] - l).abs() < 1e-9 && mean[k][3] == 0.5);
+        }
+    }
+
+    #[test]
+    fn the_stats_are_of_the_nodes_shown() {
+        let at = grid(500);
+        let g = groups(&at, 3, None);
+        // The nodes of odd x hidden, and with them every node of some groups
+        let shown: Vec<bool> = (0..500).map(|k| k % 2 == 0).collect();
+        let s = g.stats(&at, Some(&shown));
+        let colors: Vec<[f64; 4]> = (0..500).map(|k| [k as f64, 0.0, 1.0, 0.5]).collect();
+        let mean = g.mean_colors(&colors, &s.count, Some(&shown));
+        let size = g.mean(|k| k as f64, &s.count, Some(&shown));
+        for (k, nodes) in members(&g).iter().enumerate() {
+            let nodes: Vec<usize> = nodes.iter().copied().filter(|&v| shown[v]).collect();
+            assert_eq!(s.count[k] as usize, nodes.len());
+            if nodes.is_empty() {
+                continue;
+            }
+            let c = nodes.len() as f64;
+            let m: [f64; 3] =
+                std::array::from_fn(|a| nodes.iter().map(|&v| at[v][a]).sum::<f64>() / c);
+            let sq = nodes
+                .iter()
+                .map(|&v| (0..3).map(|a| (at[v][a] - m[a]).powi(2)).sum::<f64>())
+                .sum::<f64>();
+            assert!((0..3).all(|a| (s.middle[k][a] - m[a]).abs() < 1e-9));
+            assert!((s.spread[k] - (sq / c).sqrt()).abs() < 1e-9);
+            let l = nodes.iter().map(|&v| v as f64).sum::<f64>() / c;
+            assert!((mean[k][0] - l).abs() < 1e-9 && (size[k] - l).abs() < 1e-9);
         }
     }
 }
