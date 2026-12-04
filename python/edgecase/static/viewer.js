@@ -44,6 +44,9 @@ const PANEL_W = 312;
 const DOCK_MIN = 840;
 // A view or filters changing are told to the host once they have kept still this many ms
 const SETTLE = 150;
+// What a 3D camera kept still waits for (the labels' order and the picker) is made this many ms at
+// a time, so that a drag begun meanwhile moves at once
+const STILL_MS = 8;
 
 // The buttons' icons, as paths on a 16 by 16 grid, stroked in the text color
 const ICONS = {
@@ -2560,16 +2563,32 @@ export function mount(root, buffer, options = {}) {
   // longer than a frame. With a summary's blocks open, those of the scene drawn (`scene`, see
   // `openFor()`), all at one level, the labels in its own priority. With stand-ins (see
   // `standFor()`), of what that scene draws (its `list`), each one shown where it is drawn more
-  // than half faded in
+  // than half faded in. `seenSteps()` makes it in steps, with `sliced` a slice at a time
   const ORDER_EVERY = 100000, PRIORITY_EVERY = 5000;
   let seenAs = null, degree = null;
   const levelCol = () => styled.level ?? data.node_level;
+  // The scene's columns move in place, as its blocks open (`placings`)
+  function viewKey() {
+    return `${cam.cx} ${cam.cy} ${cam.z} ${cam.yaw} ${cam.pitch} ${cam.zoom} ${scene ? placings : ""}`;
+  }
   function seen(exact = false) {
+    return finished(seenSteps(exact, false));
+  }
+  // `seen(true)` a slice at a time, the steps shared by all that wait for the same view
+  // (`seeing`)
+  let seeing = null;
+  function* seenSlices() {
+    const key = viewKey();
+    if (seeing?.key !== key) seeing = { key, wait: sharedSteps(seenSteps(true, true)) };
+    const job = seeing, s = yield* job.wait();
+    if (seeing === job) seeing = null;
+    return s;
+  }
+  function* seenSteps(exact, sliced) {
     const d = scene ?? data, n = d.header.nodes, m = d.header.edges, list = d.list ?? null;
     const count = list ? list.length : n, own = scene !== null && !scene.stand;
     const from = { x: d.x, y: d.y, z: d.z, r: d.r, hidden: d.hidden, opacity: d.opacity, level: own ? null : levelCol() };
-    // The scene's columns move in place, as its blocks open (`placings`)
-    const key = `${cam.cx} ${cam.cy} ${cam.z} ${cam.yaw} ${cam.pitch} ${cam.zoom} ${scene ? placings : ""}`;
+    const key = viewKey();
     const same = seenAs && seenAs.key === key && Object.keys(from).every((k) => seenAs.from[k] === from[k]);
     if (same && (seenAs.exact || !exact)) return seenAs;
     const e = eyeFor(cam), [tx, ty, tz] = e.target, [sy, cy, sp, cp] = e.turn, [ax, ay, dist] = e.eye;
@@ -2577,6 +2596,7 @@ export function mount(root, buffer, options = {}) {
     const depth = new Float32Array(n), step = new Uint8Array(n);
     let culled = null;
     for (let p = 0; p < count; p++) {
+      if (sliced && (p + 1) % SLICE_WORK === 0) yield;
       const i = list ? list[p] : p;
       const qx = at(d.x, i) - tx, qy = at(d.y, i) - ty, qz = at(d.z, i) - tz;
       const z = sy * qx + cy * qz, w = sp * qy + cp * z, ahead = dist - w;
@@ -2639,7 +2659,8 @@ export function mount(root, buffer, options = {}) {
       const q = hi > lo ? (2 ** D - 1) / (hi - lo) : 0;
       const key = (i) => (lv(i) * 2 ** D + Math.floor((depth[i] - lo) * q)) * P + i;
       const keys = list ? Float64Array.from(list, key) : Float64Array.from(depth, (_, i) => key(i));
-      keys.sort();
+      if (sliced) yield* sorting(keys);
+      else keys.sort();
       out.order = Uint32Array.from(keys, (k) => k % P);
     } else {
       out.order = kept.order;
@@ -2654,8 +2675,14 @@ export function mount(root, buffer, options = {}) {
           degree[at(data.tgt, j)]++;
         }
       }
-      out.label_order = (scene ? scene.label_order.slice() : Uint32Array.from({ length: n }, (_, i) => i))
-        .sort((a, b) => lv(b) - lv(a) || r[b] - r[a] || (degree[b] ?? 0) - (degree[a] ?? 0) || a - b);
+      const labels = scene ? scene.label_order.slice() : Uint32Array.from({ length: n }, (_, i) => i);
+      const cmp = (a, b) => lv(b) - lv(a) || r[b] - r[a] || (degree[b] ?? 0) - (degree[a] ?? 0) || a - b;
+      if (sliced) {
+        yield;
+        out.label_order = yield* sorting(labels, cmp);
+      } else {
+        out.label_order = labels.sort(cmp);
+      }
     } else {
       out.label_order = keptLabels.label_order;
     }
@@ -3090,9 +3117,40 @@ export function mount(root, buffer, options = {}) {
     if (last !== null && r.density) budget.frame(now - last);
     last = now;
   };
-  // In 3D, past `PRIORITY_EVERY` nodes, the frame after the camera has kept still for `SETTLE` ms
-  // makes the order and the labels' priority again (see `seen()`), and past `ORDER_EVERY` the
-  // labels wait for it. `movedAt` is when a frame last drew the 3D camera somewhere new
+  // Steps made `STILL_MS` at a time, by name, one of each name at a time, each then giving what it
+  // makes to its `done`; all dropped as the camera moves. Each slice is a task of its own, posted
+  // to a port, so that the pointer's events and the frames come in between them, and yet they
+  // follow one another without waiting for a frame each
+  const slicing = new Map(), slices = new MessageChannel();
+  let sliceSent = false;
+  slices.port1.onmessage = sliceOn;
+  function sliceSoon() {
+    if (sliceSent) return;
+    sliceSent = true;
+    slices.port2.postMessage(0);
+  }
+  function slice(name, steps, done) {
+    slicing.set(name, { steps, done });
+    sliceSoon();
+  }
+  function sliceOn() {
+    sliceSent = false;
+    const until = performance.now() + STILL_MS;
+    for (const [name, job] of slicing) {
+      let step;
+      do step = job.steps.next(); while (!step.done && performance.now() < until);
+      if (step.done) {
+        slicing.delete(name);
+        job.done(step.value);
+      }
+      if (performance.now() >= until) break;
+    }
+    if (slicing.size) sliceSoon();
+  }
+  // In 3D, past `PRIORITY_EVERY` nodes, once the camera has kept still for `SETTLE` ms, the order
+  // and the labels' priority are made again (see `seen()`), a slice at a time, and drawn, and past
+  // `ORDER_EVERY` the labels wait for it. `movedAt` is when a frame last drew the 3D camera
+  // somewhere new
   let settled = false, settleTimer = 0, camAt = null, movedAt = -Infinity;
   const drawnCount = () => (scene ?? data).list?.length ?? (scene ?? data).header.nodes;
   const redraw = () => {
@@ -3101,8 +3159,10 @@ export function mount(root, buffer, options = {}) {
     if (space && drawnCount() > PRIORITY_EVERY && !settled) {
       clearTimeout(settleTimer);
       settleTimer = setTimeout(() => {
-        settled = true;
-        redraw();
+        slice("settle", seenSlices(), () => {
+          settled = true;
+          redraw();
+        });
       }, SETTLE);
     }
     if (pending) return;
@@ -3117,7 +3177,10 @@ export function mount(root, buffer, options = {}) {
       pending = false;
       timed(now);
       const camNow = space && `${cam.cx} ${cam.cy} ${cam.z} ${cam.yaw} ${cam.pitch} ${cam.zoom}`;
-      if (camNow !== camAt) [camAt, movedAt] = [camNow, now];
+      if (camNow !== camAt) {
+        [camAt, movedAt] = [camNow, now];
+        slicing.clear();
+      }
       const exact = settled;
       settled = false;
       // The blocks first, as the camera sees what they open into, or the stand-ins
@@ -3434,21 +3497,28 @@ export function mount(root, buffer, options = {}) {
       return scenePick(x, y, { px, radius: unit * growth(c.zoom), unit, thin: b.width / Math.max(canvas.width, 1) });
     }
     if (space) {
-      const s = seen(true), box = `${b.width} ${b.height}`;
-      if (!pick || pick.of !== s || pick.box !== box) {
-        const w = b.width / unit, h = b.height / unit, margin = (HIT + 2) / unit;
-        pick = picker(s, isCurved(scene ?? data) ? 16 : 1, [c.cx - w / 2 - margin, c.cy - h / 2 - margin, w + 2 * margin, h + 2 * margin], true);
-        Object.assign(pick, { of: s, box });
-      }
+      finished(picking(false));
     } else if (sim.stale && (sim.status !== "running" || performance.now() - sim.picked > PICK_EVERY)) {
       repick();
     }
     const [x, y] = toScene(ex, ey);
     return pick(x, y, { px: unit * c.zoom, radius: unit * growth(c.zoom), unit, thin: b.width / Math.max(canvas.width, 1) });
   }
+  // In 3D, the steps that make the picker for what the camera sees, and with `whole`, its grids
+  // too (see `picker()`), which are otherwise made when first wanted
+  function* picking(whole) {
+    const s = yield* seenSlices(), b = canvas.getBoundingClientRect(), box = `${b.width} ${b.height}`;
+    if (!pick || pick.of !== s || pick.box !== box) {
+      const unit = fit(b.width, b.height), c = flat(), w = b.width / unit, h = b.height / unit, margin = (HIT + 2) / unit;
+      pick = picker(s, isCurved(scene ?? data) ? 16 : 1, [c.cx - w / 2 - margin, c.cy - h / 2 - margin, w + 2 * margin, h + 2 * margin], true);
+      Object.assign(pick, { of: s, box });
+    }
+    if (whole) yield* pick.made();
+  }
   // In 3D, hover waits for the camera to keep still for `SETTLE` ms, as the picker is made for
   // what it sees (and so a hover asked for meanwhile, as when a drag is let go and the camera
-  // glides on, or the tooltips come in, waits too, as making it would hold up the frames)
+  // glides on, or the tooltips come in, waits too, as making it would hold up the frames), and
+  // past `PRIORITY_EVERY` nodes, for the picker to be made, a slice at a time; `now` hovers at once
   let hoverWait = 0;
   function hoverSoon() {
     outline.removeAttribute("d");
@@ -3456,10 +3526,19 @@ export function mount(root, buffer, options = {}) {
     clearTimeout(hoverWait);
     hoverWait = setTimeout(hover, SETTLE);
   }
-  function hover() {
-    if (space && pointer && performance.now() - movedAt < SETTLE) {
-      hoverSoon();
-      return;
+  function hover(now = false) {
+    if (space && pointer && !now) {
+      if (performance.now() - movedAt < SETTLE) {
+        hoverSoon();
+        return;
+      }
+      const steps = drawnCount() > PRIORITY_EVERY ? picking(true) : null;
+      if (steps && !steps.next().done) {
+        outline.removeAttribute("d");
+        tip.classList.remove("ec-on");
+        slice("hover", steps, () => hover(true));
+        return;
+      }
     }
     const b = canvas.getBoundingClientRect(), c = flat();
     const unit = fit(b.width, b.height), px = unit * c.zoom, grow = unit * growth(c.zoom);
@@ -3470,13 +3549,13 @@ export function mount(root, buffer, options = {}) {
     canvas.classList.toggle("ec-empty", disc >= 0 && styled.empty?.[disc] === 1);
     // And over one whose chunk is on its way from the levels' host
     canvas.classList.toggle("ec-loading", disc >= 0 && !!levels?.loading(disc));
-    // In 3D, where the camera draws them, and with blocks open, the scene of them
-    const d = space ? seen(true) : scene ?? data;
     if (!hovered) {
       outline.removeAttribute("d");
       tip.classList.remove("ec-on");
       return;
     }
+    // In 3D, where the camera draws them, and with blocks open, the scene of them
+    const d = space ? seen(true) : scene ?? data;
     // The outline: a ring around the node, or the edge drawn over itself
     const X = (sx) => (b.width / 2 + (sx - c.cx) * px).toFixed(1);
     const Y = (sy) => (b.height / 2 + (sy - c.cy) * px).toFixed(1);
@@ -5786,6 +5865,52 @@ function* shuffling(m) {
   return perm;
 }
 
+// What the steps `steps` make, made at once
+function finished(steps) {
+  for (;;) {
+    const { done, value } = steps.next();
+    if (done) return value;
+  }
+}
+
+// Steps that more than one may wait for: each `wait()` (steps too) takes `steps` on from where
+// they are, and gives what they make
+function sharedSteps(steps) {
+  let done = false, value;
+  return function* wait() {
+    while (!done) {
+      const step = steps.next();
+      if (step.done) [done, value] = [true, step.value];
+      else yield;
+    }
+    return value;
+  };
+}
+
+// The typed array `a` sorted in place, by `cmp` or as numbers, a slice at a time: in runs of
+// `SLICE_WORK`, each sorted at once, then merged two by two, `SLICE_WORK` items a step. As
+// `a.sort(cmp)` sorts it where `cmp` ties no two
+function* sorting(a, cmp) {
+  const n = a.length, less = cmp ?? ((x, y) => x - y);
+  for (let i = 0; i < n; i += SLICE_WORK) {
+    a.subarray(i, Math.min(n, i + SLICE_WORK)).sort(cmp);
+    yield;
+  }
+  let from = a, to = new a.constructor(n), work = 0;
+  for (let w = SLICE_WORK; w < n; w *= 2) {
+    for (let lo = 0; lo < n; lo += 2 * w) {
+      const mid = Math.min(n, lo + w), hi = Math.min(n, lo + 2 * w);
+      for (let i = lo, j = mid, k = lo; k < hi; k++) {
+        to[k] = j >= hi || (i < mid && less(from[i], from[j]) <= 0) ? from[i++] : from[j++];
+        if (++work % SLICE_WORK === 0) yield;
+      }
+    }
+    [from, to] = [to, from];
+  }
+  if (from !== a) a.set(from);
+  return a;
+}
+
 // The edges in a random (but fixed) order, so that the first k of them are a fair share. Gives
 // the order, each edge's place in the scene's drawing order
 function shuffleEdges(data) {
@@ -5805,8 +5930,8 @@ function shuffleEdges(data) {
 // A grid of `cols` by `rows` cells over `frame`, of the `count` items that `visit(i, add)` puts
 // in the cells that `add(x0, y0, x1, y1)` boxes cover (points outside the frame are in its edge
 // cells). Gives `each(x0, y0, x1, y1, f)`, which calls `f` on the items of the cells a box
-// covers, once for each time an item was added to one
-function grid(frame, cols, rows, count, visit) {
+// covers, once for each time an item was added to one. Made in steps of `SLICE_WORK` items
+function* grid(frame, cols, rows, count, visit) {
   const [fx, fy, fw, fh] = frame;
   const cw = fw / cols || 1, ch = fh / rows || 1;
   const ix = (x) => Math.min(cols - 1, Math.max(0, Math.floor((x - fx) / cw)));
@@ -5825,11 +5950,17 @@ function grid(frame, cols, rows, count, visit) {
       }
     }
   };
-  for (item = 0; item < count; item++) visit(item, add);
+  for (item = 0; item < count; item++) {
+    visit(item, add);
+    if ((item + 1) % SLICE_WORK === 0) yield;
+  }
   for (let k = 0; k < cells; k++) start[k + 1] += start[k];
   fill = start.slice(0, cells);
   items = new Uint32Array(start[cells]);
-  for (item = 0; item < count; item++) visit(item, add);
+  for (item = 0; item < count; item++) {
+    visit(item, add);
+    if ((item + 1) % SLICE_WORK === 0) yield;
+  }
   return (x0, y0, x1, y1, f) => {
     const a = ix(x0), b = ix(x1), c = iy(y0), d = iy(y1);
     for (let y = c; y <= d; y++) {
@@ -5848,10 +5979,11 @@ function grid(frame, cols, rows, count, visit) {
 // of edge width (`unit`), and the thinnest line drawn (`thin`, the smallest node is half as
 // wide), all in CSS pixels.
 //
-// It looks in grids over the scene, built when first wanted: of the nodes' centers, and of the
-// edges' curves, in straight pieces about as long as a cell is wide. Curves are taken in
-// `segments` pieces, as the shader draws them, and self-loops, which grow with the nodes as the
-// view zooms, in `LOOP_PIECES`, each in the box of the largest it's drawn. Nodes hidden and edges
+// It looks in grids over the scene, built when first wanted, or beforehand by the steps
+// `pick.made()`: of the nodes' centers, and of the edges' curves, in straight pieces about as
+// long as a cell is wide. Curves are taken in `segments` pieces, as the shader draws them, and
+// self-loops, which grow with the nodes as the view zooms, in `LOOP_PIECES`, each in the box of
+// the largest it's drawn. Nodes hidden and edges
 // drawn without opacity aren't picked. `pick.refresh()` takes in new colors, widths, opacities
 // and drawing order of the nodes, which don't move anything in the grids. The grids are over
 // `frame`, the scene's, or where the simulation has moved the nodes, the box they are in. With
@@ -5917,12 +6049,13 @@ function picker(data, segments, frame = data.header.viewbox, clip = false) {
     rank = new Uint32Array(n);
     for (let j = 0; j < (data.order ? data.order.length : n); j++) rank[data.order ? data.order[j] : j] = j;
   }
-  function nodeGrid() {
+  function* nodeGrid() {
     ranks();
     for (let i = 0; i < n; i++) rmax = Math.max(rmax, at(data.r, i));
+    yield;
     // A few nodes to a cell
     const [cols, rows] = side(1.5 * Math.sqrt((vw * vh) / Math.max(n, 1)));
-    nodes = grid(frame, cols, rows, n, (i, add) => {
+    nodes = yield* grid(frame, cols, rows, n, (i, add) => {
       const x = at(data.x, i), y = at(data.y, i), r = at(data.r, i);
       if (clip && (at(data.hidden, i) > 0 || outside(x - r, y - r, x + r, y + r))) return;
       add(x, y, x, y);
@@ -5934,12 +6067,13 @@ function picker(data, segments, frame = data.header.viewbox, clip = false) {
     wmax = 0;
     for (let j = 0; j < m; j++) wmax = Math.max(wmax, at(data.width, j));
   }
-  function edgeGrid() {
+  function* edgeGrid() {
     // Cells about as wide as half the average edge is long, so that an edge is in a few
     let length = 0, counted = 0;
     widest();
     const drawn = (j) => !clip || at(data.opacity, j) > 0;
     for (let j = 0; j < m; j++) {
+      if ((j + 1) % SLICE_WORK === 0) yield;
       if (at(data.src, j) === at(data.tgt, j) || !drawn(j)) continue;
       const count = curve(j);
       let part = 0;
@@ -5955,7 +6089,7 @@ function picker(data, segments, frame = data.header.viewbox, clip = false) {
     const cell = Math.min(vw / cols, vh / rows) || 1;
     // The smallest zoom draws the nodes the largest, twice the scene's radii
     const largest = clip ? 1 : 1 / Math.sqrt(ZOOM_MIN);
-    edges = grid(frame, cols, rows, m, (j, add) => {
+    edges = yield* grid(frame, cols, rows, m, (j, add) => {
       const s = at(data.src, j);
       if (!drawn(j)) return;
       if (s === at(data.tgt, j)) {
@@ -5998,8 +6132,10 @@ function picker(data, segments, frame = data.header.viewbox, clip = false) {
     return best;
   }
 
+  // The grids made at once, or (`pick.made()`) a slice at a time
+  const nodesMade = sharedSteps(nodeGrid()), edgesMade = sharedSteps(edgeGrid());
   function pick(x, y, v) {
-    if (!nodes) nodeGrid();
+    if (!nodes) finished(nodesMade());
     // How far outside its disc the point is, in pixels, for the nodes near it
     let node = -1, gap = Infinity, over = -1;
     let reach = (Math.max(rmax * v.radius, v.thin / 2) + HIT) / v.px;
@@ -6010,7 +6146,7 @@ function picker(data, segments, frame = data.header.viewbox, clip = false) {
       if (d < gap) [node, gap] = [i, d];
     });
     if (over >= 0) return { node: over };
-    if (!edges) edgeGrid();
+    if (!edges) finished(edgesMade());
     // And outside its stroke, for the edges, each looked at once
     let edge = -1, egap = Infinity;
     stamp = stamp === 0xffffffff ? 1 : stamp + 1;
@@ -6031,6 +6167,10 @@ function picker(data, segments, frame = data.header.viewbox, clip = false) {
   pick.refresh = () => {
     if (nodes) ranks();
     if (edges) widest();
+  };
+  pick.made = function* () {
+    yield* nodesMade();
+    yield* edgesMade();
   };
   return pick;
 }
