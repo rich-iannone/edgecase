@@ -141,6 +141,7 @@ pub fn draw(scene: &Scene, style: &Style<'_>) -> String {
     }
     if style.raster.is_none() {
         draw_gradients(scene, style, &mut out);
+        draw_stand_mask(scene, &mut out);
     }
     // The painter's algorithm: edges first, nodes over them and labels over those, as the
     // viewer draws them
@@ -640,6 +641,22 @@ fn draw_gradients(scene: &Scene, style: &Style<'_>, out: &mut Parts) {
     buf.push_str("</defs>");
 }
 
+/// The mask that thins the fill of a group's stand-in (see `stands.rs`) to a third at its edge,
+/// as the viewer's shader does, where one is drawn. Its box is the stand-in's, so that one mask
+/// serves them all, and plots on a page agree on it
+fn draw_stand_mask(scene: &Scene, out: &mut Parts) {
+    let nodes = &scene.nodes;
+    if !nodes.order.iter().any(|&k| nodes.is_stand(k)) {
+        return;
+    }
+    out.push(
+        "<defs><radialGradient id=\"ec-stand-thin\"><stop offset=\"0\" stop-color=\"#fff\"/>\
+         <stop offset=\"1\" stop-color=\"#fff\" stop-opacity=\"0.333\"/></radialGradient>\
+         <mask id=\"ec-stand\" maskContentUnits=\"objectBoundingBox\"><rect width=\"1\" \
+         height=\"1\" fill=\"url(#ec-stand-thin)\"/></mask></defs>",
+    );
+}
+
 fn draw_nodes(scene: &Scene, style: &Style<'_>, out: &mut Parts) {
     let nodes = &scene.nodes;
     let mut runs = Runs::default();
@@ -662,6 +679,18 @@ fn draw_nodes(scene: &Scene, style: &Style<'_>, out: &mut Parts) {
         } else {
             String::new()
         };
+        if nodes.is_stand(k) {
+            // Its fill masked, thinning toward its edge, and its border whole over it
+            runs.flush(out);
+            let _ = write!(
+                out.part(),
+                "<g data-node=\"{id}\" data-attrs='{tip}'><circle cx=\"{x}\" cy=\"{y}\" \
+                 r=\"{r}\" fill=\"{fill}\"{faded} mask=\"url(#ec-stand)\"/><circle \
+                 cx=\"{x}\" cy=\"{y}\" r=\"{r}\" fill=\"none\" stroke=\"{border}\" \
+                 stroke-width=\"{border_width}\" stroke-opacity=\"{border_opacity}\"/></g>"
+            );
+            continue;
+        }
         if scene.lean {
             let group = format!(
                 "<g fill=\"{fill}\"{faded} stroke=\"{border}\" stroke-width=\"{border_width}\" \
