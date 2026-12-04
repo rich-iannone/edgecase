@@ -1396,6 +1396,8 @@ class TestPlotForces:
             ({"friction": 1.5}, ValueError, "from 0 to 1"),
             ({"cluster_by": 3}, TypeError, "name of a node attribute"),
             ({"cluster_by": "nope"}, ValueError, "which no node has"),
+            ({"pieces": "packed"}, ValueError, "'apart' or 'together'"),
+            ({"pieces": True}, ValueError, "'apart' or 'together'"),
         ],
     )
     def test_the_forces_are_checked(self, forces, error, match):
@@ -1407,6 +1409,57 @@ class TestPlotForces:
 
         assert _check_forces(None) == PLOT_FORCES and PLOT_FORCES["gravity"] == 0.05
         assert _check_forces({"gravity": 1}) == {**PLOT_FORCES, "gravity": 1.0}
+        # With the pieces together, the gravity is layout_force()'s, unless given
+        together = {**PLOT_FORCES, "pieces": "together"}
+        assert _check_forces({"pieces": "together"}) == {**together, "gravity": 0.25}
+        assert _check_forces({"pieces": "together", "gravity": 0.1}) == {**together, "gravity": 0.1}
+
+    @staticmethod
+    def _in_pieces():
+        # Thirty pieces of a path of four, the even ones in group "a" and the odd in "b"
+        g = ec.Graph()
+        grp = {}
+        for k in range(30):
+            ids = [f"p{k}n{i}" for i in range(4)]
+            for s, t in zip(ids, ids[1:]):
+                g.add_edge(s, t, auto_create_nodes=True)
+            grp.update({nid: "ab"[k % 2] for nid in ids})
+        g.set_node_attrs("grp", grp)
+        return g
+
+    @pytest.mark.parametrize("dim", [2, 3])
+    def test_the_pieces_together_are_one_simulation(self, monkeypatch, dim):
+        from edgecase import svg_renderer
+
+        runs = []
+        lay = svg_renderer._force_layout_raw
+        monkeypatch.setattr(
+            svg_renderer,
+            "_force_layout_raw",
+            lambda n, *a, **kw: runs.append(n) or lay(n, *a, **kw),
+        )
+        g = self._in_pieces()
+        apart = self._laid(g, seed=1, dim=dim)["positions"]
+        assert runs == [4] * 30
+        runs.clear()
+        forces = {"pieces": "together", "cluster_by": "grp"}
+        together = self._laid(g, seed=1, dim=dim, forces=forces)["positions"]
+        assert runs == [120] and together != apart and all(len(p) == dim for p in together.values())
+        # The cluster force pulls each group together across the pieces
+        grp = g.get_node_attrs("grp")
+
+        def middle(value):
+            ps = [p for nid, p in together.items() if grp[nid] == value]
+            return [sum(c) / len(ps) for c in zip(*ps)]
+
+        spread = max(math.dist(p, middle(grp[nid])) for nid, p in together.items())
+        assert math.dist(middle("a"), middle("b")) > 0.5 * spread
+
+    def test_one_piece_is_laid_out_as_apart(self):
+        g = ec.karate_club()
+        a = self._laid(g, seed=1)
+        assert a == self._laid(g, seed=1, forces={"pieces": "together", "gravity": 0.05})
+        assert a["positions"] != self._laid(g, seed=1, forces={"pieces": "together"})["positions"]
 
     def test_the_forces_change_the_layout(self):
         g = ec.karate_club()
@@ -1459,6 +1512,12 @@ class TestPlotForces:
         html = g.plot(backend="viewer", layout="circular")._repr_html_()
         options = json.loads(re.search(r'class="ec-options">(.*?)</script>', html).group(1))
         assert options["forces"]["start"] == PLOT_FORCES and options["forces"]["unit"] is None
+        # Those left out with the pieces together, for "Copy as code" to leave out
+        html = g.plot(backend="viewer", seed=1, forces={"pieces": "together"})._repr_html_()
+        options = json.loads(re.search(r'class="ec-options">(.*?)</script>', html).group(1))
+        forces = options["forces"]
+        assert forces["start"] == {**PLOT_FORCES, "pieces": "together", "gravity": 0.25}
+        assert forces["default"] == {**PLOT_FORCES, "gravity": 0.25}
 
 
 class TestLayoutCache:
