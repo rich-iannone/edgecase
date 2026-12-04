@@ -15,12 +15,15 @@ diff of each pair that failed (red where they differ) as well.
 """
 
 import base64
+import functools
 import os
 import re
 from pathlib import Path
 
 import edgecase as ec
+import edgecase.svg_renderer as svg_renderer
 import pytest
+from edgecase.svg_renderer import STAND_MIN
 
 # Without playwright or its Chromium, fail rather than skip
 REQUIRED = bool(os.environ.get("EDGECASE_PARITY_REQUIRED"))
@@ -56,6 +59,19 @@ body { margin: 0; }
 DRAWN = """(labels) => {
   const v = document.querySelector("ec-graph")?.viewer;
   return !!v && !v.renderer.compiling && (!labels || v.labels.drawn.nodes.length > 0);
+}"""
+# The viewer's drawing watched for when it has every edge in, as past its budget of them a frame
+# draws only some and the frames after add the rest (`ecWhole`, until it draws again)
+WATCH = """() => {
+  const r = document.querySelector("ec-graph").viewer.renderer, draw = r.draw, refine = r.refine;
+  window.ecWhole = false;
+  r.draw = (view, count) => { window.ecWhole = false; draw.call(r, view, count); };
+  r.refine = (chunk) => { const more = refine.call(r, chunk); window.ecWhole ||= !more; return more; };
+}"""
+# Once the viewer draws stand-ins, for a graph past `STAND_MIN` nodes, with every edge in
+STOOD = """() => {
+  const scene = document.querySelector("ec-graph").viewer.opening.scene();
+  return !!scene?.stand && window.ecWhole;
 }"""
 SETTLE = """async () => {
   for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
@@ -125,12 +141,82 @@ def _stored():
     return graph
 
 
+def _country(n=100_000, cols=6, rows=4):
+    """A generated country of `n` people: regions on a grid of `cols` by `rows`, each of 8 to 16
+    towns of lognormal sizes, each town a dense random blob, with fewer edges between the towns
+    of a region and fewer still between neighboring regions. Each person has a `town` and a place
+    in 3D (`pos`), about their town's, which is about their region's."""
+    import numpy as np
+    import scipy.sparse as sp
+
+    rng = np.random.default_rng(1)
+    regions = cols * rows
+    rsize = rng.lognormal(0, 0.35, regions)
+    rsize = np.maximum(1, np.round(rsize / rsize.sum() * n)).astype(int)
+    rsize[-1] += n - rsize.sum()
+    town_of, region_of, towns = [], [], 0
+    for r, size in enumerate(rsize):
+        k = int(rng.integers(8, 17))
+        w = rng.lognormal(0, 0.8, k)
+        least = min(30, size // (2 * k))
+        for t in rng.multinomial(size - k * least, w / w.sum()) + least:
+            town_of.append(np.full(t, towns))
+            region_of.append(np.full(t, r))
+            towns += 1
+    town_of, region_of = np.concatenate(town_of), np.concatenate(region_of)
+    tsize = np.bincount(town_of)
+    starts = np.r_[0, np.cumsum(tsize)]
+    rstarts = np.r_[0, np.cumsum(rsize)]
+
+    def pairs(lo, hi, m, lo2=None, hi2=None):
+        lo2, hi2 = (lo, hi) if lo2 is None else (lo2, hi2)
+        return np.c_[rng.integers(lo, hi, m), rng.integers(lo2, hi2, m)]
+
+    parts = []
+    for t in range(towns):
+        a, b = starts[t], starts[t + 1]
+        parts.append(pairs(a, b, 3 * (b - a)))
+        who = np.arange(a, b)
+        parts.append(np.c_[who, (who - a + rng.integers(1, b - a, b - a)) % (b - a) + a])
+    for r in range(regions):
+        a, b = rstarts[r], rstarts[r + 1]
+        parts.append(pairs(a, b, int(0.5 * (b - a))))
+    for r in range(regions):
+        c, w = r % cols, r // cols
+        for o in ([r + 1] if c + 1 < cols else []) + ([r + cols] if w + 1 < rows else []):
+            m = int(0.03 * (rsize[r] + rsize[o]) / 2)
+            parts.append(pairs(rstarts[r], rstarts[r + 1], m, rstarts[o], rstarts[o + 1]))
+    e = np.concatenate(parts)
+    e = e[e[:, 0] != e[:, 1]]
+    e = np.unique(np.sort(e, axis=1), axis=0)
+    both = (np.r_[e[:, 0], e[:, 1]], np.r_[e[:, 1], e[:, 0]])
+    m = sp.coo_array((np.ones(2 * len(e)), both), shape=(n, n)).tocsr()
+    graph = ec.from_scipy_sparse_array(m, weighted=False)
+
+    # The regions on their grid, the towns about their region's middle, and the people about
+    # their town's, by its size
+    grid = np.c_[np.arange(regions) % cols, np.arange(regions) // cols, np.zeros(regions)]
+    region_at = (grid - grid.mean(axis=0)) * 100
+    town_region = region_of[starts[:-1]]
+    town_at = region_at[town_region] + rng.normal(0, 25, (towns, 3))
+    spread = 0.7 * np.cbrt(tsize)[town_of]
+    at = town_at[town_of] + rng.normal(0, 1, (n, 3)) * spread[:, None]
+
+    df = graph.get_node_df()
+    row = np.array([int(v) for v in df["label"].to_list()])
+    ids = df["id"].to_list()
+    graph.set_node_attrs("town", dict(zip(ids, [f"T{v:03d}" for v in town_of[row]])))
+    graph.set_node_attrs("pos", dict(zip(ids, at[row].round(3).tolist())))
+    return graph
+
+
 GRAPHS = {
     "karate": ec.karate_club,
     "stored": _stored,
     "les_miserables": ec.les_miserables,
     "looped": _looped,
     "jazz": ec.jazz,
+    "country": _country,
 }
 
 # By name: the graph, the plot's arguments, and whether there is an SVG of it to compare
@@ -189,7 +275,24 @@ CASES = {
     "3d_directed": ("looped", {"show_labels": False, "dim": 3}, True),
     "3d_labels": ("karate", {**KARATE, "dim": 3}, True),
     "3d_many_labels": ("les_miserables", {"dim": 3}, True),
+    # Turned on a graph of 100,000 nodes, the groups far off each drawn as one stand-in, from the
+    # camera as each backend has it; not as SVG, which can't tone its edges by the log of their
+    # density as the others do, and here they are dense enough to show it
+    "3d_stand_ins": (
+        "country",
+        {
+            "layout": "pos",
+            "color_by": "town",
+            "show_labels": False,
+            "dim": 3,
+            "view": {"yaw": 120, "pitch": -35, "zoom": 1.6},
+        },
+        False,
+    ),
 }
+# The cases whose PNG is compared in full color, not indexed as the backend has it, for in 256
+# colors their stand-ins, translucent and stacked, band by more than the drawings differ
+UNINDEXED = {"3d_stand_ins"}
 
 
 def _url(png):
@@ -238,6 +341,9 @@ def draw(page, graph, kw, folder, svg=True):
     page.goto(html.as_uri())
     labels = kw.get("show_labels", True)
     page.wait_for_function(DRAWN, arg=labels, timeout=30_000)
+    if graph.count_nodes() > STAND_MIN:
+        page.evaluate(WATCH)
+        page.wait_for_function(STOOD, timeout=60_000)
     page.evaluate(SETTLE)
     images = {"viewer": page.locator("ec-graph").screenshot()}
     drawn = page.evaluate(DRAWN_LABELS)
@@ -279,8 +385,11 @@ def failures(page, images, labels, numbers=None):
 
 
 @pytest.mark.parametrize("name", list(CASES))
-def test_the_viewer_the_png_and_the_svg_draw_alike(name, page, out, tmp_path):
+def test_the_viewer_the_png_and_the_svg_draw_alike(name, page, out, tmp_path, monkeypatch):
     graph_name, kw, svg = CASES[name]
+    if name in UNINDEXED:
+        unindexed = functools.partial(svg_renderer.plot_png, palette=False)
+        monkeypatch.setattr(svg_renderer, "plot_png", unindexed)
     labels = kw.get("show_labels", True)
     images, drawn = draw(page, GRAPHS[graph_name](), kw, tmp_path, svg)
     failed = failures(page, images, labels, (out / "numbers.tsv", name))
