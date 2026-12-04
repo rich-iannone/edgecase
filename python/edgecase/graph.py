@@ -4497,8 +4497,9 @@ class Graph:
             names a node attribute whose values group the nodes, which `"cluster_strength"` pulls
             together within each piece, and the pieces are packed by it: each with the group
             most of its nodes are in, the groups' pieces together, the largest groups first. In
-            3D, the single nodes of a group make a ball of their own, its larger pieces sit by
-            it, and a group with nodes in the pieces before sits by those. `"collision"` keeps
+            3D, each group's pieces make a ball of their own, its single nodes in the middle and
+            its larger pieces around them, with room between the groups' balls, and a piece
+            with nodes of another group sits at the side that faces that group. `"collision"` keeps
             the nodes apart by their radii as drawn (and the padding of `node_overlap=`), from a
             first run that sets the scale; the overlap removal afterwards settles what is left.
             The viewer's Layout tab starts with these forces, and its "Copy as code" writes those
