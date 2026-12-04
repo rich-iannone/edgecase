@@ -1176,10 +1176,10 @@ def test_the_viewer_has_a_layout_tab():
     assert 'args.set("forces", `{${forced.join(", ")}}`);' in js
     # The viewer's defaults are PLOT_FORCES, and its simulation takes up the layout's unit
     defaults = re.search(r"const FORCES = \{(.*?)\};", js, re.S).group(1)
-    pairs = dict(re.findall(r"(\w+): ([\w.]+)", defaults))
-    assert {k: None if v == "null" else float(v) for k, v in pairs.items()} == {
-        k: v if v is None else float(v) for k, v in svg_renderer.PLOT_FORCES.items()
-    }
+    pairs = dict(re.findall(r'(\w+): ("\w+"|[\w.]+)', defaults))
+    assert {k: json.loads(v) for k, v in pairs.items()} == svg_renderer.PLOT_FORCES
+    # The strings of those without a control, as "pieces", are written as strings
+    assert 'typeof v === "string" ? JSON.stringify(v) : pyNumber(v)' in js
     assert "const scale = init.unit > 0 ? 1 / init.unit" in js
     assert "Capture view's code keeps the nodes where they are" in js
     # Run, pause and restore; a node dragged while it runs; a worker, or the page where none
