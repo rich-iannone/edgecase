@@ -4731,9 +4731,9 @@ class Graph:
             `ValueError`, as does a `"k"` of no core, and anything but a string or a dict
             `TypeError`. Default is `None`, for the whole graph.
         stand_ins
-            Whether the viewer (`backend="viewer"`, in 3D and in 2D) draws the groups of nodes
-            that are small on screen as one disc each, a stand-in, so that a large graph draws as
-            fast at any zoom, and its whole reads at the fit: the nodes of each cluster (of a
+            Whether the plot (in every backend, in 3D and in 2D) draws the groups of nodes that
+            are small on screen as one disc each, a stand-in, so that a large graph draws as fast
+            at any zoom, and its whole reads at the fit: the nodes of each cluster (of a
             categorical `color_by=`, or the cluster force's) in the cells of an octree over their
             positions (a quadtree in 2D), down to 16 nodes, of which
             the largest whose radius on screen is under 8 pixels stand in for their nodes, each
@@ -4744,14 +4744,16 @@ class Graph:
             from 12 pixels to 8, as its nodes fade out. It is shaded as the nodes are (see
             `shade=`), its fill thinning to a third toward its edge so that it reads as a
             crowd, and a cluster's whole is labelled with the cluster's name, among the nodes'
-            labels. Hovering one shows its cluster and its count of nodes, and a click glides
-            the camera to it until its nodes are drawn, but for any too close together to tell
-            apart; with Shift, a click adds its nodes to the selection, or takes them out. As
-            the Layout tab's simulation moves the nodes, the stand-ins follow them every few of
-            its steps, with the cells kept as the octree first had them. `None` draws them past
-            20,000 nodes, and
-            `True` and `False` always and never. A summary that opens (see `reduce=`) has no
-            stand-ins, since its levels draw it, nor does a figure. Anything else raises
+            labels. In the viewer, hovering one shows its cluster and its count of nodes, and a
+            click glides the camera to it until its nodes are drawn, but for any too close
+            together to tell apart; with Shift, a click adds its nodes to the selection, or takes
+            them out. As the Layout tab's simulation moves the nodes, the stand-ins follow them
+            every few of its steps, with the cells kept as the octree first had them. A figure
+            (SVG or PNG) draws them by the same rule from its camera (see `view=`), so that a
+            view captured in the viewer prints as the viewer shows it, but only what is in sight,
+            and in an SVG a stand-in's tooltip is its cluster and its count. `None` draws them
+            past 20,000 nodes, and `True` and `False` always and never. A summary that opens (see
+            `reduce=`) has no stand-ins, since its levels draw it. Anything else raises
             `ValueError`. Default is `None`.
 
         Returns
