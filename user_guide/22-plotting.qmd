@@ -333,9 +333,11 @@ karate.plot(dim=3, color_by="faction", label_by="label", seed=1, view={"yaw": -6
 ```
 
 A graph in pieces has them packed in a ball, the largest in the middle, rather than in the rows of
-a 2D plot. With a `"cluster_by"` in `forces=`, they are packed by its groups: the single nodes of a
-value make a ball of their own, and each larger piece sits by the ball of the value most of its
-nodes have, so that a value's nodes gather across the pieces as they do within one.
+a 2D plot. With a `"cluster_by"` in `forces=`, they are packed by its groups: each value's pieces
+make a ball of their own, its single nodes in the middle and the larger pieces of which most nodes
+have it around them, with room between the values' balls. A piece with nodes of another value sits
+at the side that faces that value's ball, so that a value's nodes gather across the pieces as they
+do within one.
 
 The `"random"` layout scatters the nodes in a cube, and positions in three dimensions, such as those
 of `layout_force(dim=3)` (see [Layouts](layouts.qmd#positions-from-vectors)), are drawn in 3D
