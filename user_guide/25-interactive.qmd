@@ -422,6 +422,43 @@ A browser keeps only about 16 WebGL contexts on a page, so a plot lets its conte
 out of view, and the plots in view hold 12 at most. A plot without its context shows a still image
 of its last frame, and draws again as it comes back into view or the pointer moves over it.
 
+## Stand-ins
+
+A large graph seen whole puts many nodes in each pixel, and drawing each of them, and each of
+their edges, makes the viewer slow without showing more. With `stand_ins=True`, the viewer draws
+a group of nodes that is small on screen as one disc, a *stand-in*, at the group's middle, as
+large as its nodes spread and in the mean of their colors, its fill thinning toward its edge so
+that it reads as a crowd. The groups are the nodes of each cluster (of a categorical `color_by=`,
+or the cluster force's), split by their positions down to 16 nodes, and the largest whose radius
+on screen is under 8 pixels stand in for their nodes. A stand-in's edges stand in for the edges to
+its nodes, one for those between the same two things drawn, wider and more opaque the more there
+are, and the edges within it aren't drawn, so that each edge is drawn once. Zooming in, a stand-in
+fades out as its radius goes from 8 pixels to 12, and its nodes and edges fade in. The PGP web of
+trust in 3D, whose tight clumps draw as stand-ins at the fit and come apart as the camera nears
+them:
+
+```{python}
+ec.pgp().plot(show_labels=False, seed=1, dim=3, stand_ins=True, backend="viewer")
+```
+
+Hovering a stand-in shows its cluster and its count of nodes, and a click glides the camera to it
+until its nodes are drawn; with Shift, a click adds its nodes to the selection, or takes them out.
+While the Layout tab's simulation runs, the stand-ins follow their nodes. The viewer builds the
+stand-ins for a new view a little at a time, between frames, so that it keeps turning and zooming
+as they come. A figure (`backend="svg"` or `"png"`) draws them by the same rule from its camera, so
+that a view captured with "Capture view" and drawn with `view=` prints as the viewer shows it, and
+in the SVG, a stand-in's tooltip has its cluster and its count.
+
+By default, with `stand_ins=None`, a plot of more than 20,000 nodes has stand-ins where they pay:
+where at the home view they draw at most half of the nodes and half of the edges, as they do when
+the edges keep to the clusters and the layout draws those close together. A graph whose edges go
+anywhere across the layout, such as a random one, has none, as its stand-ins would be joined by
+nearly as many edges as its nodes are. At the fit, a 3D graph of 100,000 nodes in towns, and
+450,000 edges, draws under 1% of its nodes and 2% of its edges, a frame takes a fifth of the time,
+and once the camera stops, every edge is in within a frame or two, rather than half a second.
+`stand_ins=False` never
+draws them, and a summary that opens (see the next section) has none, as its levels draw it.
+
 ## Zooming into a summary
 
 A summary of communities with `"open": True` (see
@@ -511,6 +548,7 @@ plays graphs of tens of thousands of nodes (see
 | hide and show parts of the graph | the legend's swatches, the Filter tab, or `filters=` |
 | run the layout | the Layout tab, then "Capture view" for the positions |
 | turn a graph in 3D | `plot(dim=3, backend="viewer")`, or the Layout tab's Dimensions, then a drag |
+| draw far and small groups of a large graph as one disc each | `stand_ins=True`, or the default past 20,000 nodes |
 | draw a summary of a large graph | `reduce=`, such as `reduce="communities"` |
 | zoom into a summary | `reduce={"to": "communities", "open": True}`, then the wheel, or a click on a community |
 | draw what the viewer shows as a figure | "Copy as code", "Capture view", `view=` and `filters=`, with `backend="svg"` or `"png"` |
