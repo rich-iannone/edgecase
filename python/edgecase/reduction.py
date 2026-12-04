@@ -446,7 +446,8 @@ def _level_args(
 ) -> Tuple[List[Optional[int]], List[Optional[str]], List[Optional[str]], Optional[dict]]:
     """What the levels of a summary are made with, from what `reduced()` notes under `"open"`
     and its `tree`: for each top block, the scene's node that draws it; each block's name and the
-    attribute whose value it is named by, if any; and the forces that lay out the pieces."""
+    attribute whose value it is named by, if any; and the forces that lay out the pieces (but
+    `"pieces"`, as the levels' pieces are laid out in their blocks' discs either way)."""
     top = tree.top()
     # The scene's nodes are the summary's, in the order of its IDs, as `opened` has them
     place = {b: i for i, b in enumerate(opened["order"])}
@@ -460,8 +461,8 @@ def _level_args(
             level, g = group
             names[block] = str(opened["values"][level][g])
             heads[block] = opened["by"][level]
-    cluster = ("cluster_by", "cluster_strength")
-    pieces = {k: v for k, v in (forces or {}).items() if k not in cluster}
+    left = ("cluster_by", "cluster_strength", "pieces")
+    pieces = {k: v for k, v in (forces or {}).items() if k not in left}
     return drawn, names, heads, pieces or None
 
 
