@@ -1509,6 +1509,55 @@ def _ball(
     return out
 
 
+# In 3D with groups, the room kept around each group's ball, as a share of its radius, so that
+# the groups are dense balls with room between them rather than one evenly mixed ball
+GROUP_ROOM = 0.5
+
+
+def _spread(t: int) -> Tuple[float, float, float]:
+    """The `t`th of a sequence of directions that spreads evenly over the sphere from any start,
+    as `BallPacker` tries them (the R2 sequence, by area)."""
+    # The plastic number, whose powers step the sequence
+    g = 1.324_717_957_244_746
+    z = 2 * ((0.5 + t / g) % 1) - 1
+    ring = math.sqrt(max(0.0, 1 - z * z))
+    angle = 2 * math.pi * ((0.5 + t / (g * g)) % 1)
+    return (ring * math.cos(angle), ring * math.sin(angle), z)
+
+
+def _middle_and_reach(
+    points: Sequence[Tuple[float, ...]],
+) -> Tuple[Tuple[float, float, float], float]:
+    """The mean of 3D `points` and the farthest that any is from it (the origin and 0 for
+    none)."""
+    if not points:
+        return (0.0, 0.0, 0.0), 0.0
+    mid = (
+        sum(p[0] for p in points) / len(points),
+        sum(p[1] for p in points) / len(points),
+        sum(p[2] for p in points) / len(points),
+    )
+    reach = max(math.dist(p, mid) for p in points)
+    return mid, reach
+
+
+def _turned_toward(
+    piece: Tuple[Dict[int, Tuple[float, ...]], float],
+    nodes: List[int],
+    u: Tuple[float, float, float],
+) -> Tuple[Dict[int, Tuple[float, ...]], float]:
+    """A 3D `piece` (its positions from its middle, and its radius) turned about z, so that it
+    still faces the viewer, to put the middle of its `nodes` on the side of `u`."""
+    rel, radius = piece
+    cx = sum(rel[i][0] for i in nodes) / len(nodes)
+    cy = sum(rel[i][1] for i in nodes) / len(nodes)
+    if math.hypot(cx, cy) < 1e-9 or math.hypot(u[0], u[1]) < 1e-9:
+        return piece
+    a = math.atan2(u[1], u[0]) - math.atan2(cy, cx)
+    c, s = math.cos(a), math.sin(a)
+    return {i: (c * x - s * y, s * x + c * y, z) for i, (x, y, z) in rel.items()}, radius
+
+
 def _pack_components(
     components: List[List[int]],
     edges: List[Tuple[int, int]],
@@ -1530,9 +1579,13 @@ def _pack_components(
     With `groups`, each node's group of the cluster force (0 for none), the pieces are packed by
     cluster: each goes with the group most of its nodes are in (the first of those tied), and
     the groups go largest first. In 2D, each group's pieces are shelved together, and then the
-    groups as pieces. In 3D, each group is packed in turn among those before (see `BallPacker`):
-    its single nodes make a ball of their own, with its larger pieces around it, starting where
-    the group's nodes in the pieces packed before are, if any are, and else nearest the middle.
+    groups as pieces. In 3D, each group's pieces are packed in a ball of their own (see
+    `BallPacker`): its single nodes in the middle, its larger pieces around them, and last
+    those with nodes of another group, at the side facing that group's ball, each turned about
+    z to put those nodes on that side. The groups' balls are packed in a ball with room between
+    them (`GROUP_ROOM`), and as which side faces which depends on where the balls are, they're
+    packed twice: first with those pieces at sides spread apart, for the balls' sizes, and then
+    facing the balls where they went, at the sizes that the balls then are.
 
     Returns the positions, by node, and for each node the length in them of a unit of its
     piece's layout (1 for a node alone).
@@ -1592,6 +1645,8 @@ def _pack_components(
     # order of their node counts, ties by their first piece
     of: Dict[int, List[int]] = {}
     count: Dict[int, int] = {}
+    # And of the pieces with nodes of more than one group, the group most of the rest are in
+    other: Dict[int, int] = {}
     for k, comp in enumerate(components):
         tally: Dict[int, int] = {}
         for i in comp:
@@ -1600,6 +1655,8 @@ def _pack_components(
         group = min(tally, key=lambda g: (-tally[g], g)) if tally else 0
         of.setdefault(group, []).append(k)
         count[group] = count.get(group, 0) + len(comp)
+        if len(tally) > 1:
+            other[k] = min((g for g in tally if g != group), key=lambda g: (-tally[g], g))
     order = sorted(of, key=lambda g: (-count[g], of[g][0]))
     if dim == 2:
         blocks = []
@@ -1610,25 +1667,68 @@ def _pack_components(
 
     from edgecase._core import BallPacker
 
-    # Each group's single nodes in a ball, with its larger pieces around it, by where the
-    # group's nodes in the pieces packed before are, if any are
-    packer = BallPacker(gap / 2)
-    out: Dict[int, Tuple[float, ...]] = {}
-    sums: Dict[int, List[float]] = {}
+    # Only another group with a ball of its own has a side to face (one whose nodes are all in
+    # the pieces of others has none)
+    other = {k: g for k, g in other.items() if g in of}
+    # Those pieces of each group, by the other group
+    facing: Dict[int, Dict[int, List[int]]] = {}
     for group in order:
-        members = sorted(of[group], key=lambda k: len(components[k]) > 1)
-        near = None
-        if group in sums:
-            sx, sy, sz, n = sums[group]
-            near = (sx / n, sy / n, sz / n)
-        placed = _ball([pieces[k] for k in members], packer, near)
-        for i, p in placed.items():
-            if groups[i]:
-                total = sums.setdefault(groups[i], [0.0, 0.0, 0.0, 0])
-                for k in range(3):
-                    total[k] += p[k]
-                total[3] += 1
-        out.update(placed)
+        for k in of[group]:
+            if k in other:
+                facing.setdefault(group, {}).setdefault(other[k], []).append(k)
+
+    def ball_of(
+        group: int, at: Optional[Dict[int, Tuple[float, float, float]]]
+    ) -> Tuple[Dict[int, Tuple[float, ...]], float]:
+        # The group's pieces in a ball, their positions from its middle, and its radius: the
+        # pieces with nodes of another group at the side facing that group's middle in `at`,
+        # or without it, in directions spread apart
+        packer = BallPacker(gap / 2)
+        members = of[group]
+        placed = _ball([pieces[k] for k in members if len(components[k]) == 1], packer)
+        placed.update(
+            _ball(
+                [pieces[k] for k in members if len(components[k]) > 1 and k not in other],
+                packer,
+            )
+        )
+        sides = facing.get(group, {})
+        mid, reach = _middle_and_reach(list(placed.values()))
+        for g in sorted(sides, key=lambda g: (-count[g], g)):
+            if at is None:
+                u = _spread(g)
+            else:
+                d = [at[g][k] - at[group][k] for k in range(3)]
+                norm = math.sqrt(sum(v * v for v in d)) or 1.0
+                u = (d[0] / norm, d[1] / norm, d[2] / norm)
+            batch = [
+                _turned_toward(pieces[k], [i for i in components[k] if groups[i] == g], u)
+                for k in sides[g]
+            ]
+            near = (mid[0] + u[0] * reach, mid[1] + u[1] * reach, mid[2] + u[2] * reach)
+            placed.update(_ball(batch, packer, near))
+        mid, reach = _middle_and_reach(list(placed.values()))
+        rel = {i: (p[0] - mid[0], p[1] - mid[1], p[2] - mid[2]) for i, p in placed.items()}
+        return rel, reach + gap / 2
+
+    def middles(
+        balls: Dict[int, Tuple[Dict[int, Tuple[float, ...]], float]],
+    ) -> Dict[int, Tuple[float, float, float]]:
+        # Where the groups' balls go, largest first, each with room around it
+        packer = BallPacker(gap / 2)
+        return {g: packer.pack([balls[g][1] * (1 + GROUP_ROOM)])[0] for g in order}
+
+    balls = {group: ball_of(group, None) for group in order}
+    at = middles(balls)
+    if facing:
+        for group in facing:
+            balls[group] = ball_of(group, at)
+        at = middles(balls)
+    out: Dict[int, Tuple[float, ...]] = {}
+    for group in order:
+        c = at[group]
+        for i, p in balls[group][0].items():
+            out[i] = (p[0] + c[0], p[1] + c[1], p[2] + c[2])
     return out, unit
 
 
