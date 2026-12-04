@@ -1387,6 +1387,9 @@ class TestOpen:
         # With the graph behind, placed by the summary's discs
         backed = graph.plot(reduce={**reduce, "backdrop": True}, seed=1, view=view).svg
         assert "<image " in backed and len(_figure_nodes(backed)) == len(nodes)
+        # The levels' pieces are laid out in their discs, whatever forces= has for the summary's
+        together = graph.plot(reduce=reduce, seed=1, view=view, forces={"pieces": "together"})
+        assert len(_figure_nodes(together.svg)) == len(nodes)
 
     def test_the_figures_open_blocks_large_on_screen(self):
         # Without names, at the view's zoom, as the viewer does, and without a view, none
