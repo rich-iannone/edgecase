@@ -1674,7 +1674,7 @@ impl SceneBuilder {
         space=None,
         turn=None,
         opened=false,
-        groups=false,
+        groups=Some(false),
     ))]
     #[allow(clippy::too_many_arguments)]
     fn scene(
@@ -1700,7 +1700,7 @@ impl SceneBuilder {
         space: Option<(f64, f64)>,
         turn: Option<(Option<f64>, Option<f64>, Option<f64>)>,
         opened: bool,
-        groups: bool,
+        groups: Option<bool>,
     ) -> PyResult<Scene> {
         let Some(enc) = &self.enc else {
             return Err(PyValueError::new_err("encode() comes before scene()"));
@@ -1895,8 +1895,8 @@ impl SceneBuilder {
         // its state, to hide them itself, and the members' are for the levels that open
         let opening_on = opened && !viewer && self.members.is_some();
         // SVG and images drawn with the stand-ins of the groups small at the camera, but not a
-        // summary's, which open
-        let stands = groups && !viewer && !opening_on;
+        // summary's, which open; and with `groups` None, only where they pay (see below)
+        let stands = groups != Some(false) && !viewer && !opening_on;
         let columns = if viewer || !filters.is_empty() {
             self.filter_columns(py)?
         } else {
@@ -2593,16 +2593,55 @@ impl SceneBuilder {
             }
             _ => None,
         };
-        // The groups of the nodes in the layout, in 3D, or as they are drawn in 2D
-        let groups = (viewer && groups).then(|| {
-            let of = cluster.as_ref().map(|(_, of, _)| of.as_slice());
-            if space.is_some() {
-                groups::groups(&at3, 3, of)
-            } else {
-                let at: Vec<[f64; 3]> = (0..n).map(|k| [xs[k], ys[k], 0.0]).collect();
-                groups::groups(&at, 2, of)
-            }
+        // The groups of the nodes in the layout, in 3D, or as they are drawn at home in 2D (as
+        // the viewer has them, and the SVG and images before the camera moves them); with
+        // `groups` None, only where their stand-ins draw at most half as much at home (see
+        // `stands::pays()`), the viewer's canvas taken as the frame
+        let flat_home: Vec<[f64; 3]> = if space.is_none() && viewer && groups != Some(false) {
+            (0..n).map(|k| [xs[k], ys[k], 0.0]).collect()
+        } else {
+            Vec::new()
+        };
+        let (home_at, dim): (&[[f64; 3]], usize) = match (&space, viewer) {
+            (Some(_), _) => (&at3, 3),
+            (None, true) => (&flat_home, 2),
+            (None, false) => (&flat_at, 2),
+        };
+        let mut tree = (groups != Some(false) && (viewer || stands)).then(|| {
+            groups::groups(
+                home_at,
+                dim,
+                cluster.as_ref().map(|(_, of, _)| of.as_slice()),
+            )
         });
+        if groups.is_none() {
+            let home = space.as_ref().map(Space::home);
+            let shown: Vec<bool> = node_hidden.iter().map(|&h| !h).collect();
+            let opacity = if unfaded_opacity.is_empty() {
+                &edge_opacity
+            } else {
+                &unfaded_opacity
+            };
+            let drawn: Vec<bool> = (0..m)
+                .map(|j| opacity[j] > 0.0 && !edge_hidden[j])
+                .collect();
+            let ends = (self.src.as_slice(), self.tgt.as_slice(), drawn.as_slice());
+            tree = tree.filter(|tree| {
+                let radii = &enc.radii;
+                stands::pays(
+                    tree,
+                    home_at,
+                    radii,
+                    &shown,
+                    home.as_ref(),
+                    u,
+                    ends,
+                    self.directed,
+                )
+            });
+        }
+        let stands = stands && tree.is_some();
+        let groups = if viewer { tree.take() } else { None };
         let opening = if opening_on {
             let muted_border = darker(&mut pairs, &mut darkened, muted_node)?;
             // In 3D, the nodes before the eye sees them, their colors in a palette of their own
@@ -2660,15 +2699,10 @@ impl SceneBuilder {
             None
         };
         // The stand-ins' groups, of the nodes in the layout, and what they are drawn with
-        let stand = if stands {
-            let of = cluster.as_ref().map(|(_, of, _)| of.as_slice());
-            let (at, dim) = if space.is_some() {
-                (&at3, 3)
-            } else {
-                (&flat_at, 2)
-            };
+        let stand = if let (true, Some(tree)) = (stands, tree) {
+            let at = if space.is_some() { &at3 } else { &flat_at };
             Some(stands::Stand {
-                groups: groups::groups(at, dim, of),
+                groups: tree,
                 at,
                 eye,
                 flat,
