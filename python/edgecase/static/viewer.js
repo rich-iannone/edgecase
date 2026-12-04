@@ -3092,8 +3092,8 @@ export function mount(root, buffer, options = {}) {
   };
   // In 3D, past `PRIORITY_EVERY` nodes, the frame after the camera has kept still for `SETTLE` ms
   // makes the order and the labels' priority again (see `seen()`), and past `ORDER_EVERY` the
-  // labels wait for it
-  let settled = false, settleTimer = 0;
+  // labels wait for it. `movedAt` is when a frame last drew the 3D camera somewhere new
+  let settled = false, settleTimer = 0, camAt = null, movedAt = -Infinity;
   const drawnCount = () => (scene ?? data).list?.length ?? (scene ?? data).header.nodes;
   const redraw = () => {
     if (r.lost) wake();
@@ -3116,6 +3116,8 @@ export function mount(root, buffer, options = {}) {
       }
       pending = false;
       timed(now);
+      const camNow = space && `${cam.cx} ${cam.cy} ${cam.z} ${cam.yaw} ${cam.pitch} ${cam.zoom}`;
+      if (camNow !== camAt) [camAt, movedAt] = [camNow, now];
       const exact = settled;
       settled = false;
       // The blocks first, as the camera sees what they open into, or the stand-ins
@@ -3445,7 +3447,8 @@ export function mount(root, buffer, options = {}) {
     return pick(x, y, { px: unit * c.zoom, radius: unit * growth(c.zoom), unit, thin: b.width / Math.max(canvas.width, 1) });
   }
   // In 3D, hover waits for the camera to keep still for `SETTLE` ms, as the picker is made for
-  // what it sees
+  // what it sees (and so a hover asked for meanwhile, as when a drag is let go and the camera
+  // glides on, or the tooltips come in, waits too, as making it would hold up the frames)
   let hoverWait = 0;
   function hoverSoon() {
     outline.removeAttribute("d");
@@ -3454,6 +3457,10 @@ export function mount(root, buffer, options = {}) {
     hoverWait = setTimeout(hover, SETTLE);
   }
   function hover() {
+    if (space && pointer && performance.now() - movedAt < SETTLE) {
+      hoverSoon();
+      return;
+    }
     const b = canvas.getBoundingClientRect(), c = flat();
     const unit = fit(b.width, b.height), px = unit * c.zoom, grow = unit * growth(c.zoom);
     const thin = b.width / Math.max(canvas.width, 1);
