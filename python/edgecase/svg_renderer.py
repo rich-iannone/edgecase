@@ -2439,7 +2439,8 @@ _LEAN_EDGE_BYTES = 40
 # holds the plot is slow to draw and to hover over. Each node and each edge takes one at least
 SVG_ELEMENTS_MAX = 20_000
 # Past this many nodes, every backend draws the groups of them that are small on screen as one
-# stand-in each (see `src/scene/groups.rs`), unless `stand_ins=` says otherwise
+# stand-in each (see `src/scene/groups.rs`), where at home that draws at most half of the nodes
+# and of the edges (see `src/scene/stands.rs`), unless `stand_ins=` says otherwise
 STAND_MIN = 20_000
 _TAG_RE = re.compile(r"<[A-Za-z]")
 # What `plot()` draws the edges and nodes as: SVG elements, images (see `_raster_layers()`), or
@@ -3081,7 +3082,9 @@ def build_scene(
     levels draw it), the scene has the groups of the nodes drawn as one stand-in each where they
     are small on screen (see `src/scene/groups.rs`), under the cluster force's groups if it has
     them: for the viewer, which draws them as its camera moves, or else drawn in the scene from
-    its camera (see `src/scene/stands.rs`).
+    its camera (see `src/scene/stands.rs`). With None, only where at the home camera they draw at
+    most half of the nodes and half of the edges, as they do where the edges keep to the groups,
+    and not for a graph whose edges go anywhere (see `stands::pays()`).
 
     `edgecase._core.SceneBuilder` reads the graph and works these out, and makes the scene
     (`edgecase._core.Scene`), which holds them as columns, an entry for each node (in the order
@@ -3417,7 +3420,10 @@ def build_scene(
             space=HOME_TURN if dim == 3 else None,
             turn=None if opening else turn,
             opened=opening,
-            groups=levels is None and (n > STAND_MIN if stand_ins is None else stand_ins),
+            # None past `STAND_MIN` for the builder to tell whether they pay
+            groups=(
+                False if levels is not None or (stand_ins is None and n <= STAND_MIN) else stand_ins
+            ),
         )
         if opening:
             from edgecase.reduction import open_levels
