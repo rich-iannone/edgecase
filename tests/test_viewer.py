@@ -1014,20 +1014,25 @@ def test_a_large_graphs_viewer_has_the_groups_of_its_stand_ins(monkeypatch):
     groups = _check_groups(scene, list(_payload(scene.payload())[1]["cluster"]))
     assert groups["roots"] == [1, 2, 0] and groups["of"][60] == 0
     # By default past STAND_MIN nodes, in the viewer's payload only (a figure draws its own from
-    # its camera), and not without stand-ins
-    monkeypatch.setattr(svg_renderer, "STAND_MIN", n - 1)
-    html = g.plot(backend="viewer", seed=1)._repr_html_()
+    # its camera), and not without stand-ins; and only where at home they draw at most half of
+    # the nodes and of the edges, as for towns, but not for the teams, whose games go everywhere
+    towns, pos = _towns(3), dict(layout="pos", seed=1)
+    monkeypatch.setattr(svg_renderer, "STAND_MIN", towns.count_nodes() - 1)
+    html = towns.plot(backend="viewer", **pos)._repr_html_()
     header, columns = _html_payload(html)
     assert header["groups"]["count"] > 0 and "node_group" in columns
-    assert svg_renderer.build_scene(g, backend="png", seed=1).groups is None
-    scene = svg_renderer.build_scene(g, backend="viewer", seed=1, stand_ins=False)
+    assert svg_renderer.build_scene(towns, backend="png", **pos).groups is None
+    scene = svg_renderer.build_scene(towns, backend="viewer", stand_ins=False, **pos)
     assert scene.groups is None and _payload(scene.payload())[0]["groups"] is None
-    html = g.plot(backend="viewer", seed=1, stand_ins=False)._repr_html_()
+    html = towns.plot(backend="viewer", stand_ins=False, **pos)._repr_html_()
     assert _html_payload(html)[0]["groups"] is None
-    monkeypatch.setattr(svg_renderer, "STAND_MIN", n)
-    header, columns = _html_payload(g.plot(backend="viewer", seed=1)._repr_html_())
+    monkeypatch.setattr(svg_renderer, "STAND_MIN", towns.count_nodes())
+    header, columns = _html_payload(towns.plot(backend="viewer", **pos)._repr_html_())
     assert header["groups"] is None and "node_group" not in columns
     assert "node_group" not in header["constants"] and "group_parent" not in header["constants"]
+    monkeypatch.setattr(svg_renderer, "STAND_MIN", n - 1)
+    header, columns = _html_payload(g.plot(backend="viewer", seed=1)._repr_html_())
+    assert header["groups"] is None and "node_group" not in columns
     assert "stand_ins" not in dict(_options(g.plot(backend="viewer")._repr_html_())["call"]["args"])
     # And as plot(stand_ins=) has them, which the copied code writes where it isn't the default
     for given in (True, False):
@@ -1038,8 +1043,8 @@ def test_a_large_graphs_viewer_has_the_groups_of_its_stand_ins(monkeypatch):
         g.plot(backend="viewer", stand_ins=1)
     # Nor for a step player, nor for a summary that opens, whose levels draw it
     monkeypatch.setattr(svg_renderer, "STAND_MIN", 0)
-    g.bfs(ids[0])
-    header, _ = _html_payload(g.play(backend="viewer").as_raw_html())
+    towns.bfs(towns.get_node_ids(limit=None)[0])
+    header, _ = _html_payload(towns.play(backend="viewer", layout="pos").as_raw_html())
     assert header["groups"] is None
     for given in (None, True):
         html = (
