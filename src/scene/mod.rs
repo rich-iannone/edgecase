@@ -17,6 +17,7 @@ mod pyfmt;
 mod raster;
 mod shade;
 mod space;
+mod stands;
 mod svg;
 mod tips;
 
@@ -49,12 +50,20 @@ struct Nodes {
     tips: Vec<String>,
     // The opacity of each one's fill, as an open block's fades, or empty for all of them opaque
     fill_opacity: Vec<f64>,
+    // Where the stand-ins of the groups start among them, after the graph's nodes (see
+    // `stands.rs`), or None for none
+    stands: Option<usize>,
 }
 
 impl Nodes {
     /// The opacity of node `k`'s fill
     fn fill_opacity(&self, k: usize) -> f64 {
         self.fill_opacity.get(k).copied().unwrap_or(1.0)
+    }
+
+    /// Whether node `k` is a group's stand-in, whose fill thins toward its edge
+    fn is_stand(&self, k: usize) -> bool {
+        self.stands.is_some_and(|n| k >= n)
     }
 }
 
@@ -430,7 +439,7 @@ impl Scene {
                 )
             }
         };
-        let stats = g.stats(&at);
+        let stats = g.stats(&at, None);
         let extra = self
             .controls
             .as_ref()
@@ -454,7 +463,7 @@ impl Scene {
             let themes = PyDict::new(py);
             for (theme, colors) in ["light", "dark"].iter().zip(&table) {
                 let colors: Vec<[f64; 4]> = of.iter().map(|&c| colors[c]).collect();
-                themes.set_item(theme, g.mean_colors(&colors, &stats.count))?;
+                themes.set_item(theme, g.mean_colors(&colors, &stats.count, None))?;
             }
             out.set_item(name, themes)?;
         }
@@ -515,6 +524,7 @@ impl Scene {
             order,
             tips,
             fill_opacity: Vec::new(),
+            stands: None,
         };
         Ok(())
     }
