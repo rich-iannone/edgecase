@@ -34,33 +34,48 @@ def to_networkx(graph, multigraph: bool = False):
     ImportError
         If NetworkX is not installed.
 
+    See Also
+    --------
+    from_networkx : Convert a NetworkX graph, keeping parallel edges from a MultiGraph.
+    to_igraph : Convert a graph to igraph, with names for the vertices.
+    to_dict_of_dicts : Convert a graph to the nested dicts NetworkX builds from.
+
     Examples
     --------
-    ```python
+    The seven bridges of Königsberg join four land masses, so some pairs have two bridges. With
+    `multigraph=True` they all come across, attributes and all, and NetworkX can confirm Euler's
+    answer that no walk crosses each bridge once:
+
+    ```{python}
+    import networkx as nx
+
     import edgecase as ec
-    from edgecase.networkx import to_networkx
 
-    graph = ec.Graph(directed=True)
-    graph.add_node("A", color="red", value=10)
-    graph.add_node("B", color="blue", value=20)
-    graph.add_edge("A", "B", weight=1.5, label="edge1")
+    konigsberg = ec.konigsberg()
+    bridges = ec.to_networkx(konigsberg, multigraph=True)
 
-    nx_graph = to_networkx(graph)
-
-    # Returns {'color': 'red', 'value': 10}
-    nx_graph.nodes["A"]
-
-    # Returns {'weight': 1.5, 'label': 'edge1'}
-    nx_graph["A"]["B"]
-
-    # For graphs with multiple edges, use multigraph=True
-    graph.add_edge("A", "B", weight=2.0, label="edge2")
-    nx_multi = to_networkx(graph, multigraph=True)
-
-    # Returns 2 (number of edges)
-    len(nx_multi["A"]["B"])
+    print(bridges.number_of_nodes(), bridges.number_of_edges())
+    print(bridges.nodes["Kneiphof"])
+    nx.has_eulerian_path(bridges)
     ```
 
+    A plain `nx.Graph` has one edge per pair, so without `multigraph=True` the pairs of bridges
+    collapse into one edge each, with a warning. Five edges are left, and NetworkX now finds a walk
+    that crosses each of them once:
+
+    ```{python}
+    import textwrap
+    import warnings
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        simple = ec.to_networkx(konigsberg)
+
+    print(textwrap.fill(str(caught[0].message), 72))
+
+    print(simple.number_of_edges())
+    nx.has_eulerian_path(simple)
+    ```
     """
     try:
         import networkx as nx
@@ -129,6 +144,7 @@ def to_networkx(graph, multigraph: bool = False):
                 "Only the last edge will be preserved. Use multigraph=True "
                 "to preserve all edges.",
                 UserWarning,
+                stacklevel=2,
             )
 
         nx_graph.add_edges_from(
@@ -172,40 +188,41 @@ def from_networkx(nx_graph, weighted: Optional[bool] = None):
     ValueError
         If two nodes have the same `str()`, such as `1` and `"1"`.
 
+    See Also
+    --------
+    to_networkx : Convert a graph to NetworkX, as a MultiGraph if it has parallel edges.
+    from_igraph : Convert an igraph graph, with vertex names as labels.
+    from_dict_of_dicts : Read the nested dicts of NetworkX's adjacency structure.
+
     Examples
     --------
-    ```python
+    NetworkX's copy of Zachary's karate club stores each member's club as a node attribute and the
+    number of contexts each pair met in as `weight`. The nodes are numbered, so the labels are the
+    numbers as strings:
+
+    ```{python}
     import networkx as nx
-    from edgecase.networkx import from_networkx
 
-    nx_graph = nx.DiGraph()
-    nx_graph.add_node("A", color="red", value=10)
-    nx_graph.add_node("B", color="blue", value=20)
-    nx_graph.add_edge("A", "B", weight=1.5, label="edge1")
+    import edgecase as ec
 
-    graph = from_networkx(nx_graph)
+    karate = ec.from_networkx(nx.karate_club_graph())
 
-    # Returns 2
-    graph.count_nodes()
-
-    # Returns 1
-    graph.count_edges()
-
-    node = graph.get_node(graph.get_id_from_label("A"))
-
-    # Returns 'red'
-    node.attributes["color"]
-
-    # Works with MultiGraphs too
-    nx_multi = nx.MultiGraph()
-    nx_multi.add_edge("X", "Y", weight=1.0)
-    nx_multi.add_edge("X", "Y", weight=2.0)
-    graph = from_networkx(nx_multi)
-
-    # Returns 2
-    graph.count_edges()
+    print(karate.count_nodes(), karate.count_edges(), karate.is_weighted())
+    print(karate.get_graph_name())
+    karate.get_node("0").attributes
     ```
 
+    A MultiGraph keeps parallel edges, so the bridges of Königsberg survive a trip through
+    NetworkX. All seven come back with their names; the MultiGraph's edge keys and the edge IDs
+    that `to_networkx()` adds are dropped:
+
+    ```{python}
+    bridges = ec.to_networkx(ec.konigsberg(), multigraph=True)
+    konigsberg = ec.from_networkx(bridges)
+
+    print(konigsberg.count_nodes(), konigsberg.count_edges())
+    konigsberg.get_edge_df(labels=True).head(3)
+    ```
     """
     # Only availability matters here: the conversion uses methods on `nx_graph` itself.
     if importlib.util.find_spec("networkx") is None:
