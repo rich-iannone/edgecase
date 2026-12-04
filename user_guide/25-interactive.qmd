@@ -156,6 +156,14 @@ while the plot is in view. "Copy as code" writes the forces that differ from `pl
 `forces={"cluster_by": "cmty_louvain"}`. Where the layout has put the nodes is what "Capture view"
 writes, as the next section describes.
 
+The tab's layout has the forces of `plot()`'s and settles toward the same balance, but it doesn't
+run the same steps: `plot()` settles its layout from coarser ones and pulls along every edge at
+once, where the tab runs on the graph as it is, from where `plot()` placed the nodes, and pulls
+along one edge after another. It runs over the whole graph at once, as `plot()` does with
+`"pieces": "together"` in `forces=` (see [In 3D](plotting.qmd#in-3d)), from that gravity, and
+"Copy as code" keeps the setting. With the pieces laid out apart, as by default, `plot()` laid out
+each piece alone, and in the tab they push on each other, so they drift a little.
+
 ## From the viewer to a figure
 
 `filters=` and `view=` (the camera, as a dict of `"x"`, `"y"` and `"zoom"`, which the plot's `view`
