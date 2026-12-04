@@ -145,6 +145,10 @@ impl Eye {
         })
     }
 
+    pub fn zoom(&self) -> f64 {
+        self.zoom
+    }
+
     /// How far toward the background something at `depth` fades
     pub fn fade(&self, depth: f64) -> f64 {
         FADE_MAX * (-depth / self.radius).clamp(0.0, 1.0)
