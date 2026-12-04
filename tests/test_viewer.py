@@ -201,7 +201,7 @@ def test_the_viewers_tooltips_are_text():
     assert "<img" not in html and "</script><img src=x onerror=alert(1)>" in notes
     # And shown as text
     js = (Path(svg_renderer.__file__).parent / "static" / "viewer.js").read_text()
-    hover = js[js.index("function hover()") : js.index("// Pointers")]
+    hover = js[js.index("function hover(") : js.index("// Pointers")]
     # (`el()` sets an element's text, and `append()` takes a string as text)
     assert 'line.append(el("b", undefined, k))' in hover and "innerHTML" not in hover
 
@@ -1285,6 +1285,72 @@ def test_the_viewers_budget_follows_its_frames_times(tmp_path):
     # It is used: the frames are timed, and the shaders compile without waiting where they can
     assert "frameBudget(BUDGET, BUDGET_MIN, levels ?" in js and "budget.frame(" in js
     assert '"KHR_parallel_shader_compile"' in js and "COMPLETION_STATUS_KHR" in js
+
+
+# Sorts in slices, against the typed arrays' own, as numbers and by a comparator with ties broken
+# by the index (as the labels' priority is); steps shared by two that wait for them; and a grid
+# made in steps, against the one made at once
+_SLICES = """
+let s = 7;
+const rand = () => (s = (s * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+const steps = (g) => { let k = 0; while (!g.next().done) k++; return k; };
+const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+const sorts = [0, 1, 5, 4096, 4097, 20000, 50001].map((n) => {
+  const keys = Float64Array.from({ length: n }, (_, i) => Math.floor(rand() * 1000) * 2 ** 17 + i);
+  const r = Float32Array.from({ length: n }, () => Math.floor(rand() * 20));
+  const cmp = (a, b) => r[b] - r[a] || a - b;
+  const a = keys.slice(), byNumber = steps(sorting(a));
+  const ids = Uint32Array.from({ length: n }, (_, i) => n - 1 - i), byCmp = steps(sorting(ids, cmp));
+  return [n, same(a, keys.slice().sort()), same(ids, Uint32Array.from({ length: n }, (_, i) => i).sort(cmp)), byNumber, byCmp];
+});
+let runs = 0;
+const wait = sharedSteps((function* () { for (let k = 0; k < 3; k++) { runs++; yield; } return "made"; })());
+const one = wait(), two = wait();
+one.next(); two.next(); one.next();
+const shared = [finished(two), finished(one), runs];
+const boxes = Array.from({ length: 10000 }, () => { const x = rand() * 100, y = rand() * 100; return [x, y, x + rand() * 5, y + rand() * 5]; });
+const visit = (i, add) => add(...boxes[i]);
+const whole = finished(grid([0, 0, 100, 100], 20, 20, boxes.length, visit));
+const sliced = grid([0, 0, 100, 100], 20, 20, boxes.length, visit);
+let k = 0, step;
+while (!(step = sliced.next()).done) k++;
+const found = (g) => { const out = []; g(10, 10, 30, 40, (i) => out.push(i)); return out; };
+console.log(JSON.stringify({ sorts, shared, grid: [k, same(found(whole), found(step.value)), found(whole).length] }));
+"""  # noqa: E501
+
+
+@pytest.mark.skipif(NODE is None, reason="needs node")
+def test_the_viewer_makes_what_a_still_camera_waits_for_in_slices(tmp_path):
+    js = (Path(svg_renderer.__file__).parent / "static" / "viewer.js").read_text()
+    parts = [
+        ("const SLICE_WORK = ", ";\n"),
+        ("function finished(steps) {", "\n}\n"),
+        ("function sharedSteps(steps) {", "\n}\n"),
+        ("function* sorting(a, cmp) {", "\n}\n"),
+        ("function* grid(frame, cols, rows, count, visit) {", "\n}\n"),
+    ]
+    (script := tmp_path / "slices.mjs").write_text(_viewer_parts(parts) + _SLICES)
+    run = subprocess.run([NODE, script], capture_output=True, text=True, check=True)
+    out = json.loads(run.stdout)
+    # Sorted as at once, a run of `SLICE_WORK` a step and then that many merged a step
+    for n, by_number, by_cmp, number_steps, cmp_steps in out["sorts"]:
+        assert by_number and by_cmp, n
+        runs = -(-n // 4096)
+        assert number_steps == cmp_steps >= runs and (n <= 4096 or number_steps > runs)
+    # Two that wait for the same steps take them on, which run once, and both have what they make
+    assert out["shared"] == ["made", "made", 3]
+    # A grid of 10,000 in steps, as at once
+    k, same, found = out["grid"]
+    assert k >= 4 and same and found > 0
+    # In 3D, past `PRIORITY_EVERY` nodes, the hover's picker and the settled order are made a
+    # slice at a time, `STILL_MS` each, a task each (not a frame each), and dropped as the camera
+    # moves
+    assert 'slice("hover", steps, () => hover(true));' in js
+    assert 'slice("settle", seenSlices(), () => {' in js
+    assert "slicing.clear();" in js and "const STILL_MS = 8;" in js
+    run_slices = js[js.index("function sliceSoon()") : js.index("// In 3D, past `PRIORITY_EVERY`")]
+    assert "slices.port2.postMessage(0);" in run_slices
+    assert "requestAnimationFrame" not in run_slices
 
 
 # The chunks of a summary that opens, read by the viewer: each block's header and columns, each
