@@ -28,29 +28,42 @@ def to_igraph(graph):
     ImportError
         If igraph is not installed.
 
+    See Also
+    --------
+    from_igraph : Convert an igraph graph, dropping the edge IDs added here.
+    to_networkx : Convert a graph to NetworkX, keeping its attributes.
+    to_scipy_sparse_array : Convert a graph to a SciPy sparse adjacency matrix.
+
     Examples
     --------
-    ```python
+    igraph numbers its vertices, so each protein's label becomes its `name`. The summary lists the
+    attributes that came across, and the `edgecase_edge_id` added to the edges:
+
+    ```{python}
     import edgecase as ec
-    from edgecase.igraph_interop import to_igraph
 
-    graph = ec.Graph(directed=True)
-    graph.add_node("A", color="red", value=10)
-    graph.add_node("B", color="blue", value=20)
-    graph.add_edge("A", "B", weight=1.5, label="edge1")
+    proteins = ec.proteins()
+    ig_graph = ec.to_igraph(proteins)
 
-    ig_graph = to_igraph(graph)
-
-    # Returns ['A', 'B']
-    ig_graph.vs["name"]
-
-    # Returns ['red', 'blue']
-    ig_graph.vs["color"]
-
-    # Returns [1.5]
-    ig_graph.es["weight"]
+    print(ig_graph.summary(width=70))
     ```
 
+    igraph gives every vertex every attribute, so the proteins without a `drug_target` get `None`:
+
+    ```{python}
+    ig_graph.vs.find(name="REP1").attributes()
+    ```
+
+    igraph's algorithms then run on the copy. Walktrap finds five communities, each in one
+    pathway once the unannotated proteins (`None`) are set aside, with the one folding protein,
+    HSP1, joining the signaling group:
+
+    ```{python}
+    clusters = ig_graph.community_walktrap().as_clustering()
+
+    pathways = ig_graph.vs["pathway"]
+    [sorted({pathways[i] for i in c} - {None}) for c in clusters]
+    ```
     """
     try:
         import igraph as ig
@@ -149,32 +162,39 @@ def from_igraph(ig_graph, weighted: Optional[bool] = None):
     ImportError
         If igraph is not installed.
 
+    See Also
+    --------
+    to_igraph : Convert a graph to igraph, with the labels as vertex names.
+    from_networkx : Convert a NetworkX graph, keeping its attributes.
+    from_scipy_sparse_array : Read a SciPy sparse adjacency matrix.
+
     Examples
     --------
-    ```python
+    igraph's built-in graphs have no vertex names, so the nodes are labeled by vertex index, as
+    strings:
+
+    ```{python}
     import igraph as ig
-    from edgecase.igraph_interop import from_igraph
 
-    ig_graph = ig.Graph(directed=True)
-    ig_graph.add_vertices(2)
-    ig_graph.vs["name"] = ["A", "B"]
-    ig_graph.vs["color"] = ["red", "blue"]
-    ig_graph.add_edge(0, 1, weight=1.5, label="edge1")
+    import edgecase as ec
 
-    graph = from_igraph(ig_graph)
+    karate = ec.from_igraph(ig.Graph.Famous("Zachary"))
 
-    # Returns 2
-    graph.count_nodes()
-
-    # Returns 1
-    graph.count_edges()
-
-    node = graph.get_node(graph.get_id_from_label("A"))
-
-    # Returns 'red'
-    node.attributes["color"]
+    print(karate.count_nodes(), karate.count_edges())
+    karate.get_node_df()["label"].head(3).to_list()
     ```
 
+    A graph from `to_igraph()` comes back with its labels and attributes. igraph gave every vertex
+    every attribute, so the proteins without a drug target had `None`, and those `None` values are
+    dropped again: REP1 has no `drug_target`, and REP6 has its drug:
+
+    ```{python}
+    proteins = ec.from_igraph(ec.to_igraph(ec.proteins()))
+
+    print(proteins.count_nodes(), proteins.count_edges())
+    print(list(proteins.get_node("REP1").attributes))
+    proteins.get_node("REP6").attributes
+    ```
     """
     try:
         import igraph  # noqa: F401
