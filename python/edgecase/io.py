@@ -55,28 +55,11 @@ def from_matrix_market(
     Graph
         A graph constructed from the Matrix Market file
 
-    Examples
+    See Also
     --------
-    ```python
-    from edgecase.io import from_matrix_market
-
-    # Example assumes .mtx files exist in your working directory
-    # Auto-detect graph properties from file header
-    # G = from_matrix_market("soc-karate.mtx")
-    # print(f"Directed: {G.is_directed}, Weighted: {G.is_weighted}")
-    # Directed: False, Weighted: False
-
-    # Override auto-detection
-    # G = from_matrix_market("network.mtx", directed=True, weighted=False)
-
-    # Load with a custom name
-    # G = from_matrix_market(
-    #     "network.mtx",
-    #     graph_name="My Network"
-    # )
-    # print(G.name)
-    # My Network
-    ```
+    from_scipy_sparse_array : Build a graph from a SciPy sparse matrix.
+    to_scipy_sparse_array : Convert a graph to a sparse matrix, for `scipy.io.mmwrite()`.
+    from_graph6 : Read graph6, another compact format for graph collections.
 
     Notes
     -----
@@ -87,6 +70,48 @@ def from_matrix_market(
       * Type: 'pattern' -> unweighted, 'real'/'integer' -> weighted
     - Parameters `directed` and `weighted` override auto-detection when provided
 
+    Examples
+    --------
+    The header line says how to read the rest. Here `pattern symmetric` (as in many SuiteSparse
+    collection files) means no values and an undirected graph, with each edge listed once:
+
+    ```{python}
+    import tempfile
+    from pathlib import Path
+
+    import edgecase as ec
+
+    folder = Path(tempfile.mkdtemp())
+    (folder / "ring.mtx").write_text(
+        "%%MatrixMarket matrix coordinate pattern symmetric\\n"
+        "% a ring of four\\n"
+        "4 4 4\\n"
+        "2 1\\n"
+        "3 2\\n"
+        "4 3\\n"
+        "4 1\\n"
+    )
+    ring = ec.from_matrix_market(folder / "ring.mtx")
+
+    print(ring.is_directed(), ring.is_weighted())
+    ring.get_edges_str_repr(use_labels=True)
+    ```
+
+    The file's rows are numbered from 1, and the nodes are labeled from `"0"`, as in SciPy. EdgeCase
+    doesn't write Matrix Market itself, but SciPy writes a graph's sparse matrix. The towns network
+    comes back with its 26 roads and their distances, but a matrix has no place for the town names,
+    which are lost:
+
+    ```{python}
+    import scipy.io
+
+    towns = ec.towns()
+    scipy.io.mmwrite(folder / "towns.mtx", ec.to_scipy_sparse_array(towns))
+    copy = ec.from_matrix_market(folder / "towns.mtx")
+
+    print(copy.count_nodes(), copy.count_edges(), copy.is_weighted())
+    copy.get_node_df()["label"].head(3).to_list()
+    ```
     """
     filepath = Path(filepath)
 
@@ -505,29 +530,60 @@ def from_graphml(
     Graph
         A graph constructed from the GraphML file, built as a single step.
 
+    See Also
+    --------
+    to_graphml : Write a graph to a GraphML file, with typed keys.
+    from_gexf : Read a Gephi GEXF file, with node positions and colors.
+    from_networkx : Convert a NetworkX graph directly, without a file.
+
     Examples
     --------
-    Attributes keep their types through a round trip:
+    A GraphML file from another tool declares each attribute's type in a `<key>`, and may give it a
+    `<default>`. Here only TP53 is marked `essential`, so the other two genes get the default:
 
-    ```python
+    ```{python}
     import tempfile
     from pathlib import Path
 
     import edgecase as ec
 
-    graph = ec.karate_club().cmty_louvain(attr_name="community")
-    path = Path(tempfile.mkdtemp()) / "karate.graphml"
-    ec.to_graphml(graph, path)
+    folder = Path(tempfile.mkdtemp())
+    (folder / "genes.graphml").write_text('''\\
+    <?xml version="1.0" encoding="UTF-8"?>
+    <graphml xmlns="http://graphml.graphdrawing.org/xmlns">
+      <key id="d0" for="node" attr.name="label" attr.type="string"/>
+      <key id="d1" for="node" attr.name="essential" attr.type="boolean">
+        <default>false</default>
+      </key>
+      <key id="d2" for="edge" attr.name="weight" attr.type="double"/>
+      <graph edgedefault="undirected">
+        <node id="n0"><data key="d0">TP53</data>
+          <data key="d1">true</data></node>
+        <node id="n1"><data key="d0">MDM2</data></node>
+        <node id="n2"><data key="d0">CDKN1A</data></node>
+        <edge source="n0" target="n1"><data key="d2">0.99</data></edge>
+        <edge source="n0" target="n2"><data key="d2">0.95</data></edge>
+      </graph>
+    </graphml>
+    ''')
+    genes = ec.from_graphml(folder / "genes.graphml")
 
-    copy = ec.from_graphml(path)
-
-    # Returns (34, 78)
-    copy.count_nodes(), copy.count_edges()
-
-    # Returns an int
-    copy.get_node("0").attributes["community"]
+    genes.get_node_df()
     ```
 
+    A graph written by `to_graphml()` comes back with its attributes' types, lists included. The
+    metro's stations keep their lines and zones, and its edges their weights:
+
+    ```{python}
+    ec.to_graphml(ec.metro(), folder / "metro.graphml")
+    metro = ec.from_graphml(folder / "metro.graphml")
+
+    print(metro.count_nodes(), metro.count_edges(), metro.is_weighted())
+    metro.get_node("Market").attributes
+    ```
+
+    The one change is that a position written as a tuple comes back as a list, since JSON has no
+    tuples.
     """
     root = ET.parse(Path(filepath)).getroot()
     ns = _namespace(root.tag)
@@ -618,6 +674,50 @@ def to_graphml(
         The graph to write.
     filepath
         Output file path.
+
+    See Also
+    --------
+    from_graphml : Read a GraphML file, decoding the values stored as JSON.
+    to_gexf : Write a graph for Gephi, with dynamic and visual attributes.
+    to_networkx : Convert a graph to NetworkX directly, without a file.
+
+    Examples
+    --------
+    The metro network's stations carry three kinds of attribute: a list of lines, a position pair
+    and a zone number. Each gets a typed `<key>` (shown here from `for=` on), and the list and the
+    pair are marked as JSON:
+
+    ```{python}
+    import tempfile
+    from pathlib import Path
+
+    import edgecase as ec
+
+    path = Path(tempfile.mkdtemp()) / "metro.graphml"
+    ec.to_graphml(ec.metro(), path)
+
+    for key in path.read_text().splitlines()[2:9]:
+        print(key.strip().split(" ", 2)[2])
+    ```
+
+    `from_graphml()` decodes them again, so the stations come back as they were (the position as a
+    list rather than a tuple):
+
+    ```{python}
+    copy = ec.from_graphml(path)
+
+    print(copy.count_nodes(), copy.count_edges(), copy.is_weighted())
+    copy.get_node("Market").attributes
+    ```
+
+    The JSON marker is EdgeCase's own, so other tools read those values as strings. NetworkX gets
+    the zone as a number but the lines as text:
+
+    ```{python}
+    import networkx as nx
+
+    nx.read_graphml(path).nodes["Market"]
+    ```
     """
     nodes = _nodes_of(graph)
     edges = _edges_of(graph)
@@ -725,6 +825,54 @@ def from_gml(
     -------
     Graph
         A graph constructed from the GML file, built as a single step.
+
+    See Also
+    --------
+    to_gml : Write a graph to a GML file, with lists as repeated keys.
+    from_graphml : Read a GraphML file, with typed attributes.
+    from_pajek : Read a Pajek file, with coordinates as positions.
+
+    Examples
+    --------
+    A GML file from another tool may encode accents as HTML entities, keep drawing details in a
+    nested `graphics` block, and give edge weights as `value`. Here the weights are flights a week:
+
+    ```{python}
+    import tempfile
+    from pathlib import Path
+
+    import edgecase as ec
+
+    folder = Path(tempfile.mkdtemp())
+    (folder / "flights.gml").write_text('''\\
+    graph [
+      directed 1
+      node [ id 0 label "S&#227;o Paulo" graphics [ x 10.0 y 20.0 ] ]
+      node [ id 1 label "Rio de Janeiro" graphics [ x 40.0 y 25.0 ] ]
+      node [ id 2 label "Bras&#237;lia" graphics [ x 15.0 y 60.0 ] ]
+      edge [ source 0 target 1 value 210 ]
+      edge [ source 0 target 2 value 95 ]
+      edge [ source 1 target 2 value 60 ]
+    ]
+    ''')
+    flights = ec.from_gml(folder / "flights.gml")
+
+    print(flights.get_edge_df()["weight"].to_list())
+    print(flights.get_node("São Paulo").attributes)
+    flights.get_edges_str_repr(use_labels=True)
+    ```
+
+    A graph written by `to_gml()` comes back with its counts and weights. Lists come back as lists
+    when they have two or more items, since GML writes them as repeated keys, but a list of one item
+    reads back as a single value: the metro's Mill Lane is on the Red line only.
+
+    ```{python}
+    ec.to_gml(ec.metro(), folder / "metro.gml")
+    metro = ec.from_gml(folder / "metro.gml")
+
+    print(metro.count_nodes(), metro.count_edges(), metro.is_weighted())
+    [metro.get_node(s).attributes["lines"] for s in ["Westgate", "Mill Lane"]]
+    ```
     """
     with open(Path(filepath), encoding="utf-8") as f:
         content = f.read()
@@ -921,6 +1069,43 @@ def to_gml(
         If an attribute name isn't a valid GML key (a letter followed by letters, digits and
         underscores), or a node attribute is named `id` or `label`, or an edge attribute is named
         `source` or `target`.
+
+    See Also
+    --------
+    from_gml : Read a GML file, turning repeated keys into lists.
+    to_graphml : Write a graph to GraphML, which keeps every attribute's type.
+    to_pajek : Write a graph for Pajek, with positions as coordinates.
+
+    Examples
+    --------
+    GML has numbers and strings but no lists, so each metro station's lines and position are
+    written as repeated keys:
+
+    ```{python}
+    import tempfile
+    from pathlib import Path
+
+    import edgecase as ec
+
+    path = Path(tempfile.mkdtemp()) / "metro.gml"
+    ec.to_gml(ec.metro(), path)
+
+    print("\\n".join(path.read_text().splitlines()[:20]))
+    ```
+
+    Reading the file back gives the same 20 stations and 25 weighted links, but a list of one item
+    is lost in the writing: Mill Lane is on the Red line only, and a single `lines` key reads back
+    as a string:
+
+    ```{python}
+    copy = ec.from_gml(path)
+
+    print(copy.count_nodes(), copy.count_edges(), copy.is_weighted())
+    [copy.get_node(s).attributes["lines"] for s in ["Westgate", "Mill Lane"]]
+    ```
+
+    Booleans are lost the same way, written as `1` and `0` and read back as numbers. GraphML keeps
+    both, as typed values.
     """
     nodes = _nodes_of(graph)
     edges = _edges_of(graph)
@@ -991,6 +1176,49 @@ def from_sif(
     -------
     Graph
         A graph constructed from the SIF file, built as a single step.
+
+    See Also
+    --------
+    to_sif : Write a graph to a SIF file, one line per source and type.
+    from_tsv_edge_list : Read a delimited edge list, with weights.
+    from_graphml : Read a GraphML file, with node and edge attributes.
+
+    Examples
+    --------
+    Each SIF line is a source, an interaction type and one or more targets. Here proteins bind each
+    other (`pp`), a drug acts on one of them (`pd`), and BRCA1 is listed alone, with no
+    interactions:
+
+    ```{python}
+    import tempfile
+    from pathlib import Path
+
+    import edgecase as ec
+
+    folder = Path(tempfile.mkdtemp())
+    (folder / "p53.sif").write_text(
+        "TP53\\tpp\\tMDM2\\tCDKN1A\\n"
+        "nutlin-3\\tpd\\tMDM2\\n"
+        "CDKN1A\\tpp\\tCDK2\\n"
+        "BRCA1\\n"
+    )
+    p53 = ec.from_sif(folder / "p53.sif")
+
+    print(p53.count_nodes(), p53.count_edges())
+    p53.get_edge_df(labels=True)
+    ```
+
+    The interaction type is kept in `rel`, which `to_sif()` writes back. A file from `to_sif()`
+    gives back its edges, but no attributes, since SIF has none: the proteins network comes back
+    with all 31 proteins and 56 interactions and nothing else.
+
+    ```{python}
+    ec.to_sif(ec.proteins(), folder / "proteins.sif", interaction_type="pp")
+    proteins = ec.from_sif(folder / "proteins.sif")
+
+    print(proteins.count_nodes(), proteins.count_edges())
+    proteins.get_node_df().columns
+    ```
     """
     if directed is None:
         directed = False
@@ -1042,6 +1270,53 @@ def to_sif(
         Output file path.
     interaction_type
         The interaction type for edges with no `rel` attribute. Defaults to `"interacts_with"`.
+
+    See Also
+    --------
+    from_sif : Read a SIF file, keeping each edge's interaction type.
+    to_tsv_edge_list : Write a plain edge list, with weights.
+    to_graphml : Write a graph to GraphML, which keeps the attributes too.
+
+    Examples
+    --------
+    SIF is Cytoscape's plain interaction list. The proteins network's 56 interactions take 27
+    lines, since each protein's partners share a line:
+
+    ```{python}
+    import tempfile
+    from pathlib import Path
+
+    import edgecase as ec
+
+    proteins = ec.proteins()
+    path = Path(tempfile.mkdtemp()) / "proteins.sif"
+    ec.to_sif(proteins, path, interaction_type="pp")
+
+    print("\\n".join(path.read_text().splitlines()[:5]))
+    ```
+
+    SIF keeps who interacts with whom, and how, but nothing about the proteins themselves. Read
+    back, the network has all 31 proteins and 56 interactions, but no expression levels or pathways:
+
+    ```{python}
+    copy = ec.from_sif(path)
+
+    print(copy.count_nodes(), copy.count_edges())
+    copy.get_node_df().columns
+    ```
+
+    An attribute that relates two things can travel as edges instead. Four proteins have a
+    `drug_target`; as edges with their own interaction type, the drugs go into the file:
+
+    ```{python}
+    targets = proteins.get_node_df().drop_nulls("drug_target")
+    for row in targets.iter_rows(named=True):
+        proteins.add_edge(row["drug_target"], row["label"], rel="pd",
+                          auto_create_nodes=True)
+    ec.to_sif(proteins, path, interaction_type="pp")
+
+    print("\\n".join(path.read_text().splitlines()[-2:]))
+    ```
     """
     nodes = _nodes_of(graph)
     keys = _node_keys(nodes)
@@ -1113,6 +1388,62 @@ def from_tsv_edge_list(
     -------
     Graph
         A graph constructed from the edge list file, built as a single step.
+
+    See Also
+    --------
+    to_tsv_edge_list : Write a graph's edges and weights as a delimited file.
+    from_sif : Read Cytoscape's SIF, with interaction types.
+    from_csv : Read node and edge tables, with attributes, from CSV.
+
+    Examples
+    --------
+    Database exports such as STRING's put a comment or two above a header row, and score each
+    interaction in a named column. With `has_header=True`, the columns can be picked by name:
+
+    ```{python}
+    import tempfile
+    from pathlib import Path
+
+    import edgecase as ec
+
+    folder = Path(tempfile.mkdtemp())
+    (folder / "string.txt").write_text(
+        "# STRING v12, Homo sapiens\\n"
+        "protein1 protein2 combined_score\\n"
+        "TP53 MDM2 999\\n"
+        "TP53 CDKN1A 998\\n"
+        "MDM2 MDM4 991\\n"
+    )
+    string = ec.from_tsv_edge_list(
+        folder / "string.txt",
+        source_col="protein1",
+        target_col="protein2",
+        weight_col="combined_score",
+        delimiter=" ",
+        has_header=True,
+    )
+
+    string.get_edge_df(labels=True)
+    ```
+
+    A file from `to_tsv_edge_list()` has a header row too (`source`, `target` and `weight`). The
+    towns network's 26 roads come back with their distances, but the towns' populations are lost,
+    along with any town that has no roads:
+
+    ```{python}
+    towns = ec.towns()
+    towns.add_node("Oakley", population=900)
+    ec.to_tsv_edge_list(towns, folder / "roads.tsv")
+
+    roads = ec.from_tsv_edge_list(
+        folder / "roads.tsv", weight_col="weight", has_header=True
+    )
+
+    print(roads.count_nodes(), roads.count_edges(), roads.is_weighted())
+    roads.get_node_df().columns
+    ```
+
+    Without `has_header=True`, the header row would be read as an edge from a node named `source`.
     """
     columns = {"source_col": source_col, "target_col": target_col, "weight_col": weight_col}
     named = [name for name, col in columns.items() if isinstance(col, str)]
@@ -1197,6 +1528,44 @@ def to_tsv_edge_list(
         Whether to write a header row.
     weight
         Whether to include a weight column (only if the graph is weighted).
+
+    See Also
+    --------
+    from_tsv_edge_list : Read a delimited edge list, by column position or name.
+    to_sif : Write a graph to Cytoscape's SIF, with interaction types.
+    to_pandas_edgelist : Convert the edges to a pandas DataFrame, with attributes.
+
+    Examples
+    --------
+    An edge list holds the edges and their weights, and nothing else. The towns network is weighted
+    by road distance, so each line is a pair of towns and the kilometers between them, separated by
+    tabs:
+
+    ```{python}
+    import tempfile
+    from pathlib import Path
+
+    import edgecase as ec
+
+    towns = ec.towns()
+    towns.add_node("Oakley", population=900)
+
+    path = Path(tempfile.mkdtemp()) / "roads.tsv"
+    ec.to_tsv_edge_list(towns, path)
+
+    path.read_text().splitlines()[:4]
+    ```
+
+    The file starts with a header row, so it reads back with `has_header=True` and the weight column
+    named. The 26 roads come back with their distances, but Oakley, a new town with no roads yet,
+    is missing, and so are the populations:
+
+    ```{python}
+    copy = ec.from_tsv_edge_list(path, weight_col="weight", has_header=True)
+
+    print(towns.count_nodes(), copy.count_nodes(), copy.count_edges())
+    copy.get_node_df().columns
+    ```
     """
     keys = _node_keys(_nodes_of(graph))
     include_weight = weight and graph.is_weighted()
@@ -1264,34 +1633,65 @@ def from_gexf(
         the description and keywords as `G.graph["description"]` and `G.graph["keywords"]`;
         EdgeCase graphs have no graph-level attributes, so they are returned here.
 
+    See Also
+    --------
+    to_gexf : Write a graph to a GEXF file, with its layout as positions.
+    from_graphml : Read a GraphML file, with typed attributes.
+    Graph.plot : Draw a graph, in the layout read from Gephi with `layout="pos"`.
+
     Examples
     --------
-    A layout computed in EdgeCase travels to Gephi as node positions, and back again:
+    A Gephi export declares its attributes with their types, and keeps the drawing in `viz:`
+    elements. The color becomes a hex `color`, the size a `size`, and the position `pos`, beside the
+    declared attributes; an edge's `label` becomes an attribute too:
 
-    ```python
+    ```{python}
     import tempfile
     from pathlib import Path
 
     import edgecase as ec
 
-    graph = ec.karate_club().layout_spring(seed=1)
-    path = Path(tempfile.mkdtemp()) / "karate.gexf"
-    ec.to_gexf(graph, path)
+    folder = Path(tempfile.mkdtemp())
+    (folder / "follows.gexf").write_text('''\\
+    <?xml version="1.0" encoding="UTF-8"?>
+    <gexf xmlns="http://gexf.net/1.3" xmlns:viz="http://gexf.net/1.3/viz"
+          version="1.3">
+      <graph defaultedgetype="directed">
+        <attributes class="node">
+          <attribute id="0" title="followers" type="integer"/>
+        </attributes>
+        <nodes>
+          <node id="a" label="ana">
+            <attvalues><attvalue for="0" value="5200"/></attvalues>
+            <viz:color r="230" g="80" b="60"/><viz:size value="12.5"/>
+            <viz:position x="10.0" y="-4.0" z="0.0"/>
+          </node>
+          <node id="b" label="ben">
+            <attvalues><attvalue for="0" value="310"/></attvalues>
+            <viz:color r="70" g="130" b="180"/><viz:size value="4.0"/>
+            <viz:position x="-6.0" y="2.0" z="0.0"/>
+          </node>
+        </nodes>
+        <edges><edge id="0" source="b" target="a" label="follows"/></edges>
+      </graph>
+    </gexf>
+    ''')
+    follows = ec.from_gexf(folder / "follows.gexf")
 
-    copy = ec.from_gexf(path)
-    copy.plot(layout="pos")
+    print(follows.get_edges_str_repr(use_labels=True))
+    print(follows.get_edge_df()["label"][0])
+    follows.get_node_df()
     ```
 
-    A description and keywords written by `to_gexf()` come back with `return_meta=True`:
+    A file from `to_gexf()` comes back with its attributes and its layout, so `plot(layout="pos")`
+    draws the towns where they are on the map:
 
-    ```python
-    ec.to_gexf(graph, path, description="Zachary's karate club", keywords="social, clubs")
-    copy, meta = ec.from_gexf(path, return_meta=True)
+    ```{python}
+    ec.to_gexf(ec.towns(), folder / "towns.gexf")
+    towns = ec.from_gexf(folder / "towns.gexf")
 
-    # Returns "Zachary's karate club"
-    meta["description"]
+    towns.plot(layout="pos", label_by="label")
     ```
-
     """
     root = ET.parse(Path(filepath)).getroot()
     if _local(root.tag) != "gexf":
@@ -1438,22 +1838,48 @@ def to_gexf(
         Optional keywords for the `<meta>` block: a string, or a list of strings joined with
         `", "`.
 
+    See Also
+    --------
+    from_gexf : Read a GEXF file, with Gephi's positions, colors and sizes.
+    to_graphml : Write a graph to GraphML, for Cytoscape, yEd and igraph.
+    Graph.layout_spring : Compute a layout, written to Gephi as node positions.
+
     Examples
     --------
-    ```python
+    The towns' positions are map coordinates, and each becomes a `viz:position`, so Gephi opens
+    the network as a map. A numeric `size` becomes a `viz:size`; here it grows with the population:
+
+    ```{python}
     import tempfile
     from pathlib import Path
 
     import edgecase as ec
 
-    path = Path(tempfile.mkdtemp()) / "karate.gexf"
+    towns = ec.towns()
+    population = towns.get_node_attrs("population")
+    towns.set_node_attrs("size", {n: p / 2000 for n, p in population.items()})
+
+    path = Path(tempfile.mkdtemp()) / "towns.gexf"
     ec.to_gexf(
-        ec.karate_club(), path, description="Zachary's karate club", keywords=["social", "clubs"]
+        towns,
+        path,
+        description="Towns and roads",
+        keywords=["towns", "roads"],
     )
 
-    # Returns {'creator': 'EdgeCase', 'description': "Zachary's karate club",
-    #          'keywords': 'social, clubs'}
-    ec.from_gexf(path, return_meta=True)[1]
+    print("\\n".join(path.read_text().splitlines()[17:26]))
+    ```
+
+    Each attribute is also written as a typed value, so nothing is lost on the way back.
+    `from_gexf()` returns the graph with its attributes, and the description and keywords with
+    `return_meta=True`:
+
+    ```{python}
+    copy, meta = ec.from_gexf(path, return_meta=True)
+
+    print(copy.count_nodes(), copy.count_edges(), copy.is_weighted())
+    print(copy.get_node("Ashby").attributes)
+    meta
     ```
     """
     if version not in _GEXF_VERSIONS:
@@ -1577,22 +2003,48 @@ def from_node_link(
     Graph
         A graph constructed from the data, built as a single step.
 
+    See Also
+    --------
+    to_node_link : Convert a graph to node-link JSON, for D3.js and NetworkX.
+    from_cytoscape : Read Cytoscape.js JSON, with positions.
+    from_networkx : Convert a NetworkX graph directly, without JSON.
+
     Examples
     --------
-    ```python
+    D3.js examples often use `links` for the edges and a `value` for their strength. Every field
+    but the `id`, `source` and `target` becomes an attribute; only a field named `weight` sets the
+    edge weights, so `value` stays an attribute:
+
+    ```{python}
     import edgecase as ec
 
     data = {
-        "directed": True,
-        "nodes": [{"id": "a", "type": "gene"}, {"id": "b", "type": "protein"}],
-        "edges": [{"source": "a", "target": "b", "rel": "encodes"}],
+        "nodes": [
+            {"id": "Myriel", "group": 1},
+            {"id": "Napoleon", "group": 1},
+            {"id": "Valjean", "group": 2},
+        ],
+        "links": [
+            {"source": "Napoleon", "target": "Myriel", "value": 1},
+            {"source": "Valjean", "target": "Myriel", "value": 5},
+        ],
     }
-    graph = ec.from_node_link(data)
+    miserables = ec.from_node_link(data)
 
-    # Returns 'encodes'
-    graph.get_edge_df()["rel"][0]
+    print(miserables.is_weighted(), miserables.get_node("Valjean").attributes)
+    miserables.get_edge_df(labels=True)
     ```
 
+    Data from `to_node_link()` comes back whole, since JSON keeps each attribute's type. The
+    courses network has its 17 courses and 19 prerequisites, and each course its title, department,
+    credits and level:
+
+    ```{python}
+    courses = ec.from_node_link(ec.to_node_link(ec.courses()))
+
+    print(courses.count_nodes(), courses.count_edges(), courses.is_directed())
+    courses.get_node("CS101").attributes
+    ```
     """
     data = _load_json(source)
     if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
@@ -1668,18 +2120,40 @@ def to_node_link(
     dict
         The node-link data.
 
+    See Also
+    --------
+    from_node_link : Read node-link JSON, from a dict, a string or a file.
+    to_cytoscape : Convert a graph to Cytoscape.js JSON, with positions.
+    to_networkx : Convert a graph to NetworkX directly, without JSON.
+
     Examples
     --------
-    ```python
+    Each course becomes a node object, its label the `id` and its attributes beside it, and each
+    prerequisite an edge object from one course to the next:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.Graph().add_path_graph(3)
-    data = ec.to_node_link(graph)
+    courses = ec.courses()
+    data = ec.to_node_link(courses)
 
-    # Returns [{'source': '1', 'target': '2'}, {'source': '2', 'target': '3'}]
-    data["edges"]
+    print({k: v for k, v in data.items() if k not in ("nodes", "edges")})
+    print(data["edges"][0])
+    data["nodes"][0]
     ```
 
+    The data is plain JSON, ready for a D3.js page or for NetworkX, which reads it with every
+    attribute in place. D3 examples often call the edges `links`, which `edges="links"` gives:
+
+    ```{python}
+    import networkx as nx
+
+    nx_courses = nx.node_link_graph(data, edges="edges")
+
+    print(nx_courses)
+    print(list(ec.to_node_link(courses, edges="links")))
+    nx_courses.nodes["CS101"]
+    ```
     """
     if edges not in ("edges", "links"):
         raise ValueError(f"edges must be 'edges' or 'links', not {edges!r}")
@@ -1746,6 +2220,46 @@ def from_cytoscape(
     -------
     Graph
         A graph constructed from the data, built as a single step.
+
+    See Also
+    --------
+    to_cytoscape : Convert a graph to Cytoscape.js JSON, with positions.
+    from_node_link : Read node-link JSON, as written by D3 and NetworkX.
+    from_graphml : Read a GraphML file, as exported by the Cytoscape desktop app.
+
+    Examples
+    --------
+    A Cytoscape.js page often keeps its elements in one flat list, with a `group` on each. The
+    `name` becomes the label, and the position becomes `pos` with y pointing up:
+
+    ```{python}
+    import edgecase as ec
+
+    elements = [
+        {"group": "nodes", "data": {"id": "n1", "name": "TP53"},
+         "position": {"x": 0, "y": 0}},
+        {"group": "nodes", "data": {"id": "n2", "name": "MDM2"},
+         "position": {"x": 120, "y": 40}},
+        {"group": "edges",
+         "data": {"id": "e1", "source": "n1", "target": "n2",
+                  "weight": 0.99}},
+    ]
+    graph = ec.from_cytoscape(elements)
+
+    print(graph.get_edges_str_repr(use_labels=True), graph.is_weighted())
+    graph.get_node("MDM2").attributes
+    ```
+
+    Data from `to_cytoscape()` comes back whole, since JSON keeps each attribute's type. The
+    proteins network has its 31 proteins and 56 interactions, and each protein its expression,
+    pathway and position (as a list):
+
+    ```{python}
+    proteins = ec.from_cytoscape(ec.to_cytoscape(ec.proteins()))
+
+    print(proteins.count_nodes(), proteins.count_edges())
+    proteins.get_node("REP1").attributes
+    ```
     """
     data = _load_json(source)
     elements = data.get("elements", []) if isinstance(data, dict) else data
@@ -1833,18 +2347,40 @@ def to_cytoscape(
     dict
         The Cytoscape.js data: `data` (the graph's name), `directed`, `multigraph` and `elements`.
 
+    See Also
+    --------
+    from_cytoscape : Read Cytoscape.js JSON, from a dict, a string or a file.
+    to_node_link : Convert a graph to node-link JSON, for D3 and NetworkX.
+    to_graphml : Write a graph to GraphML, for the Cytoscape desktop app.
+
     Examples
     --------
-    ```python
+    Each protein becomes a node element, with its attributes in `data` and its position, y flipped
+    for the screen, in `position`:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.Graph().add_path_graph(3).layout_circular()
-    data = ec.to_cytoscape(graph)
+    proteins = ec.proteins()
+    data = ec.to_cytoscape(proteins)
 
-    # Returns the first node, with its position
     data["elements"]["nodes"][0]
     ```
 
+    JSON has a type for each of these values, so they come back as they were (the position as a
+    list). Written to a file and read back, the network has its 31 proteins and 56 interactions:
+
+    ```{python}
+    import tempfile
+    from pathlib import Path
+
+    path = Path(tempfile.mkdtemp()) / "proteins.cyjs"
+    ec.to_cytoscape(proteins, path)
+    copy = ec.from_cytoscape(path)
+
+    print(copy.count_nodes(), copy.count_edges())
+    copy.get_node("REP1").attributes
+    ```
     """
     node_rows = _nodes_of(graph)
     edge_rows = _edges_of(graph)
@@ -1937,19 +2473,11 @@ def to_parquet(
     edges_path
         The file for the edge table.
 
-    Examples
+    See Also
     --------
-    ```python
-    import edgecase as ec
-    import polars as pl
-
-    graph = ec.karate_club()
-    graph.layout_spring(seed=1)
-    ec.to_parquet(graph, "karate-nodes.parquet", "karate-edges.parquet")
-
-    # Returns ['id', 'label', 'faction', 'role', 'layout_x', 'layout_y']
-    pl.read_parquet("karate-nodes.parquet").columns
-    ```
+    from_parquet : Read the node and edge tables back into the same graph.
+    from_csv : Read node and edge tables from CSV files.
+    Graph.get_node_df : Get the node table as a Polars DataFrame, without a file.
 
     Notes
     -----
@@ -1958,6 +2486,34 @@ def to_parquet(
     `get_node_df()` and `get_edge_df()`, and so are node attributes named `layout_x`, `layout_y`
     and `layout_z`. The metadata needs Polars 1.30 or later; with an earlier version the files are
     written without it, with a warning.
+
+    Examples
+    --------
+    The node table has a typed column per attribute. The metro's lines are a list column, and the
+    stations' positions become `layout_x` and `layout_y`:
+
+    ```{python}
+    import tempfile
+    from pathlib import Path
+
+    import polars as pl
+
+    import edgecase as ec
+
+    folder = Path(tempfile.mkdtemp())
+    nodes, edges = folder / "nodes.parquet", folder / "edges.parquet"
+    ec.to_parquet(ec.metro(), nodes, edges)
+
+    pl.read_parquet(nodes).head(3)
+    ```
+
+    The files can be queried without EdgeCase. Here Polars finds the stations on the Ring line:
+
+    ```{python}
+    stations = pl.read_parquet(nodes)
+
+    stations.filter(pl.col("lines").list.contains("Ring"))["label"].to_list()
+    ```
     """
     nodes = _nodes_of(graph)
     positions = [_position(attrs.get("pos")) for _, _, attrs in nodes]
@@ -2159,34 +2715,51 @@ def from_parquet(
     Graph
         A graph constructed from the tables, built as a single step.
 
+    See Also
+    --------
+    to_parquet : Write a graph as typed node and edge tables.
+    from_csv : Read node and edge tables from CSV files.
+    from_pandas_edgelist : Build a graph from a pandas or Polars edge list.
+
     Examples
     --------
-    Writing a graph with `to_parquet()` and reading it back gives the same graph:
+    Files written by `to_parquet()` give back the same graph: the same IDs, labels, weights,
+    attributes and positions, so the node and edge tables match the original's:
 
-    ```python
-    import edgecase as ec
+    ```{python}
+    import tempfile
+    from pathlib import Path
 
-    karate = ec.karate_club()
-    karate.layout_spring(seed=1)
-    ec.to_parquet(karate, "karate-nodes.parquet", "karate-edges.parquet")
-    restored = ec.from_parquet("karate-nodes.parquet", "karate-edges.parquet")
-
-    # Returns True
-    restored.get_node_df().equals(karate.get_node_df())
-    ```
-
-    An edge table from elsewhere needs only `source` and `target` columns:
-
-    ```python
     import polars as pl
 
-    pl.DataFrame(
-        {"source": ["a", "a", "b"], "target": ["b", "c", "c"], "weight": [0.5, 2.0, 1.0]}
-    ).write_parquet("edges.parquet")
-    graph = ec.from_parquet(None, "edges.parquet")
+    import edgecase as ec
 
-    # Returns (3, 3, True)
-    graph.count_nodes(), graph.count_edges(), graph.is_weighted()
+    metro = ec.metro()
+    folder = Path(tempfile.mkdtemp())
+    ec.to_parquet(metro, folder / "nodes.parquet", folder / "edges.parquet")
+    copy = ec.from_parquet(folder / "nodes.parquet", folder / "edges.parquet")
+
+    print(copy.get_node_df().equals(metro.get_node_df()))
+    print(copy.get_edge_df().equals(metro.get_edge_df()))
+    copy.get_node("Market").attributes
+    ```
+
+    The one change is that a position written as a tuple comes back as a list.
+
+    An edge table from elsewhere needs only `source` and `target` columns, and a numeric `weight`
+    column makes the graph weighted:
+
+    ```{python}
+    pl.DataFrame(
+        {
+            "source": ["a", "a", "b"],
+            "target": ["b", "c", "c"],
+            "weight": [0.5, 2.0, 1.0],
+        }
+    ).write_parquet(folder / "other.parquet")
+    graph = ec.from_parquet(None, folder / "other.parquet")
+
+    print(graph.count_nodes(), graph.count_edges(), graph.is_weighted())
     ```
     """
     if nodes_path is None and edges_path is None:
@@ -2347,41 +2920,56 @@ def from_csv(
     Graph
         A graph constructed from the tables, built as a single step.
 
+    See Also
+    --------
+    from_parquet : Read node and edge tables from Parquet, with types kept.
+    from_tsv_edge_list : Read a delimited edge list, by column position or name.
+    from_pandas_edgelist : Build a graph from a pandas or Polars edge list.
+
     Examples
     --------
     A node table of models, with their names and authors, and an edge table of which model each
     one was made from. The IDs start at 0, so they can't be node IDs: the nodes are numbered in
     table order, and the file's IDs are kept in `file_id`:
 
-    ```python
-    import edgecase as ec
+    ```{python}
+    import tempfile
+    from pathlib import Path
+
     import polars as pl
 
+    import edgecase as ec
+
+    folder = Path(tempfile.mkdtemp())
     pl.DataFrame(
         {
             "id": [0, 1, 2],
             "label": ["base-7b", "base-7b-gguf", "base-7b-chat"],
             "author": ["lab", "quant", "lab"],
         }
-    ).write_csv("models-nodes.csv")
-    pl.DataFrame({"source": [0, 0], "target": [1, 2]}).write_csv("models-edges.csv")
-    models = ec.from_csv("models-nodes.csv", "models-edges.csv", directed=True)
+    ).write_csv(folder / "nodes.csv")
+    pl.DataFrame({"source": [0, 0], "target": [1, 2]}).write_csv(
+        folder / "edges.csv"
+    )
 
-    # Returns (3, 2, True)
-    models.count_nodes(), models.count_edges(), models.is_directed()
+    models = ec.from_csv(
+        folder / "nodes.csv", folder / "edges.csv", directed=True
+    )
 
-    # Returns {'author': 'quant', 'file_id': 1}
+    print(models.count_nodes(), models.count_edges(), models.is_directed())
     models.get_node("base-7b-gguf").attributes
     ```
 
-    Without a node table, the nodes come from the edges:
+    Without a node table, the nodes come from the edges. The table can also be given as text:
 
-    ```python
+    ```{python}
     graph = ec.from_csv(None, "source,target,weight\\na,b,0.5\\nb,c,2.0\\n")
 
-    # Returns (3, 2, True)
-    graph.count_nodes(), graph.count_edges(), graph.is_weighted()
+    print(graph.count_nodes(), graph.count_edges(), graph.is_weighted())
     ```
+
+    CSV has no types, so each column's type is worked out from its values, and a list or a dict
+    can only be text.
     """
     if nodes_path is None and edges_path is None:
         raise ValueError("from_csv() needs a node table, an edge table, or both")
@@ -2497,6 +3085,61 @@ def from_pajek(
     -------
     Graph
         A graph constructed from the Pajek file, built as a single step.
+
+    See Also
+    --------
+    to_pajek : Write a graph to a Pajek file, numbering the vertices.
+    from_gml : Read a GML file, with nested blocks as dicts.
+    from_graphml : Read a GraphML file, with typed attributes.
+
+    Examples
+    --------
+    A Pajek file can hold more than one relation among the same vertices, each in its own `*Arcs`
+    section. Here three colleagues are asked who they go to for advice and who they count as
+    friends; the coordinates place them for drawing:
+
+    ```{python}
+    import tempfile
+    from pathlib import Path
+
+    import edgecase as ec
+
+    folder = Path(tempfile.mkdtemp())
+    (folder / "office.net").write_text(
+        "*Vertices 3\\n"
+        '1 "Ana" 0.2 0.8\\n'
+        '2 "Ben" 0.5 0.2\\n'
+        '3 "Cy" 0.8 0.8\\n'
+        '*Arcs :1 "advice"\\n'
+        "2 1\\n"
+        "3 1\\n"
+        '*Arcs :2 "friendship"\\n'
+        "1 3\\n"
+        "3 1\\n"
+    )
+    office = ec.from_pajek(folder / "office.net")
+
+    print(office.get_node("Ana").attributes)
+    office.get_edge_df(labels=True)
+    ```
+
+    Each section's relation becomes the `rel` of its arcs, and the coordinates become `pos`.
+
+    A file from `to_pajek()` comes back with its positions, weights and single-valued attributes,
+    but not attributes that hold lists. The metro's stations keep their zones and lose their lines,
+    which `to_pajek()` warns about (the warning is silenced here):
+
+    ```{python}
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ec.to_pajek(ec.metro(), folder / "metro.net")
+    metro = ec.from_pajek(folder / "metro.net")
+
+    print(metro.count_nodes(), metro.count_edges(), metro.is_weighted())
+    metro.get_node("Market").attributes
+    ```
     """
     with open(Path(filepath), encoding="utf-8", errors="replace") as f:
         lines = f.read().splitlines()
@@ -2637,6 +3280,53 @@ def to_pajek(
         The graph to write.
     filepath
         Output file path.
+
+    See Also
+    --------
+    from_pajek : Read a Pajek file, with coordinates as positions.
+    to_gml : Write a graph to GML, which keeps lists as repeated keys.
+    to_graphml : Write a graph to GraphML, which keeps every attribute.
+
+    Examples
+    --------
+    Each metro station is written as a numbered vertex with its position as coordinates and its zone
+    as a parameter. Its list of lines can't be written, since a Pajek parameter holds one value, and
+    the warning says so:
+
+    ```{python}
+    import tempfile
+    import textwrap
+    import warnings
+    from pathlib import Path
+
+    import edgecase as ec
+
+    path = Path(tempfile.mkdtemp()) / "metro.net"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        ec.to_pajek(ec.metro(), path)
+
+    print(textwrap.fill(str(caught[0].message), 72))
+    print("\\n".join(path.read_text().splitlines()[:5]))
+    ```
+
+    The edges follow under `*Edges`, each with its weight and its other attributes as
+    parameters:
+
+    ```{python}
+    lines = path.read_text().splitlines()
+    print("\\n".join(lines[lines.index("*Edges") :][:4]))
+    ```
+
+    Read back, the network has its 20 stations and 25 weighted links, and each station its position
+    and zone, but no lines:
+
+    ```{python}
+    copy = ec.from_pajek(path)
+
+    print(copy.count_nodes(), copy.count_edges(), copy.is_weighted())
+    copy.get_node("Market").attributes
+    ```
     """
     nodes = _nodes_of(graph)
     edges = _edges_of(graph)
@@ -2741,19 +3431,51 @@ def from_leda(
         that can't be read, an edge naming a node number outside 1 to n, or non-numeric data under
         a numeric edge type.
 
+    See Also
+    --------
+    to_leda : Encode a graph as a LEDA native graph.
+    from_gml : Read GML, which keeps all the attributes.
+    from_tsv_edge_list : Read an edge list from a delimited text file.
+
     Examples
     --------
-    ```python
+    A LEDA file names the node and edge data types up front. Here the edges carry `string` data,
+    which comes back as a `label` attribute, and `-2` makes the graph undirected:
+
+    ```{python}
     import edgecase as ec
 
-    text = "LEDA.GRAPH\\nstring\\nint\\n-2\\n3\\n|{a}|\\n|{b}|\\n|{c}|\\n2\\n1 2 0 |{4}|\\n2 3 0 |{7}|\\n"
-    graph = ec.from_leda(text)
+    text = '''LEDA.GRAPH
+    # three towns and the roads between them
+    string
+    string
+    -2
+    3
+    |{Harwick}|
+    |{Lowmoor}|
+    |{Penstone}|
+    2
+    1 2 0 |{A41}|
+    2 3 0 |{B4520}|
+    '''
+    roads = ec.from_leda(text)
 
-    # Returns [('a', 'b', 4.0), ('b', 'c', 7.0)]
-    [(graph.get_label_from_id(e.source), graph.get_label_from_id(e.target), e.weight)
-     for e in (graph.get_edge(i) for i in graph.get_edge_ids())]
+    roads.get_edge_df(labels=True)
     ```
 
+    With numeric edge data (`int`, `double` and the like) the graph is weighted. The `project()`
+    network's weights survive a round trip, and so does its 66-day critical path:
+
+    ```{python}
+    project = ec.project()
+    copy = ec.from_leda(ec.to_leda(project))
+
+    print(copy.count_nodes(), copy.count_edges(), copy.is_weighted())
+    [copy.get_label_from_id(i) for i in copy.dag_longest_path()]
+    ```
+
+    The tasks' owners, durations and positions aren't in the file, so the copy's nodes have only
+    labels.
     """
     lines = [line.strip() for line in _text_lines(source)]
     lines = [line for line in lines if line and not line.startswith("#")]
@@ -2858,17 +3580,39 @@ def to_leda(
     str
         The LEDA text.
 
+    See Also
+    --------
+    from_leda : Read a LEDA native graph from a file or text.
+    to_gml : Write a graph to GML, which keeps all the attributes.
+    to_tsv_edge_list : Write a graph's edges as a delimited table.
+
     Examples
     --------
-    ```python
+    The `project()` network has 16 tasks and 20 dependencies, each weighted by the days its first
+    task takes. In LEDA's format the node lines carry the labels and the edge lines carry the
+    weights, with nodes numbered from 1:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.Graph().add_path_graph(3)
+    project = ec.project()
+    text = ec.to_leda(project)
+    lines = text.splitlines()
 
-    # Returns 'LEDA.GRAPH\\nstring\\nvoid\\n-2\\n3\\n|{1}|\\n|{2}|\\n|{3}|\\n2\\n1 2 0 |{}|\\n2 3 0 |{}|\\n'
-    ec.to_leda(graph)
+    print("\\n".join(lines[:8] + ["..."] + lines[21:25]))
     ```
 
+    The weights are all the format keeps besides the labels, but they're enough for the critical
+    path, which takes 66 days in the copy too. The tasks' owners, durations and positions
+    are gone:
+
+    ```{python}
+    copy = ec.from_leda(text)
+
+    print(copy.dag_longest_path_length())
+    print(project.get_node("Sign lease").attributes)
+    print(copy.get_node("Sign lease").attributes)
+    ```
     """
     nodes = _nodes_of(graph)
     edges = _edges_of(graph)
@@ -3036,26 +3780,45 @@ def to_latex_raw(
     Labels are written as they are, so LaTeX special characters in them (`_`, `&`, `%`, `#`)
     need escaping or math mode, as in NetworkX.
 
+    See Also
+    --------
+    to_latex : Wrap the picture in a figure and, by default, a compilable document.
+    Graph.layout_spring : Compute the `pos` positions the picture places nodes at.
+    to_dot : Write a graph in Graphviz's DOT language, for drawing with Graphviz.
+
     Examples
     --------
-    ```python
+    Königsberg's land masses have positions in their `pos` attribute, and the picture places them
+    there. Pairs of bridges join the same two land masses, so they'd be drawn on top of each other;
+    bending one each way, by edge ID, keeps them apart, and each bridge's name labels its edge:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.Graph(directed=True).add_path_graph(3)
+    konigsberg = ec.konigsberg()
+    bends = {1: "bend left=20", 2: "bend right=20",
+             4: "bend left=20", 5: "bend right=20"}
 
-    print(ec.to_latex_raw(graph))
-    #   \\begin{tikzpicture}
-    #       \\draw
-    #         (0.0:2) node (1){1}
-    #         (120.0:2) node (2){2}
-    #         (240.0:2) node (3){3};
-    #       \\begin{scope}[->]
-    #         \\draw (1) to (2);
-    #         \\draw (2) to (3);
-    #       \\end{scope}
-    #     \\end{tikzpicture}
+    print(ec.to_latex_raw(
+        konigsberg,
+        default_node_options="[circle, draw]",
+        edge_options=bends,
+        edge_label="bridge",
+    ))
     ```
 
+    TikZ names the nodes by ID, as in `(1)`, and shows their labels. A per-edge setting given as a
+    string is the name of an attribute to read, so options for every edge need a dict:
+
+    ```{python}
+    above = {edge: "[sloped, above]" for edge in konigsberg.get_edge_ids()}
+    code = ec.to_latex_raw(konigsberg, edge_label="bridge",
+                           edge_label_options=above)
+
+    print(code.splitlines()[7])
+    ```
+
+    The `kind` attribute (island or bank) isn't drawn unless a setting reads it.
     """
     i4 = "\n    "
     i8 = "\n        "
@@ -3213,24 +3976,56 @@ def to_latex(
         If the lists of graphs, positions, subfigure captions and subfigure labels differ in
         length, or a graph's positions are incomplete (see `to_latex_raw()`).
 
+    See Also
+    --------
+    to_latex_raw : The bare `tikzpicture` code, with the drawing settings explained.
+    to_dot : Write a graph in Graphviz's DOT language, for drawing with Graphviz.
+    Graph.plot : Draw a graph in a notebook.
+
     Examples
     --------
-    ```python
+    The `causal()` diagram has one unobserved cause, Genetics, which a dashed outline can mark. The
+    settings come from the `observed` attribute, read into a dict keyed by node ID. The output is a
+    whole document that compiles as it is:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.Graph().add_cycle_graph(4).layout_circular()
+    causal = ec.causal()
+    observed = causal.get_node_attrs("observed")
+    dashed = {node: "dashed" for node, seen in observed.items() if not seen}
 
-    # Returns the code for a compilable document with one captioned figure
-    ec.to_latex(graph, caption="A 4-cycle", latex_label="fig:cycle")
-
-    # Two graphs side by side, as subfigures
-    ec.to_latex(
-        [ec.Graph().add_path_graph(4), ec.Graph().add_full_graph(4)],
-        sub_captions=["Path", "Complete"],
-        as_document=False,
+    code = ec.to_latex(
+        causal,
+        default_node_options="[draw, rounded corners]",
+        node_options=dashed,
+        caption="Causes of heart disease",
+        latex_label="fig:causal",
     )
+    lines = code.splitlines()
+
+    print("\\n".join(lines[:11] + ["..."] + lines[-5:]))
     ```
 
+    A list of graphs becomes subfigures of one figure. Each subfigure is `1 / n_rows` of the text
+    width wide, following NetworkX, so `n_rows=2` puts two graphs side by side. Here the drawn
+    positions are compared with a circular layout, and the document is left out:
+
+    ```{python}
+    code = ec.to_latex(
+        [ec.causal(), ec.causal().layout_circular()],
+        sub_captions=["As drawn", "Circular"],
+        n_rows=2,
+        as_document=False,
+    )
+
+    for line in code.splitlines():
+        if "sub" in line or "caption" in line:
+            print(line)
+    ```
+
+    Everything comes from positions, labels and these settings, so attributes that no setting reads
+    don't appear.
     """
     settings = (
         tikz_options,
@@ -3374,15 +4169,46 @@ def to_graph6(
     str
         The graph6 encoding, without a trailing newline.
 
+    See Also
+    --------
+    from_graph6 : Read graph6 data, one graph or a whole collection.
+    to_sparse6 : Encode a graph in sparse6, which also holds parallel edges.
+    to_adjlist : Write a graph as a plain-text adjacency list, with labels.
+
     Examples
     --------
-    ```python
+    graph6 packs the upper triangle of the adjacency matrix into printable characters. The proteins
+    network's 31 proteins and 56 interactions take one line, which starts:
+
+    ```{python}
     import edgecase as ec
 
-    # Returns 'Dhc'
-    ec.to_graph6(ec.Graph().add_cycle_graph(5))
+    proteins = ec.proteins()
+    code = ec.to_graph6(proteins)
+
+    print(len(code))
+    code[:40] + "..."
     ```
 
+    Only the structure is kept. Read back, the network is the same graph, but its proteins are
+    numbered `"1"` to `"31"` in node ID order, and their names and attributes are gone:
+
+    ```{python}
+    copy = ec.from_graph6(code)
+
+    print(copy.is_isomorphic(proteins))
+    copy.get_node_df()["label"].head(3).to_list()
+    ```
+
+    A matrix has one entry per pair, so graph6 can't hold parallel edges, and Königsberg's bridges
+    raise an error that points to sparse6:
+
+    ```{python}
+    try:
+        ec.to_graph6(ec.konigsberg())
+    except ValueError as error:
+        print(error)
+    ```
     """
     n, pairs = _undirected_index(graph, "graph6")
     bits = bytearray((n * (n - 1) // 2 + 5) // 6)
@@ -3424,17 +4250,38 @@ def from_graph6(source: Union[str, bytes, Path]) -> Union[Graph, list[Graph]]:
     Graph or list[Graph]
         The graph, or a list of graphs if the input has more than one line.
 
+    See Also
+    --------
+    to_graph6 : Encode a graph in graph6, one line of text.
+    from_sparse6 : Read sparse6, which also holds parallel edges and self-loops.
+    Graph.is_isomorphic : Check whether a graph read back has the same structure.
+
     Examples
     --------
-    ```python
+    Collections such as the House of Graphs, or the output of nauty's `geng`, hold one graph per
+    line, and a list of graphs comes back. Here are four graphs on four nodes (a path, a star, a
+    cycle and a complete graph), and only the cycle has an Eulerian circuit:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.from_graph6("Dhc")
+    graphs = ec.from_graph6("Ch\\nCs\\nCl\\nC~\\n")
 
-    # Returns True
-    graph.is_isomorphic(ec.Graph().add_cycle_graph(5))
+    print([g.count_edges() for g in graphs])
+    [g.is_eulerian() for g in graphs]
     ```
 
+    A graph from `to_graph6()` comes back with its structure only. The proteins network has its 31
+    nodes and 56 edges, numbered `"1"` to `"31"` in the original's node ID order, but no names:
+
+    ```{python}
+    proteins = ec.proteins()
+    copy = ec.from_graph6(ec.to_graph6(proteins))
+
+    print(copy.count_nodes(), copy.count_edges())
+    print(copy.is_isomorphic(proteins))
+    copy.get_node_df()["label"].head(3).to_list()
+    ```
     """
     graphs = []
     for line in _six_bit_lines(source, b">>graph6<<"):
@@ -3486,15 +4333,37 @@ def to_sparse6(
     str
         The sparse6 encoding (starting with `:`), without a trailing newline.
 
+    See Also
+    --------
+    from_sparse6 : Read sparse6 data, one graph or a whole collection.
+    to_graph6 : Encode a graph in graph6, shorter for dense graphs.
+    to_adjlist : Write a graph as a plain-text adjacency list, with labels.
+
     Examples
     --------
-    ```python
+    sparse6 lists the edges, so it can hold the parallel edges that graph6 can't. Königsberg's
+    seven bridges fit in a few characters, and come back as seven edges:
+
+    ```{python}
     import edgecase as ec
 
-    # Returns ':DaY_~'
-    ec.to_sparse6(ec.Graph().add_cycle_graph(5))
+    code = ec.to_sparse6(ec.konigsberg())
+    copy = ec.from_sparse6(code)
+
+    print(code)
+    print(copy.count_nodes(), copy.count_edges())
     ```
 
+    The land masses come back numbered `"1"` to `"4"`, since only the structure is written.
+
+    Listing edges is shorter than a matrix when there are few of them. The proteins network's 56
+    interactions among 31 proteins take 58 characters in sparse6 and 79 in graph6:
+
+    ```{python}
+    proteins = ec.proteins()
+
+    len(ec.to_sparse6(proteins)), len(ec.to_graph6(proteins))
+    ```
     """
     n, pairs = _undirected_index(graph, "sparse6")
     k = max(1, (n - 1).bit_length())
@@ -3552,17 +4421,33 @@ def from_sparse6(source: Union[str, bytes, Path]) -> Union[Graph, list[Graph]]:
     Graph or list[Graph]
         The graph, or a list of graphs if the input has more than one line.
 
+    See Also
+    --------
+    to_sparse6 : Encode a graph in sparse6, with parallel edges and self-loops.
+    from_graph6 : Read graph6, sparse6's companion for dense graphs.
+    Graph.is_isomorphic : Check whether a graph read back has the same structure.
+
     Examples
     --------
-    ```python
+    A sparse6 string starts with `:`. This one is Königsberg, from `to_sparse6()`, and its pairs
+    of parallel bridges come back as pairs of edges:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.from_sparse6(":DaY_~")
+    konigsberg = ec.from_sparse6(":C__`V")
 
-    # Returns (5, 5)
-    graph.count_nodes(), graph.count_edges()
+    print(konigsberg.count_nodes(), konigsberg.count_edges())
+    konigsberg.get_edges_str_repr(use_labels=True)
     ```
 
+    Only the structure is kept, so the land masses are numbered `"1"` to `"4"` in the original's
+    node ID order, and the bridges' names are lost. The structure is all Euler's question needs, and
+    the answer is still no:
+
+    ```{python}
+    konigsberg.has_eulerian_path()
+    ```
     """
     graphs = []
     for line in _six_bit_lines(source, b">>sparse6<<"):
@@ -3832,19 +4717,37 @@ def to_numpy_array(
     Returns
     -------
     numpy.ndarray
-        The adjacency matrix. Use `get_node_ids()` or `nodelist=` to know which node each row is.
+        The adjacency matrix, with its rows and columns in node ID order (or in the order of
+        `nodelist=`, if given).
+
+    See Also
+    --------
+    from_numpy_array : Build a graph from a NumPy array, reading counts as parallel edges.
+    to_scipy_sparse_array : Convert a graph to a sparse matrix, storing only the edges.
+    to_pandas_adjacency : Convert a graph to a pandas adjacency matrix, labeled by node.
 
     Examples
     --------
-    ```python
+    The rows follow the node IDs unless `nodelist=` sets the order, here by label. Königsberg's
+    parallel bridges are summed, so Kneiphof's entries count its two bridges to each bank:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.Graph().add_path_graph(3)
+    banks = ["North Bank", "Kneiphof", "Lomse", "South Bank"]
+    array = ec.to_numpy_array(ec.konigsberg(), nodelist=banks)
 
-    # Returns array([[0., 1., 0.], [1., 0., 1.], [0., 1., 0.]])
-    ec.to_numpy_array(graph)
+    array
     ```
 
+    An array is ready for NumPy's arithmetic. Each row's sum is its land mass's number of bridges,
+    and all four are odd, which is Euler's reason that no walk crosses every bridge once:
+
+    ```{python}
+    array.sum(axis=1)
+    ```
+
+    The bridges' names don't come across, since an entry holds only a number.
     """
     np = _require("numpy")
     ids = _node_order(graph, nodelist)
@@ -3894,22 +4797,46 @@ def from_numpy_array(
     Graph
         A graph with one node per row, built as a single step.
 
+    See Also
+    --------
+    to_numpy_array : Convert a graph to a NumPy array, with parallel edges combined.
+    from_scipy_sparse_array : Build a graph from a SciPy sparse matrix.
+    from_pandas_adjacency : Build a graph from a labeled pandas adjacency matrix.
+
     Examples
     --------
-    ```python
+    A symmetric array gives an undirected graph, read once from the upper triangle. Entries other
+    than 1 make it weighted:
+
+    ```{python}
     import numpy as np
+
     import edgecase as ec
 
-    array = np.array([[0, 2, 0], [2, 0, 1], [0, 1, 0]])
-    graph = ec.from_numpy_array(array, node_labels=["a", "b", "c"])
+    km = np.array([[0, 26, 50], [26, 0, 33], [50, 33, 0]])
+    towns = ["Harwick", "Lowmoor", "Penstone"]
+    roads = ec.from_numpy_array(km, node_labels=towns)
 
-    # Returns ['a--b', 'b--c']
-    graph.get_edges_str_repr(use_labels=True)
-
-    # Returns [2.0, 1.0]
-    graph.get_edge_df()["weight"].to_list()
+    print(roads.get_edges_str_repr(use_labels=True))
+    roads.get_edge_df()["weight"].to_list()
     ```
 
+    An array from `to_numpy_array()` sums parallel edges, so Königsberg's pairs of bridges are 2s.
+    Read back as they are, those 2s are weights on five edges; with `parallel_edges=True`, they're
+    counts again, and all seven bridges come back (though not their names):
+
+    ```{python}
+    banks = ["North Bank", "Kneiphof", "Lomse", "South Bank"]
+    array = ec.to_numpy_array(ec.konigsberg(), nodelist=banks)
+
+    weighted = ec.from_numpy_array(array, node_labels=banks)
+    bridges = ec.from_numpy_array(
+        array, node_labels=banks, parallel_edges=True
+    )
+
+    print(weighted.count_edges(), weighted.is_weighted())
+    print(bridges.count_edges(), bridges.is_weighted())
+    ```
     """
     return _from_dense(
         array,
@@ -3962,18 +4889,39 @@ def to_scipy_sparse_array(
     scipy.sparse.sparray
         The sparse adjacency matrix.
 
+    See Also
+    --------
+    from_scipy_sparse_array : Build a graph from a SciPy sparse matrix.
+    to_numpy_array : Convert a graph to a dense NumPy array.
+    from_matrix_market : Read a Matrix Market file, the format `scipy.io.mmwrite()` writes.
+
     Examples
     --------
-    ```python
+    A sparse matrix stores only the entries for edges. The proteins network's 56 interactions are
+    112 entries, one for each direction, out of 961 cells:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.Graph().add_cycle_graph(100)
-    matrix = ec.to_scipy_sparse_array(graph)
+    matrix = ec.to_scipy_sparse_array(ec.proteins())
 
-    # Returns 200
-    matrix.nnz
+    print(matrix.shape, matrix.nnz)
     ```
 
+    SciPy's graph routines take the matrix as it is. Every protein can reach every other, and the
+    farthest pair is six interactions apart:
+
+    ```{python}
+    from scipy.sparse import csgraph
+
+    n_components, _ = csgraph.connected_components(matrix, directed=False)
+    hops = csgraph.shortest_path(matrix, directed=False, unweighted=True)
+
+    print(n_components, hops.max())
+    ```
+
+    Only the structure and the weights come across. The rows follow the node IDs (or `nodelist=`),
+    and the proteins' names and attributes are left behind.
     """
     sparse = _require("scipy.sparse")
     ids = _node_order(graph, nodelist)
@@ -4021,19 +4969,44 @@ def from_scipy_sparse_array(
     Graph
         A graph with one node per row, built as a single step.
 
+    See Also
+    --------
+    to_scipy_sparse_array : Convert a graph to a SciPy sparse matrix.
+    from_numpy_array : Build a graph from a dense NumPy array.
+    from_matrix_market : Read a Matrix Market file of a sparse matrix.
+
     Examples
     --------
-    ```python
+    COO data is a list of (row, column, value) triples, as it often comes from a log. Repeated
+    pairs are summed, so two calls from 0 to 1 make one edge of weight 2:
+
+    ```{python}
     import scipy.sparse as sp
+
     import edgecase as ec
 
-    matrix = sp.csr_array(([1.0, 1.0], ([0, 1], [1, 2])), shape=(3, 3))
-    graph = ec.from_scipy_sparse_array(matrix, directed=True)
+    rows, cols = [0, 0, 1, 2], [1, 1, 2, 0]
+    calls = sp.coo_array(([1, 1, 1, 1], (rows, cols)), shape=(3, 3))
+    graph = ec.from_scipy_sparse_array(calls, directed=True)
 
-    # Returns 2
-    graph.count_edges()
+    print(graph.get_edges_str_repr(use_labels=True))
+    graph.get_edge_df()["weight"].to_list()
     ```
 
+    A matrix from `to_scipy_sparse_array()` gives back the structure: the proteins network's 31
+    proteins and 56 interactions. The names and attributes stay behind, so the nodes are labeled
+    by row, unless `node_labels=` gives them back:
+
+    ```{python}
+    proteins = ec.proteins()
+    matrix = ec.to_scipy_sparse_array(proteins)
+    names = proteins.get_node_df()["label"].to_list()
+
+    copy = ec.from_scipy_sparse_array(matrix, node_labels=names)
+
+    print(copy.count_nodes(), copy.count_edges())
+    copy.get_node_df()["label"].head(3).to_list()
+    ```
     """
     np = _require("numpy")
     sparse = _require("scipy.sparse")
@@ -4129,26 +5102,48 @@ def from_biadjacency_matrix(
     TypeError
         If the matrix does not hold real numbers.
 
+    See Also
+    --------
+    Graph.biadjacency_matrix : Build the matrix back from a bipartite graph.
+    from_numpy_array : Build a graph from a square adjacency matrix.
+    Graph.bipartite_projection : Project a two-mode graph onto one of its sides.
+
     Examples
     --------
-    ```python
+    Two-mode data often arrives as a table of rows against columns, such as who attended which
+    event. Each 1 becomes an edge, and the `bipartite` attribute records each node's side:
+
+    ```{python}
     import edgecase as ec
 
     attendance = [[1, 1, 0], [0, 1, 1]]
     graph = ec.from_biadjacency_matrix(
-        attendance, row_labels=["ann", "bob"], column_labels=["party", "talk", "game"]
+        attendance,
+        row_labels=["ann", "bob"],
+        column_labels=["party", "talk", "game"],
     )
 
-    # Returns ['ann--party', 'ann--talk', 'bob--talk', 'bob--game']
-    graph.get_edges_str_repr(use_labels=True)
-
-    # Returns [0, 0, 1, 1, 1]
+    print(graph.get_edges_str_repr(use_labels=True))
     graph.get_node_df()["bipartite"].to_list()
-
-    # Returns ([[1.0, 1.0, 0.0], [0.0, 1.0, 1.0]], [1, 2], [3, 4, 5])
-    graph.biadjacency_matrix()
     ```
 
+    `Graph.biadjacency_matrix()` goes the other way, returning the matrix with the IDs of its rows
+    and columns. Davis's Southern Women, 18 women and the 14 events they attended, come back with
+    their 89 attendances and the women's names, given back as labels:
+
+    ```{python}
+    davis = ec.davis_southern_women()
+    matrix, row_ids, column_ids = davis.biadjacency_matrix()
+
+    copy = ec.from_biadjacency_matrix(
+        matrix,
+        row_labels=[davis.get_label_from_id(i) for i in row_ids],
+        column_labels=[davis.get_label_from_id(i) for i in column_ids],
+    )
+
+    print(copy.count_nodes(), copy.count_edges())
+    copy.get_node_df().head(3)
+    ```
     """
     np = _require("numpy")
     try:
@@ -4255,17 +5250,33 @@ def to_pandas_adjacency(
     pandas.DataFrame
         The adjacency matrix, labeled by node.
 
+    See Also
+    --------
+    from_pandas_adjacency : Build a graph from a labeled pandas adjacency matrix.
+    to_numpy_array : Convert a graph to a NumPy array, without labels.
+    to_pandas_edgelist : Convert a graph's edges to a pandas DataFrame, with attributes.
+
     Examples
     --------
-    ```python
+    The rows and columns are labeled with the nodes, so a part of a network reads as a table.
+    With `nodelist=`, four of the towns give a distance table, with 0 for towns that have no
+    direct road:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.Graph(directed=True).add_nodes(["a", "b"]).add_edge("a", "b")
+    towns = ec.towns()
+    four = ["Ashby", "Bramford", "Calder", "Dunholt"]
 
-    # Returns 1.0
-    ec.to_pandas_adjacency(graph).loc["a", "b"]
+    ec.to_pandas_adjacency(towns, nodelist=four)
     ```
 
+    The table holds the weights, so the distances come across, but the populations don't. With
+    `nonedge=float("inf")`, a pair with no direct road reads as infinitely far apart instead:
+
+    ```{python}
+    ec.to_pandas_adjacency(towns, nodelist=four, nonedge=float("inf"))
+    ```
     """
     pd = _require("pandas")
     ids = _node_order(graph, nodelist)
@@ -4310,18 +5321,47 @@ def from_pandas_adjacency(
     Graph
         A graph built as a single step.
 
+    See Also
+    --------
+    to_pandas_adjacency : Convert a graph to a pandas adjacency matrix, labeled by node.
+    from_numpy_array : Build a graph from an unlabeled NumPy array.
+    from_pandas_edgelist : Build a graph from a pandas edge list, with attributes.
+
     Examples
     --------
-    ```python
+    The index gives the node labels and their order, and the columns are matched to it by name,
+    so they can come in any order:
+
+    ```{python}
     import pandas as pd
+
     import edgecase as ec
 
-    df = pd.DataFrame([[0, 1], [1, 0]], index=["a", "b"], columns=["a", "b"])
+    km = pd.DataFrame(
+        {
+            "Penstone": [50, 33, 0],
+            "Harwick": [0, 26, 50],
+            "Lowmoor": [26, 0, 33],
+        },
+        index=["Harwick", "Lowmoor", "Penstone"],
+    )
+    roads = ec.from_pandas_adjacency(km)
 
-    # Returns 1
-    ec.from_pandas_adjacency(df).count_edges()
+    print(roads.get_edges_str_repr(use_labels=True))
+    roads.get_edge_df()["weight"].to_list()
     ```
 
+    A table from `to_pandas_adjacency()` comes back with its labels and weights. Four of the towns
+    give five roads, with their distances, and no populations:
+
+    ```{python}
+    four = ["Ashby", "Bramford", "Calder", "Dunholt"]
+    table = ec.to_pandas_adjacency(ec.towns(), nodelist=four)
+    copy = ec.from_pandas_adjacency(table)
+
+    print(copy.count_nodes(), copy.count_edges(), copy.is_weighted())
+    copy.get_node_df().columns
+    ```
     """
     names = list(df.index)
     if len(set(names)) < len(names) or set(names) != set(df.columns) or df.shape[1] != len(names):
@@ -4365,17 +5405,34 @@ def to_pandas_edgelist(
     pandas.DataFrame
         The edge list.
 
+    See Also
+    --------
+    from_pandas_edgelist : Build a graph from a pandas or Polars edge list.
+    to_pandas_adjacency : Convert a graph to a pandas adjacency matrix.
+    Graph.get_edge_df : Get the edges as a Polars DataFrame, by node ID.
+
     Examples
     --------
-    ```python
+    Each payment is a row, with the payer and payee by name and the amount and date as columns:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.Graph().add_path_graph(3)
+    payments = ec.payments()
+    df = ec.to_pandas_edgelist(payments)
 
-    # Returns [['1', '2'], ['2', '3']]
-    ec.to_pandas_edgelist(graph).values.tolist()
+    df.head(4)
     ```
 
+    The table is ready for pandas. Summing each payer's payments puts Cruz ahead of Acme, the
+    employer that pays the wages, since Cruz is in a ring of large payments and starts a chain:
+
+    ```{python}
+    df.groupby("source")["amount"].sum().nlargest(3)
+    ```
+
+    The edge list holds the edges only, so the payers' and payees' `kind` (person or
+    business) stays behind, and a node with no payments would have no row.
     """
     pd = _require("pandas")
     if source == target:
@@ -4452,19 +5509,45 @@ def from_pandas_edgelist(
     Graph
         A graph built as a single step.
 
+    See Also
+    --------
+    to_pandas_edgelist : Convert a graph's edges to a pandas DataFrame.
+    from_csv : Read node and edge tables from CSV, with node attributes.
+    from_pandas_adjacency : Build a graph from a labeled pandas adjacency matrix.
+
     Examples
     --------
-    ```python
+    Columns other than the endpoints are left out unless `edge_attr=` names them, and a numeric
+    `weight` among them sets the edge weights:
+
+    ```{python}
     import pandas as pd
+
     import edgecase as ec
 
-    df = pd.DataFrame({"source": ["a", "b"], "target": ["b", "c"], "weight": [2.0, 3.5]})
-    graph = ec.from_pandas_edgelist(df, edge_attr="weight")
+    df = pd.DataFrame({
+        "source": ["Ana", "Ben", "Ana"],
+        "target": ["Ben", "Cruz", "Cruz"],
+        "weight": [20.0, 35.0, 12.5],
+        "memo": ["lunch", "tickets", None],
+    })
+    graph = ec.from_pandas_edgelist(df, edge_attr=True, directed=True)
 
-    # Returns [2.0, 3.5]
-    graph.get_edge_df()["weight"].to_list()
+    graph.get_edge_df(labels=True)
     ```
 
+    The missing memo leaves that edge without one. A table from `to_pandas_edgelist()` comes back
+    with every edge and its attributes, but nothing about the nodes: the payments network's 35
+    payments, among its 18 payers and payees, without their `kind`:
+
+    ```{python}
+    df = ec.to_pandas_edgelist(ec.payments())
+    payments = ec.from_pandas_edgelist(df, edge_attr=True, directed=True)
+
+    print(payments.count_nodes(), payments.count_edges())
+    print(payments.get_node_df().columns)
+    payments.get_edge_df().columns
+    ```
     """
     if edge_attr is True:
         attr_cols = [c for c in df.columns if c not in (source, target)]
@@ -4612,17 +5695,47 @@ def to_adjlist(
     str
         The adjacency list, one line per node.
 
+    See Also
+    --------
+    from_adjlist : Read an adjacency list from a file or text.
+    to_multiline_adjlist : Write an adjacency list that keeps weights and edge attributes.
+    to_dict_of_lists : The same neighbor lists as a Python dict.
+
     Examples
     --------
-    ```python
+    In the `courses()` network an edge runs from a course to one that needs it, so each line holds
+    a course followed by the courses it opens up. Courses that open nothing stand alone:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.Graph().add_cycle_graph(3)
+    courses = ec.courses()
+    text = ec.to_adjlist(courses)
 
-    # Returns '1 2 3\\n2 3\\n3\\n'
-    ec.to_adjlist(graph)
+    print(text)
     ```
 
+    Only the structure is kept. Read back as a directed graph, it's the same network, but the
+    course titles, departments and credits are gone:
+
+    ```{python}
+    copy = ec.from_adjlist(text, directed=True)
+
+    print(copy.count_nodes(), copy.count_edges(), copy.is_isomorphic(courses))
+    copy.get_node_df().columns
+    ```
+
+    Names are split on whitespace, so labels with spaces can't be written, as in the `metro()`
+    network:
+
+    ```{python}
+    import textwrap
+
+    try:
+        ec.to_adjlist(ec.metro())
+    except ValueError as error:
+        print(textwrap.fill(str(error), 72))
+    ```
     """
     if not delimiter:
         raise ValueError("delimiter can't be empty")
@@ -4673,17 +5786,50 @@ def from_adjlist(
     Graph
         A graph built as a single step.
 
+    See Also
+    --------
+    to_adjlist : Encode a graph as an adjacency list.
+    from_multiline_adjlist : Read an adjacency list that holds weights and edge attributes.
+    from_dict_of_lists : Create a graph from neighbor lists in a Python dict.
+
     Examples
     --------
-    ```python
+    In this survey each student listed their friends. Read as an undirected graph, Ada and Ben,
+    who listed each other, are joined by one edge:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.from_adjlist("a b c\\nb c\\nd\\n")
+    text = '''\\
+    # who each student named as a friend
+    Ada Ben Cleo
+    Ben Ada
+    Cleo Dev
+    Dev
+    '''
+    friends = ec.from_adjlist(text)
 
-    # Returns (4, 3)
-    (graph.count_nodes(), graph.count_edges())
+    friends.get_edges_str_repr(use_labels=True)
     ```
 
+    As a directed graph, each listing is an edge, so the friendships that go both ways show up:
+
+    ```{python}
+    named = ec.from_adjlist(text, directed=True)
+
+    named.get_edges_str_repr(use_labels=True)
+    ```
+
+    A file from `to_adjlist()` comes back with its structure only. The `courses()` network keeps
+    its 17 courses and 19 prerequisites, but not their titles:
+
+    ```{python}
+    courses = ec.courses()
+    copy = ec.from_adjlist(ec.to_adjlist(courses), directed=True)
+
+    print(copy.count_nodes(), copy.count_edges(), copy.is_isomorphic(courses))
+    copy.get_node_df().columns
+    ```
     """
     nodes: list = []
     seen_nodes: set = set()
@@ -4750,17 +5896,45 @@ def to_multiline_adjlist(
     str
         The multiline adjacency list.
 
+    See Also
+    --------
+    from_multiline_adjlist : Read a multiline adjacency list from a file or text.
+    to_adjlist : Write an adjacency list with structure only.
+    to_dict_of_dicts : The same neighbors and edge data as a Python dict.
+
     Examples
     --------
-    ```python
+    The `teams()` network joins people to the projects they work on, weighted by hours a week.
+    Each person's line gives their number of projects, and each project line after it carries the
+    edge's data:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.Graph(weighted=True).add_nodes(["a", "b"]).add_edge("a", "b", weight=2.0)
+    teams = ec.teams()
+    text = ec.to_multiline_adjlist(teams)
 
-    # Returns "a 1\\nb {'weight': 2.0}\\nb 0\\n"
-    ec.to_multiline_adjlist(graph)
+    print("\\n".join(text.splitlines()[:8]))
     ```
 
+    Read back, the weights and the `hours` attribute are there, so the hours each project gets add
+    up as before:
+
+    ```{python}
+    import polars as pl
+
+    copy = ec.from_multiline_adjlist(text)
+    edges = copy.get_edge_df(labels=True)
+
+    print(copy.count_nodes(), copy.count_edges(), copy.is_weighted())
+    edges.group_by("target").agg(pl.col("hours").sum()).sort("target")
+    ```
+
+    Node attributes aren't written, so the people's roles are gone:
+
+    ```{python}
+    teams.get_node("Priya").attributes, copy.get_node("Priya").attributes
+    ```
     """
     if not delimiter:
         raise ValueError("delimiter can't be empty")
@@ -4843,18 +6017,42 @@ def from_multiline_adjlist(
     Graph
         A graph built as a single step.
 
+    See Also
+    --------
+    to_multiline_adjlist : Encode a graph as a multiline adjacency list.
+    from_adjlist : Read an adjacency list with structure only.
+    from_dict_of_dicts : Create a graph from neighbors and edge data in a Python dict.
+
     Examples
     --------
-    ```python
+    Each airport's line gives its number of routes, followed by one line per route. Edge data can
+    be a dict, or a bare number taken as the weight, and a string with a space stays whole:
+
+    ```{python}
     import edgecase as ec
 
-    text = "a 2\\nb {'weight': 2.0}\\nc {'kind': 'x y'}\\nb 0\\nc 0\\n"
-    graph = ec.from_multiline_adjlist(text)
+    text = '''\\
+    LHR 2
+    JFK {'weight': 5570, 'carrier': 'British Airways'}
+    CDG 344
+    JFK 1
+    SFO {'weight': 4152, 'carrier': 'United'}
+    '''
+    routes = ec.from_multiline_adjlist(text)
 
-    # Returns 'x y'
-    graph.get_edge_df()["kind"][1]
+    routes.get_edge_df(labels=True)
     ```
 
+    A file from `to_multiline_adjlist()` keeps the weights and edge attributes. The `teams()`
+    network comes back with the hours each person works on each project, but not their roles:
+
+    ```{python}
+    teams = ec.teams()
+    copy = ec.from_multiline_adjlist(ec.to_multiline_adjlist(teams))
+
+    print(copy.count_nodes(), copy.count_edges(), copy.is_weighted())
+    copy.get_edge_df(labels=True).head(3)
+    ```
     """
     lines = _text_lines(source)
     nodes: list = []
@@ -4954,17 +6152,45 @@ def to_adjacency_data(
     dict
         The adjacency data.
 
+    See Also
+    --------
+    from_adjacency_data : Create a graph from adjacency JSON data.
+    to_node_link : Convert a graph to node-link JSON data, with one list of edges.
+    to_dict_of_dicts : Neighbors and edge data as a Python dict, without node attributes.
+
     Examples
     --------
-    ```python
+    Adjacency data lists the nodes with their attributes, and for each node, in the same order, its
+    neighbors with the data of the edges to them. In the `friends()` network, Ada's entries are:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.Graph().add_path_graph(3)
+    data = ec.to_adjacency_data(ec.friends())
 
-    # Returns [[{'id': '2'}], [{'id': '1'}, {'id': '3'}], [{'id': '2'}]]
-    ec.to_adjacency_data(graph)["adjacency"]
+    print(list(data))
+    print(data["nodes"][0])
+    data["adjacency"][0]
     ```
 
+    It's the layout of NetworkX's `adjacency_data()`, so NetworkX reads it as it is, with the
+    graph's name, the clubs and the years:
+
+    ```{python}
+    import networkx as nx
+
+    nx_graph = nx.adjacency_graph(data)
+
+    print(nx_graph)
+    nx_graph["Ada"]["Ben"]
+    ```
+
+    Each undirected edge is listed under both of its endpoints, so the 43 friendships take 86
+    neighbor entries:
+
+    ```{python}
+    sum(len(neighbors) for neighbors in data["adjacency"])
+    ```
     """
     node_rows = _nodes_of(graph)
     edge_rows = _edges_of(graph)
@@ -5042,21 +6268,44 @@ def from_adjacency_data(
     Graph
         A graph built as a single step.
 
+    See Also
+    --------
+    to_adjacency_data : Convert a graph to adjacency JSON data.
+    from_node_link : Create a graph from node-link JSON data.
+    from_dict_of_dicts : Create a graph from neighbors and edge data in a Python dict.
+
     Examples
     --------
-    ```python
+    NetworkX's `adjacency_data()` writes this layout. Its copy of the Les Misérables network has a
+    weight on each edge, the number of chapters two characters appear in together, and the graph
+    is weighted:
+
+    ```{python}
     import edgecase as ec
+    import networkx as nx
 
-    data = {
-        "directed": False,
-        "nodes": [{"id": "a"}, {"id": "b"}],
-        "adjacency": [[{"id": "b", "weight": 2.0}], [{"id": "a", "weight": 2.0}]],
-    }
+    data = nx.adjacency_data(nx.les_miserables_graph())
+    graph = ec.from_adjacency_data(data)
 
-    # Returns 1
-    ec.from_adjacency_data(data).count_edges()
+    print(graph.count_nodes(), graph.count_edges(), graph.is_weighted())
+    graph.get_edge_df(labels=True).sort("weight", descending=True).head(3)
     ```
 
+    Data from `to_adjacency_data()`, here through a JSON file, keeps the node and edge attributes
+    and the graph's name. The `friends()` network comes back whole:
+
+    ```{python}
+    import tempfile
+    from pathlib import Path
+
+    path = Path(tempfile.mkdtemp()) / "friends.json"
+    ec.to_adjacency_data(ec.friends(), filepath=path)
+    copy = ec.from_adjacency_data(path)
+
+    print(copy.get_graph_name(), copy.count_nodes(), copy.count_edges())
+    print(copy.get_node("Ada").attributes)
+    copy.get_edge_df()["since"].head(3).to_list()
+    ```
     """
     data = _load_json(source)
     if (
@@ -5146,18 +6395,45 @@ def to_tree_data(
     dict
         The tree data, nested from the root.
 
+    See Also
+    --------
+    from_tree_data : Create a tree from nested JSON tree data.
+    to_adjacency_data : Convert any graph to adjacency JSON data.
+    Graph.is_tree : Check whether a graph is a tree.
+
     Examples
     --------
-    ```python
+    The `org_chart()` network is a tree, with edges from each manager to their reports. Nested from
+    the CEO, each person is an object with their attributes and, under `children`, the people who
+    report to them:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.Graph(directed=True).add_nodes(["r", "a", "b"])
-    graph.add_edges([("r", "a"), ("r", "b")])
+    org = ec.org_chart()
+    tree = ec.to_tree_data(org, "Mira")
 
-    # Returns {'id': 'r', 'children': [{'id': 'a'}, {'id': 'b'}]}
-    ec.to_tree_data(graph, "r")
+    print([child["id"] for child in tree["children"]])
+    {key: value for key, value in tree.items() if key != "children"}
     ```
 
+    A leaf has no `children` field. The HR manager has no reports:
+
+    ```{python}
+    tree["children"][3]
+    ```
+
+    Every node but the root needs exactly one parent. A second manager for one person makes the
+    chart a graph that isn't a tree:
+
+    ```{python}
+    org.add_edge("Uma", "Dara")
+
+    try:
+        ec.to_tree_data(org, "Mira")
+    except ValueError as error:
+        print(error)
+    ```
     """
     if ident == children:
         raise ValueError("ident and children must be different fields")
@@ -5248,17 +6524,51 @@ def from_tree_data(
     Graph
         The tree, built as a single step.
 
+    See Also
+    --------
+    to_tree_data : Convert a tree to nested JSON tree data.
+    from_adjacency_data : Create any graph from adjacency JSON data.
+    Graph.is_tree : Check whether a graph is a tree.
+
     Examples
     --------
-    ```python
+    D3.js hierarchies often name each node under `name`, which `ident=` reads. Here is a small
+    file tree, with a size on each file:
+
+    ```{python}
     import edgecase as ec
 
-    data = {"id": "r", "children": [{"id": "a", "children": [{"id": "b"}]}]}
+    data = {
+        "name": "src",
+        "children": [
+            {"name": "core", "children": [
+                {"name": "graph.rs", "size": 7200},
+                {"name": "io.rs", "size": 3100},
+            ]},
+            {"name": "main.rs", "size": 400},
+        ],
+    }
+    files = ec.from_tree_data(data, ident="name")
 
-    # Returns ['r->a', 'a->b']
-    ec.from_tree_data(data).get_edges_str_repr(use_labels=True)
+    print(files.get_edges_str_repr(use_labels=True))
+    files.get_node("io.rs").attributes
     ```
 
+    Tree data written by `to_tree_data()` keeps the node attributes. The `org_chart()` network
+    comes back from a JSON file with its 20 people, 19 reporting lines and job titles:
+
+    ```{python}
+    import tempfile
+    from pathlib import Path
+
+    org = ec.org_chart()
+    path = Path(tempfile.mkdtemp()) / "org.json"
+    ec.to_tree_data(org, "Mira", filepath=path)
+    copy = ec.from_tree_data(path)
+
+    print(copy.count_nodes(), copy.count_edges(), copy.is_isomorphic(org))
+    copy.get_node("Jonas").attributes["title"]
+    ```
     """
     if ident == children:
         raise ValueError("ident and children must be different fields")
@@ -5318,19 +6628,47 @@ def to_dict_of_dicts(
     dict
         The dict of dicts.
 
+    See Also
+    --------
+    from_dict_of_dicts : Create a graph from a dict of dicts.
+    to_dict_of_lists : Neighbor lists alone, without the edge data.
+    to_adjacency_data : Adjacency JSON data, which also keeps node attributes.
+
     Examples
     --------
-    ```python
+    In the `currency()` network each edge is an exchange rate. As a dict of dicts, the data for the
+    edge from one currency to another is two lookups away:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.Graph(weighted=True).add_nodes(["a", "b", "c"])
-    graph.add_edges([("a", "b", 2.0), ("b", "c", 1.0)])
+    rates = ec.to_dict_of_dicts(ec.currency())
 
-    # Returns {'a': {'b': {'weight': 2.0}}, 'b': {'a': {'weight': 2.0}, 'c': {'weight': 1.0}},
-    #          'c': {'b': {'weight': 1.0}}}
-    ec.to_dict_of_dicts(graph)
+    rates["USD"]["EUR"]
     ```
 
+    So following a cycle of trades is a product of lookups. Changing dollars to euros, euros to
+    pounds and pounds back to dollars gains a tenth of a percent, an arbitrage:
+
+    ```{python}
+    def rate(a, b):
+        return rates[a][b]["rate"]
+
+    rate("USD", "EUR") * rate("EUR", "GBP") * rate("GBP", "USD")
+    ```
+
+    Parallel edges need one more level, keyed by each edge's index among them. The `konigsberg()`
+    network has two bridges from Kneiphof to each bank, and the copy has all seven:
+
+    ```{python}
+    bridges = ec.to_dict_of_dicts(ec.konigsberg())
+    copy = ec.from_dict_of_dicts(bridges, multigraph_input=True)
+
+    print(copy.count_edges())
+    bridges["Kneiphof"]["North Bank"]
+    ```
+
+    Node attributes aren't kept, so the currencies' names and the land masses' kinds are gone.
     """
     ids = _node_order(graph, nodelist)
     names = dict(zip(ids, _node_names(graph, ids)))
@@ -5404,18 +6742,48 @@ def from_dict_of_dicts(
     Graph
         A graph built as a single step.
 
+    See Also
+    --------
+    to_dict_of_dicts : Convert a graph to a dict of dicts.
+    from_dict_of_lists : Create a graph from neighbor lists, without edge data.
+    from_adjacency_data : Create a graph from adjacency JSON data, with node attributes.
+
     Examples
     --------
-    ```python
+    In undirected data each road can be listed under both of its towns. Each pair gets one edge,
+    and its data merges both listings, so the toll noted under Lowmoor alone is kept:
+
+    ```{python}
     import edgecase as ec
 
-    d = {"a": {"b": {"weight": 2.0}}, "b": {"a": {"weight": 2.0}, "c": {}}}
-    graph = ec.from_dict_of_dicts(d)
+    roads = {
+        "Harwick": {"Lowmoor": {"weight": 26}},
+        "Lowmoor": {"Harwick": {"weight": 26, "toll": True},
+                    "Penstone": {"weight": 33}},
+    }
 
-    # Returns ['a--b', 'b--c']
-    graph.get_edges_str_repr(use_labels=True)
+    ec.from_dict_of_dicts(roads).get_edge_df(labels=True)
     ```
 
+    The `currency()` network round trips with its exchange rates, given `directed=True`, since the
+    rate from one currency to another differs from the rate back. The currencies' names, which are
+    node attributes, don't:
+
+    ```{python}
+    currency = ec.currency()
+    copy = ec.from_dict_of_dicts(ec.to_dict_of_dicts(currency), directed=True)
+
+    print(copy.count_nodes(), copy.count_edges(), copy.is_weighted())
+    copy.get_node("USD").attributes, currency.get_node("USD").attributes
+    ```
+
+    With parallel edges, `multigraph_input=True` reads one more level, keyed by edge:
+
+    ```{python}
+    bridges = ec.to_dict_of_dicts(ec.konigsberg())
+
+    ec.from_dict_of_dicts(bridges, multigraph_input=True).count_edges()
+    ```
     """
     if not isinstance(d, dict):
         raise TypeError(f"d must be a dict of dicts, not {type(d).__name__}")
@@ -5492,17 +6860,43 @@ def to_dict_of_lists(
     dict
         The dict of lists.
 
+    See Also
+    --------
+    from_dict_of_lists : Create a graph from a dict of lists.
+    to_dict_of_dicts : Neighbors with the data of the edges to them.
+    to_adjlist : The same neighbor lists as lines of text.
+
     Examples
     --------
-    ```python
+    In the `friends()` network a dict of lists gives each person's friends by name:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.Graph().add_path_graph(3)
+    friends = ec.friends()
+    lists = ec.to_dict_of_lists(friends)
 
-    # Returns {'1': ['2'], '2': ['1', '3'], '3': ['2']}
-    ec.to_dict_of_lists(graph)
+    lists["Ada"]
     ```
 
+    Plain Python can then walk it. The friends of Ada's friends, other than Ada's own friends, are
+    the likeliest new friendships:
+
+    ```{python}
+    reach = {other for friend in lists["Ada"] for other in lists[friend]}
+
+    sorted(reach - set(lists["Ada"]) - {"Ada"})
+    ```
+
+    Only the structure is kept. The copy has every friendship, but not the year it began, nor
+    anyone's club:
+
+    ```{python}
+    copy = ec.from_dict_of_lists(lists)
+
+    print(copy.count_nodes(), copy.count_edges(), copy.is_isomorphic(friends))
+    copy.get_edge_df().columns
+    ```
     """
     ids = _node_order(graph, nodelist)
     names = dict(zip(ids, _node_names(graph, ids)))
@@ -5550,17 +6944,44 @@ def from_dict_of_lists(
     Graph
         A graph built as a single step.
 
+    See Also
+    --------
+    to_dict_of_lists : Convert a graph to a dict of lists.
+    from_dict_of_dicts : Create a graph from neighbors with edge data.
+    from_adjlist : Create a graph from neighbor lists in a text file.
+
     Examples
     --------
-    ```python
+    A dict of lists is a common way to write down dependencies. Here each service lists the ones it
+    needs, so the reverse of a topological order is an order to start them in:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.from_dict_of_lists({"a": ["b", "c"], "b": ["a"], "c": ["a"]})
+    needs = {
+        "app": ["web", "db", "cache"],
+        "web": ["auth"],
+        "auth": ["db"],
+        "cache": [],
+        "db": [],
+    }
+    services = ec.from_dict_of_lists(needs, directed=True)
 
-    # Returns ['a--b', 'a--c']
-    graph.get_edges_str_repr(use_labels=True)
+    order = services.topological_sort()
+
+    [services.get_label_from_id(i) for i in reversed(order)]
     ```
 
+    In undirected data each edge is usually listed under both of its nodes, and gives one edge.
+    The `friends()` network's 43 friendships come back, but not the year each began:
+
+    ```{python}
+    friends = ec.friends()
+    copy = ec.from_dict_of_lists(ec.to_dict_of_lists(friends))
+
+    print(copy.count_nodes(), copy.count_edges())
+    copy.get_edge_df().columns
+    ```
     """
     if not isinstance(d, dict):
         raise TypeError(f"d must be a dict of lists, not {type(d).__name__}")
@@ -5652,6 +7073,12 @@ def from_cypher(
         a node has both Cypher labels and a `type` property, or a relationship has both a type
         and a `rel` property, since both would go into the same attribute.
 
+    See Also
+    --------
+    to_cypher : Encode a graph as a Cypher `CREATE` statement.
+    Graph.match : Run a Cypher `MATCH` query on a graph.
+    from_node_link : Create a graph from node-link JSON data.
+
     Notes
     -----
     A variable names one node throughout the text, while Neo4j forgets variables at the end of
@@ -5661,21 +7088,41 @@ def from_cypher(
 
     Examples
     --------
-    ```python
+    A chain of patterns creates nodes and the relationships between them, and naming a variable
+    again, as with `(b)`, refers back to its node. The `name` properties become the labels:
+
+    ```{python}
     import edgecase as ec
 
     graph = ec.from_cypher(
-        "CREATE (a:Person {name: 'Alice'})-[:KNOWS {since: 2020}]->(b:Person {name: 'Bob'}),"
-        "       (b)-[:LIKES {weight: 0.5}]->(:Food {name: 'Pizza'})"
+        "CREATE (a:Person {name: 'Alice'})-[:KNOWS {since: 2020}]->"
+        "(b:Person {name: 'Bob'}), "
+        "(b)-[:LIKES {weight: 0.5}]->(:Food {name: 'Pizza'})"
     )
 
-    # Returns ['Alice->Bob', 'Bob->Pizza']
-    graph.get_edges_str_repr(use_labels=True)
-
-    # Returns {'type': 'Person'}
-    graph.get_node(graph.get_id_from_label("Alice")).attributes
+    graph.get_edge_df(labels=True)
     ```
 
+    The Cypher labels go into `type`, and the numeric `weight` made the graph weighted:
+
+    ```{python}
+    print(graph.is_weighted())
+    graph.get_node("Alice").attributes
+    ```
+
+    A statement from `to_cypher()` comes back whole. The `payments()` network keeps its amounts,
+    dates and the kinds of its accounts:
+
+    ```{python}
+    payments = ec.payments()
+    copy = ec.from_cypher(ec.to_cypher(payments))
+
+    print(copy.count_nodes(), copy.count_edges())
+    print(copy.get_node("Acme").attributes)
+    copy.get_edge_df()["rel"].unique().to_list()
+    ```
+
+    The edges had no `rel`, so they come back with the default relationship type, `RELATED_TO`.
     """
     if isinstance(source, Path):
         text = source.read_text(encoding="utf-8")
@@ -5848,19 +7295,51 @@ def to_cypher(
         If an attribute value can't be a Cypher property (a dict, say, or NaN), or a labeled
         node also has a `label_key` attribute.
 
+    See Also
+    --------
+    from_cypher : Create a graph from Cypher `CREATE` patterns.
+    Graph.match : Run a Cypher `MATCH` query on a graph.
+    to_node_link : Convert a graph to node-link JSON data, for other tools.
+
     Examples
     --------
-    ```python
+    In the `payments()` network people and businesses pay each other. A node's `type` attribute
+    becomes its Cypher label, so the kinds are copied there, capitalized as Neo4j's convention has
+    it, and the payments get a relationship type of their own:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.Graph(directed=True).add_nodes([("A", {"type": "Person"}), "B"])
-    graph.add_edges([("A", "B")])
+    payments = ec.payments()
+    kinds = payments.get_node_attrs("kind")
+    payments.set_node_attrs("type", {n: k.title() for n, k in kinds.items()})
 
-    # Returns "CREATE\\n  (n1:Person {name: 'A'}),\\n  (n2 {name: 'B'}),\\n
-    #   (n1)-[:RELATED_TO]->(n2);\\n"
-    ec.to_cypher(graph)
+    statement = ec.to_cypher(payments, default_rel="PAID")
+    lines = statement.splitlines()
+
+    print("\\n".join(lines[:3] + ["  ..."] + lines[19:21]))
     ```
 
+    Run in Neo4j or Memgraph, the statement loads the graph. Read back, every property is kept,
+    with its type, and the relationship type is in `rel`:
+
+    ```{python}
+    copy = ec.from_cypher(statement)
+
+    print(copy.count_nodes(), copy.count_edges(), copy.is_weighted())
+    copy.get_edge_df(labels=True).head(3)
+    ```
+
+    Cypher relationships always have a direction, so an undirected graph's edges are written from
+    source to target, and `directed=False` reads them back as undirected:
+
+    ```{python}
+    friends = ec.friends()
+    copy = ec.from_cypher(ec.to_cypher(friends), directed=False)
+
+    print(copy.is_directed(), copy.count_edges())
+    copy.get_node("Ada").attributes
+    ```
     """
     nodes = _nodes_of(graph)
     if not nodes:
@@ -6186,12 +7665,21 @@ def from_dot(
         If the text isn't valid DOT, or uses `--` in a digraph or `->` in a graph. The message
         gives the line and column.
 
+    See Also
+    --------
+    to_dot : Encode a graph as DOT, the graph language of Graphviz.
+    from_gml : Read GML, which keeps lists and numbers.
+    from_cypher : Create a graph from Cypher `CREATE` patterns.
+
     Examples
     --------
-    ```python
+    DOT's shorthand all comes through. An `edge [...]` default sets the weight of the edges after
+    it, an edge to `{lint check}` goes to both nodes, and a chain makes one edge per step:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.from_dot('''
+    build = ec.from_dot('''
         digraph build {
             edge [weight=2];
             parse -> {lint check} -> done;
@@ -6199,16 +7687,28 @@ def from_dot(
         }
     ''')
 
-    # Returns ['parse->lint', 'parse->check', 'lint->done', 'check->done']
-    graph.get_edges_str_repr(use_labels=True)
-
-    # Returns {'label': 'Type check'}
-    graph.get_node(graph.get_id_from_label("check")).attributes
-
-    # Returns 'build'
-    graph.get_graph_name()
+    print(build.get_edges_str_repr(use_labels=True))
+    build.get_edge_df()["weight"].to_list()
     ```
 
+    The DOT IDs are the labels, so a `label` attribute stays an attribute. The graph's name is its
+    DOT ID:
+
+    ```{python}
+    print(build.get_node("check").attributes)
+    build.get_graph_name()
+    ```
+
+    Text from `to_dot()` comes back with its structure and attributes, but every value is now a
+    string. The `courses()` network's credits and levels were numbers:
+
+    ```{python}
+    courses = ec.courses()
+    copy = ec.from_dot(ec.to_dot(courses))
+
+    print(copy.count_nodes(), copy.count_edges(), copy.is_isomorphic(courses))
+    copy.get_node("CS201").attributes
+    ```
     """
     if isinstance(source, Path) or (isinstance(source, str) and "{" not in source):
         text = Path(source).read_text(encoding="utf-8")
@@ -6324,6 +7824,12 @@ def to_dot(graph: Graph, filepath: Union[str, Path, None] = None) -> str:
         NaN or infinite, or is a string with a backslash at the end of a line. Also if a weighted
         graph's edge has a `weight` attribute as well as its weight.
 
+    See Also
+    --------
+    from_dot : Create a graph from DOT text or a file.
+    to_latex : Draw a graph with TikZ, for LaTeX documents.
+    to_gml : Write a graph to GML, which keeps lists and numbers.
+
     Notes
     -----
     DOT values are untyped, so `from_dot()` reads every attribute back as a string (`3` comes back
@@ -6331,16 +7837,41 @@ def to_dot(graph: Graph, filepath: Union[str, Path, None] = None) -> str:
 
     Examples
     --------
-    ```python
+    DOT values are strings or numbers, with no lists, so the positions in the `control_flow()`
+    network can't be written as they are:
+
+    ```{python}
     import edgecase as ec
 
-    graph = ec.Graph(directed=True).add_nodes([("a", {"color": "red"}), "b"])
-    graph.add_edges([("a", "b")])
+    flow = ec.control_flow()
 
-    # Returns 'digraph {\\n  a [color=red];\\n  b;\\n  a -> b;\\n}\\n'
-    ec.to_dot(graph)
+    try:
+        ec.to_dot(flow)
+    except ValueError as error:
+        print(error)
     ```
 
+    Graphviz's `neato` reads a position as `"x,y!"`, the `!` pinning the node in place. With the
+    positions in that form, the code in each block and the branch on each edge go along:
+
+    ```{python}
+    pos = flow.get_node_attrs("pos")
+    pinned = {n: f"{x:g},{y:g}!" for n, (x, y) in pos.items()}
+    flow.set_node_attrs("pos", pinned)
+
+    lines = ec.to_dot(flow).splitlines()
+
+    print("\\n".join(lines[:4] + ["  ..."] + lines[13:16] + ["  ..."]))
+    ```
+
+    Labels with spaces are quoted. Read back, numbers become strings, as DOT values have no type.
+    In the `courses()` network the credits come back as `'4'`:
+
+    ```{python}
+    copy = ec.from_dot(ec.to_dot(ec.courses()))
+
+    copy.get_node("CS201").attributes
+    ```
     """
     directed = graph.is_directed()
     name = graph.get_graph_name()
