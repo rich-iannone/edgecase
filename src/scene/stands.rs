@@ -6,12 +6,12 @@
 // follow `standFor()`, `standCut()`, `standSteps()` and `placeStands()` in `static/viewer.js`,
 // so that a view printed is the view the viewer drew there
 use pyo3::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::color::{mix, oklab, oklab_hex, Pair};
 use super::css;
 use super::geometry::{py_max, py_min};
-use super::groups::Groups;
+use super::groups::{Groups, Stats};
 use super::labels;
 use super::space::{Eye, Seen, FADE_MAX, FADE_STEPS};
 use super::tips::{Cell, Written};
@@ -113,7 +113,10 @@ fn stand_fade(size: f64) -> f64 {
 /// and an alpha, read once for each color
 fn labs(colors: &[usize], pairs: &[Pair]) -> PyResult<[Vec<[f64; 4]>; 2]> {
     let mut read: FxHashMap<usize, [[f64; 4]; 2]> = FxHashMap::default();
-    let mut out = [Vec::with_capacity(colors.len()), Vec::with_capacity(colors.len())];
+    let mut out = [
+        Vec::with_capacity(colors.len()),
+        Vec::with_capacity(colors.len()),
+    ];
     for &c in colors {
         let both = match read.get(&c) {
             Some(&both) => both,
@@ -135,15 +138,231 @@ fn labs(colors: &[usize], pairs: &[Pair]) -> PyResult<[Vec<[f64; 4]>; 2]> {
 }
 
 /// The place of `pair` in the scene's table of `colors`, which gains it if it hasn't it
-fn color_index(
-    colors: &mut Vec<Pair>,
-    at: &mut FxHashMap<Pair, usize>,
-    pair: Pair,
-) -> usize {
+fn color_index(colors: &mut Vec<Pair>, at: &mut FxHashMap<Pair, usize>, pair: Pair) -> usize {
     *at.entry(pair).or_insert_with_key(|pair| {
         colors.push(pair.clone());
         colors.len() - 1
     })
+}
+
+/// What a camera cuts of the groups of `tree`: of the nodes shown (`shown`) as they are in the
+/// layout (`at`, with their radii `radii`), each group's stats, its radius as drawn and on screen
+/// (in CSS pixels, `u` the frame's units per pixel), where the eye sees its middle (in 3D, at
+/// `eye`; in 2D at `zoom`), and the cut
+struct Cut {
+    stats: Stats,
+    radius: Vec<f64>,
+    seen_at: Vec<Option<Seen>>,
+    screen: Vec<f64>,
+    cut: Vec<u8>,
+}
+
+fn cut_at(
+    tree: &Groups,
+    at: &[[f64; 3]],
+    radii: &[f64],
+    shown: &[bool],
+    eye: Option<&Eye>,
+    zoom: f64,
+    u: f64,
+) -> Cut {
+    let len = tree.parent.len();
+    let stats = tree.stats(at, Some(shown));
+    let count = &stats.count;
+    let size: Vec<f64> = tree
+        .mean(|k| radii[k].powi(2), count, Some(shown))
+        .into_iter()
+        .map(f64::sqrt)
+        .collect();
+    // Each group's radius as drawn, from its spread as the eye sees it across, and on screen
+    let (zoom, across) = match eye {
+        Some(eye) => (eye.zoom(), 2.0 / 3.0),
+        None => (zoom, 1.0),
+    };
+    let radius: Vec<f64> = (0..len)
+        .map(|g| (across * stats.spread[g].powi(2) * zoom + size[g].powi(2)).sqrt())
+        .collect();
+    let seen_at: Vec<Option<Seen>> = match eye {
+        Some(eye) => stats.middle.iter().map(|&p| eye.see(p)).collect(),
+        None => Vec::new(),
+    };
+    let screen: Vec<f64> = (0..len)
+        .map(|g| match (count[g], eye) {
+            (0, _) => 0.0,
+            (_, None) => radius[g] * zoom.sqrt() / u,
+            (_, Some(_)) => seen_at[g].map_or(f64::INFINITY, |p| radius[g] * p.grow / u),
+        })
+        .collect();
+    let cut = cut(&tree.parent, &screen);
+    Cut {
+        stats,
+        radius,
+        seen_at,
+        screen,
+        cut,
+    }
+}
+
+/// What is drawn of the `n` nodes at a cut `c` of `tree`: the groups fading in, each group's
+/// place among them, of the one that holds it or is it, and the group drawn whole that holds it
+/// or is it; how far in each one fading in is; the stand-ins drawn, each a row after the nodes,
+/// in the groups' order, and each group's row (`usize::MAX` for none); and each row's whether
+/// it is drawn and how far in
+struct Drawn<'a> {
+    of: &'a [u32],
+    fading: Vec<usize>,
+    fades: Vec<Option<usize>>,
+    whole: Vec<Option<usize>>,
+    fade_of: Vec<f64>,
+    stands: Vec<usize>,
+    slot: Vec<usize>,
+    listed: Vec<bool>,
+    weight: Vec<f64>,
+}
+
+impl<'a> Drawn<'a> {
+    fn new(tree: &'a Groups, c: &Cut, shown: &[bool]) -> Self {
+        let (n, len) = (tree.of.len(), tree.parent.len());
+        let (cut, count) = (&c.cut, &c.stats.count);
+        let mut fading = Vec::new();
+        let (mut fades, mut whole) = (vec![None; len], vec![None; len]);
+        for g in 0..len {
+            let p = (tree.parent[g] as usize).checked_sub(1);
+            if cut[g] == 1 {
+                fading.push(g);
+            }
+            fades[g] = if cut[g] == 1 {
+                Some(fading.len() - 1)
+            } else {
+                p.and_then(|p| fades[p])
+            };
+            whole[g] = if cut[g] == 2 {
+                Some(g)
+            } else {
+                p.and_then(|p| whole[p])
+            };
+        }
+        let fade_of: Vec<f64> = fading.iter().map(|&g| stand_fade(c.screen[g])).collect();
+        let mut slot = vec![usize::MAX; len];
+        let mut stands = Vec::new();
+        for g in 0..len {
+            if cut[g] > 0 && count[g] > 0 {
+                slot[g] = n + stands.len();
+                stands.push(g);
+            }
+        }
+        // A stand-in fading in as far as its group, and what one holds the rest of the way
+        let rows = n + stands.len();
+        let mut listed = vec![false; rows];
+        let mut weight = vec![0.0; rows];
+        for (q, &g) in stands.iter().enumerate() {
+            listed[n + q] = true;
+            weight[n + q] = match (cut[g], fades[g]) {
+                (1, Some(f)) => fade_of[f],
+                (_, Some(f)) => 1.0 - fade_of[f],
+                _ => 1.0,
+            };
+        }
+        let mut d = Drawn {
+            of: &tree.of,
+            fading,
+            fades,
+            whole,
+            fade_of,
+            stands,
+            slot,
+            listed,
+            weight,
+        };
+        for i in 0..n {
+            let g = d.group_of(i);
+            if !shown[i] || g.is_some_and(|g| d.whole[g].is_some()) {
+                continue;
+            }
+            d.listed[i] = true;
+            d.weight[i] = match g.and_then(|g| d.fades[g]) {
+                Some(f) => 1.0 - d.fade_of[f],
+                None => 1.0,
+            };
+        }
+        d
+    }
+
+    fn group_of(&self, i: usize) -> Option<usize> {
+        (self.of[i] as usize).checked_sub(1)
+    }
+
+    /// What is drawn of node i, with the groups fading in drawn as what they hold
+    fn inner(&self, i: usize) -> usize {
+        match self.group_of(i).and_then(|g| self.whole[g]) {
+            Some(w) => self.slot[w],
+            None => i,
+        }
+    }
+
+    /// And with them drawn as themselves
+    fn outer(&self, i: usize) -> usize {
+        match self.group_of(i).and_then(|g| self.fades[g]) {
+            Some(f) => self.slot[self.fading[f]],
+            None => self.inner(i),
+        }
+    }
+}
+
+/// Whether the stand-ins of `tree` draw at most half of the nodes shown (`shown`) and half of
+/// the edges between them (of `src` and `tgt`, those `drawn`) at home: in 3D from the home `eye`,
+/// in 2D at zoom 1, with `u` the frame's units per pixel. Where the edges don't keep to the
+/// groups, as with a graph laid out at random, those between stand-ins are about as many as those
+/// they stand for, and more with those of the groups fading in drawn both ways
+#[allow(clippy::too_many_arguments)]
+pub fn pays(
+    tree: &Groups,
+    at: &[[f64; 3]],
+    radii: &[f64],
+    shown: &[bool],
+    eye: Option<&Eye>,
+    u: f64,
+    (src, tgt, drawn): (&[usize], &[usize], &[bool]),
+    directed: bool,
+) -> bool {
+    if tree.parent.is_empty() {
+        return false;
+    }
+    let c = cut_at(tree, at, radii, shown, eye, 1.0, u);
+    if !c.cut.iter().any(|&k| k > 0) {
+        return false;
+    }
+    let d = Drawn::new(tree, &c, shown);
+    let n = tree.of.len();
+    let nodes = shown.iter().filter(|&&s| s).count();
+    let rows = (0..d.listed.len())
+        .filter(|&k| d.listed[k] && d.weight[k] > 0.0)
+        .count();
+    let (mut edges, mut own) = (0, 0);
+    let mut counted: FxHashSet<(usize, usize)> = FxHashSet::default();
+    let mut add = |a: usize, b: usize| {
+        if py_min(d.weight[a], d.weight[b]) <= 0.0 {
+            return;
+        }
+        if a < n && b < n {
+            own += 1;
+        } else if a != b {
+            counted.insert(if !directed && a > b { (b, a) } else { (a, b) });
+        }
+    };
+    for j in 0..src.len() {
+        let (a, b) = (src[j], tgt[j]);
+        if !drawn[j] || !shown[a] || !shown[b] {
+            continue;
+        }
+        edges += 1;
+        let (ia, ib, oa, ob) = (d.inner(a), d.inner(b), d.outer(a), d.outer(b));
+        add(ia, ib);
+        if oa != ia || ob != ib {
+            add(oa, ob);
+        }
+    }
+    2 * rows <= nodes && 2 * (own + counted.len()) <= edges
 }
 
 /// Draw `scene`, as the builder made it, with the stand-ins of `s.groups` that are small at its
@@ -157,102 +376,16 @@ pub fn stand_in(scene: &mut Scene, mut s: Stand<'_>) -> PyResult<()> {
     }
     // The groups of the nodes shown, as they are in the layout
     let shown: Vec<bool> = s.node_hidden.iter().map(|&h| !h).collect();
-    let stats = tree.stats(s.at, Some(&shown));
-    let count = &stats.count;
-    let size: Vec<f64> = tree
-        .mean(|k| s.radii[k].powi(2), count, Some(&shown))
-        .into_iter()
-        .map(f64::sqrt)
-        .collect();
-    // Each group's radius as drawn, from its spread as the eye sees it across, and on screen
-    let (zoom, across) = match &s.eye {
-        Some(eye) => (eye.zoom(), 2.0 / 3.0),
-        None => (s.flat.4, 1.0),
-    };
-    let radius: Vec<f64> = (0..len)
-        .map(|g| (across * stats.spread[g].powi(2) * zoom + size[g].powi(2)).sqrt())
-        .collect();
-    let seen_at: Vec<Option<Seen>> = match &s.eye {
-        Some(eye) => stats.middle.iter().map(|&p| eye.see(p)).collect(),
-        None => Vec::new(),
-    };
-    let screen: Vec<f64> = (0..len)
-        .map(|g| match (count[g], &s.eye) {
-            (0, _) => 0.0,
-            (_, None) => radius[g] * zoom.sqrt() / s.u,
-            (_, Some(_)) => seen_at[g].map_or(f64::INFINITY, |p| radius[g] * p.grow / s.u),
-        })
-        .collect();
-    let cut = cut(&tree.parent, &screen);
-    if !cut.iter().any(|&c| c > 0) {
+    let zoom = s.eye.as_ref().map_or(s.flat.4, Eye::zoom);
+    let c = cut_at(tree, s.at, s.radii, &shown, s.eye.as_ref(), zoom, s.u);
+    if !c.cut.iter().any(|&k| k > 0) {
         return Ok(());
     }
-
-    // Each group's place among those fading in, of the one that holds it or is it, and the group
-    // drawn whole that holds it or is it
-    let mut fading = Vec::new();
-    let (mut fades, mut whole) = (vec![None; len], vec![None; len]);
-    for g in 0..len {
-        let p = (tree.parent[g] as usize).checked_sub(1);
-        if cut[g] == 1 {
-            fading.push(g);
-        }
-        fades[g] = if cut[g] == 1 {
-            Some(fading.len() - 1)
-        } else {
-            p.and_then(|p| fades[p])
-        };
-        whole[g] = if cut[g] == 2 {
-            Some(g)
-        } else {
-            p.and_then(|p| whole[p])
-        };
-    }
-    let fade_of: Vec<f64> = fading.iter().map(|&g| stand_fade(screen[g])).collect();
-    // The stand-ins drawn, each a row after the nodes, in the groups' order
-    let mut slot = vec![usize::MAX; len];
-    let mut stands = Vec::new();
-    for g in 0..len {
-        if cut[g] > 0 && count[g] > 0 {
-            slot[g] = n + stands.len();
-            stands.push(g);
-        }
-    }
+    let (stats, radius, seen_at, count) = (&c.stats, &c.radius, &c.seen_at, &c.stats.count);
+    // What is drawn, and how far in
+    let d = Drawn::new(tree, &c, &shown);
+    let (stands, listed, weight) = (&d.stands, &d.listed, &d.weight);
     let rows = n + stands.len();
-    let group_of = |i: usize| (tree.of[i] as usize).checked_sub(1);
-    // What is drawn of node i, with the groups fading in drawn as what they hold, or as themselves
-    let inner = |i: usize| match group_of(i).and_then(|g| whole[g]) {
-        Some(w) => slot[w],
-        None => i,
-    };
-    let outer = |i: usize| match group_of(i).and_then(|g| fades[g]) {
-        Some(f) => slot[fading[f]],
-        None => inner(i),
-    };
-    // What is drawn, and how far in: a stand-in fading in as far as its group, and what one
-    // holds the rest of the way
-    let mut listed = vec![false; rows];
-    let mut weight = vec![0.0; rows];
-    for (q, &g) in stands.iter().enumerate() {
-        listed[n + q] = true;
-        weight[n + q] = match (cut[g], fades[g]) {
-            (1, Some(f)) => fade_of[f],
-            (_, Some(f)) => 1.0 - fade_of[f],
-            _ => 1.0,
-        };
-    }
-    for i in 0..n {
-        let g = group_of(i);
-        if !shown[i] || g.is_some_and(|g| whole[g].is_some()) {
-            continue;
-        }
-        listed[i] = true;
-        weight[i] = match g.and_then(|g| fades[g]) {
-            Some(f) => 1.0 - fade_of[f],
-            None => 1.0,
-        };
-    }
-
     // The tooltips and names of the stand-ins: a cluster's name where it is a cluster's, or one
     // in one, and their nodes
     let mut root = vec![0; len];
@@ -275,11 +408,14 @@ pub fn stand_in(scene: &mut Scene, mut s: Stand<'_>) -> PyResult<()> {
     let nodes_key = node_tips.key("nodes");
     let name_key = s.cluster.as_ref().map(|(name, _)| node_tips.key(name));
     let mut names = Vec::with_capacity(stands.len());
-    for &g in &stands {
+    for &g in stands {
         let c = count[g];
         let (rows, name) = match (named[root[g]], name_key) {
             (Some(of), Some(key)) if root[g] == g => (
-                vec![(key, Cell::Text(of.into())), (nodes_key, Cell::Int(c as u64))],
+                vec![
+                    (key, Cell::Text(of.into())),
+                    (nodes_key, Cell::Int(c as u64)),
+                ],
                 of.to_string(),
             ),
             (Some(of), Some(key)) => (
@@ -299,9 +435,8 @@ pub fn stand_in(scene: &mut Scene, mut s: Stand<'_>) -> PyResult<()> {
     // opaque as theirs are on average, and in 3D, faded by their depth
     let fills = labs(s.fill, s.pairs)?;
     let borders = labs(s.border, s.pairs)?;
-    let mean = |labs: &[Vec<[f64; 4]>; 2]| {
-        [0, 1].map(|t| tree.mean_colors(&labs[t], count, Some(&shown)))
-    };
+    let mean =
+        |labs: &[Vec<[f64; 4]>; 2]| [0, 1].map(|t| tree.mean_colors(&labs[t], count, Some(&shown)));
     let (fill_mean, border_mean) = (mean(&fills), mean(&borders));
     let width_mean = tree.mean(|k| s.border_width[k], count, Some(&shown));
     let opacity_mean = tree.mean(|k| scene.nodes.border_opacity[k], count, Some(&shown));
@@ -328,7 +463,12 @@ pub fn stand_in(scene: &mut Scene, mut s: Stand<'_>) -> PyResult<()> {
                 [] => {
                     let (hx, hy, cx, cy, zoom) = s.flat;
                     let p = stats.middle[g];
-                    (hx + (p[0] - cx) * zoom, hy + (p[1] - cy) * zoom, zoom.sqrt(), 0.0)
+                    (
+                        hx + (p[0] - cx) * zoom,
+                        hy + (p[1] - cy) * zoom,
+                        zoom.sqrt(),
+                        0.0,
+                    )
                 }
                 seen => {
                     let p = seen[g].expect("a group cut is seen");
@@ -342,8 +482,12 @@ pub fn stand_in(scene: &mut Scene, mut s: Stand<'_>) -> PyResult<()> {
             nodes.x.push(x);
             nodes.y.push(y);
             nodes.r.push(radius[g] * grow);
-            nodes.fill.push(color_index(&mut scene.colors, &mut table, fill));
-            nodes.border.push(color_index(&mut scene.colors, &mut table, border));
+            nodes
+                .fill
+                .push(color_index(&mut scene.colors, &mut table, fill));
+            nodes
+                .border
+                .push(color_index(&mut scene.colors, &mut table, border));
             nodes
                 .border_width
                 .push(py_min(width_mean[g], 0.5 * radius[g]) * grow);
@@ -355,7 +499,7 @@ pub fn stand_in(scene: &mut Scene, mut s: Stand<'_>) -> PyResult<()> {
         }
         nodes.tips.extend(node_tips.attrs());
         // Faded in or out as far as their groups are
-        if weight.iter().zip(&listed).any(|(&w, &l)| l && w < 1.0) {
+        if weight.iter().zip(listed).any(|(&w, &l)| l && w < 1.0) {
             nodes.fill_opacity = vec![1.0; rows];
             for k in (0..rows).filter(|&k| listed[k] && weight[k] < 1.0) {
                 nodes.fill_opacity[k] = weight[k];
@@ -438,7 +582,7 @@ pub fn stand_in(scene: &mut Scene, mut s: Stand<'_>) -> PyResult<()> {
         if !(opacity(j) > 0.0) || s.edge_hidden[j] || !shown[u] || !shown[v] {
             continue;
         }
-        let (iu, iv, ou, ov) = (inner(u), inner(v), outer(u), outer(v));
+        let (iu, iv, ou, ov) = (d.inner(u), d.inner(v), d.outer(u), d.outer(v));
         add(iu, iv, j);
         if ou != iu || ov != iv {
             add(ou, ov, j);
@@ -494,7 +638,11 @@ pub fn stand_in(scene: &mut Scene, mut s: Stand<'_>) -> PyResult<()> {
         // Not where an end is behind the eye or, at a camera, out of sight
         let sight = !behind(a) && !behind(b) && {
             let (xa, ya, xb, yb) = (nodes.x[a], nodes.y[a], nodes.x[b], nodes.y[b]);
-            let bow = if curved { 0.2 + edges.bow[j] } else { edges.bow[j] };
+            let bow = if curved {
+                0.2 + edges.bow[j]
+            } else {
+                edges.bow[j]
+            };
             let pad = (xa - xb).hypot(ya - yb) * bow.abs() + w + 1.0;
             !s.camera
                 || overlaps(
@@ -534,7 +682,13 @@ pub fn stand_in(scene: &mut Scene, mut s: Stand<'_>) -> PyResult<()> {
     let first = |e: usize| if e < m { e } else { counted[e - m].3 };
     let mut edge_order: Vec<usize> = made
         .into_iter()
-        .filter(|&e| if e < m { drawn_edge[e] } else { more.drawn[e - m] })
+        .filter(|&e| {
+            if e < m {
+                drawn_edge[e]
+            } else {
+                more.drawn[e - m]
+            }
+        })
         .collect();
     let ends_of = |e: usize| {
         if e < m {
@@ -562,7 +716,7 @@ pub fn stand_in(scene: &mut Scene, mut s: Stand<'_>) -> PyResult<()> {
         let mut index: FxHashMap<(usize, usize), usize> = FxHashMap::default();
         let mut tally: Vec<((usize, usize), u32)> = Vec::new();
         for k in (0..n).filter(|&k| shown[k]) {
-            let Some(g) = group_of(k) else { continue };
+            let Some(g) = d.group_of(k) else { continue };
             let key = (root[g], s.label[k]);
             let e = *index.entry(key).or_insert_with(|| {
                 tally.push((key, 0));
@@ -578,7 +732,7 @@ pub fn stand_in(scene: &mut Scene, mut s: Stand<'_>) -> PyResult<()> {
         }
         let mut texts = labels.texts.clone();
         let mut colors = labels.colors.clone();
-        for &g in &stands {
+        for &g in stands {
             let top = root[g];
             texts.push(if top == g {
                 named[g].unwrap_or("").to_string()
@@ -586,7 +740,7 @@ pub fn stand_in(scene: &mut Scene, mut s: Stand<'_>) -> PyResult<()> {
                 String::new()
             });
             let c = best[top].map_or(s.label[0], |(c, _)| c);
-            let step = step_of(row_depth(slot[g]));
+            let step = step_of(row_depth(d.slot[g]));
             let (l, d) = &s.pairs[c];
             let pair = if step == 0 {
                 (l.clone(), d.clone())
@@ -613,9 +767,12 @@ pub fn stand_in(scene: &mut Scene, mut s: Stand<'_>) -> PyResult<()> {
                 text.clone()
             })
             .collect();
-        let level: Option<Vec<u8>> = s
-            .node_level
-            .map(|l| l.iter().copied().chain(std::iter::repeat_n(0, rows - n)).collect());
+        let level: Option<Vec<u8>> = s.node_level.map(|l| {
+            l.iter()
+                .copied()
+                .chain(std::iter::repeat_n(0, rows - n))
+                .collect()
+        });
         let (x, y, r) = (&nodes.x, &nodes.y, &nodes.r);
         let (order, cover) = if s.eye.is_some() {
             let degree: Vec<usize> = s
@@ -639,7 +796,12 @@ pub fn stand_in(scene: &mut Scene, mut s: Stand<'_>) -> PyResult<()> {
                     radius[stands[k - n]]
                 }
             };
-            let nodes_in: Vec<usize> = labels.order.iter().copied().filter(|&k| listed[k]).collect();
+            let nodes_in: Vec<usize> = labels
+                .order
+                .iter()
+                .copied()
+                .filter(|&k| listed[k])
+                .collect();
             let mut named_in: Vec<usize> = (n..rows).filter(|&k| !texts[k].is_empty()).collect();
             named_in.sort_by(|&a, &b| unscaled(b).total_cmp(&unscaled(a)).then(a.cmp(&b)));
             let mut order = Vec::with_capacity(nodes_in.len() + named_in.len());
@@ -691,9 +853,7 @@ pub fn stand_in(scene: &mut Scene, mut s: Stand<'_>) -> PyResult<()> {
     edges.opacity.extend(more.opacity);
     edges.bow.extend(more.bow);
     edges.loop_size.extend(more.loop_size);
-    edges
-        .route
-        .extend(std::iter::repeat_n(None, counted.len()));
+    edges.route.extend(std::iter::repeat_n(None, counted.len()));
     edges.head.extend(more.head);
     edges.order = edge_order;
     if let Some(texts) = &mut scene.edge_labels {
@@ -747,9 +907,71 @@ mod tests {
         // Larger, those in it are cut as they are
         assert_eq!(cut(&parent, &[30.0, 7.0, 4.0, 10.0]), vec![0, 2, 0, 1]);
         // What the eye doesn't see isn't cut
-        assert_eq!(cut(&parent, &[f64::INFINITY, 7.0, 4.0, f64::INFINITY]), vec![0, 2, 0, 0]);
+        assert_eq!(
+            cut(&parent, &[f64::INFINITY, 7.0, 4.0, f64::INFINITY]),
+            vec![0, 2, 0, 0]
+        );
         assert_eq!(stand_fade(12.0), 0.0);
         assert_eq!(stand_fade(10.0), 0.5);
         assert_eq!(stand_fade(4.0), 1.0);
+    }
+
+    #[test]
+    fn stand_ins_pay_where_the_edges_keep_to_the_groups() {
+        // Numbers from 0 to 1, the same each time
+        let mut seed = 7u64;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let pick =
+            |r: f64, base: usize, span: usize| base + ((r * span as f64) as usize).min(span - 1);
+        // 256 towns of 25 nodes, 20 apart, each a stand-in at a pixel a unit
+        let (towns, size) = (256, 25);
+        let n = towns * size;
+        let at: Vec<[f64; 3]> = (0..n)
+            .map(|k| {
+                let t = k / size;
+                [
+                    (t % 16) as f64 * 20.0 + next(),
+                    (t / 16) as f64 * 20.0 + next(),
+                    0.0,
+                ]
+            })
+            .collect();
+        let tree = super::super::groups::groups(&at, 2, None);
+        // Edges within the towns, but for one in 20, or between any two nodes
+        let m = 2 * n;
+        let (mut local, mut any) = ((vec![0; m], vec![0; m]), (vec![0; m], vec![0; m]));
+        for j in 0..m {
+            let t = if j % 20 == 0 {
+                None
+            } else {
+                Some(pick(next(), 0, towns) * size)
+            };
+            let end = |r: f64| t.map_or(pick(r, 0, n), |t| pick(r, t, size));
+            (local.0[j], local.1[j]) = (end(next()), end(next()));
+            (any.0[j], any.1[j]) = (pick(next(), 0, n), pick(next(), 0, n));
+        }
+        let (radii, shown, drawn) = (vec![0.5; n], vec![true; n], vec![true; m]);
+        let pays_with = |(src, tgt): &(Vec<usize>, Vec<usize>), u: f64| {
+            pays(
+                &tree,
+                &at,
+                &radii,
+                &shown,
+                None,
+                u,
+                (src, tgt, &drawn),
+                false,
+            )
+        };
+        // The towns' edges are 640 between them at most, and the others most of 12,800
+        assert!(pays_with(&local, 1.0));
+        assert!(!pays_with(&any, 1.0));
+        // With the towns large on screen, none are cut
+        assert!(!pays_with(&local, 0.01));
     }
 }
