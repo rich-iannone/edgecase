@@ -109,7 +109,10 @@ graph is built with `weighted=False`:
 
 ```{python}
 hops = ec.Graph.from_edges(roads, nodes=places, weighted=False)
-names(hops.shortest_path("Amsterdam", "Vienna", return_list=True)), hops.shortest_path_length("Amsterdam", "Vienna")
+(
+    names(hops.shortest_path("Amsterdam", "Vienna", return_list=True)),
+    hops.shortest_path_length("Amsterdam", "Vienna"),
+)
 ```
 
 The route through Berlin and Prague has only three legs, one fewer than the route through Germany,
@@ -141,21 +144,42 @@ a null value:
 )
 ```
 
-A stored path is easy to highlight in a drawing. Since `color_by=` gives each distinct value its own
-color, a simple flag on the nodes of the path works better than their positions:
+A stored path is easy to pick out in a drawing. Passing the attribute's name to `highlight=` draws
+the path in an accent color and mutes the rest of the network. Since the positions along the path
+are distinct whole numbers, the nodes are joined in that order, so the roads between them are picked
+out too. Here the drive found by distance is set beside the drive found by hops:
 
+::: {layout-ncol="2"}
 ```{python}
-route = road_net.shortest_path("Amsterdam", "Vienna", return_list=True)
-road_net.set_node_attrs("on_route", {node: True for node in route})
-road_net.plot(layout="pos", color_by="on_route", label_by="label", edge_label_by="km", node_size=10, height=480)
+road_net.shortest_path("Amsterdam", "Vienna").plot(
+    layout="pos",
+    highlight="shortest_path_order",
+    label_by="label",
+    node_size=8,
+    width=340,
+    height=260,
+)
 ```
 
-The edges whose two ends are both on the route take the route's color, so the drive stands out
-from the rest of the network.
+```{python}
+hops.shortest_path("Amsterdam", "Vienna").plot(
+    layout="pos",
+    highlight="shortest_path_order",
+    label_by="label",
+    node_size=8,
+    width=340,
+    height=260,
+)
+```
+:::
+
+The drive by distance, on the left, keeps to the roads through Cologne, Frankfurt, and Munich,
+while the drive by hops takes the long road to Berlin and then turns south through Prague.
 
 When no path exists, `shortest_path()` and `shortest_path_length()` return `None`. Because of this,
-a chain such as `graph.shortest_path(a, b).plot()` fails when `b` can't be reached from `a`, so
-check with [`has_path()`](../reference/Graph.has_path.qmd) first when that might happen.
+a chain like the ones above, `graph.shortest_path(a, b).plot()`, fails when `b` can't be
+reached from `a`, so check with [`has_path()`](../reference/Graph.has_path.qmd) first when that
+might happen.
 
 ### Ties
 
@@ -166,7 +190,16 @@ and is three steps from the administrator (ID 34) by any of four routes:
 
 ```{python}
 karate = ec.karate_club()
-karate.all_shortest_paths(12, 34)
+ties = karate.all_shortest_paths(12, 34)
+ties
+```
+
+`highlight_edges=` takes the edges as `(u, v)` pairs, so the steps of all four routes can be drawn
+at once:
+
+```{python}
+steps = [(u, v) for path in ties for u, v in zip(path, path[1:])]
+karate.plot(highlight_edges=steps, label_by="label", seed=7)
 ```
 
 Every route runs through the instructor and then through one of the four friends that the
@@ -325,6 +358,13 @@ cycle = fx.find_negative_cycle("USD")
 fx_names(cycle)
 ```
 
+The cycle is a list of adjacent nodes, so `highlight=` draws it as a path, a loop of three quotes
+among the seventeen:
+
+```{python}
+fx.plot(highlight=cycle, label_by="label", seed=2, width=500, height=360)
+```
+
 Converting dollars to pounds, pounds to yen at the mispriced rate, and yen back to dollars returns
 about 0.6% more than it started with. With the cycle in the graph, `bellman_ford_shortest_path()`
 raises a `ValueError` rather than return a meaningless path.
@@ -402,8 +442,24 @@ pl.DataFrame({
 ```
 
 Each path starts at the nearest depot, so its first node identifies the depot that serves the city.
-Vienna is the farthest city from any depot, 680 km from Berlin, which makes it the obvious place
-for a fourth.
+Storing the depot as an attribute and coloring by it divides the map into three territories:
+
+```{python}
+served_by = {node: names(path)[0] for node, path in paths.items()}
+road_net.set_node_attrs("depot", served_by)
+road_net.plot(
+    layout="pos",
+    color_by="depot",
+    label_by="label",
+    node_size=10,
+    height=480,
+)
+```
+
+Paris serves the north-west, from Amsterdam and Cologne down to Lyon, Milan serves the Alps,
+Marseille, and Munich, and Berlin serves the east, including Frankfurt, which is 25 km closer to
+Berlin than to Paris. Vienna is the farthest city from any
+depot, 680 km from Berlin, which makes it the obvious place for a fourth.
 
 ## Between every pair
 
@@ -631,6 +687,13 @@ walkable = koenigsberg.eulerize()
 walkable.get_edge_df().filter(eulerize_added=True)
 ```
 
+Picking out the duplicates in a drawing shows the two bridges that the walk crosses twice:
+
+```{python}
+added = walkable.get_edge_df().filter(eulerize_added=True)["id"].to_list()
+walkable.plot(highlight_edges=added, label_by="label", seed=1, height=360)
+```
+
 ```{python}
 [walkable.get_label_from_id(node) for node in walkable.eulerian_circuit()]
 ```
@@ -649,12 +712,26 @@ path, so the route it returns may pass through places that aren't stops. Here a 
 Paris must visit Milan, Berlin, and Amsterdam:
 
 ```{python}
-tour = road_net.traveling_salesman(nodes=["Paris", "Milan", "Berlin", "Amsterdam"])
+stops = ["Paris", "Milan", "Berlin", "Amsterdam"]
+tour = road_net.traveling_salesman(nodes=stops)
 names(tour)
 ```
 
-The tour returns to Paris after passing through five other cities on the way. With `cycle=False`,
-the method returns a one-way route instead, by dropping the most expensive leg of the round trip.
+The tour returns to Paris after passing through five other cities on the way. In the drawing, the
+four stops are picked out in full and the cities passed through in pale, with an accent ring:
+
+```{python}
+road_net.plot(
+    layout="pos",
+    highlight={"accent": stops, "soft": tour},
+    label_by="label",
+    node_size=10,
+    height=480,
+)
+```
+
+With `cycle=False`, the method returns a one-way route instead, by dropping the most expensive leg
+of the round trip.
 
 The problem is hard to solve exactly, so the method uses heuristics that give good, but not always
 optimal, routes. The default for undirected graphs is Christofides' algorithm, which guarantees a
@@ -693,6 +770,34 @@ sorted(names(tree.get_node_ids())), tree.get_edge_df()["weight"].sum()
 The tree runs south from Paris through Lyon and Geneva to Milan, and from there through Munich and
 Prague to Vienna and Berlin, using 2540 km of road. That is far less than the 3700 km of the
 [minimum spanning tree](../reference/Graph.minimum_spanning_tree.qmd), which must reach every city.
+Both are subgraphs that keep the road network's edge IDs, so `highlight_edges=` can draw each one
+on the map, the Steiner tree on the left and the minimum spanning tree on the right:
+
+::: {layout-ncol="2"}
+```{python}
+road_net.plot(
+    layout="pos",
+    highlight_edges=tree.get_edge_df()["id"].to_list(),
+    label_by="label",
+    node_size=8,
+    width=340,
+    height=260,
+)
+```
+
+```{python}
+mst = road_net.minimum_spanning_tree()
+road_net.plot(
+    layout="pos",
+    highlight_edges=mst.get_edge_df()["id"].to_list(),
+    label_by="label",
+    node_size=8,
+    width=340,
+    height=260,
+)
+```
+:::
+
 The Steiner problem is hard to solve exactly, and the method's result is guaranteed to be no more
 than twice the optimal length. Here it isn't quite optimal: a tree through Frankfurt and Munich
 would use 2430 km. [`directed_steiner_tree()`](../reference/Graph.directed_steiner_tree.qmd) and
