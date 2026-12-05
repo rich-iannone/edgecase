@@ -11,6 +11,16 @@ import great_docs as gd
 gd.enable_tbl_preview(n_head=8, n_tail=3)
 ```
 
+```{python}
+#| echo: false
+# The viewer's code, once for the page's 3D plots (see Interactive plots)
+import edgecase as ec
+from IPython.display import HTML
+
+ec.set_runtime("none")
+HTML(ec.runtime_tags())
+```
+
 A graph can be written down as a matrix, and much of network analysis is linear algebra on that
 matrix. Eigenvector centrality, PageRank, spectral clustering, and the algebraic connectivity are
 all eigenvalue problems in disguise. This page shows how to get the standard matrices of a graph
@@ -239,6 +249,43 @@ factions = dict(karate.get_node_df().select("id", "faction").iter_rows())
 The first 18 members in the order are the administrator's faction and the last 16 the instructor's,
 without a single exception. Cutting the order at the sign change of the Fiedler vector is spectral
 bisection (see [Community detection](communities.qmd)).
+[`fiedler_vector()`](../reference/Graph.fiedler_vector.qmd) stores the vector in a node attribute,
+which `color_by=` draws with a diverging scale, positive entries red and negative ones blue, and
+near-zero ones pale. Beside it, the factions:
+
+::: {layout-ncol="2"}
+
+```{python}
+karate.fiedler_vector()
+karate.plot(
+    color_by="fiedler_vector",
+    color_scale="diverging",
+    color_midpoint=0,
+    legend=False,
+    label_by="label",
+    seed=1,
+    width=340,
+    height=300,
+)
+```
+
+```{python}
+karate.plot(
+    color_by="faction",
+    legend=False,
+    label_by="label",
+    seed=1,
+    width=340,
+    height=300,
+)
+```
+
+:::
+
+The palest members, those between the two sides, are the instructor's members `"2"`, `"13"`, and
+`"19"`. The order puts them all at the instructor's end, but the sign change falls one place late:
+member `"2"`'s entry, 0.023 from zero, has the sign of the administrator's members, so spectral
+bisection puts it on the administrator's side, 19 members against 15.
 
 ### Spectral layouts
 
@@ -257,6 +304,53 @@ shape of the underlying waves. Spectral layouts suit graphs with a regular, mesh
 On social networks, a few weakly attached nodes usually take up the extreme positions and squeeze
 the rest into the middle, so a force-directed layout is a better choice there (see
 [Layouts](layouts.qmd)).
+
+A third eigenvector gives a third coordinate. Stored with the other two in `pos`, the three draw
+the graph in 3D, where the viewer turns it with a drag (see
+[Interactive plots](interactive.qmd#in-3d)). The eigenvectors come from `laplacian_spectrum()`,
+whose `"vectors"` follow the order of its `"values"`, and whose `"nodes"` give the order of their
+entries:
+
+```{python}
+def spectral_3d(graph):
+    spectrum = graph.laplacian_spectrum(k=4)
+    coords = zip(*spectrum["vectors"][1:4])
+    pos = dict(zip(spectrum["nodes"], map(list, coords)))
+    return graph.set_node_attrs("pos", pos)
+
+
+box = spectral_3d(ec.Graph().add_grid_graph([4, 5, 6]))
+dodeca = spectral_3d(ec.Graph().add_named_graph("dodecahedral"))
+for graph in (box, dodeca):
+    values = graph.laplacian_spectrum(k=4)["values"][1:]
+    print([round(value, 4) for value in values])
+```
+
+On a 4×5×6 grid, the three smallest nonzero eigenvalues differ, and their eigenvectors are waves
+along the grid's three directions, the longest first, so the drawing recovers the box. On the
+dodecahedron, the smallest nonzero eigenvalue, 3 − √5, occurs three times, and its three
+eigenvectors place the corners as on the solid:
+
+::: {layout-ncol="2"}
+
+```{python}
+box.plot(
+    layout="pos",
+    show_labels=False,
+    node_size=7,
+    backend="viewer",
+    width=340,
+    height=300,
+)
+```
+
+```{python}
+dodeca.plot(
+    layout="pos", node_size=10, backend="viewer", width=340, height=300
+)
+```
+
+:::
 
 ## Random walks and diffusion
 
