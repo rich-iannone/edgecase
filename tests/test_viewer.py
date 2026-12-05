@@ -1779,7 +1779,8 @@ def test_the_viewer_reads_a_summarys_levels(tmp_path):
 # wanted most first; what each one's coming calls; each chunk as the host gave it; each block's
 # tooltips, which come with its chunk; and the members' table, which comes on its own
 _ASKED = """
-const { index, chunks, tips, members: table, fails } = JSON.parse(process.argv[2]);
+import { readFileSync } from "node:fs";
+const { index, chunks, tips, members: table, fails } = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const asked = [], waiting = new Map(), loads = [];
 const bytes = (text) => (text == null ? null : fromBase64(text).buffer);
 const host = { ask: (key) => new Promise((resolve, reject) => { asked.push(key); waiting.set(key, { resolve, reject }); }) };
@@ -1860,7 +1861,7 @@ def test_the_viewer_asks_the_host_for_the_levels_past_the_page(tmp_path, monkeyp
     }
     (tmp_path / "arg.json").write_text(json.dumps(arg))
     run = subprocess.run(
-        [NODE, script, (tmp_path / "arg.json").read_text()],
+        [NODE, script, tmp_path / "arg.json"],
         capture_output=True,
         text=True,
         check=True,
