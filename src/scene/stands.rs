@@ -81,7 +81,8 @@ fn cut(parent: &[u32], size: &[f64]) -> Vec<u8> {
     let mut cut = vec![0u8; len];
     let mut g = 0;
     while g < len {
-        if !(size[g] < STAND_BAND * STAND_PX) {
+        let small = size[g] < STAND_BAND * STAND_PX;
+        if !small {
             g += 1;
             continue;
         }
@@ -579,7 +580,8 @@ pub fn stand_in(scene: &mut Scene, mut s: Stand<'_>) -> PyResult<()> {
     };
     for j in 0..m {
         let (u, v) = (edges.src[j], edges.tgt[j]);
-        if !(opacity(j) > 0.0) || s.edge_hidden[j] || !shown[u] || !shown[v] {
+        let seen = opacity(j) > 0.0;
+        if !seen || s.edge_hidden[j] || !shown[u] || !shown[v] {
             continue;
         }
         let (iu, iv, ou, ov) = (d.inner(u), d.inner(v), d.outer(u), d.outer(v));
