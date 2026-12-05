@@ -8,6 +8,7 @@ import math
 import random
 import re
 import urllib.parse
+import urllib.request
 from collections import Counter
 from pathlib import Path
 
@@ -1523,7 +1524,9 @@ class TestHosted:
         index = header["levels"]
         # The top blocks drawn, each with its disc's radius in the scene
         tops = [(b, columns["r"][i]) for i, b in enumerate(index["top"]) if b is not None]
-        assert sorted(host.tops()) == pytest.approx(sorted(tops))
+        got, want = sorted(host.tops()), sorted(tops)
+        assert [b for b, _ in got] == [b for b, _ in want]
+        assert [r for _, r in got] == pytest.approx([r for _, r in want])
         # Each block's children blocks, with their discs' radii, as its chunk has them in its
         # disc's
         radius = dict(host.tops())
@@ -1678,8 +1681,9 @@ class TestHosted:
         monkeypatch.setattr(svg_renderer.webbrowser, "open", lambda url: urls.append(url) or True)
         past.show()
         (url,) = urls
-        page = Path(urllib.parse.urlparse(url).path)
-        assert page.name == "plot.html" and _host_spec(page.read_text())["path"] == "plot_files/"
+        page = Path(urllib.request.url2pathname(urllib.parse.urlparse(url).path))
+        text = page.read_text(encoding="utf-8")
+        assert page.name == "plot.html" and _host_spec(text)["path"] == "plot_files/"
         assert (page.parent / "plot_files" / "level-0.js").exists()
 
 
