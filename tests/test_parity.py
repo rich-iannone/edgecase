@@ -274,7 +274,11 @@ CASES = {
     "3d_flat": ("karate", {**KARATE, "show_labels": False, "dim": 3, "shade": False}, True),
     "3d_directed": ("looped", {"show_labels": False, "dim": 3}, True),
     "3d_labels": ("karate", {**KARATE, "dim": 3}, True),
-    "3d_many_labels": ("les_miserables", {"dim": 3}, True),
+    # The viewer measures its labels in the browser's font, and the static backends take a
+    # character's width as `labels::CHAR_W`: this layout chooses the same labels from fonts 20%
+    # narrower to 20% wider (with seed 1, a label beside a nearer node is in by less than a pixel
+    # in Linux's fonts, and out in macOS's)
+    "3d_many_labels": ("les_miserables", {"dim": 3, "seed": 4}, True),
     # Turned on a graph of 100,000 nodes, the groups far off each drawn as one stand-in, from the
     # camera as each backend has it; not as SVG, which can't tone its edges by the log of their
     # density as the others do, and here they are dense enough to show it
@@ -341,6 +345,9 @@ def draw(page, graph, kw, folder, svg=True):
     page.goto(html.as_uri())
     labels = kw.get("show_labels", True)
     page.wait_for_function(DRAWN, arg=labels, timeout=30_000)
+    # A summary's blocks open over some frames, more of them where the machine is busy
+    if kw.get("view", {}).get("open"):
+        page.wait_for_function(OPENED, timeout=30_000)
     if graph.count_nodes() > STAND_MIN:
         page.evaluate(WATCH)
         page.wait_for_function(STOOD, timeout=60_000)
@@ -544,7 +551,7 @@ def test_the_layout_tab_switches_between_2d_and_3d(page, tmp_path):
     assert args["dim"] == 3 and not set(kw) & set(args)
 
 
-OFF = "() => document.querySelector('ec-graph').viewer.legend.off()"
+TURNED_OFF = "() => document.querySelector('ec-graph').viewer.legend.off()"
 FILTERS = "() => document.querySelector('ec-graph').viewer.state.get('filters')"
 
 
@@ -562,17 +569,17 @@ def test_the_legends_line_of_more_shows_and_hides_the_rest(page, tmp_path):
     listed = ["z", "m", "a"] + [f"s{k:02}" for k in range(7)]
     rest = [f"s{k:02}" for k in range(7, 14)]
     page.click(".ec-key[data-rest]")
-    assert sorted(page.evaluate(OFF)) == list(range(12, 19))
+    assert sorted(page.evaluate(TURNED_OFF)) == list(range(12, 19))
     assert page.evaluate(FILTERS) == [{"attr": "kind", "of": "nodes", "values": listed + [None]}]
     page.click(".ec-key[data-rest]")
-    assert page.evaluate(OFF) == []
+    assert page.evaluate(TURNED_OFF) == []
     # A group listed turned off, with the rest on
     page.click('.ec-key[aria-label="m"]')
     values = [v for v in listed if v != "m"] + [None] + rest
     assert page.evaluate(FILTERS) == [{"attr": "kind", "of": "nodes", "values": values}]
     # The rest alone, with Alt, which the code writes as their values
     page.click(".ec-key[data-rest]", modifiers=["Alt"])
-    assert sorted(page.evaluate(OFF)) == list(range(1, 12))
+    assert sorted(page.evaluate(TURNED_OFF)) == list(range(1, 12))
     args = _run(page.evaluate(CODE), graph)
     assert args["filters"] == [{"attr": "kind", "of": "nodes", "values": rest}]
 
