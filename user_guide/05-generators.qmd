@@ -11,6 +11,16 @@ import great_docs as gd
 gd.enable_tbl_preview(n_head=8, n_tail=3)
 ```
 
+```{python}
+#| echo: false
+# The viewer's code, once for the page's 3D plots (see Interactive plots)
+import edgecase as ec
+from IPython.display import HTML
+
+ec.set_runtime("none")
+HTML(ec.runtime_tags())
+```
+
 Generators build graphs from a recipe instead of from data. A few parameters describe a whole
 family of graphs: a grid of a given size, a tree of a given depth, or a random network with a given
 number of nodes and a given chance of an edge between any two. Generated graphs are the standard
@@ -124,6 +134,93 @@ ec.Graph().add_named_graph("krackhardt kite").plot(label_by="id", node_size=12, 
 
 Names ignore case, and spaces or hyphens can stand in for underscores. The reference page lists
 every available name.
+
+The five Platonic solids are named graphs too, as their skeletons of corners and edges:
+`"tetrahedral"`, `"cubical"`, `"octahedral"`, `"dodecahedral"`, and `"icosahedral"`. A flat
+drawing hides a solid's shape, but with `dim=3` the force layout lays the graph out in three
+dimensions, where it finds the solid, and `backend="viewer"` draws it in the browser, where a drag
+turns it (see [Interactive plots](interactive.qmd#in-3d)). The dodecahedron and the icosahedron
+are duals, each with a corner for every face of the other: 20 corners of degree 3 against 12 of
+degree 5, and 30 edges each:
+
+::: {layout-ncol="2"}
+
+```{python}
+dodeca = ec.Graph().add_named_graph("dodecahedral")
+dodeca.plot(
+    dim=3, node_size=10, seed=1, backend="viewer", width=340, height=300
+)
+```
+
+```{python}
+icosa = ec.Graph().add_named_graph("icosahedral")
+icosa.plot(
+    dim=3, node_size=10, seed=1, backend="viewer", width=340, height=300
+)
+```
+
+:::
+
+Turned so that a face is toward you, each drawing shows the solid's own faces: pentagons, five
+corners around each, in one, and triangles in the other.
+
+### Grids, tori, and hypercubes
+
+`add_grid_graph()` builds a grid in any number of dimensions from a list of its sizes, and
+`periodic=True` joins each side to the opposite one, so that the grid wraps around. A grid of two
+dimensions that wraps around both ways is a torus, the surface of a ring, and every one of its
+nodes has four neighbors, where the corners of a grid that doesn't wrap have two. The layout
+spreads the graph across the plot, which shows the ring face on, and `view=` tilts the camera to
+50° (its `"pitch"`, 20° by default), so that the ring is seen at an angle:
+
+```{python}
+torus = ec.Graph().add_grid_graph([8, 24], periodic=True)
+torus.plot(
+    dim=3,
+    show_labels=False,
+    node_size=6,
+    seed=1,
+    view={"pitch": 50},
+    backend="viewer",
+    width=680,
+    height=400,
+)
+```
+
+`add_hypercube_graph(d)` builds the hypercube of dimension `d`, whose 2^*d*^ nodes are labelled by
+strings of `d` bits and joined when their labels differ in one bit. The 3-cube is the cube, and
+the 4-cube is two 3-cubes, the nodes whose labels start with 0 and those whose labels start with
+1, with their matching corners joined:
+
+::: {layout-ncol="2"}
+
+```{python}
+q3 = ec.Graph().add_hypercube_graph(3)
+q3.plot(
+    dim=3,
+    label_by="label",
+    node_size=10,
+    seed=1,
+    backend="viewer",
+    width=340,
+    height=300,
+)
+```
+
+```{python}
+q4 = ec.Graph().add_hypercube_graph(4)
+q4.plot(
+    dim=3,
+    label_by="label",
+    node_size=10,
+    seed=1,
+    backend="viewer",
+    width=340,
+    height=300,
+)
+```
+
+:::
 
 ### Every small graph
 
@@ -255,6 +352,42 @@ attribute, which `plot(layout="pos")` can use to draw the graph in its own space
 waxman = ec.Graph().add_waxman_graph(n=40, beta=0.6, alpha=0.15, seed=5)
 waxman.plot(layout="pos", show_labels=False, width=500, height=350)
 ```
+
+The spatial models other than `add_waxman_graph()` take `dim=` for the number of dimensions of
+their space, 2 by default. With `dim=3`, the nodes are placed in a cube and `pos` has three coordinates, which `layout="pos"`
+draws in 3D. `add_soft_random_geometric_graph()` joins two nodes within the radius with a
+probability that falls with their distance:
+
+```{python}
+cloud = ec.Graph().add_soft_random_geometric_graph(
+    n=120, radius=0.22, dim=3, seed=1
+)
+cloud.plot(
+    layout="pos",
+    show_labels=False,
+    node_size=6,
+    backend="viewer",
+    width=680,
+    height=400,
+)
+```
+
+The same number of nodes and the same radius in the square give a very different graph. The
+number of edges and of pieces, in the square and then in the cube:
+
+```{python}
+flat = ec.Graph().add_soft_random_geometric_graph(
+    n=120, radius=0.22, seed=1
+)
+[
+    (g.count_edges(), g.count_weakly_connected_components())
+    for g in (flat, cloud)
+]
+```
+
+A ball of radius 0.22 fills less than 5% of the cube, where a disc of that radius fills 15% of
+the square, so each node has fewer others within reach. In the square, 764 edges join the nodes
+into one piece; in the cube, 195 edges leave them in ten, which come apart as the drawing turns.
 
 Others grow a network one node at a time. `add_gn_graph()`, `add_gnr_graph()`, and
 `add_gnc_graph()` grow directed trees and networks, as citations or web links accumulate;
