@@ -136,13 +136,13 @@ pub fn open_levels<'py>(
             }
             eye = Some(sp.eye(target, yaw, pitch, zoom));
         }
-        (None, Some((cx, cy, zoom))) => {
-            if !(zoom.is_finite() && zoom > 0.0 && cx.is_finite() && cy.is_finite()) {
-                return Err(value_error(format!(
-                    "the camera is at a finite point with a zoom more than 0, not {:?}",
-                    (cx, cy, zoom)
-                )));
-            }
+        (None, Some((cx, cy, zoom)))
+            if !(zoom.is_finite() && zoom > 0.0 && cx.is_finite() && cy.is_finite()) =>
+        {
+            return Err(value_error(format!(
+                "the camera is at a finite point with a zoom more than 0, not {:?}",
+                (cx, cy, zoom)
+            )));
         }
         _ => {}
     }
