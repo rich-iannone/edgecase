@@ -11,6 +11,16 @@ import great_docs as gd
 gd.enable_tbl_preview(n_head=8, n_tail=3)
 ```
 
+```{python}
+#| echo: false
+# The viewer's code, once for the page's 3D plots (see Interactive plots)
+import edgecase as ec
+from IPython.display import HTML
+
+ec.set_runtime("none")
+HTML(ec.runtime_tags())
+```
+
 Most real networks are lumpy. Friends form circles, proteins form complexes, web pages cluster by
 topic, and scientists collaborate within fields. A *community* is a group of nodes that are more
 densely connected to one another than to the rest of the network, and *community detection* is
@@ -256,6 +266,51 @@ community structure. [Graph generators](generators.qmd) describes
 [`add_lfr_graph()`](../reference/Graph.add_lfr_graph.qmd), a more realistic benchmark with
 skewed degrees and community sizes.
 
+Drawn in 3D and colored by the planted groups, an easy case and a hard one look as different as
+the table says. The force layout places the four groups of `p_in = 0.5` at the corners of a
+tetrahedron, where a drag of the viewer turns them apart (see
+[Interactive plots](interactive.qmd#in-3d)), while at `p_in = 0.12` they are mixed through one
+ball, and no turn separates them:
+
+```{python}
+def planted_graph(p_in):
+    return ec.Graph().add_planted_partition_graph(
+        num_groups=4, group_size=50, p_in=p_in, p_out=0.05, seed=1
+    )
+```
+
+::: {layout-ncol="2"}
+
+```{python}
+planted_graph(0.5).plot(
+    dim=3,
+    color_by="community",
+    show_labels=False,
+    node_size=5,
+    seed=1,
+    view={"yaw": 75},
+    backend="viewer",
+    width=340,
+    height=300,
+)
+```
+
+```{python}
+planted_graph(0.12).plot(
+    dim=3,
+    color_by="community",
+    show_labels=False,
+    node_size=5,
+    seed=1,
+    view={"yaw": 75},
+    backend="viewer",
+    width=340,
+    height=300,
+)
+```
+
+:::
+
 ## Resolution
 
 Modularity has a preferred scale. On large networks it tends to merge small communities that
@@ -370,8 +425,23 @@ sorted(karate.greedy_source_expansion(34))
 ```
 
 The community grown from the administrator contains 17 members: 15 of the 18 members of the
-administrator's faction, and two of the instructor's, including their lieutenant (ID 3). A local method like this works on graphs too large to partition, since
-it only examines the neighborhood of the source.
+administrator's faction, and two of the instructor's, including their lieutenant (ID 3). Drawn
+with the administrator in full and the rest of the community pale with a ring, it is the
+administrator's side of the club without members `"24"`, `"25"`, and `"31"`, and with the
+instructor's members `"2"` and `"13"`:
+
+```{python}
+local = karate.greedy_source_expansion(34)
+karate.plot(
+    highlight={"accent": {34}, "soft": local - {34}},
+    label_by="label",
+    seed=4,
+    height=360,
+)
+```
+
+A local method like this works on graphs too large to partition, since it only examines the
+neighborhood of the source.
 
 ## Semi-supervised detection
 
