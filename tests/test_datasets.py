@@ -614,6 +614,268 @@ class TestLabeledClassics:
         assert society.average_degree() == 8.0
 
 
+class TestDatasetPages:
+    """The numbers quoted in the docstrings of the small datasets and the registry."""
+
+    def test_karate_club(self):
+        import polars as pl
+
+        import edgecase as ec
+
+        karate = ec.karate_club()
+        degrees = [karate.get_degree(n) for n in karate.get_node_ids()]
+        assert (max(degrees), min(degrees)) == (17, 1)
+        assert sum(degrees) / len(degrees) == pytest.approx(4.588, abs=1e-3)
+        assert karate.density() == pytest.approx(0.139, abs=1e-3)
+        assert karate.assortativity_degree() == pytest.approx(-0.476, abs=1e-3)
+        triangles = karate.count_triangles()
+        assert (len(karate.list_triangles()), max(triangles.values())) == (45, 18)
+        assert karate.average_clustering_coefficient() == pytest.approx(0.571, abs=1e-3)
+        assert karate.transitivity() == pytest.approx(0.256, abs=1e-3)
+        assert max(karate.coreness(return_dict=True).values()) == 4
+        leaders = karate.get_node_df().filter(pl.col("role") != "Member")
+        assert leaders.select("label", "role", "faction").rows() == [
+            ("0", "Instructor", 1),
+            ("33", "Administrator", 2),
+        ]
+
+        karate.cmty_louvain(resolution=0.5)
+        split = karate.get_node_df().group_by("faction", "cmty_louvain").len().sort("faction")
+        assert split.rows() == [(1, 0, 16), (2, 1, 18)]
+
+    def test_davis_southern_women(self):
+        import edgecase as ec
+
+        davis = ec.davis_southern_women()
+        assert (davis.count_nodes(), davis.count_edges(), davis.is_bipartite()) == (32, 89, True)
+        events = dict(davis.get_node_df().filter(bipartite=1).select("label", "degree").rows())
+        assert (events["E8"], events["E9"]) == (14, 12)
+        assert sorted(events.values())[-2:] == [12, 14]
+
+        women = davis.bipartite_projection(which=0)
+        assert (women.count_nodes(), women.count_edges()) == (18, 139)
+        assert 18 * 17 // 2 == 153
+        fewest = women.get_node_df().sort("degree").select("label", "degree").head(3)
+        assert fewest.rows() == [
+            ("Charlotte McDowd", 11),
+            ("Olivia Carleton", 12),
+            ("Flora Price", 12),
+        ]
+
+    def test_florentine_families(self):
+        import edgecase as ec
+
+        assert ec.florentine_families(ties="all").count_nodes() == 15
+        tops = {}
+        for ties in ["marriage", "business"]:
+            graph = ec.florentine_families(ties=ties)
+            scores = graph.betweenness_centrality(return_dict=True)
+            top = sorted(scores, key=scores.get, reverse=True)[:2]
+            tops[ties] = [(graph.get_label_from_id(n), round(scores[n], 3)) for n in top]
+        assert tops == {
+            "marriage": [("Medici", 0.522), ("Guadagni", 0.255)],
+            "business": [("Barbadori", 0.275), ("Medici", 0.264)],
+        }
+
+    def test_les_miserables(self):
+        import polars as pl
+
+        import edgecase as ec
+
+        les_mis = ec.les_miserables()
+        assert (les_mis.count_nodes(), les_mis.count_edges(), les_mis.is_weighted()) == (
+            77,
+            254,
+            True,
+        )
+        heaviest = (
+            les_mis.get_edge_df(labels=True)
+            .sort("weight", descending=True)
+            .select("source", "target", "weight")
+            .head(3)
+        )
+        assert [(frozenset(r[:2]), r[2]) for r in heaviest.rows()] == [
+            (frozenset(("Cosette", "Valjean")), 31),
+            (frozenset(("Marius", "Cosette")), 21),
+            (frozenset(("Marius", "Valjean")), 19),
+        ]
+
+        les_mis.cmty_louvain()
+        storylines = (
+            les_mis.get_node_df()
+            .sort("degree", descending=True)
+            .group_by("cmty_louvain", maintain_order=True)
+            .agg(pl.len(), pl.col("label").first())
+        )
+        assert storylines.select("label", "len").rows() == [
+            ("Valjean", 25),
+            ("Gavroche", 17),
+            ("Thenardier", 10),
+            ("Fantine", 9),
+            ("Myriel", 10),
+            ("Bamatabois", 6),
+        ]
+
+    def test_dolphins(self):
+        from collections import Counter
+
+        import edgecase as ec
+
+        dolphins = ec.dolphins().cmty_louvain(resolution=0.5).betweenness_centrality()
+        community = dolphins.get_node_attrs("cmty_louvain")
+        assert sorted(Counter(community.values()).values()) == [22, 40]
+        crossing = [
+            (u, v) for _, u, v in dolphins.get_edges_as_tuples() if community[u] != community[v]
+        ]
+        assert (len(crossing), dolphins.count_edges()) == (7, 159)
+
+        top = (
+            dolphins.get_node_df()
+            .sort("betweenness_centrality", descending=True)
+            .select("label", "cmty_louvain")
+            .head(4)
+        )
+        assert top["label"].to_list() == ["SN100", "Beescratch", "SN9", "SN4"]
+        sn100, beescratch = (dolphins.get_id_from_label(x) for x in ["SN100", "Beescratch"])
+        assert community[sn100] != community[beescratch]
+        for dolphin in (sn100, beescratch):
+            assert sum(dolphin in pair for pair in crossing) == 2
+
+    def test_polbooks(self):
+        import edgecase as ec
+
+        books = ec.polbooks()
+        leaning = books.get_node_attrs("leaning")
+        across = sum(
+            {leaning[u], leaning[v]} == {"liberal", "conservative"}
+            for _, u, v in books.get_edges_as_tuples()
+        )
+        assert (round(books.assortativity_nominal("leaning"), 3), across) == (0.723, 12)
+
+    def test_football(self):
+        import polars as pl
+
+        import edgecase as ec
+
+        football = ec.football().cmty_louvain()
+        nodes = football.get_node_df()
+        assert nodes["cmty_louvain"].n_unique() == 10
+        split = (
+            nodes.group_by("conference")
+            .agg(pl.col("cmty_louvain").n_unique().alias("communities"))
+            .filter(pl.col("communities") > 1)
+            .sort("conference")
+        )
+        assert split.rows() == [
+            ("Conference USA", 2),
+            ("Independents", 3),
+            ("Sun Belt", 2),
+            ("Western Athletic", 3),
+        ]
+        conferences = nodes["conference"].n_unique() - 1  # less the Independents
+        assert (conferences, conferences - (split.height - 1)) == (11, 8)
+
+        main = pl.col("conference").mode().first().over("cmty_louvain")
+        moved = (
+            nodes.with_columns(community=main)
+            .filter(
+                pl.col("conference") != pl.col("community"),
+                ~pl.col("conference").is_in(["Independents", "Sun Belt"]),
+            )
+            .select("label", "conference", "community")
+        )
+        assert moved.rows() == [
+            ("BoiseState", "Western Athletic", "Mountain West"),
+            ("LouisianaTech", "Western Athletic", "Southeastern"),
+            ("TexasChristian", "Conference USA", "Western Athletic"),
+        ]
+
+    def test_jazz(self):
+        from collections import Counter
+
+        import edgecase as ec
+
+        jazz = ec.jazz()
+        assert (jazz.count_nodes(), jazz.count_edges()) == (198, 2742)
+        assert jazz.get_node_df()["label"].to_list() == [str(i) for i in range(198)]
+        assert (round(jazz.transitivity(), 3), round(jazz.density(), 3)) == (0.52, 0.141)
+        assert round(jazz.average_clustering_coefficient(), 3) == 0.617
+        assert jazz.is_connected() and jazz.diameter() == 6
+        assert round(2 * jazz.count_edges() / jazz.count_nodes(), 2) == 27.70
+
+        sizes = Counter(jazz.cmty_louvain(return_dict=True).values())
+        assert sorted(sizes.values()) == [21, 58, 59, 60]
+
+    def test_celegans(self):
+        import edgecase as ec
+
+        celegans = ec.celegans()
+        assert (celegans.count_nodes(), celegans.count_edges()) == (453, 2040)
+        assert sum(celegans.count_loops().values()) == 15
+        assert celegans.is_connected()
+        assert round(2 * celegans.count_edges() / celegans.count_nodes(), 2) == 9.01
+        degrees = celegans.get_node_df().sort("degree", descending=True)
+        assert degrees["degree"].median() == 5.0
+        assert (degrees["degree"] >= 50).sum() == 13
+        assert degrees.select("label", "degree").head(3).rows() == [
+            ("185", 239),
+            ("146", 125),
+            ("407", 109),
+        ]
+
+    def test_celegans_neural(self):
+        import edgecase as ec
+
+        neural = ec.celegans_neural()
+        strongest = (
+            neural.get_edge_df(labels=True)
+            .select("source", "target", "weight")
+            .sort("weight", descending=True)
+            .head(3)
+        )
+        assert strongest.rows() == [("75", "71", 70), ("76", "72", 70), ("179", "198", 61)]
+        largest = max(neural.strongly_connected_components(), key=len)
+        in_degrees = [neural.get_in_degree(n) for n in neural.get_node_ids()]
+        assert (round(neural.reciprocity(), 3), len(largest), in_degrees.count(0)) == (
+            0.168,
+            239,
+            27,
+        )
+
+    def test_registry(self):
+        import polars as pl
+
+        import edgecase as ec
+
+        names = list_registered_datasets()
+        assert len(names) == 19
+        assert [n for n in names if not hasattr(ec, n)] == [
+            "karate",
+            "ca_hepph",
+            "ca_condmat",
+            "roadnet_pa",
+        ]
+        registry = pl.DataFrame([get_dataset_info(n) for n in names])
+        directed = registry.filter(directed=True)
+        assert directed.height == 7
+        assert directed.sort("nodes")["location"].to_list()[-2:] == ["remote", "remote"]
+        assert registry.filter(location="remote").height == 3
+        info = get_dataset_info("soc_livejournal")
+        assert (info["edges"], info["compressed_mb"]) == (68993773, 120)
+
+        # Other tests briefly write `test_*` files to the data directory
+        files = sorted(f for f in list_available_datasets() if not f.startswith("test_"))
+        assert len(files) == 16 and all(f.endswith(".mtx.gz") for f in files)
+        stems = [f.removesuffix(".mtx.gz") for f in files]
+        assert [s for s in stems if s not in names] == ["condmat", "physics"]
+
+        karate = load_dataset("karate")
+        assert karate.get_node_df().columns == ["id", "label", "type", "degree"]
+        assert "faction" in ec.karate_club().get_node_df().columns
+        assert load_dataset("celegans_neural", weighted=True).is_weighted()
+        assert not load_dataset("celegans_neural").is_weighted()
+
+
 class TestMatrixMarketSizeLine:
     """The size line is the first line after the comments, whatever its shape."""
 
