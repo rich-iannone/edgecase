@@ -11,6 +11,16 @@ import great_docs as gd
 gd.enable_tbl_preview(n_head=8, n_tail=3)
 ```
 
+```{python}
+#| echo: false
+# The viewer's code, once for the page's 3D plots (see Interactive plots)
+import edgecase as ec
+from IPython.display import HTML
+
+ec.set_runtime("none")
+HTML(ec.runtime_tags())
+```
+
 Many analyses start by turning one graph into another: extracting the part that matters, dropping
 edge directions, merging nodes that stand for the same thing, combining two data sources, or
 deriving a new kind of graph altogether, such as one whose nodes are the edges of the original.
@@ -89,8 +99,23 @@ ego.count_nodes(), ego.count_edges(), karate.ego_graph(34, radius=2).count_nodes
 ```
 
 The administrator has 17 friends, and with them a neighborhood of 18 members. Within two steps,
-the neighborhood grows to 24 of the club's 34 members. With `center=False`, the ego network leaves
-out the central node itself, which shows how the contacts are linked without it:
+the neighborhood grows to 24 of the club's 34 members. Drawn in the whole club, with
+`highlight=` picking out the administrator in full and the friends pale with a ring, the ego
+network takes in 15 of the other 17 members of the administrator's faction and two of the
+instructor's, members `"13"` and `"19"`:
+
+```{python}
+friends = set(karate.get_neighbors(34))
+karate.plot(
+    highlight={"accent": {34}, "soft": friends},
+    label_by="label",
+    seed=7,
+    height=360,
+)
+```
+
+With `center=False`, the ego network leaves out the central node itself, which shows how the
+contacts are linked without it:
 
 ```{python}
 alters = karate.ego_graph(34, center=False)
@@ -98,7 +123,8 @@ alters = karate.ego_graph(34, center=False)
 ```
 
 Without the administrator, 14 of the administrator's friends still form one group, while the other
-three know none of the rest. Those three depend on the administrator for any connection to the
+three, members `"9"`, `"13"`, and `"19"`, know none of the rest; two of them are the friends from
+the other faction. Those three depend on the administrator for any connection to the
 group, a position that the structural holes measures of [Centrality](centrality.qmd) quantify.
 On a directed graph, `mode=` chooses whether the neighborhood follows edges out of the node, into
 it, or both, and on a weighted graph the radius is a total edge weight rather than a number of
@@ -170,7 +196,47 @@ merged.count_nodes(), [merged.get_label_from_id(node) for node in merged.get_nei
 ```
 
 The merged Medici node has taken over the Tornabuoni's marriage tie to the Guadagni, while the
-tie to the Ridolfi, which both families had, appears only once. The edge between the two merged
+tie to the Ridolfi, which both families had, appears only once. The merged node keeps the Medici's
+attributes, so a layout stored in `pos` before the merge draws both graphs on the same map, the
+Tornabuoni's ties picked out before and the two that the Medici node has after:
+
+::: {layout-ncol="2"}
+
+```{python}
+florentine.layout_force(seed=2)
+merged = florentine.contract_nodes(
+    "Medici", "Tornabuoni", self_loops=False
+)
+family = dict(florentine.get_node_df().select("label", "id").iter_rows())
+florentine.plot(
+    layout="pos",
+    highlight_edges=[
+        (family["Tornabuoni"], family[other])
+        for other in ["Medici", "Ridolfi", "Guadagni"]
+    ],
+    label_by="label",
+    node_size=8,
+    width=340,
+    height=280,
+)
+```
+
+```{python}
+merged.plot(
+    layout="pos",
+    highlight_edges=[
+        (family["Medici"], family[other])
+        for other in ["Ridolfi", "Guadagni"]
+    ],
+    label_by="label",
+    node_size=8,
+    width=340,
+    height=280,
+)
+```
+
+:::
+ The edge between the two merged
 nodes would become a self-loop; `self_loops=False` drops it.
 [`contracted_edge()`](../reference/Graph.contracted_edge.qmd) does the same but requires the two
 nodes to be linked, and [`contract_nodes_multi()`](../reference/Graph.contract_nodes_multi.qmd)
@@ -364,12 +430,31 @@ cube = edge.cartesian_product(edge).cartesian_product(edge)
 ```
 
 The nodes of a product are labelled by their pairs of coordinates. A cycle times a path is a
-cylinder, a ring of rings:
+cylinder, three rings of eight nodes, each node linked to its match in the next ring. The force
+layout draws it as a tube even in 2D, but there the tube's near and far walls lie in one plane and
+cross. With `dim=3`, they lie at different depths, and the viewer turns the tube with a drag (see
+[Interactive plots](interactive.qmd#in-3d)):
+
+::: {layout-ncol="2"}
 
 ```{python}
-cylinder = ec.Graph().add_cycle_graph(n=8).cartesian_product(ec.Graph().add_path_graph(n=3))
-cylinder.plot(show_labels=False, seed=2, width=500, height=400)
+ring = ec.Graph().add_cycle_graph(n=8)
+cylinder = ring.cartesian_product(ec.Graph().add_path_graph(n=3))
+cylinder.plot(show_labels=False, seed=2, width=340, height=300)
 ```
+
+```{python}
+cylinder.plot(
+    dim=3,
+    show_labels=False,
+    seed=2,
+    backend="viewer",
+    width=340,
+    height=300,
+)
+```
+
+:::
 
 Products also model systems made of independent parts: the joint states of two machines, each of
 which changes state one step at a time, form the Cartesian product of their state graphs. The other
