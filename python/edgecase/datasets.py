@@ -283,16 +283,37 @@ def get_dataset_info(name: str) -> dict:
     dict
         Dataset metadata including nodes, edges, description, etc.
 
+    See Also
+    --------
+    list_registered_datasets : List the names the registry knows.
+    load_dataset : Load a registered dataset by name.
+    dolphins : The dataset looked up here, with the dolphins' names.
+
     Examples
     --------
-    ```python
-    from edgecase import get_dataset_info
+    The record for a bundled dataset gives its size, whether it is directed, and where it comes
+    from:
 
-    info = get_dataset_info("roadnet_pa")
+    ```{python}
+    import pprint
 
-    # Returns dataset metadata with nodes, edges, etc.
-    info
+    import edgecase as ec
+
+    print(pprint.pformat(ec.get_dataset_info("dolphins"), width=72))
     ```
+
+    Only the registry is read, so the size of a remote dataset can be checked before anything is
+    downloaded. The LiveJournal network has almost 69 million arcs:
+
+    ```{python}
+    info = ec.get_dataset_info("soc_livejournal")
+    print(f"{info['edges']:,} arcs, {info['compressed_mb']} MB to download")
+
+    info["location"]
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#the-dataset-registry) describes the registry and the
+    remote datasets.
     """
     # Remove .mtx extension if present
     name = name.replace(".mtx", "")
@@ -326,15 +347,41 @@ def list_registered_datasets() -> list[str]:
     list[str]
         List of registered dataset names
 
+    See Also
+    --------
+    get_dataset_info : Look up what the registry records about one dataset.
+    list_available_datasets : List the dataset files bundled with the package.
+    load_dataset : Load a registered dataset by name.
+
     Examples
     --------
-    ```python
-    from edgecase import list_registered_datasets, get_dataset_info
+    The registry knows 19 datasets. Most of their names are also the names of their loaders, but
+    not these four: `karate`, `ca_hepph` and `ca_condmat` are loaded by `karate_club()`,
+    `physics()` and `condmat()`, and `roadnet_pa` only by `load_dataset()`:
 
-    for name in list_registered_datasets():
-        info = get_dataset_info(name)
-        pass  # Iterates through registered datasets with their info
+    ```{python}
+    import edgecase as ec
+
+    names = ec.list_registered_datasets()
+    print(len(names))
+
+    [name for name in names if not hasattr(ec, name)]
     ```
+
+    With `get_dataset_info()`, the names make a table of the registry. Seven of the datasets are
+    directed, and the two largest of them are not bundled but downloaded on first use:
+
+    ```{python}
+    import polars as pl
+
+    registry = pl.DataFrame([ec.get_dataset_info(name) for name in names])
+    directed = registry.filter(directed=True)
+
+    directed.select("name", "nodes", "edges", "location")
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#the-dataset-registry) describes the registry and the
+    remote datasets.
     """
     return list(DATASET_REGISTRY.keys())
 
@@ -497,10 +544,44 @@ def list_available_datasets() -> list[str]:
     """
     List all available dataset files in the data directory.
 
+    These are the datasets bundled with the package. The remote ones aren't included, even once
+    they are downloaded and cached.
+
     Returns
     -------
     list[str]
-        List of dataset filenames
+        List of dataset filenames, in no particular order
+
+    See Also
+    --------
+    list_registered_datasets : List the datasets the registry records.
+    load_dataset : Load a dataset by its registered name or by its file's.
+
+    Examples
+    --------
+    Sixteen datasets are bundled with the package, as gzipped Matrix Market files:
+
+    ```{python}
+    import edgecase as ec
+
+    files = sorted(ec.list_available_datasets())
+    print(len(files))
+
+    files[:3]
+    ```
+
+    A file's name without `.mtx.gz` also loads with `load_dataset()`. Two of them differ from the
+    names the datasets are registered under, `ca_condmat` and `ca_hepph`:
+
+    ```{python}
+    registered = ec.list_registered_datasets()
+    stems = [file.removesuffix(".mtx.gz") for file in files]
+
+    [stem for stem in stems if stem not in registered]
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#the-dataset-registry) describes the registry and the
+    bundled files.
     """
     if not DATA_DIR.exists():
         return []
@@ -519,20 +600,21 @@ def karate_club() -> Graph:
 
     Network Properties:
 
-    - 34 nodes (club members)
-    - 78 edges (friendships)
+    - 34 nodes (club members, labeled `"0"` to `"33"`; `"0"` is Mr. Hi, the instructor, and
+      `"33"` is John A., the administrator)
+    - 78 edges (friendships), 10 of them between the two factions
     - Undirected, unweighted
     - Density: 0.139
-    - 2 communities (corresponding to the actual club split)
+    - 2 factions (the actual split of the club)
 
     Network Metrics:
 
-    - Degree: max=17, min=1, avg=4.588
-    - Assortativity: -0.476 (not yet implemented)
-    - Triangles: 135 total, 3.97 avg per node, 18 max (not yet implemented)
-    - Clustering coefficient: 0.571 (average) ✓ implemented
-    - Transitivity (fraction of closed triangles): 0.256 (not yet implemented)
-    - Maximum k-core: 5 (currently reports 4)
+    - Degree: max 17, min 1, average 4.588
+    - Degree assortativity: -0.476
+    - Triangles: 45, with at most 18 at one member
+    - Average clustering coefficient: 0.571
+    - Transitivity (fraction of closed triads): 0.256
+    - Maximum k-core: 4
 
     Node Attributes:
 
@@ -544,65 +626,61 @@ def karate_club() -> Graph:
     Graph
         The karate club network
 
-    Examples
+    See Also
     --------
-    ```python
-    from edgecase import karate_club
-
-    # Load the dataset
-    G = karate_club()
-
-    # Returns 34 nodes, 78 edges
-    G.count_nodes(), G.count_edges()
-
-    # Check basic metrics
-    n = G.count_nodes()
-    e = G.count_edges()
-    density = e / (n * (n - 1) / 2)
-
-    # Returns approximately 0.139
-    density
-
-    # Access node attributes by label
-    node_id = G.get_id_from_label("0")
-    node = G.get_node(node_id)
-
-    # Returns 1 (Mr. Hi's faction)
-    node.attributes['faction']
-
-    # Analyze community structure
-    communities = G.cmty_louvain(return_dict=True)
-    num_communities = len(set(communities.values()))
-
-    # Returns number of detected communities
-    num_communities
-
-    # Find most central members
-    betweenness = G.betweenness_centrality(return_dict=True)
-    top_nodes = sorted(betweenness.items(), key=lambda x: x[1], reverse=True)[:3]
-    for node_id, score in top_nodes:
-        label = G.get_label_from_id(node_id)
-        pass  # Iterates through top 3 nodes with centrality scores
-
-    # Check k-core decomposition
-    coreness = G.coreness(return_dict=True)
-    max_core = max(coreness.values())
-
-    # Returns the maximum k-core value
-    max_core
-
-    # Analyze clustering
-    avg_clustering = G.average_clustering_coefficient()
-
-    # Returns approximately 0.571
-    avg_clustering
-    ```
+    football : Another network whose known groups community detection should find.
+    polbooks : Two sides again, from co-purchases rather than friendships.
+    Graph.cmty_louvain : Find the factions, and smaller groups within them.
+    Graph.assortativity_degree : Why the club's hubs are linked to its least connected members.
 
     Notes
     -----
+    Zachary, W. W. (1977). An information flow model for conflict and fission in small groups.
+    *Journal of Anthropological Research*, 33(4), 452-473.
+
     This is one of the most well-studied networks in social network analysis. The network split
     prediction problem has been validated multiple times, and the dataset serves as a standard
     benchmark for community detection algorithms.
+
+    Examples
+    --------
+    Load the club, and look at its two leaders. `faction` records the side each member took in
+    the split, `1` for the instructor's and `2` for the administrator's:
+
+    ```{python}
+    import edgecase as ec
+    import polars as pl
+
+    karate = ec.karate_club()
+    print(karate.count_nodes(), karate.count_edges(), karate.is_directed())
+
+    karate.get_node_df().filter(pl.col("role") != "Member")
+    ```
+
+    The friendships alone are enough to predict the split. Louvain, set with `resolution=0.5` to
+    look for a few large communities, finds two, and counting members by faction and community
+    shows that each community is one faction, member for member:
+
+    ```{python}
+    karate.cmty_louvain(resolution=0.5)
+
+    (
+        karate.get_node_df()
+        .group_by("faction", "cmty_louvain")
+        .len()
+        .sort("faction")
+    )
+    ```
+
+    Colored by faction, the instructor (`"0"`) and the administrator (`"33"`) are the hubs of
+    their sides, and only 10 of the 78 friendships cross between them:
+
+    ```{python}
+    karate.plot(color_by="faction", label_by="label", seed=1)
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#the-classic-networks) lists the other classic networks
+    and the idea each is the standard example of.
     """
 
     # Node data with factions (1 = Mr. Hi's faction, 2 = John A.'s faction)
@@ -790,30 +868,59 @@ def davis_southern_women() -> Graph:
     Graph
         The Davis Southern Women network
 
-    Examples
+    See Also
     --------
-    ```python
-    from edgecase import davis_southern_women
-
-    G = davis_southern_women()
-
-    # Returns (32, 89)
-    G.count_nodes(), G.count_edges()
-
-    # Returns 8 (the events Evelyn Jefferson attended)
-    G.get_degree("Evelyn Jefferson")
-
-    # Project onto the women: two women are linked when they attended the same event
-    women = G.bipartite_projection(which=0)
-
-    # Returns 18
-    women.count_nodes()
-    ```
+    florentine_families : Another classic network of social ties, with two kinds of tie.
+    Graph.bipartite_projection : Link the women who met, weighted by the events they shared.
+    Graph.layout_bipartite : Lay the women and the events out in two columns.
+    Graph.bipartite_degree_centrality : Degree measured against the size of the other side.
 
     Notes
     -----
     Davis, A., Gardner, B. B. and Gardner, M. R. (1941). *Deep South: A Social Anthropological
     Study of Caste and Class*. University of Chicago Press.
+
+    Examples
+    --------
+    Load the network. The `bipartite` attribute says which side each node is on, `0` for the 18
+    women and `1` for the 14 events, and a node's degree is the number of events a woman went to,
+    or the number of women at an event:
+
+    ```{python}
+    import edgecase as ec
+    import polars as pl
+
+    davis = ec.davis_southern_women()
+    print(davis.count_nodes(), davis.count_edges(), davis.is_bipartite())
+
+    nodes = davis.get_node_df().select("label", "bipartite", "degree")
+    pl.concat([nodes.head(3), nodes.tail(3)])
+    ```
+
+    Projected onto the women, two women are linked when they went to an event together. The
+    biggest events, E8 with 14 of the women and E9 with 12, bring nearly everyone together, so 139
+    of the 153 pairs met. Even Charlotte McDowd, who met the fewest, met 11 of the 17 others:
+
+    ```{python}
+    women = davis.bipartite_projection(which=0)
+    print(women.count_nodes(), women.count_edges())
+
+    women.get_node_df().sort("degree").select("label", "degree").head(3)
+    ```
+
+    Drawn in two columns, the women on the left and the events on the right:
+
+    ```{python}
+    women = nodes.filter(bipartite=0)["label"].to_list()
+
+    davis.layout_bipartite(nodes=women, aspect_ratio=0.75).plot(
+        layout="pos", color_by="bipartite", label_by="label",
+        node_size=10, height=640,
+    )
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#the-classic-networks) projects the network onto the
+    women and finds the pairs who met most often.
     """
     attended = {
         "Evelyn Jefferson": [1, 2, 3, 4, 5, 6, 8, 9],
@@ -921,23 +1028,12 @@ def florentine_families(ties: str = "marriage") -> Graph:
     Graph
         The Florentine families network
 
-    Examples
+    See Also
     --------
-    ```python
-    from edgecase import florentine_families
-
-    G = florentine_families()
-
-    # Returns (15, 20)
-    G.count_nodes(), G.count_edges()
-
-    # Returns 'Medici' (the family with the highest betweenness centrality)
-    scores = G.betweenness_centrality(return_dict=True)
-    G.get_label_from_id(max(scores, key=scores.get))
-
-    # Both kinds of ties, with `rel` saying which
-    florentine_families(ties="all")
-    ```
+    davis_southern_women : Another classic network of social ties, two-mode.
+    karate_club : A classic network with a known split.
+    Graph.betweenness_centrality : The Medici's betweenness, against the other families'.
+    Graph.constraint : How few of the Medici's partners were tied to each other.
 
     Notes
     -----
@@ -945,6 +1041,46 @@ def florentine_families(ties: str = "marriage") -> Graph:
     1400-1434. *American Journal of Sociology*, 98(6), 1259-1319. The edges here follow
     Breiger, R. L. and Pattison, P. E. (1986). Cumulated social roles: The duality of persons
     and their algebras. *Social Networks*, 8(3), 215-256.
+
+    Examples
+    --------
+    With `ties="all"`, the network holds both kinds of tie, one edge per pair of families, and
+    `rel` says which kind it is:
+
+    ```{python}
+    import edgecase as ec
+
+    families = ec.florentine_families(ties="all")
+    print(
+        families.count_nodes(), families.count_edges(), families.is_directed()
+    )
+
+    families.get_edge_df(labels=True).select("source", "target", "rel").head()
+    ```
+
+    The Medici's power came from marriage. Their betweenness in the marriage network is twice that
+    of the next family, but in business they are second, just behind the Barbadori:
+
+    ```{python}
+    for ties in ["marriage", "business"]:
+        graph = ec.florentine_families(ties=ties)
+        scores = graph.betweenness_centrality(return_dict=True)
+        top = sorted(scores, key=scores.get, reverse=True)[:2]
+        names = [graph.get_label_from_id(n) for n in top]
+        print(ties, names, [round(scores[n], 3) for n in top])
+    ```
+
+    Both networks together, with the edges colored by kind of tie:
+
+    ```{python}
+    families.plot(
+        edge_color_by="rel", edge_width=3, edge_opacity=0.9, label_by="label",
+        seed=1,
+    )
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#the-classic-networks) ranks the families by their
+    betweenness in the marriage network.
     """
     if ties not in ("marriage", "business", "all"):
         raise ValueError(f"ties must be 'marriage', 'business' or 'all', not {ties!r}")
@@ -1068,27 +1204,68 @@ def les_miserables() -> Graph:
     Graph
         The Les Misérables coappearance network
 
-    Examples
+    See Also
     --------
-    ```python
-    from edgecase import les_miserables
-
-    G = les_miserables()
-
-    # Returns (77, 254)
-    G.count_nodes(), G.count_edges()
-
-    # Returns 36 (Valjean has the most coappearing characters)
-    G.get_degree("Valjean")
-
-    # Weighted communities
-    communities = G.cmty_louvain(return_dict=True)
-    ```
+    dolphins : Another network whose communities tell a story.
+    Graph.cmty_louvain : Find the storylines, with the weights.
+    Graph.pagerank : Rank the characters by their coappearances.
+    Graph.coreness : The tightly knit students at the barricade.
 
     Notes
     -----
     Knuth, D. E. (1993). *The Stanford GraphBase: A Platform for Combinatorial Computing*.
     Addison-Wesley.
+
+    Examples
+    --------
+    Load the network. Its nodes carry only the characters' names, and the edge weights count the
+    chapters two characters share. Cosette and Valjean share the most, 31:
+
+    ```{python}
+    import edgecase as ec
+    import polars as pl
+
+    les_mis = ec.les_miserables()
+    print(les_mis.count_nodes(), les_mis.count_edges(), les_mis.is_weighted())
+
+    (
+        les_mis.get_edge_df(labels=True)
+        .select("source", "target", "weight")
+        .sort("weight", descending=True)
+        .head(3)
+    )
+    ```
+
+    Weighted Louvain finds the novel's storylines. Listing each community with its size and its
+    best-connected character, the largest is Valjean's, then the students at the barricade with
+    Gavroche, the Thénardiers and their gang, Fantine's circle, Bishop Myriel's household, and the
+    six characters at the trial of Champmathieu:
+
+    ```{python}
+    les_mis.cmty_louvain()
+
+    (
+        les_mis.get_node_df()
+        .sort("degree", descending=True)
+        .group_by("cmty_louvain", maintain_order=True)
+        .agg(
+            pl.len().alias("characters"),
+            pl.col("label").first().alias("lead"),
+        )
+    )
+    ```
+
+    Colored by community, with each edge as wide as the chapters it stands for:
+
+    ```{python}
+    les_mis.plot(
+        color_by="cmty_louvain", edge_width_by="weight", label_by="label",
+        seed=2,
+    )
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#the-classic-networks) draws the communities with the
+    nodes sized by degree.
     """
     edges = []
     for entry in _LES_MISERABLES.replace("\n", ",").split(","):
@@ -1351,19 +1528,12 @@ def dolphins() -> Graph:
     Graph
         The dolphin social network
 
-    Examples
+    See Also
     --------
-    ```python
-    from edgecase import dolphins
-
-    G = dolphins()
-
-    # Returns (62, 159)
-    G.count_nodes(), G.count_edges()
-
-    # Returns 12, the most of any dolphin
-    G.get_degree("Grin")
-    ```
+    karate_club : Another community that split in two, with the split recorded.
+    les_miserables : Another network whose communities tell a story.
+    Graph.cmty_louvain : Find the two groups of dolphins.
+    Graph.betweenness_centrality : The dolphins that sit between the groups.
 
     Notes
     -----
@@ -1373,6 +1543,50 @@ def dolphins() -> Graph:
 
     The source data doesn't record which side of the split each dolphin joined, so there's no
     ground-truth attribute.
+
+    Examples
+    --------
+    Load the network. Its nodes carry only the dolphins' names, since the data doesn't record which
+    side of the split each dolphin took:
+
+    ```{python}
+    import edgecase as ec
+
+    dolphins = ec.dolphins()
+    print(
+        dolphins.count_nodes(), dolphins.count_edges(), dolphins.is_directed()
+    )
+
+    dolphins.get_node_df().head(3)
+    ```
+
+    Louvain with `resolution=0.5`, set to look for a few large communities, finds two, of 22 and 40
+    dolphins, and only 7 of the 159 associations cross between them. The two dolphins with the
+    highest betweenness, SN100 and Beescratch, are on either side of the boundary, with two of those
+    7 each:
+
+    ```{python}
+    dolphins.cmty_louvain(resolution=0.5).betweenness_centrality()
+
+    (
+        dolphins.get_node_df()
+        .sort("betweenness_centrality", descending=True)
+        .select("label", "cmty_louvain", "betweenness_centrality")
+        .head(4)
+    )
+    ```
+
+    Colored by community, with the associations that cross between them in gray:
+
+    ```{python}
+    dolphins.plot(
+        color_by="cmty_louvain", edge_color_by="cmty_louvain",
+        label_by="label", seed=1,
+    )
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#choosing-a-dataset) suggests which classic network to
+    start with for each kind of method.
     """
     nodes = [(name, {}) for name in _DOLPHINS.split()]
     return _named_mtx_graph(
@@ -1425,22 +1639,12 @@ def football() -> Graph:
     Graph
         The college football network
 
-    Examples
+    See Also
     --------
-    ```python
-    from edgecase import football
-
-    G = football()
-
-    # Returns (115, 613)
-    G.count_nodes(), G.count_edges()
-
-    # Returns 'Big Ten'
-    G.get_node_attrs("conference")[G.get_id_from_label("Michigan")]
-
-    # Communities, to compare with the conferences
-    G.cmty_louvain()
-    ```
+    polbooks : Another network with a known grouping to recover.
+    karate_club : A network with two known groups.
+    Graph.cmty_leiden : Find the conferences, community by community.
+    Graph.cmty_louvain : Find the conferences, with modularity.
 
     Notes
     -----
@@ -1451,6 +1655,70 @@ def football() -> Graph:
     2001 season rather than 2000, so a few teams are listed in a conference they joined a year
     later, and some detected communities disagree with the conferences for that reason. The data
     is kept as published, which is the version other libraries ship.
+
+    Examples
+    --------
+    Load the network. `conference` is each team's conference, or `"Independents"`:
+
+    ```{python}
+    import edgecase as ec
+    import polars as pl
+
+    football = ec.football()
+    print(
+        football.count_nodes(), football.count_edges(), football.is_directed()
+    )
+
+    football.get_node_df().head(3)
+    ```
+
+    Teams play most of their games within their conference, so Louvain should find the
+    conferences. It finds 10 communities, and 8 of the 11 conferences each fall into a single
+    one. Listing the conferences that are split:
+
+    ```{python}
+    football.cmty_louvain()
+
+    (
+        football.get_node_df()
+        .group_by("conference")
+        .agg(pl.col("cmty_louvain").n_unique().alias("communities"))
+        .filter(pl.col("communities") > 1)
+        .sort("conference")
+    )
+    ```
+
+    The Independents belong to no conference, so they are spread over the communities of the teams
+    they played. The others are split because the games are from 2000 but the conferences are those
+    of 2001 (see the Notes). The Sun Belt only began playing football in 2001, and three teams
+    changed conference that year: Texas Christian left the Western Athletic, Boise State came from
+    the Big West and Louisiana Tech had been independent. Each is in the community of the teams it
+    played:
+
+    ```{python}
+    main = pl.col("conference").mode().first().over("cmty_louvain")
+
+    (
+        football.get_node_df()
+        .with_columns(community=main)
+        .filter(
+            pl.col("conference") != pl.col("community"),
+            ~pl.col("conference").is_in(["Independents", "Sun Belt"]),
+        )
+        .select("label", "conference", "community")
+    )
+    ```
+
+    Colored by conference, the conferences are the clusters of the drawing:
+
+    ```{python}
+    football.plot(
+        color_by="conference", palette="Paired", show_labels=False, seed=1
+    )
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#the-classic-networks) lists the other networks with a
+    known grouping of their nodes.
     """
     nodes = []
     for entry in _FOOTBALL_TEAMS.replace("\n", " ").split(","):
@@ -1489,25 +1757,56 @@ def polbooks() -> Graph:
     Graph
         The political books co-purchasing network
 
-    Examples
+    See Also
     --------
-    ```python
-    from edgecase import polbooks
-
-    G = polbooks()
-
-    # Returns (105, 441)
-    G.count_nodes(), G.count_edges()
-
-    # Returns about 0.72: books are mostly bought with books of the same leaning
-    G.assortativity_nominal("leaning")
-    ```
+    karate_club : Another network that falls into two sides.
+    football : Another network with a known grouping to recover.
+    Graph.assortativity_nominal : How strongly the books keep to their own leaning.
+    Graph.attribute_mixing_matrix : The links within and between the leanings.
 
     Notes
     -----
     Krebs, V. (2004). Books about US politics. Unpublished; see http://www.orgnet.com/.
     The leanings are Mark Newman's, from Newman, M. E. J. (2006). Modularity and community
     structure in networks. *Proceedings of the National Academy of Sciences*, 103(23), 8577-8582.
+
+    Examples
+    --------
+    Load the network. `leaning` is Mark Newman's label for each book:
+
+    ```{python}
+    import edgecase as ec
+
+    books = ec.polbooks()
+    print(books.count_nodes(), books.count_edges(), books.is_directed())
+
+    books.get_node_df().head(3)
+    ```
+
+    Buyers mostly stay on their own side. The assortativity of the leanings is 0.723, and only 12
+    of the 441 links join a liberal book to a conservative one:
+
+    ```{python}
+    leaning = books.get_node_attrs("leaning")
+    across = sum(
+        {leaning[u], leaning[v]} == {"liberal", "conservative"}
+        for _, u, v in books.get_edges_as_tuples()
+    )
+
+    round(books.assortativity_nominal("leaning"), 3), across
+    ```
+
+    Colored by leaning, the liberal and conservative books form two clusters, with most of the
+    neutral books between them:
+
+    ```{python}
+    books.plot(
+        color_by="leaning", edge_color_by="leaning", show_labels=False, seed=1
+    )
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#the-classic-networks) explains what an assortativity of
+    0.72 means for community detection.
     """
     leanings = {"l": "liberal", "n": "neutral", "c": "conservative"}
     nodes = []
@@ -1527,21 +1826,63 @@ def jazz() -> Graph:
 
     Network Properties:
 
-    - Nodes: 198 (bands)
-    - Edges: 2,742 (bands that shared a musician)
-    - Directed: No
-    - Weighted: No
-    - Avg degree: 27.70
+    - 198 nodes (bands, labeled `"0"` to `"197"`, each one less than its number in the source file)
+    - 2,742 edges (bands that shared a musician)
+    - Undirected, unweighted
+    - Average degree: 27.70
+    - Connected, with a diameter of 6
+
+    It's a highly clustered network: the transitivity is 0.52 and the average clustering
+    coefficient 0.617.
 
     Returns
     -------
     Graph
         The jazz bands network
 
+    See Also
+    --------
+    celegans : Another network distributed as a numbered edge list.
+    les_miserables : Another network of who appeared with whom, of characters and weighted.
+    Graph.transitivity : How often two of a band's partners shared a musician too.
+    Graph.cmty_louvain : Find the groups of bands.
+
     Notes
     -----
-    This is a highly clustered network with small-world properties.
-    Good for testing clustering algorithms and visualization.
+    Gleiser, P. M. and Danon, L. (2003). Community structure in jazz. *Advances in Complex
+    Systems*, 6(4), 565-573.
+
+    Examples
+    --------
+    Load the network. The bands are labeled by their numbers in the source file, less one:
+
+    ```{python}
+    import edgecase as ec
+
+    jazz = ec.jazz()
+    print(jazz.count_nodes(), jazz.count_edges(), jazz.is_directed())
+
+    jazz.get_node_df().head(3)
+    ```
+
+    Bands that shared a musician with the same band often shared one with each other. The
+    transitivity is 0.52, almost four times the density of 0.141, which is the chance that two
+    bands picked at random shared a musician:
+
+    ```{python}
+    round(jazz.transitivity(), 3), round(jazz.density(), 3)
+    ```
+
+    Louvain finds four communities, three of about 60 bands and one of 21:
+
+    ```{python}
+    jazz.cmty_louvain().plot(
+        color_by="cmty_louvain", show_labels=False, seed=1
+    )
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#networks-from-data-repositories) lists the other
+    networks from public collections.
     """
     return _load_dataset_from_file(
         "jazz.mtx",
@@ -1555,26 +1896,72 @@ def celegans() -> Graph:
     """
     C. Elegans metabolic network.
 
-    Metabolic network of the nematode worm Caenorhabditis elegans. Nodes represent metabolites,
-    edges represent metabolic reactions.
+    Metabolic network of the nematode worm *Caenorhabditis elegans*. Nodes represent metabolites,
+    edges represent metabolic reactions. It's a different network from the worm's neural network,
+    `celegans_neural()`.
 
     Network Properties:
 
-    - Nodes: 453
-    - Edges: 2,040
-    - Directed: No
-    - Weighted: No
-    - Avg degree: 9.01
+    - 453 nodes (metabolites, labeled `"0"` to `"452"`, each one less than its number in the
+      source file)
+    - 2,040 edges, 15 of them loops, so 2,025 between distinct metabolites
+    - Undirected, unweighted
+    - Average degree: 9.01
+    - Connected
 
     Returns
     -------
     Graph
         C. elegans metabolic network
 
+    See Also
+    --------
+    celegans_neural : The same worm's neural network.
+    jazz : Another network distributed as a numbered edge list.
+    Graph.degree_distribution : Count the metabolites by degree.
+    Graph.simplify : Drop the 15 loops.
+
     Notes
     -----
-    This metabolic network shows the biochemical pathways in C. elegans.
-    Different from the neural network version.
+    Duch, J. and Arenas, A. (2005). Community detection in complex networks using extremal
+    optimization. *Physical Review E*, 72(2), 027104. The data are from Jeong, H., Tombor, B.,
+    Albert, R., Oltvai, Z. N. and Barabási, A.-L. (2000). The large-scale organization of metabolic
+    networks. *Nature*, 407(6804), 651-654.
+
+    Examples
+    --------
+    Load the network. The metabolites are labeled by their numbers in the source file, less one,
+    and 15 of the edges are loops:
+
+    ```{python}
+    import edgecase as ec
+
+    celegans = ec.celegans()
+    print(
+        celegans.count_nodes(), celegans.count_edges(), celegans.is_directed()
+    )
+
+    sum(celegans.count_loops().values())
+    ```
+
+    Most metabolites take part in a few reactions, but a few hubs take part in many. The median
+    degree is 5, while 13 metabolites have a degree of 50 or more, and the largest has 239:
+
+    ```{python}
+    degrees = celegans.get_node_df().sort("degree", descending=True)
+    print(degrees["degree"].median(), (degrees["degree"] >= 50).sum())
+
+    degrees.select("label", "degree").head(3)
+    ```
+
+    Sized by degree, the hubs stand out at the center:
+
+    ```{python}
+    celegans.plot(size_by="degree", show_labels=False, seed=1)
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#networks-from-data-repositories) lists the other
+    networks from public collections, and how to simplify those that aren't simple.
     """
     return _load_dataset_from_file(
         "celegans.mtx",
@@ -1628,19 +2015,12 @@ def celegans_neural() -> Graph:
     Graph
         The C. elegans neural network
 
-    Examples
+    See Also
     --------
-    ```python
-    from edgecase import celegans_neural
-
-    G = celegans_neural()
-
-    # Returns (297, 2345)
-    G.count_nodes(), G.count_edges()
-
-    # Returns about 0.17: few connections run both ways
-    G.reciprocity()
-    ```
+    celegans : The same worm's metabolic network.
+    Graph.reciprocity : The share of connections that run both ways.
+    Graph.strongly_connected_components : The neurons that can reach each other.
+    Graph.triadic_census : Count the patterns of connection among three neurons.
 
     Notes
     -----
@@ -1652,6 +2032,47 @@ def celegans_neural() -> Graph:
     *Nature*, 393(6684), 440-442.
 
     Not to be confused with `celegans()`, the worm's metabolic network.
+
+    Examples
+    --------
+    Load the network. Each arc is a connection from one neuron to another, weighted by its
+    strength, and the strongest, at 70, link neuron 75 to 71 and 76 to 72:
+
+    ```{python}
+    import edgecase as ec
+
+    neural = ec.celegans_neural()
+    print(neural.count_nodes(), neural.count_edges(), neural.is_directed())
+
+    (
+        neural.get_edge_df(labels=True)
+        .select("source", "target", "weight")
+        .sort("weight", descending=True)
+        .head(3)
+    )
+    ```
+
+    Signals mostly run one way. Only 0.168 of the arcs are reciprocated, and 239 of the 297
+    neurons can reach each other; the rest are outside that strongly connected component, among
+    them 27 neurons that no arc reaches:
+
+    ```{python}
+    largest = max(neural.strongly_connected_components(), key=len)
+    in_degrees = [neural.get_in_degree(n) for n in neural.get_node_ids()]
+
+    round(neural.reciprocity(), 3), len(largest), in_degrees.count(0)
+    ```
+
+    Drawn with each arc as wide as its weight and each neuron sized by its degree:
+
+    ```{python}
+    neural.plot(
+        edge_width_by="weight", size_by="degree", show_labels=False, seed=1
+    )
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#choosing-a-dataset) suggests this network for directed,
+    weighted methods.
     """
     nodes = [(neuron, {}) for neuron in _CELEGANS_NEURAL.split()]
     return _named_mtx_graph(
@@ -2097,12 +2518,52 @@ def load_dataset(name: str, directed: bool = None, weighted: bool = False) -> Gr
     Graph
         The loaded graph
 
+    Raises
+    ------
+    RuntimeError
+        If a remote dataset isn't cached yet and `EDGECASE_NO_DOWNLOAD=1` is set, or if its
+        download fails.
+    FileNotFoundError
+        If no bundled or cached file has the name.
+
+    See Also
+    --------
+    list_registered_datasets : List the names that load with the registry's metadata.
+    get_dataset_info : Look up a dataset before loading it.
+    karate_club : Load the karate club with the members' factions and roles.
+
     Notes
     -----
-    Small datasets (<100KB) are bundled with the package. Larger datasets
-    are automatically downloaded on first use from GitHub releases and cached
-    at ~/.cache/edgecase/datasets/. Set EDGECASE_NO_DOWNLOAD=1 to disable
-    auto-download.
+    Sixteen datasets are bundled with the package, as gzipped Matrix Market files (see
+    `list_available_datasets()`). The three remote ones, `roadnet_pa`, `web_google` and
+    `soc_livejournal`, are downloaded on first use from the project's GitHub releases and cached
+    in `~/.cache/edgecase/datasets/`. Set `EDGECASE_NO_DOWNLOAD=1` to turn the download off.
+
+    Examples
+    --------
+    A registered dataset loads under its registry name. Only the file is read, so the karate club
+    comes without the `faction` and `role` that `karate_club()` adds:
+
+    ```{python}
+    import edgecase as ec
+
+    karate = ec.load_dataset("karate")
+    print(karate.get_graph_name(), karate.count_nodes(), karate.count_edges())
+
+    print(karate.get_node_df().columns)
+    ec.karate_club().get_node_df().columns
+    ```
+
+    Weights are dropped unless `weighted=True`. The neural network of *C. elegans* records the
+    strength of each connection, which `celegans_neural()` keeps:
+
+    ```{python}
+    neural = ec.load_dataset("celegans_neural", weighted=True)
+    neural.is_weighted(), ec.load_dataset("celegans_neural").is_weighted()
+    ```
+
+    [Datasets](../user-guide/datasets.qmd#loading-a-dataset) shows the other ways to load the
+    datasets.
     """
     # Remove .mtx extension if present to check registry
     name_key = name.replace(".mtx", "")
