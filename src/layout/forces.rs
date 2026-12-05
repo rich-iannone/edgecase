@@ -227,7 +227,7 @@ impl<const D: usize> Tree<D> {
     /// The sums and masses of `parts` (each with its least rank), the one of the greatest rank
     /// first
     fn sum_of(mut parts: Vec<(u32, [f64; D], f64)>) -> ([f64; D], f64) {
-        parts.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        parts.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
         let (mut sum, mut mass) = ([0.0; D], 0.0);
         for (_, s, m) in parts {
             for d in 0..D {
