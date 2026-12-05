@@ -11,6 +11,16 @@ import great_docs as gd
 gd.enable_tbl_preview(n_head=8, n_tail=3)
 ```
 
+```{python}
+#| echo: false
+# The viewer's code, once for the page's 3D plots (see Interactive plots)
+import edgecase as ec
+from IPython.display import HTML
+
+ec.set_runtime("none")
+HTML(ec.runtime_tags())
+```
+
 Networks are one of the main ways of organizing molecular data. Proteins that bind each other form
 protein–protein interaction networks, genes whose expression rises and falls together form
 co-expression networks, and genes linked to the diseases they cause form gene–disease networks. The
@@ -288,6 +298,31 @@ fifteen genes, it holds five of the six hidden disease genes, and only four gene
 to the disease. `max_size=` limits the size of the module, three times the number of seeds by
 default, and `min_score=` stops the growth when no candidate has more than the given share of its
 interactions in the module.
+
+Drawn in 3D and colored by pathway, with the six seeds in full and the nine genes the module
+added pale with a ring, the module is one connected group. Most of it lies together in DNA repair,
+and it reaches into the cell cycle through the seed `G046` and the hidden `G052`, which are
+partners of each other and of `G012` and `G023`. A drag turns the drawing (see [Interactive
+plots](interactive.qmd#in-3d)), and hovering over a gene names it:
+
+```{python}
+ppi.plot(
+    dim=3,
+    color_by="pathway",
+    palette="Set2",
+    highlight={"accent": set(seeds), "soft": set(module) - set(seeds)},
+    show_labels=False,
+    node_size=6,
+    seed=1,
+    backend="viewer",
+    width=680,
+    height=400,
+)
+```
+
+The hidden gene that the module misses, `G022`, has three partners in it but eleven in all, a
+share of 0.27, while `G069`, in apoptosis, joins with one of its two: the measure that keeps the
+hubs out also favors a gene with few partners over a well-connected one that belongs.
 
 [`subgraph_enrichment()`](../reference/Graph.subgraph_enrichment.qmd) tests whether a set of nodes
 holds more nodes of a category than chance would give. It treats the network as an urn: of the 180
