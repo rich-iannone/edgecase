@@ -470,8 +470,25 @@ predicted = karate.label_propagation({1: 0, 34: 1}, return_dict=True)
 sum(predicted[node] != karate.get_node(node).attributes["faction"] - 1 for node in predicted)
 ```
 
-Only one of the 34 members ends up on the wrong side. Unlike the `cmty_*` methods, this is a
-classification method: the labels come from you, and the graph only decides how far they spread.
+Only one of the 34 members ends up on the wrong side: member `"2"` (ID 3), of the instructor's
+faction, whose ten friends are split evenly between the two. Coloring the club by the predicted
+side, with that member picked out, shows it in the administrator's color, on the boundary between
+the two sides:
+
+```{python}
+names = ["instructor", "administrator"]
+karate.set_node_attrs(
+    "side", {node: names[side] for node, side in predicted.items()}
+)
+karate.plot(
+    color_by="side",
+    highlight={"accent": 3, "soft": set(predicted) - {3}},
+    label_by="label", seed=4,
+)
+```
+
+Unlike the `cmty_*` methods, this is a classification method: the labels come from you, and the
+graph only decides how far they spread.
 
 ## Working with the results
 
