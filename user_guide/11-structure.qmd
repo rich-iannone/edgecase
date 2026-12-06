@@ -322,8 +322,26 @@ len(karate.find_cliques()), karate.maximum_clique()
 ```
 
 The karate club has 36 maximal cliques, and the largest has five members: the instructor and four
-of their closest friends. Finding the largest clique is a hard problem in general, but it is fast
-on sparse real networks. [`node_clique_number()`](../reference/Graph.node_clique_number.qmd) gives
+of their closest friends. Drawing the friendships of the densest subgraph lightly and those of the
+clique strongly shows how the two relate: the densest subgraph spans both factions, from the
+instructor's circle to the administrator's, and the clique sits at the instructor's end of it:
+
+```{python}
+from itertools import combinations
+
+clique = list(combinations(karate.maximum_clique(), 2))
+inside = [
+    edge
+    for edge, u, v in karate.get_edges_as_tuples()
+    if u in members and v in members
+]
+karate.plot(
+    highlight_edges={"accent": clique, "soft": inside},
+    label_by="label", seed=4,
+)
+```
+
+Finding the largest clique is a hard problem in general, but it is fast on sparse real networks. [`node_clique_number()`](../reference/Graph.node_clique_number.qmd) gives
 the size of the largest clique containing each node, and
 [`enumerate_all_cliques()`](../reference/Graph.enumerate_all_cliques.qmd) lists every clique,
 maximal or not.
