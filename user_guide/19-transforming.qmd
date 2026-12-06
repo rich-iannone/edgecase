@@ -100,7 +100,7 @@ ego.count_nodes(), ego.count_edges(), karate.ego_graph(34, radius=2).count_nodes
 
 The administrator has 17 friends, and with them a neighborhood of 18 members. Within two steps,
 the neighborhood grows to 24 of the club's 34 members. Drawn in the whole club, with
-`highlight=` picking out the administrator in full and the friends pale with a ring, the ego
+`highlight=` picking out the administrator in full and the friends faded, with a ring, the ego
 network takes in 15 of the other 17 members of the administrator's faction and two of the
 instructor's, members `"13"` and `"19"`:
 
