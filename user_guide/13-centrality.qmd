@@ -305,9 +305,16 @@ joins the instructor to member `"31"`, who belongs to the other faction:
 
 ```{python}
 karate.edge_betweenness_centrality()
-top_edge = karate.get_edge_df().sort("edge_betweenness_centrality", descending=True).row(0, named=True)
+top_edge = (
+    karate.get_edge_df()
+    .sort("edge_betweenness_centrality", descending=True)
+    .row(0, named=True)
+)
 [
-    (karate.get_label_from_id(top_edge[end]), karate.get_node(top_edge[end]).attributes["faction"])
+    (
+        karate.get_label_from_id(top_edge[end]),
+        karate.get_node(top_edge[end]).attributes["faction"],
+    )
     for end in ("source", "target")
 ]
 ```
