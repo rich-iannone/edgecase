@@ -248,11 +248,12 @@ Taken as lengths, the co-occurrence counts route shortest paths through the char
 few scenes. The usual remedy is to invert the weights, so that strong ties become short:
 
 ```{python}
+edges = miserables.get_edge_df().iter_rows(named=True)
 miserables.set_edge_attrs(
-    "weight",
-    {edge["id"]: 1 / edge["weight"] for edge in miserables.get_edge_df().iter_rows(named=True)},
+    "weight", {edge["id"]: 1 / edge["weight"] for edge in edges}
 )
-top_five(miserables, miserables.betweenness_centrality(return_dict=True))
+as_strengths = miserables.betweenness_centrality(return_dict=True)
+top_five(miserables, as_strengths)
 ```
 
 Valjean still comes first, but Marius, Fantine, and the student Courfeyrac, whose strong ties bind
