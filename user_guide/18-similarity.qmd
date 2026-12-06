@@ -395,7 +395,29 @@ petersen.is_isomorphic(kneser), pairs
 ```
 
 Each of the Kneser graph's nodes is labelled by its pair, so the mapping shows which pair each node
-of the Petersen graph corresponds to. Both methods take `node_attr=` and `edge_attr=`, which
+of the Petersen graph corresponds to. Drawn with its nodes around a circle, the Kneser graph looks
+nothing like the familiar pentagon and star. Placing each pair where its Petersen node sits in a
+shell layout, as the mapping directs, brings the picture back:
+
+```{python}
+petersen.layout_shell(nlist=[[6, 7, 8, 9, 10], [1, 2, 3, 4, 5]], rotate=0)
+pos = petersen.get_node_attrs("pos")
+kneser.set_node_attrs(
+    "pos", {image: pos[node] for node, image in mapping.items()}
+)
+```
+
+::: {layout-ncol="2"}
+```{python}
+kneser.plot(layout="circular", label_by="label", width=340, height=340)
+```
+
+```{python}
+kneser.plot(layout="pos", label_by="label", width=340, height=340)
+```
+:::
+
+Both methods take `node_attr=` and `edge_attr=`, which
 require matched nodes and edges to agree on the given attributes. That turns the question into
 whether two labelled structures, such as two molecules with atom types, are the same.
 
