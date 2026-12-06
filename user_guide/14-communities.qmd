@@ -441,7 +441,7 @@ sorted(karate.greedy_source_expansion(34))
 
 The community grown from the administrator contains 17 members: 15 of the 18 members of the
 administrator's faction, and two of the instructor's, including their lieutenant (ID 3). Drawn
-with the administrator in full and the rest of the community pale with a ring, it is the
+with the administrator in full and the rest of the community faded, with a ring, it is the
 administrator's side of the club without members `"24"`, `"25"`, and `"31"`, and with the
 instructor's members `"2"` and `"13"`:
 
