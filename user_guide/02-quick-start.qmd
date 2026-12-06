@@ -166,6 +166,20 @@ carrying over into the next operation:
 karate.clear_selection().count_selected_nodes()
 ```
 
+## Explore it
+
+With `backend="viewer"`, `plot()` draws the same arguments in the interactive viewer instead.
+Here `highlight=` takes the name of the `hub` attribute and picks out the three hubs, the two
+leaders and member `"32"`. Drag the drawing to pan, zoom with the buttons in its corner, hover over
+a member to see its attributes, `hub` among them, and find one by label with the search beside the
+zoom buttons:
+
+```{python}
+karate.plot(highlight="hub", label_by="label", seed=4, backend="viewer")
+```
+
+[Interactive plots](interactive.qmd) covers the viewer's other controls.
+
 ## Query it
 
 For questions about the *shape* of connections, EdgeCase reads a subset of Cypher, the query
