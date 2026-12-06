@@ -337,7 +337,13 @@ messy.plot(label_by="label", width=340, height=240, seed=1)
 
 [`which_multiple()`](../reference/Graph.which_multiple.qmd) returns the IDs of the parallel edges
 and [`which_loops()`](../reference/Graph.which_loops.qmd) the IDs of the self-loops, which helps to
-inspect them before removing anything. Three methods do the removal:
+inspect them before removing anything:
+
+```{python}
+messy.which_multiple(), messy.which_loops()
+```
+
+Three methods do the removal:
 
 - [`remove_selfloops()`](../reference/Graph.remove_selfloops.qmd) deletes every self-loop.
 - [`remove_duplicate_edges()`](../reference/Graph.remove_duplicate_edges.qmd) keeps the first edge
