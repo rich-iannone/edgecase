@@ -419,9 +419,9 @@ dolphins.plot(color_by="cmty_louvain", palette="Set2", label_by="seed", seed=3)
 ```
 
 Nodes labelled `D` are among the five of highest degree, nodes labelled `V` were chosen by VoteRank,
-and nodes labelled `DV` by both. Three of the five hubs lie in the same community, in teal, and the
-other two in the neighboring orange community, so their cascades overlap. VoteRank keeps two of the
-hubs but places two of its seeds in the blue community at the lower right, which none of the hubs
+and nodes labelled `DV` by both. Three of the five hubs lie in the same community, in green, and the
+other two in the neighboring pink community, so their cascades overlap. VoteRank keeps two of the
+hubs but places two of its seeds in the orange community at the right, which none of the hubs
 belong to. Its seeds lie in three communities, and those of the greedy search in four. The greedy
 search reaches a similar spread with different seeds on different runs, since many seed sets do
 almost equally well; its result is an estimate, and different values of `seed=` can give different
