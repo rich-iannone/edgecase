@@ -300,7 +300,7 @@ default, and `min_score=` stops the growth when no candidate has more than the g
 interactions in the module.
 
 Drawn in 3D and colored by pathway, with the six seeds in full and the nine genes the module
-added pale with a ring, the module is one connected group. Most of it lies together in DNA repair,
+added faded, with a ring, the module is one connected group. Most of it lies together in DNA repair,
 and it reaches into the cell cycle through the seed `G046` and the hidden `G052`, which are
 partners of each other and of `G012` and `G023`. A drag turns the drawing (see [Interactive
 plots](interactive.qmd#in-3d)), and hovering over a gene names it:
