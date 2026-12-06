@@ -490,8 +490,39 @@ named_edges(shipping).with_columns(
 The cheapest route, through the south warehouse and across to the north (2 + 1 + 2 = 5 per unit),
 is used to its limit of five units. The direct route through the north warehouse, at 6 per unit,
 takes the next seven, until the link from north to market is full, and the last three units go by
-the most expensive route, through the south warehouse directly. Without `demand=`, the method
-sends as much as the network can carry, and finds the cheapest way of doing so.
+the most expensive route, through the south warehouse directly. Drawn with each link as wide as
+its flow, and labeled by its flow, capacity, and cost per unit, the two full links are the ones
+labeled 5/5 and 12/12:
+
+```{python}
+shipping.set_node_attrs(
+    "pos",
+    [[0, 1], [2, 2], [2, 0], [4, 1]],
+    nodes=["plant", "north", "south", "market"],
+)
+shipping.set_edge_attrs("flow", flows)
+ship_df = shipping.get_edge_df()
+shipping.set_edge_attrs(
+    "shipped",
+    {
+        e["id"]: f"{e['flow']:g}/{e['capacity']} at {e['cost']}"
+        for e in ship_df.iter_rows(named=True)
+    },
+)
+shipping.plot(
+    layout="pos",
+    label_by="label",
+    edge_label_by="shipped",
+    edge_width_by="flow",
+    edge_width=3,
+    node_size=12,
+    width=600,
+    height=300,
+)
+```
+
+Without `demand=`, the method sends as much as the network can carry, and finds the cheapest way
+of doing so.
 
 ## Spanning trees
 
