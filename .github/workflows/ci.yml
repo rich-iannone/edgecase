@@ -122,7 +122,11 @@ jobs:
         run: python -m pip install "$(ls dist/*.whl)[test]"
 
       - name: Run the tests
-        run: python -m pytest -q -n auto tests --ignore=tests/benchmarks -p no:cacheprovider
+        run: python -m pytest -q -n auto -m "not serial" tests --ignore=tests/benchmarks -p no:cacheprovider
+
+      # The timed tests, alone on the machine
+      - name: Run the serial tests
+        run: python -m pytest -q -m serial tests --ignore=tests/benchmarks -p no:cacheprovider
 
       - name: Smoke-test the benchmarks
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
@@ -161,6 +165,61 @@ jobs:
         env:
           EDGECASE_PARITY_REQUIRED: "1"
           EDGECASE_PARITY_OUT: parity-out
+
+      # TEMPORARY, to remove once `3d_stand_ins` passes here: its viewer page, the hashes of it
+      # and of the PNG, the GL limits and extensions, and the counts of the stand-in scene, kept
+      # in parity-out/diag to set beside a run where the viewer matches the PNG
+      - name: Diagnose 3d_stand_ins
+        if: always()
+        run: |
+          python - parity-out/diag <<'EOF'
+          import functools, hashlib, json, sys
+          from pathlib import Path
+
+          sys.path.insert(0, "tests")
+          import test_parity as tp
+          from edgecase import svg_renderer
+          from playwright import sync_api
+
+          GL = """() => {
+            const gl = document.createElement("canvas").getContext("webgl2"), info = gl.getExtension("WEBGL_debug_renderer_info");
+            const names = ["MAX_TEXTURE_SIZE", "MAX_VERTEX_TEXTURE_IMAGE_UNITS", "MAX_TEXTURE_IMAGE_UNITS", "MAX_DRAW_BUFFERS",
+              "MAX_VERTEX_ATTRIBS", "MAX_VARYING_VECTORS", "MAX_ELEMENTS_VERTICES", "MAX_ELEMENTS_INDICES", "MAX_VIEWPORT_DIMS"];
+            const limits = Object.fromEntries(names.map((k) => [k, Array.from([gl.getParameter(gl[k])]).flat().map(Number)]));
+            return { renderer: info && gl.getParameter(info.UNMASKED_RENDERER_WEBGL), version: gl.getParameter(gl.VERSION),
+              precision: ["VERTEX_SHADER", "FRAGMENT_SHADER"].map((s) => { const p = gl.getShaderPrecisionFormat(gl[s], gl.HIGH_FLOAT); return [p.rangeMin, p.rangeMax, p.precision]; }),
+              limits, extensions: gl.getSupportedExtensions() };
+          }"""
+          SCENE = """() => {
+            const v = document.querySelector("ec-graph").viewer, s = v.opening.scene(), out = {};
+            for (const [k, x] of Object.entries(s ?? {})) {
+              if (x == null || typeof x === "boolean" || typeof x === "number") out[k] = x;
+              else if (ArrayBuffer.isView(x) || Array.isArray(x)) {
+                const a = Array.from(x), num = a.filter((y) => typeof y === "number");
+                const counts = {};
+                if (num.length && num.every(Number.isInteger) && new Set(num).size <= 8) for (const y of num) counts[y] = (counts[y] ?? 0) + 1;
+                out[k] = { length: a.length, sum: num.reduce((p, q) => p + q, 0), counts };
+              }
+            }
+            return out;
+          }"""
+
+          folder = Path(sys.argv[1]).resolve()
+          folder.mkdir(parents=True, exist_ok=True)
+          svg_renderer.plot_png = functools.partial(svg_renderer.plot_png, palette=False)
+          graph, kw, _ = tp.CASES["3d_stand_ins"]
+          with sync_api.sync_playwright() as p:
+              page = p.chromium.launch(args=tp.FLAGS).new_page(
+                  viewport={"width": tp.WIDTH + 60, "height": tp.HEIGHT + 60}, device_scale_factor=tp.SCALE
+              )
+              images, _ = tp.draw(page, tp.GRAPHS[graph](), kw, folder, svg=False)
+              found = {"scene": page.evaluate(SCENE), "gl": page.evaluate(GL)}
+          (folder / "viewer.png").write_bytes(images["viewer"])
+          (folder / "page.html").unlink()
+          found["sha256"] = {f: hashlib.sha256((folder / f).read_bytes()).hexdigest() for f in ("viewer.html", "plot.png")}
+          (folder / "found.json").write_text(json.dumps(found, indent=1))
+          print(json.dumps(found, indent=1))
+          EOF
 
       # Each comparison's numbers, and the images of a failure
       - name: Keep the results
@@ -203,7 +262,10 @@ jobs:
           python -m pip list
 
       - name: Run the tests
-        run: python -m pytest -q -n auto tests --ignore=tests/benchmarks -p no:cacheprovider
+        run: python -m pytest -q -n auto -m "not serial" tests --ignore=tests/benchmarks -p no:cacheprovider
+
+      - name: Run the serial tests
+        run: python -m pytest -q -m serial tests --ignore=tests/benchmarks -p no:cacheprovider
 
   sdist:
     name: Source distribution
