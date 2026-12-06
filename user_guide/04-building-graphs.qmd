@@ -124,7 +124,15 @@ lab.get_node_df()
 ```
 
 Einstein was created without a type or any other attributes, which can be set afterwards with
-the methods in [Node and edge data](node-and-edge-data.qmd).
+the methods in [Node and edge data](node-and-edge-data.qmd). Drawn with each node colored by its
+type and each edge labelled with its `rel`, he is the one node in gray, with no value for the type:
+
+```{python}
+lab.plot(
+    color_by="type", edge_label_by="rel", label_by="label",
+    width=500, height=280, seed=1,
+)
+```
 
 ### Many at once
 
