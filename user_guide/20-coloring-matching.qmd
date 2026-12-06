@@ -635,7 +635,24 @@ is_planar, witness.count_nodes(), witness.count_edges(), witness.get_node_df()["
 
 The Petersen graph is not planar. The witness has six nodes of degree three, which are the two
 groups of three in the second pattern, and three nodes of degree two that lie on the subdivided
-edges. Finding the witness reruns the test once for each edge, so it is slower than the plain
+edges. The plot picks out the witness's edges and colors its nodes by their degree in it:
+
+```{python}
+in_witness = witness.get_node_df()
+petersen.set_node_attrs(
+    "witness_degree", dict(zip(in_witness["id"], in_witness["degree"]))
+)
+petersen.layout_shell(nlist=[[6, 7, 8, 9, 10], [1, 2, 3, 4, 5]], rotate=0)
+petersen.plot(
+    layout="pos", color_by="witness_degree", label_by="label",
+    highlight_edges=[(u, v) for _, u, v in witness.get_edges_as_tuples()],
+    width=400, height=360,
+)
+```
+
+The witness is the whole graph except node 1. Its three neighbors, 2, 5, and 6, are left with two
+edges each, and the other six nodes form the two groups: each of 3, 9, and 10 is linked to each
+of 4, 7, and 8, directly or through one of the three. Finding the witness reruns the test once for each edge, so it is slower than the plain
 check; [`is_planar()`](../reference/Graph.is_planar.qmd) gives only the answer.
 [`layout_planar()`](../reference/Graph.layout_planar.qmd) computes positions with no crossings
 for a planar graph (see [Layouts](layouts.qmd)).
