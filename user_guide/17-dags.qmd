@@ -108,6 +108,26 @@ broken = ec.Graph.from_edges(depends_on + [("painting", "plumbing")], directed=T
 broken.is_dag(), [[broken.get_label_from_id(i) for i in cycle] for cycle in broken.simple_cycles()]
 ```
 
+Drawn in the house's layout, with the loop's edges picked out, the mistaken edge runs from the
+painting back to the plumbing and closes a loop through the insulation and the drywall. A short
+helper copies the house's positions to another graph of the same tasks:
+
+```{python}
+def house_layout(graph):
+    table = house.get_node_df()
+    graph.set_node_attrs(
+        "pos", table["pos"].to_list(), nodes=table["label"].to_list()
+    )
+    return graph
+
+
+loop = [broken.get_label_from_id(i) for i in broken.simple_cycles()[0]]
+house_layout(broken).plot(
+    layout="pos", highlight_edges=list(zip(loop, loop[1:] + loop[:1])),
+    label_by="label", node_size=10, width=700, height=300,
+)
+```
+
 [`simple_cycles()`](../reference/Graph.simple_cycles.qmd) finds the offending loop, and
 [`minimum_feedback_edge_set()`](../reference/Graph.minimum_feedback_edge_set.qmd) finds the
 fewest (or, on a weighted graph, the lightest) edges whose removal would break every cycle. For a
