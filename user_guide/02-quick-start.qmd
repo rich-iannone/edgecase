@@ -134,7 +134,9 @@ karate.get_node_df().group_by("cmty_louvain").len().sort("cmty_louvain")
 makes the structure plain to see, and a fixed `seed=` makes the layout the same on every run:
 
 ```{python}
-karate.plot(color_by="cmty_louvain", size_by="pagerank", label_by="label", seed=7)
+karate.plot(
+    color_by="cmty_louvain", size_by="pagerank", label_by="label", seed=4
+)
 ```
 
 Edges inside a community take its color, while edges between communities are drawn in a neutral
