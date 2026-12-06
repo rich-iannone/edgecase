@@ -265,6 +265,41 @@ Each classic model explains a different feature of real networks:
 | Random regular | `add_random_regular_graph()` | every node with the same degree, otherwise random |
 | Random trees | `add_random_labeled_tree()`, `add_random_powerlaw_tree()`, `add_random_lobster()` | trees drawn at random |
 
+Three of them at the same size, 50 nodes and about 100 edges, look quite different. Drawn with
+each node sized by its degree, the Erdős–Rényi graph (left) is an even tangle, the Watts–Strogatz
+graph (center) is still visibly the ring it was rewired from, with a few shortcuts across it, and
+the Barabási–Albert graph (right) has two hubs, of 16 and 14 edges, among many nodes with two or
+three:
+
+```{python}
+ba = ec.Graph().add_pa_graph(n=50, m=2, seed=1)
+er = ec.Graph().add_gnm_graph(n=50, m=ba.count_edges(), seed=1)
+ws = ec.Graph().add_smallworld_graph(n=50, k=4, p=0.1, seed=1)
+```
+
+::: {layout-ncol="3"}
+```{python}
+er.plot(
+    size_by="degree", node_size=3, show_labels=False,
+    width=220, height=220, seed=1,
+)
+```
+
+```{python}
+ws.plot(
+    size_by="degree", node_size=3, show_labels=False,
+    width=220, height=220, seed=1,
+)
+```
+
+```{python}
+ba.plot(
+    size_by="degree", node_size=3, show_labels=False,
+    width=220, height=220, seed=1,
+)
+```
+:::
+
 The difference between the models shows up clearly in their degree distributions. A preferential
 attachment graph grows by adding nodes that link preferentially to nodes that already have many
 links, which produces hubs far larger than anything an Erdős–Rényi graph of the same size and
