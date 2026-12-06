@@ -149,6 +149,19 @@ they form the center, but only the instructor minimizes the *total* distance to 
 karate.center(), karate.barycenter()
 ```
 
+Picking out the center lightly and the barycenter strongly shows where they lie. The center sits
+on the instructor's side of the club and toward the middle: six of its eight members belong to the
+instructor's faction, and the administrator, four steps from the farthest member, isn't among
+them:
+
+```{python}
+center = set(karate.center())
+karate.plot(
+    highlight={"accent": karate.barycenter(), "soft": center},
+    label_by="label", seed=4,
+)
+```
+
 The center and the barycenter answer slightly different questions. The center minimizes the
 worst case, so it's the right place for something that must reach everyone, such as a fire
 station. The barycenter minimizes the average, so it suits something that everyone uses, such as a
