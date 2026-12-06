@@ -302,8 +302,9 @@ Selections are also the starting point for *traversals*, which move a selection 
 the graph: from a set of nodes to their neighbors, to the edges between them, and so on.
 [Traversals](traversals.qmd) covers them.
 
-`plot()` doesn't draw the selection itself. To highlight selected nodes in a drawing, store a flag
-with `set_node_attrs_ws()` and color by it:
+`plot()` doesn't draw the selection itself. To pick out selected nodes in a drawing, store a flag
+with `set_node_attrs_ws()` and pass its name to `highlight=`, which picks out the nodes that have
+the flag and grays the rest:
 
 ```{python}
 (
