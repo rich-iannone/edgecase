@@ -298,6 +298,17 @@ explicit, which for the house turns 14 edges into 55:
 house.transitive_closure().count_edges()
 ```
 
+The closure keeps the house's node attributes, its layout among them. Drawn with the 14 edges of
+the plan picked out, it shows how the 41 implied edges bury the structure that the reduction keeps
+clear:
+
+```{python}
+house.transitive_closure().plot(
+    layout="pos", highlight_edges=depends_on,
+    label_by="label", node_size=10, width=700, height=300,
+)
+```
+
 ### Antichains
 
 An *antichain* is a set of nodes none of which can reach another, such as a set of tasks none of
