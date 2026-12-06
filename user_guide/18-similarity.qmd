@@ -33,7 +33,19 @@ karate = ec.karate_club()
 karate.get_common_neighbors(1, 34)
 ```
 
-Four members are friends with both leaders. Whether four is many depends on how many friends each
+Four members, `"8"`, `"13"`, `"19"`, and `"31"`, are friends with both leaders. Picking out the
+leaders lightly and their shared friends strongly shows where the four sit, between the two
+leaders' circles:
+
+```{python}
+common = karate.get_common_neighbors(1, 34)
+karate.plot(
+    highlight={"accent": common, "soft": [1, 34]}, label_by="label",
+    seed=4,
+)
+```
+
+Whether four is many depends on how many friends each
 has, so most measures normalize the count. The *Jaccard coefficient* divides the number of shared
 neighbors by the number of distinct neighbors of either node, which gives a score between 0 (no
 neighbors in common) and 1 (identical neighborhoods).
