@@ -233,9 +233,19 @@ named_edges(karate, list(spans)).with_columns(
 )
 ```
 
-The true bridge has an infinite span. The other ten local bridges are shortcuts whose removal
-would add one step between their endpoints, and seven of them join members of the two factions,
-which is just where weak ties should be found.
+The true bridge has an infinite span. Removing any of the other ten local bridges would lengthen
+the route between its endpoints from one step to three, and seven of them join members of the two
+factions, which is just where weak ties should be found. Picking out the local bridges, with the
+members colored by faction, shows them crossing between the two sides:
+
+```{python}
+karate.plot(
+    highlight_edges=list(spans),
+    color_by="faction",
+    label_by="label",
+    seed=4,
+)
+```
 
 ## Measuring connectivity
 
