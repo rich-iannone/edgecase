@@ -229,8 +229,20 @@ for edge, matchday in sorted(rounds.items(), key=lambda item: item[1]):
 schedule
 ```
 
-The ten games fit into five rounds of two games, and in each round the fifth team rests. A node
-with `d` edges needs `d` colors around it, so at least as many colors as the highest degree are
+The ten games fit into five rounds of two games, and in each round the fifth team rests. Storing
+the rounds as an edge attribute and drawing each game in the color of its round shows the pattern:
+with the teams on a circle, each round is a side of the pentagon and the diagonal parallel to it,
+and the team that rests is the one at the corner opposite that side:
+
+```{python}
+league.set_edge_attrs("round", rounds)
+league.plot(
+    layout="circular", edge_color_by="round", label_by="label",
+    edge_width=3, edge_opacity=0.9, width=440, height=360,
+)
+```
+
+A node with `d` edges needs `d` colors around it, so at least as many colors as the highest degree are
 needed. The method always uses at most one more than that; with five teams of degree four, five
 rounds is the best possible, since an odd number of teams can't all play in the same round.
 [`is_valid_edge_coloring()`](../reference/Graph.is_valid_edge_coloring.qmd) checks an edge
