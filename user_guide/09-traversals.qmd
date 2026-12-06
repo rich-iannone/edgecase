@@ -186,7 +186,30 @@ names(sorted(courses.ancestors("Machine Learning")))
 ```
 
 Machine Learning builds, directly or indirectly, on eight of the other ten courses. Neither result
-includes the course itself.
+includes the course itself. Drawn on the levels from above, with `highlight=` picking out each
+result and the course itself faded, with a ring, the descendants of Calculus II run up through
+Machine Learning to the Capstone, and the ancestors of Machine Learning take in everything below
+it except Algorithms:
+
+::: {layout-ncol="2"}
+
+```{python}
+calc2 = courses.get_id_from_label("Calculus II")
+courses.plot(
+    layout="pos", label_by="label", node_size=10, width=340, height=450,
+    highlight={"accent": courses.descendants(calc2), "soft": {calc2}},
+)
+```
+
+```{python}
+ml = courses.get_id_from_label("Machine Learning")
+courses.plot(
+    layout="pos", label_by="label", node_size=10, width=340, height=450,
+    highlight={"accent": courses.ancestors(ml), "soft": {ml}},
+)
+```
+
+:::
 
 These methods follow edge direction. To ignore it, and find every node in the same weakly connected
 component, use [`reachable_nodes()`](../reference/Graph.reachable_nodes.qmd). For a
