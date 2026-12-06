@@ -506,6 +506,17 @@ movies.select_match(
 movies.get_edge_df_ws()
 ```
 
+The selected edges' IDs, from `get_selected_edge_ids()`, go straight to `plot()`'s
+`highlight_edges=`, which picks out the six credits, of *Cloud Atlas* and the two John Wick films,
+in the drawing:
+
+```{python}
+movies.plot(
+    highlight_edges=movies.get_selected_edge_ids(),
+    label_by="label", seed=6, width=700, height=420,
+)
+```
+
 The selection combines with the current one through `set_op=`, as in every other `select_*`
 method, and `select_match()` takes no `RETURN`, since `select=` chooses what to select. A selection
 is a set, so it loses the pairing within each match: after selecting `a` and `b` from
