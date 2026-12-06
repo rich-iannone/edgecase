@@ -199,7 +199,7 @@ at once:
 
 ```{python}
 steps = [(u, v) for path in ties for u, v in zip(path, path[1:])]
-karate.plot(highlight_edges=steps, label_by="label", seed=7)
+karate.plot(highlight_edges=steps, label_by="label", seed=4)
 ```
 
 Every route runs through the instructor and then through one of the four friends that the
