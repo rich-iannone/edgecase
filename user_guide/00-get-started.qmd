@@ -38,6 +38,23 @@ the club into communities. The printed summary describes the graph and lists the
 that have been stored on it. The rest of this guide explains each part of that line, and much more
 besides.
 
+Drawn with each member colored by community and sized by PageRank, the club falls into four
+communities, with the instructor (`"0"`) and the administrator (`"33"`), the two largest nodes, at
+the centers of the two biggest. This drawing is interactive: drag it to pan, zoom with the buttons
+in its corner, hover over a member to see the attributes that the line above stored, and find one
+by label with the search beside the zoom buttons:
+
+```{python}
+graph.plot(
+    color_by="cmty_louvain", size_by="pagerank", label_by="label",
+    seed=4, backend="viewer",
+)
+```
+
+Without `backend="viewer"`, `plot()` draws the same figure as a static SVG image, as most of this
+guide's figures are. [Static plots](plotting.qmd) and [Interactive plots](interactive.qmd) cover
+both.
+
 ## What EdgeCase provides
 
 EdgeCase covers the whole life of a graph, from building it to publishing a figure of it:
