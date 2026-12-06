@@ -2,8 +2,10 @@
 
 A sparse random graph of 20,000 nodes is plotted with the defaults, as a notebook would show it,
 and its time, bytes and elements are held to ceilings: a docs figure's 1 MB gzipped and 20,000
-elements, a notebook output's 10 MB raw, and twice the notebook's 5 s, for slower CI runners and
-the tests that run beside it. `scripts/check_page_sizes.py` is run on a made-up site.
+elements, a notebook output's 10 MB raw, and twice the notebook's 5 s, for slower CI runners. The
+tests are `serial`, which CI runs on their own after the parallel run, as the time of a plot with
+other tests beside it is theirs as much as its own. `scripts/check_page_sizes.py` is run on a
+made-up site.
 """
 
 import gzip
@@ -16,6 +18,8 @@ from pathlib import Path
 
 import edgecase as ec
 import pytest
+
+pytestmark = pytest.mark.serial
 
 NODES = 20_000
 EDGES = 50_000
