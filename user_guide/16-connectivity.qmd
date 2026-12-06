@@ -315,6 +315,14 @@ florentine = ec.florentine_families()
 }
 ```
 
+Picking out the core shows the other five families, each joined to it through a single family
+whose loss would cut it off (the Pazzi through the Salviati, who hang from the Medici):
+
+```{python}
+core = florentine.k_components()[2][0]
+florentine.plot(highlight=core, label_by="label", seed=1)
+```
+
 `k_components()` is expensive, since it computes many cuts, and is best kept to graphs with a few
 dozen nodes. The cheaper edge-based methods scale much further.
 
