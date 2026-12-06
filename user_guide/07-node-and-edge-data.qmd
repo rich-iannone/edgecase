@@ -262,8 +262,17 @@ categorical attribute onto a color palette:
 ```
 
 [`plot()`](plotting.qmd) doesn't need these, since its `color_by=` and `size_by=` arguments read
-the attributes directly, but `color_by="color"` draws the stored colors as they are; see
-[Aesthetics](aesthetics.qmd#stored-colors-and-sizes).
+the attributes directly, but `color_by="color"` draws the stored colors as they are, and
+`size_by="size"` sizes the nodes by the stored sizes. The drawing shows the four Louvain
+communities in Set2's colors, with the instructor and the administrator, the two members of
+highest PageRank, the largest:
+
+```{python}
+karate.plot(color_by="color", size_by="size", label_by="label", seed=4)
+```
+
+Stored colors are the same in both themes, and the legend leaves them out, since they stand for
+no values of their own; see [Aesthetics](aesthetics.qmd#stored-colors-and-sizes).
 
 ## Things to know
 
