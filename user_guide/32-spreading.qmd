@@ -297,6 +297,44 @@ On the random graph, every strategy works less dramatically, since there are no 
 targeting the nodes of highest degree is still the most effective. The lesson is general: the
 nodes that make a network vulnerable to spreading are also the ones whose removal protects it.
 
+A smaller network shows how acquaintance immunization finds the hubs without knowing where they
+are. Ten doses of each kind, on 100 nodes grown in the same way, go to nodes with these mean
+degrees:
+
+```{python}
+small = ec.Graph().add_pa_graph(100, m=2, seed=1)
+rng = np.random.default_rng(4)
+doses = {
+    strategy: immunize(small, 10, strategy, rng)
+    for strategy in ["random", "acquaintance"]
+}
+{
+    strategy: round(float(np.mean([small.get_degree(v) for v in d])), 1)
+    for strategy, d in doses.items()
+}
+```
+
+The random doses go to nodes with 2.4 contacts on average, fewer than the network's mean of about
+4, since most of its nodes have few contacts. The acquaintance doses go to nodes with 6.2, two and
+a half times as many. Drawn with each node sized by its degree, the random doses (left) fall mostly
+on nodes with two contacts, and the acquaintance doses (right) on larger ones:
+
+::: {layout-ncol="2"}
+```{python}
+small.plot(
+    highlight=set(doses["random"]), size_by="degree",
+    show_labels=False, width=340, height=340, seed=1,
+)
+```
+
+```{python}
+small.plot(
+    highlight=set(doses["acquaintance"]), size_by="degree",
+    show_labels=False, width=340, height=340, seed=1,
+)
+```
+:::
+
 ## Influential spreaders
 
 The reverse problem arises when spreading is wanted, as with information, a public-health message,
