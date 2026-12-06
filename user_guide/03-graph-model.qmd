@@ -240,7 +240,12 @@ follows = (
 )
 ```
 
-Ana follows Ben (ID 2) and is followed by Cy (ID 3). The `mode="all"` list includes both.
+Ana follows Ben (ID 2) and is followed by Cy (ID 3). The `mode="all"` list includes both. A
+drawing of a directed graph shows each edge as an arrow from its source to its target:
+
+```{python}
+follows.plot(label_by="label", width=340, height=240, seed=1)
+```
 
 The summary of a directed graph reports strong and weak connectivity separately, since a directed
 graph can be connected as a network of roads yet impossible to traverse along its one-way streets:
