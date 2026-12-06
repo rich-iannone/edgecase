@@ -316,5 +316,5 @@ the flag and grays the rest:
 )
 ```
 
-Nodes without the attribute form their own color group, so the five most central members stand
-apart from the rest.
+The five most central members are the two leaders, two of the instructor's closest friends, `"1"`
+and `"2"`, and one of the administrator's, `"32"`.
