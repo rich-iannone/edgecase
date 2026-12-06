@@ -518,8 +518,10 @@ The sweep needs 13 members, but four are enough: the instructor (`"0"`), the adm
 shows that every other member is next to one of the four:
 
 ```{python}
-karate.set_node_attrs("dominating", {node: node in hubs for node in range(1, 35)})
-karate.plot(color_by="dominating", label_by="label", seed=1)
+karate.set_node_attrs(
+    "dominating", {node: node in hubs for node in range(1, 35)}
+)
+karate.plot(color_by="dominating", label_by="label", seed=4)
 ```
 
 With `node_weight_attr=`, the method minimizes a total cost instead, for example when some sites are
@@ -547,7 +549,32 @@ cut_size, len(side_a), len(side_b), across_factions
 
 The cut found by the method has 61 of the club's 78 friendships crossing between a side of 9
 members and a side of 25. The split into the two factions, by contrast, has only 10 friendships
-across it, which is why it is a good community structure and a poor cut. Max-cut is NP-hard, and
+across it, which is why it is a good community structure and a poor cut. Side by side, the
+factions are on the left and the cut's sides on the right, and an edge inside a group is drawn in
+its color. On the left nearly every edge is colored, while on the right most are gray, since they
+cross the cut. Its side of 9 holds the five members with the most friends: the administrator
+(`"33"`), the instructor (`"0"`), and members `"32"`, `"2"`, and `"1"`.
+
+```{python}
+sides = {node: "A" for node in side_a} | {node: "B" for node in side_b}
+karate.set_node_attrs("side", sides)
+```
+
+::: {layout-ncol="2"}
+```{python}
+karate.plot(
+    color_by="faction", label_by="label", seed=4, width=340, height=340
+)
+```
+
+```{python}
+karate.plot(
+    color_by="side", label_by="label", seed=4, width=340, height=340
+)
+```
+:::
+
+Max-cut is NP-hard, and
 the default method, a local search that moves one node at a time while that improves the cut, is
 guaranteed to cut at least half of the edges. `method="randomized"` assigns the sides at random,
 and is mainly useful as a baseline.
