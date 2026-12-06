@@ -251,7 +251,7 @@ without a single exception. Cutting the order at the sign change of the Fiedler 
 bisection (see [Community detection](communities.qmd)).
 [`fiedler_vector()`](../reference/Graph.fiedler_vector.qmd) stores the vector in a node attribute,
 which `color_by=` draws with a diverging scale, positive entries red and negative ones blue, and
-near-zero ones pale. Beside it, the factions:
+those near zero gray. Beside it, the factions:
 
 ::: {layout-ncol="2"}
 
