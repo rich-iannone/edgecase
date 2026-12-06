@@ -85,6 +85,15 @@ friends.betweenness_centrality().get_node_df()
 ```
 
 Cleo and Dev each score 0.6, and everyone else scores zero, since every other node can be bypassed.
+Given the path's list of nodes, `highlight=` picks out the path, edges and all. Drawn with each
+node sized by its betweenness, the route from Ana to Finn runs through the two brokers:
+
+```{python}
+friends.plot(
+    highlight=path, size_by="betweenness_centrality", label_by="label",
+    width=340, height=240, seed=1,
+)
+```
 
 ## Analyze a real network
 
