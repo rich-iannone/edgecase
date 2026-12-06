@@ -115,6 +115,24 @@ grotzsch = ec.Graph().add_mycielski_graph(n=4)
 grotzsch.clique_number(), grotzsch.chromatic_number_upper_bound()
 ```
 
+The drawing shows how the graph is built. The outer ring is a cycle of five nodes, which needs
+three colors on its own, since its length is odd. Each of the five inner nodes is linked to the two
+outer neighbors of one outer node, and the center node to all five inner nodes. No three nodes are
+all linked to each other, yet the greedy coloring needs a fourth color, used for node 6 alone.
+[`layout_shell()`](../reference/Graph.layout_shell.qmd) puts the nodes on the three rings, the
+outer ones in the cycle's order:
+
+```{python}
+grotzsch.set_node_attrs("color", grotzsch.greedy_color())
+grotzsch.layout_shell(
+    nlist=[[11], [6, 7, 8, 10, 9], [1, 2, 3, 5, 4]], rotate=0
+)
+grotzsch.plot(
+    layout="pos", color_by="color", label_by="label",
+    width=400, height=360,
+)
+```
+
 When the bounds differ, the true chromatic number lies between them, and finding it exactly is
 NP-hard. Without a coloring argument, `chromatic_number_upper_bound()` colors the graph itself with
 the default greedy strategy.
