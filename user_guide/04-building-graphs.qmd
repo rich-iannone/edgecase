@@ -356,6 +356,12 @@ messy.simplify()
 messy.is_simple(), messy.get_edges_str_repr()
 ```
 
+One edge joins A to B and one joins B to C, and drawn again, the graph is a simple path:
+
+```{python}
+messy.plot(label_by="label", width=340, height=240, seed=1)
+```
+
 In a directed graph, `A -> B` and `B -> A` are different pairs, so reciprocal edges survive
 `remove_duplicate_edges()`. To turn them into a single undirected edge, convert the graph with
 `to_undirected()`, described in [Transforming graphs](transforming.qmd).
