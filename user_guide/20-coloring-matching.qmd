@@ -213,13 +213,18 @@ a color:
 
 ```{python}
 teams = ["Ajax", "Benfica", "Celtic", "Dynamo", "Everton"]
-league = ec.Graph().add_nodes(teams).add_edges(list(combinations(teams, 2)))
+league = ec.Graph().add_nodes(teams)
+league.add_edges(list(combinations(teams, 2)))
 
 label = league.get_label_from_id
-games = {edge: (label(home), label(away)) for edge, home, away in league.get_edges_as_tuples()}
+games = {
+    edge: (label(home), label(away))
+    for edge, home, away in league.get_edges_as_tuples()
+}
 
+rounds = league.edge_coloring()
 schedule = {}
-for edge, matchday in sorted(league.edge_coloring().items(), key=lambda item: item[1]):
+for edge, matchday in sorted(rounds.items(), key=lambda item: item[1]):
     schedule.setdefault(matchday, []).append(games[edge])
 schedule
 ```
