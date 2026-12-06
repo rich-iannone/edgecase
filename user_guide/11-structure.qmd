@@ -265,7 +265,9 @@ The 4-core holds ten members and 25 of the club's friendships. Coloring the club
 how the core sits among the rest:
 
 ```{python}
-karate.coreness().plot(color_by="coreness", size_by="degree", label_by="label", seed=7)
+karate.coreness().plot(
+    color_by="coreness", size_by="degree", label_by="label", seed=4
+)
 ```
 
 The *k-truss* is a stricter version of the same idea. Requiring each edge to lie in triangles,
