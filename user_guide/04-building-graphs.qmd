@@ -175,6 +175,17 @@ the coast:
 flights.shortest_path_length("YVR", "LAX")
 ```
 
+Given the path itself, from `shortest_path()`, `highlight=` picks out the nonstop flight, here
+drawn with each edge labelled by its weight:
+
+```{python}
+route = flights.shortest_path("YVR", "LAX", return_list=True)
+flights.plot(
+    highlight=route, edge_label_by="weight", label_by="label",
+    width=500, height=280, seed=1,
+)
+```
+
 ### Edges between node IDs
 
 `add_edge()` and `add_edges()` accept IDs as well as labels, following the usual rule that an `int`
