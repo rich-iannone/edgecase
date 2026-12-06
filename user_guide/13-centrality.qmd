@@ -321,7 +321,19 @@ top_edge = (
 
 Only ten friendships cross between the factions, and many of the shortest paths from the
 instructor's circle to the members around `"31"` run along this one, so it carries more traffic
-than any other edge.
+than any other edge. Drawing each edge as wide as its betweenness shows it as the widest, and
+nearly all the other wide edges either leave the instructor or cross between the factions (the
+gray edges):
+
+```{python}
+karate.plot(
+    edge_width_by="edge_betweenness_centrality",
+    edge_width=3,
+    color_by="faction",
+    label_by="label",
+    seed=4,
+)
+```
 
 ### Variants
 
