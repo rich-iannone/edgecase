@@ -192,7 +192,36 @@ The Medici lie on more than half of all the shortest paths between other familie
 of the next family. Their six marriages linked families that were otherwise poorly connected to one
 another, which made the Medici the indispensable intermediaries of Florentine politics. The
 Salviati, with only two marriages, rank fourth: they are the only link between the Pazzi and the
-rest of the network.
+rest of the network. Sizing the families by betweenness shows both, with the Medici at the center
+of the drawing and the Salviati on the only route out to the Pazzi:
+
+```{python}
+florentine.plot(
+    size_by="betweenness_centrality", label_by="label", seed=1
+)
+```
+
+Betweenness is highest where groups meet. In the 2000 season of American college football, most
+games were played within a conference, and the teams with the highest betweenness are those
+whose games crossed between them, such as Notre Dame and Navy, two of the five independents that
+belonged to no conference. Drawn in 3D, sized by betweenness and colored by conference, the
+conferences separate into clumps, and large nodes such as Brigham Young and Central Michigan,
+second and fifth by betweenness, sit where the clumps meet (drag to turn it):
+
+```{python}
+football = ec.football().betweenness_centrality()
+football.plot(
+    dim=3,
+    size_by="betweenness_centrality",
+    color_by="conference",
+    label_by="label",
+    max_labels=6,
+    seed=1,
+    backend="viewer",
+    width=680,
+    height=400,
+)
+```
 
 ### Weighted betweenness
 
