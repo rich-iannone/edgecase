@@ -348,9 +348,11 @@ def draw(page, graph, kw, folder, svg=True):
     # A summary's blocks open over some frames, more of them where the machine is busy
     if kw.get("view", {}).get("open"):
         page.wait_for_function(OPENED, timeout=30_000)
+    # The stand-ins' scene is made a slice a frame, and a frame of 100,000 nodes on the software
+    # GPU is slow: about a minute on CI
     if graph.count_nodes() > STAND_MIN:
         page.evaluate(WATCH)
-        page.wait_for_function(STOOD, timeout=60_000)
+        page.wait_for_function(STOOD, timeout=180_000)
     page.evaluate(SETTLE)
     images = {"viewer": page.locator("ec-graph").screenshot()}
     drawn = page.evaluate(DRAWN_LABELS)
