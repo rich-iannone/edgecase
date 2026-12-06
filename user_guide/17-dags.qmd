@@ -416,6 +416,22 @@ variables that were actually measured (`restricted=`):
 [lawn.get_label_from_id(i) for i in lawn.find_minimal_d_separator("season", "slippery")]
 ```
 
+Drawing the diagram with the season and slippery grass picked out lightly, and the separator
+strongly, shows the two paths between them, each blocked at one of its middle nodes:
+
+```{python}
+lawn.set_node_attrs(
+    "pos", [[0, 0], [1, 1], [1, -1], [2, 0], [3, 0]],
+    nodes=["season", "rain", "sprinkler", "wet", "slippery"],
+)
+separator = lawn.find_minimal_d_separator("season", "slippery")
+lawn.plot(
+    layout="pos",
+    highlight={"accent": set(separator), "soft": {"season", "slippery"}},
+    label_by="label", width=500, height=260,
+)
+```
+
 Knowing both rain and sprinkler blocks every path from the season to slippery grass. So does
 knowing whether the grass is wet, a different minimal set; minimal means only that no member can
 be dropped, not that the set is the smallest possible.
