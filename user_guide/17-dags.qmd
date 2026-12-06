@@ -281,6 +281,15 @@ redundant = ec.Graph.from_edges(depends_on + [("foundation", "roof")], directed=
 redundant.count_edges(), redundant.transitive_reduction().count_edges()
 ```
 
+The redundant entry is the one edge that the reduction removes, from the foundation to the roof:
+
+```{python}
+house_layout(redundant).plot(
+    layout="pos", highlight_edges=[("foundation", "roof")],
+    label_by="label", node_size=10, width=700, height=300,
+)
+```
+
 The reduction is the smallest graph with the same reachability, and the clearest one to draw.
 [`transitive_closure()`](../reference/Graph.transitive_closure.qmd) makes every indirect dependency
 explicit, which for the house turns 14 edges into 55:
