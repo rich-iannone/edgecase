@@ -504,6 +504,27 @@ equivalent, but swapping them along with their friends `"5"` and `"6"` leaves th
 unchanged. Nodes related by a symmetry are *automorphically equivalent*, a weaker condition than
 structural equivalence.
 
+The set of nodes that a symmetry can send a node to is its *orbit*. Matching the club against
+itself with [`subgraph_isomorphisms()`](../reference/Graph.subgraph_isomorphisms.qmd), described
+below, lists all 480 symmetries, and collecting where each one sends a node gives the orbits.
+Coloring the members whose orbit has more than one member:
+
+```{python}
+automorphisms = karate.subgraph_isomorphisms(karate)
+orbits = {}
+for node in automorphisms[0]:
+    orbit = sorted({auto[node] for auto in automorphisms})
+    if len(orbit) > 1:
+        labels = [karate.get_label_from_id(image) for image in orbit]
+        orbits[node] = ", ".join(labels)
+karate.set_node_attrs("orbit", orbits)
+karate.plot(color_by="orbit", label_by="label", seed=4)
+```
+
+There are four groups, not three. Members `"5"` and `"6"` trade places whenever `"4"` and `"10"`
+do, so they form a group of their own, but the cosets don't show it: once `"4"` is held in place,
+`"5"` and `"6"` can't move either.
+
 ### Finding patterns
 
 [`subgraph_isomorphisms()`](../reference/Graph.subgraph_isomorphisms.qmd) finds the places where a
