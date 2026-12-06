@@ -441,6 +441,21 @@ prism = ec.Graph().add_prism_graph(n=3)
 )
 ```
 
+Drawing K(3, 3) as two rows of three and the prism as two triangles joined corner to corner shows
+the difference:
+
+::: {layout-ncol="2"}
+```{python}
+k33.layout_bipartite().plot(layout="pos", width=340, height=300)
+```
+
+```{python}
+prism.layout_shell(nlist=[[1, 2, 3], [4, 5, 6]], rotate=0).plot(
+    layout="pos", width=340, height=300
+)
+```
+:::
+
 The hashes agree, but the prism contains two triangles and K(3, 3) has none, which is enough for
 `could_be_isomorphic()` to rule out an isomorphism. A hash that matches always needs to be confirmed
 with `is_isomorphic()`. For an exact canonical form, [`canonical_labeling()`](../reference/Graph.canonical_labeling.qmd)
