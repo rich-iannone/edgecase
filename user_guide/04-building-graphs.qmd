@@ -323,7 +323,8 @@ To delete many nodes or edges that meet some condition, select them first and th
 
 Graphs built from raw data often contain self-loops and repeated edges, either by accident or
 because the data records repeated events. Some algorithms assume a simple graph, and repeated edges
-inflate degrees and other counts. Here is a graph with both problems:
+inflate degrees and other counts. Here is a graph with both problems, drawn with its two edges
+between A and B bowed apart and its self-loop on B:
 
 ```{python}
 messy = (
