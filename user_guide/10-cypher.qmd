@@ -79,6 +79,17 @@ movies.get_node_df()
 other properties became attributes. The `name` property became the node label, and the movies,
 which have a `title` rather than a `name`, were labelled with their variable names instead.
 
+A drawing colored by `type` shows the graph's shape. The two Matrix films share their whole cast
+and both directors, so they sit side by side. Keanu Reeves and Laurence Fishburne link them to
+the John Wick films, and Hugo Weaving and the Wachowskis to *Cloud Atlas*. The three `KNOWS`
+edges, which join people to people, take the people's color:
+
+```{python}
+movies.plot(
+    color_by="type", label_by="label", seed=6, width=700, height=420
+)
+```
+
 ## A first query
 
 `match()` finds every way a pattern fits the graph. Each match is one row, and each named variable
