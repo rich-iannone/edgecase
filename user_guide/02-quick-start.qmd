@@ -212,6 +212,12 @@ Each row is one step: the loading of the graph, the two attribute updates made b
 computations, the selection and the attribute set on it, the clearing of the selection, and the
 query. The log can be filtered, exported to a DataFrame, or replayed as an animation, which is
 useful for explaining an analysis or checking how a graph came to be.
+[`play()`](step-log.qmd#replaying-with-play) replays it, a frame for each step with the code that
+performed it. Step through it with the arrow keys or the buttons below the drawing, or press play:
+
+```{python}
+karate.play(layout_mode="stable", seed=4)
+```
 
 ## Save it
 
