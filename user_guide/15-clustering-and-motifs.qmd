@@ -63,6 +63,48 @@ of those pairs are friends themselves; the leaders' circles span groups that don
 Member `"11"` (ID 12), with a single friend, has a coefficient of 0 or `None`, depending on the
 method.
 
+The ego networks of the instructor and of member `"7"` (ID 8) show where the numbers come from.
+[`ego_graph()`](../reference/Graph.ego_graph.qmd) keeps a member, its friends, and every
+friendship among them, and the plots pick out the friendships that don't involve the member
+itself. The instructor's 16 friends have 18 among them, in two groups that don't touch, and two
+friends, `"11"` and `"31"`, know none of the others. The four friends of member `"7"` are all
+friends with each other, for a coefficient of 1:
+
+```{python}
+def plot_ego(graph, node):
+    ego = graph.ego_graph(node)
+    among = [
+        edge
+        for edge, u, v in ego.get_edges_as_tuples()
+        if node not in (u, v)
+    ]
+    return ego.plot(
+        highlight_edges=among, label_by="label", seed=4,
+        width=340, height=340,
+    )
+```
+
+::: {layout-ncol="2"}
+```{python}
+plot_ego(karate, 1)
+```
+
+```{python}
+plot_ego(karate, 8)
+```
+:::
+
+Coloring every member by its coefficient and sizing it by its degree shows the pattern across the
+club: the largest nodes sit at the low end of the scale, while the eleven members at the top, with
+a coefficient of 1, all have two friends, apart from `"7"` with four:
+
+```{python}
+karate.plot(
+    color_by="clustering_coefficient", size_by="degree", label_by="label",
+    seed=4,
+)
+```
+
 ### Two global measures
 
 There are two common ways to summarize clustering for a whole graph, and they can differ a great
