@@ -332,7 +332,7 @@ messy = (
     .add_nodes(["A", "B", "C"])
     .add_edges([("A", "B"), ("A", "B"), ("B", "B"), ("B", "C")])
 )
-messy.which_multiple(), messy.which_loops()
+messy.plot(label_by="label", width=340, height=240, seed=1)
 ```
 
 [`which_multiple()`](../reference/Graph.which_multiple.qmd) returns the IDs of the parallel edges
