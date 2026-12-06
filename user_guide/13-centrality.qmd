@@ -11,6 +11,16 @@ import great_docs as gd
 gd.enable_tbl_preview(n_head=8, n_tail=3)
 ```
 
+```{python}
+#| echo: false
+# The viewer's code, once for the page's 3D plot (see Interactive plots)
+import edgecase as ec
+from IPython.display import HTML
+
+ec.set_runtime("none")
+HTML(ec.runtime_tags())
+```
+
 Which nodes matter most? The question sounds simple, but "matter" can mean many things: having the
 most connections, being close to everyone else, sitting on the routes between others, or being
 connected to other important nodes. Each meaning leads to a different *centrality measure*, and
