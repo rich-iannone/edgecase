@@ -257,9 +257,43 @@ top_five(miserables, as_strengths)
 ```
 
 Valjean still comes first, but Marius, Fantine, and the student Courfeyrac, whose strong ties bind
-the novel's storylines together, now replace Gavroche, Javert, and Thénardier. For comparison,
-`weighted=False` ignores the weights altogether. Whichever choice you make, make it deliberately:
-EdgeCase can't tell whether a weight is a length or a strength.
+the novel's storylines together, now replace Gavroche, Javert, and Thénardier. Storing both sets of
+scores and sizing the characters by each, with the weights as lengths on the left and as strengths
+on the right, shows the largest change: Marius, on 7% of the shortest paths with the weights as
+lengths, is on half of them with the weights as strengths, while Gavroche falls from 29% to 10%:
+
+```{python}
+miserables.set_node_attrs("as_lengths", as_lengths)
+miserables.set_node_attrs("as_strengths", as_strengths)
+```
+
+::: {layout-ncol="2"}
+```{python}
+miserables.plot(
+    size_by="as_lengths",
+    label_by="label",
+    max_labels=6,
+    seed=2,
+    width=340,
+    height=300,
+)
+```
+
+```{python}
+miserables.plot(
+    size_by="as_strengths",
+    label_by="label",
+    max_labels=6,
+    seed=2,
+    width=340,
+    height=300,
+)
+```
+
+:::
+
+A third choice, `weighted=False`, ignores the weights altogether. Whichever choice you make, make
+it deliberately: EdgeCase can't tell whether a weight is a length or a strength.
 
 ### Edge betweenness
 
