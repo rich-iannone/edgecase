@@ -445,7 +445,7 @@ len(cover), karate.is_vertex_cover(cover), len(independent), karate.is_independe
 
 The two problems are two views of one. If a set of nodes is independent, every edge has at least
 one end outside it, so the nodes outside it form a vertex cover. The 20 independent members
-therefore give a cover of 14, better than the 17 found directly:
+therefore give a cover of 14, better than the 15 found directly:
 
 ```{python}
 others = [node for node in range(1, 35) if node not in independent]
