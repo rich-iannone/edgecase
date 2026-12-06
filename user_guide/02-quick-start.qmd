@@ -46,7 +46,11 @@ friends
 
 The summary shows that the graph has six nodes and seven edges, that it is undirected (the default),
 and that it is connected. These are two triangles of friends joined by a single friendship between
-Cleo and Dev.
+Cleo and Dev, as a drawing shows (see [Draw it](#draw-it) below for more on `plot()`):
+
+```{python}
+friends.plot(label_by="label", width=340, height=240, seed=1)
+```
 
 Every node received an integer ID, in the order it first appeared. The node table shows the IDs
 next to the labels, along with each node's degree:
