@@ -181,7 +181,19 @@ of node IDs:
 
 The instructor belongs to all three. Besides the main block of 28 members and the bridge to member
 `"11"`, the instructor holds together a small group of five members (`"4"`, `"5"`, `"6"`, `"10"`,
-and `"16"`) whose only ties to the rest of the club pass through the instructor.
+and `"16"`) whose only ties to the rest of the club pass through the instructor. The drawing
+picks out the instructor, with the six members who would be cut off without them in a paler
+shade:
+
+```{python}
+blocks = sorted(karate.biconnected_components(), key=len)
+cut_off = [node for block in blocks[:-1] for node in block if node != 1]
+karate.plot(
+    highlight={"accent": [1], "soft": cut_off},
+    label_by="label",
+    seed=4,
+)
+```
 
 Infrastructure networks tend to have many such weak points. In the western United States power
 grid, a quarter of the lines are bridges and a quarter of the stations are articulation points:
