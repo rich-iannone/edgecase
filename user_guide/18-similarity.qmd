@@ -170,8 +170,19 @@ top = sorted(scores, key=lambda triple: triple[2], reverse=True)[:5]
 
 The `scores` list holds all 483 unlinked pairs. At the top is member `"2"` and the administrator,
 the same pair that stood out in the Jaccard ranking above: member `"2"` has many friends in common
-with the administrator despite belonging to the other faction. Next come pairs that join each
-leader to a close associate of the other.
+with the administrator despite belonging to the other faction. Next come the two leaders
+themselves, and then member `"1"`, of the instructor's faction, with the administrator. The last
+two pairs, `"4"` with `"5"` and `"6"` with `"10"`, would complete a small group of the instructor's
+friends: the four already know the instructor, and each other apart from these two pairs. Adding
+the five pairs to a fresh copy of the club, as edges with a `predicted` attribute, and picking out
+those edges shows where they fall:
+
+```{python}
+suggested = ec.karate_club()
+for u, v, _ in top:
+    suggested.add_edge(u, v, predicted=True)
+suggested.plot(highlight_edges="predicted", label_by="label", seed=4)
+```
 
 The methods differ in what they reward, and the differences show at the top of their rankings. The
 Jaccard coefficient favors pairs of low-degree nodes whose few neighbors coincide, so its highest
