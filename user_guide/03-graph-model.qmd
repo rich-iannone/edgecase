@@ -302,6 +302,12 @@ payments.is_simple(), payments.count_multi_edges(), payments.count_all_loops()
 ```
 
 The graph isn't simple: it has one pair of nodes joined by more than one edge, and one self-loop.
+A drawing shows them as the graph stores them, with the two payments from `acct_1` curving apart
+so that both can be seen, and the self-loop as a small arc on `acct_2`:
+
+```{python}
+payments.plot(label_by="label", width=340, height=240, seed=1)
+```
 
 To collapse a multigraph into a simple graph, use `simplify()`, `remove_duplicate_edges()`, or
 `remove_selfloops()`, all described in [Building graphs](building-graphs.qmd#cleaning-up).
