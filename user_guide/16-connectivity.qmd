@@ -182,8 +182,8 @@ of node IDs:
 The instructor belongs to all three. Besides the main block of 28 members and the bridge to member
 `"11"`, the instructor holds together a small group of five members (`"4"`, `"5"`, `"6"`, `"10"`,
 and `"16"`) whose only ties to the rest of the club pass through the instructor. The drawing
-picks out the instructor, with the six members who would be cut off without them in a paler
-shade:
+picks out the instructor, with the six members who would be cut off without them faded, with a
+ring:
 
 ```{python}
 blocks = sorted(karate.biconnected_components(), key=len)
