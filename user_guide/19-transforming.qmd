@@ -109,7 +109,7 @@ friends = set(karate.get_neighbors(34))
 karate.plot(
     highlight={"accent": {34}, "soft": friends},
     label_by="label",
-    seed=7,
+    seed=4,
     height=360,
 )
 ```
