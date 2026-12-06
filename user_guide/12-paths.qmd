@@ -718,7 +718,7 @@ names(tour)
 ```
 
 The tour returns to Paris after passing through five other cities on the way. In the drawing, the
-four stops are picked out in full and the cities passed through in pale, with an accent ring:
+four stops are picked out in full and the cities passed through faded, with an accent ring:
 
 ```{python}
 road_net.plot(
