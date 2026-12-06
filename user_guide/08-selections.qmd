@@ -312,7 +312,7 @@ the flag and grays the rest:
     .select_nodes_by_centrality(measure="pagerank", k=5, set_op="replace")
     .set_node_attrs_ws(top5=True)
     .clear_selection()
-    .plot(color_by="top5", label_by="label", seed=7)
+    .plot(highlight="top5", label_by="label", seed=4)
 )
 ```
 
