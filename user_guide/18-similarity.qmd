@@ -73,6 +73,18 @@ ranked = sorted(jaccard[34].items(), key=lambda item: item[1], reverse=True)
 The first entry, the administrator's similarity of 1 with itself, is skipped. After member `"32"`
 comes member `"2"` (ID 3), who belongs to the instructor's faction but has many friends in the
 administrator's, then two members of the administrator's faction, and finally the instructor.
+Storing the row as a node attribute, without the administrator's score with itself, and coloring
+the club by it shows the whole ranking at once:
+
+```{python}
+similar = {node: s for node, s in jaccard[34].items() if node != 34}
+karate.set_node_attrs("jaccard_34", similar)
+karate.plot(color_by="jaccard_34", label_by="label", seed=4)
+```
+
+Member `"32"` is at the top of the scale and member `"2"` next, and the administrator itself,
+`"33"`, has no value. The 13 members at the bottom of the scale share no friends with the
+administrator at all.
 
 Four neighborhood measures are available in this all-pairs form. They differ in how they normalize
 the number of shared neighbors, written here as `c` for two nodes with `k_u` and `k_v` neighbors:
