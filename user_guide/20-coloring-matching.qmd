@@ -271,6 +271,12 @@ finds 13. That still leaves 8 of the 34 members without a partner, so the club h
 matching, one that pairs everyone. Half of the members have three friends or fewer, and most of
 those friendships lead to the same few central members, such as the instructor, the administrator,
 and member `"32"`. Each of them can be in only one pair, so many of their friends are left out.
+The plot picks out the 13 pairs with `highlight_edges=`, leaving the 8 members without a partner
+in gray, and each of the 8 is a friend of the instructor (`"0"`) or the administrator (`"33"`):
+
+```{python}
+karate.plot(highlight_edges=best, label_by="label", seed=4)
+```
 
 On a weighted graph, `maximum_weight_matching()` maximizes the total weight of the pairs. In the
 *Les Misérables* network, the weight of an edge is the number of chapters in which two characters
@@ -348,8 +354,26 @@ label = project.get_label_from_id
 ```
 
 The work takes 10 hours with Ben translating, Cleo editing, and Dev on layout. Every node on the
-smaller side, here the three tasks, gets a partner, so Ana is left without a task. The graph must be
-created with `weighted=True`, otherwise every pairing would count as equally costly (see
+smaller side, here the three tasks, gets a partner, so Ana is left without a task. The plot puts
+the translators and the tasks in two columns with
+[`layout_bipartite()`](../reference/Graph.layout_bipartite.qmd) and labels the chosen pairings with
+their hours, stored as whole numbers in an edge attribute:
+
+```{python}
+weights = project.get_edge_attrs("weight")
+project.set_edge_attrs(
+    "hours", {edge: int(weights[edge]) for edge in assigned}
+)
+project.layout_bipartite(nodes=["Ana", "Ben", "Cleo", "Dev"])
+project.plot(
+    layout="pos", highlight_edges=assigned, edge_label_by="hours",
+    label_by="label", width=500, height=320,
+)
+```
+
+Ana's quickest job, editing in 4 hours, is not among them: with her on it, the best that the others
+can do with translation and layout is 7 hours, for 11 in all. The graph must be created with
+`weighted=True`, otherwise every pairing would count as equally costly (see
 [The graph model](graph-model.qmd)). To maximize a total score instead of minimizing a cost,
 negate the weights.
 
