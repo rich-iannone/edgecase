@@ -46,6 +46,45 @@ standard example of some idea. Their nodes carry the names or attributes of the 
 | [`football()`](../reference/football.qmd) | 115 | 613 | Games between American college football teams in the 2000 season, labelled by team. Node attribute `conference`. |
 | [`polbooks()`](../reference/polbooks.qmd) | 105 | 441 | Books about US politics often bought together on Amazon, labelled by title. Node attribute `leaning` (liberal, neutral or conservative). |
 
+Four of these networks record a known grouping of their nodes, and drawn colored by it, each shows
+the grouping in its structure. The karate club's two factions form two clusters, with only 10 of
+the 78 friendships crossing between them. Nearly two thirds of the football games were played
+within a conference, so the conferences form clusters of their own. The political books split
+into a conservative cluster and a liberal one, with the neutral books mostly along the boundary
+between them (`palette="Set1"` draws the conservative books in red and the liberal books in blue,
+the usual colors of US politics). In the Southern Women network, `bipartite` is 0 for the women
+and 1 for the events, and no edge joins two nodes of the same color:
+
+::: {layout-ncol="2"}
+
+```{python}
+ec.karate_club().plot(
+    color_by="faction", show_labels=False, width=340, height=340, seed=4
+)
+```
+
+```{python}
+ec.football().plot(
+    color_by="conference", show_labels=False,
+    width=340, height=340, seed=1,
+)
+```
+
+```{python}
+ec.polbooks().plot(
+    color_by="leaning", palette="Set1", show_labels=False,
+    width=340, height=340, seed=1,
+)
+```
+
+```{python}
+ec.davis_southern_women().plot(
+    color_by="bipartite", show_labels=False, width=340, height=340, seed=1
+)
+```
+
+:::
+
 The Florentine families are the textbook case for betweenness centrality. The Medici were neither
 the wealthiest nor the most powerful family in Florence, but they married into families that had
 no ties to one another, and so sat on most of the shortest paths through the network:
