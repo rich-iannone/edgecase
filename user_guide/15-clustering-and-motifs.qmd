@@ -283,7 +283,37 @@ small.triad_type(["A", "B", "C"]), small.triad_type(["A", "C", "D"]), small.tria
 
 `A`, `B`, and `C` form a *transitive* triad (`030T`), in which `A` reaches `C` both directly and
 by way of `B`. `A`, `C`, and `D` form a *cycle* (`030C`), and `B`, `C`, and `D` a chain (`021C`)
-with no edge between its ends.
+with no edge between its ends. Placing the four nodes at the corners of a square and picking out
+the arcs of each triad in turn shows the three shapes:
+
+```{python}
+small.set_node_attrs(
+    "pos", [[0, 1], [1, 1], [1, 0], [0, 0]], nodes=["A", "B", "C", "D"]
+)
+```
+
+::: {layout-ncol="3"}
+```{python}
+small.plot(
+    layout="pos", highlight_edges=[("A", "B"), ("B", "C"), ("A", "C")],
+    label_by="label", width=220, height=220,
+)
+```
+
+```{python}
+small.plot(
+    layout="pos", highlight_edges=[("A", "C"), ("C", "D"), ("D", "A")],
+    label_by="label", width=220, height=220,
+)
+```
+
+```{python}
+small.plot(
+    layout="pos", highlight_edges=[("B", "C"), ("C", "D")],
+    label_by="label", width=220, height=220,
+)
+```
+:::
 
 [`triadic_census()`](../reference/Graph.triadic_census.qmd) counts every triad in the graph. It
 only visits connected triads, so it runs quickly even on large sparse networks. For the Wikipedia
