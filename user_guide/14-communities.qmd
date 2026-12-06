@@ -409,7 +409,22 @@ karate.cmty_k_clique(k=4)
 
 With `k=4`, the club has three communities, and the administrator (ID 34) and member `"32"`
 (ID 33) belong to two of them. Most members belong to none, since they aren't part of any
-four-node clique. Smaller values of `k` give larger, looser communities.
+four-node clique. Storing each member's communities as a node attribute, such as `"2 and 3"` for
+a member of both, and coloring by it shows the three communities and their overlap:
+
+```{python}
+groups = {}
+for number, community in enumerate(karate.cmty_k_clique(k=4), start=1):
+    for node in community:
+        groups.setdefault(node, []).append(str(number))
+cover = {node: " and ".join(names) for node, names in groups.items()}
+karate.set_node_attrs("k_clique", cover)
+karate.plot(color_by="k_clique", label_by="label", seed=4)
+```
+
+The first community is the instructor and five of their friends; the other two are small groups
+on the administrator's side, joined by the two members they share. Smaller values of `k` give
+larger, looser communities.
 [`overlapping_modularity()`](../reference/Graph.overlapping_modularity.qmd) scores an overlapping
 cover in which every node belongs to at least one community.
 
