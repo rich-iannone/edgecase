@@ -240,7 +240,8 @@ def top_five(graph, scores):
     ranked = sorted(scores, key=scores.get, reverse=True)
     return [graph.get_label_from_id(node) for node in ranked[:5]]
 
-top_five(miserables, miserables.betweenness_centrality(return_dict=True))
+as_lengths = miserables.betweenness_centrality(return_dict=True)
+top_five(miserables, as_lengths)
 ```
 
 Taken as lengths, the co-occurrence counts route shortest paths through the characters who share
