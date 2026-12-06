@@ -1569,29 +1569,31 @@ console.log(JSON.stringify(out));
 """  # noqa: E501
 
 
+_STAND_PARTS = [
+    ("function ecv1(buffer) {", "\n}\n"),
+    ("function parse(buffer) {", "\n}\n"),
+    ("const fromBase64 = (text) => {", "\n};\n"),
+    ("const at = (col, i) =>", ";\n"),
+    ("const SLICE_WORK = ", ";\n"),
+    ("function groupTree(d) {", "\n}\n"),
+    ("function groupStats(tree, x, y, z, hidden = 0) {", "\n}\n"),
+    ("function groupMean(tree, value, count, hidden = 0) {", "\n}\n"),
+    ("function groupEnds(tree) {", "\n}\n"),
+    ("function groupRoots(tree, roots) {", "\n}\n"),
+    ("const STAND_PX = ", ";\n"),
+    ("function standCut(tree, end, size) {", "\n}\n"),
+    ("const standFade = (size) =>", ";\n"),
+    ("function standScene(base, tree, stats, cut, look) {", "\n}\n"),
+    ("function* standSteps(base, tree, stats, cut, look) {", "\n}\n"),
+    ("function placeStands(s, fade, radius) {", "\n}\n"),
+    ("function placeNodes(s, base, middle) {", "\n}\n"),
+    ("function flatLabels(s, level, order) {", "\n}\n"),
+]
+
+
 @pytest.mark.skipif(NODE is None, reason="needs node")
 def test_the_viewers_stand_ins_draw_each_node_and_edge_once(tmp_path):
-    parts = [
-        ("function ecv1(buffer) {", "\n}\n"),
-        ("function parse(buffer) {", "\n}\n"),
-        ("const fromBase64 = (text) => {", "\n};\n"),
-        ("const at = (col, i) =>", ";\n"),
-        ("const SLICE_WORK = ", ";\n"),
-        ("function groupTree(d) {", "\n}\n"),
-        ("function groupStats(tree, x, y, z, hidden = 0) {", "\n}\n"),
-        ("function groupMean(tree, value, count, hidden = 0) {", "\n}\n"),
-        ("function groupEnds(tree) {", "\n}\n"),
-        ("function groupRoots(tree, roots) {", "\n}\n"),
-        ("const STAND_PX = ", ";\n"),
-        ("function standCut(tree, end, size) {", "\n}\n"),
-        ("const standFade = (size) =>", ";\n"),
-        ("function standScene(base, tree, stats, cut, look) {", "\n}\n"),
-        ("function* standSteps(base, tree, stats, cut, look) {", "\n}\n"),
-        ("function placeStands(s, fade, radius) {", "\n}\n"),
-        ("function placeNodes(s, base, middle) {", "\n}\n"),
-        ("function flatLabels(s, level, order) {", "\n}\n"),
-    ]
-    (script := tmp_path / "stands.mjs").write_text(_viewer_parts(parts) + _STANDS)
+    (script := tmp_path / "stands.mjs").write_text(_viewer_parts(_STAND_PARTS) + _STANDS)
     g = ec.football()
     named = []
     cluster = {"forces": {"cluster_by": "conference"}}
@@ -1626,6 +1628,52 @@ def test_the_viewers_stand_ins_draw_each_node_and_edge_once(tmp_path):
         assert all(at["drawn"] < at["shown"] and at["edges"] < at["shownEdges"] for at in out[:2])
     # With clusters, their roots' stand-ins labelled, and in their own colors where the nodes' differ
     assert named == [(0, False), (0, False), (12, False), (12, True), (12, True), (0, False)]
+
+
+# The stand-ins' scene made a slice at a time, as the viewer makes it over frames, with the base
+# given another order between the slices (as in 3D a frame sorts it afresh by depth): the nodes
+# drawn, each once, as the scene made at once draws them, at each cut from all large to all small
+_STANDS_SLICED = """
+import { readFileSync } from "node:fs";
+const data = parse(fromBase64(readFileSync(process.argv[2], "utf8")).buffer);
+const n = data.header.nodes, tree = groupTree(data), G = tree.count, end = groupEnds(tree);
+data.hidden = new Float32Array(n);
+const s = groupStats(tree, data.x, data.y, data.z, data.hidden);
+const look = { fill: 100, border: 100 + G, width: new Float64Array(G).fill(2), opacity: new Float64Array(G).fill(0.5),
+  named: new Uint8Array(G), label: new Uint32Array(G) };
+const spreads = Array.from(s.spread).filter((v, g) => s.count[g] && v > 0).sort((a, b) => a - b);
+const typical = spreads[Math.floor(spreads.length / 2)], out = [];
+for (const scale of [0.01, 0.6, 1.1, 1.4, 3, 1000]) {
+  const cut = standCut(tree, end, (g) => (s.count[g] ? (s.spread[g] / typical) * scale * STAND_PX : 0));
+  data.order = null;
+  const whole = Array.from(standScene(data, tree, s, cut, look).list);
+  const steps = standSteps(data, tree, s, cut, look);
+  let step, slices = 0;
+  data.order = null;
+  while (!(step = steps.next()).done) {
+    slices++;
+    data.order = Uint32Array.from({ length: n }, (_, q) => (q * 37 + slices) % n);
+  }
+  const list = Array.from(step.value.list);
+  out.push({ slices, same: list.length === whole.length && [...list].sort().every((k, q) => k === [...whole].sort()[q]),
+    once: new Set(list).size === list.length, nodes: list.filter((k) => k < n).length });
+}
+console.log(JSON.stringify(out));
+"""  # noqa: E501
+
+
+@pytest.mark.skipif(NODE is None, reason="needs node")
+def test_the_viewers_stand_ins_made_over_frames_draw_each_node_once(tmp_path):
+    # Slices of 8 nodes or edges, for the 115 nodes of the graph to take several
+    js = _viewer_parts(_STAND_PARTS).replace("const SLICE_WORK = 4096,", "const SLICE_WORK = 8,")
+    (script := tmp_path / "sliced.mjs").write_text(js + _STANDS_SLICED)
+    scene = svg_renderer.build_scene(ec.football(), backend="viewer", seed=1, stand_ins=True, dim=3)
+    (path := tmp_path / "payload.txt").write_text(base64.b64encode(scene.payload()).decode())
+    run = subprocess.run([NODE, script, path], capture_output=True, text=True, check=True)
+    out = json.loads(run.stdout)
+    assert all(at["slices"] > 20 and at["same"] and at["once"] for at in out)
+    # All large, every node drawn as itself, and the order swapped among them
+    assert out[-1]["nodes"] == 115
 
 
 # The root and cluster of each of the payload's groups, what each one's stand-in says of it, and
