@@ -409,7 +409,42 @@ value, [pipes.get_label_from_id(node) for node in sink_side]
 
 The bottleneck is the three pipes that lead into `c` and `t` from the source side: `a` to `c`
 (12), `d` to `c` (7), and `d` to `t` (4), which together carry exactly 23 units, all of them full.
-Widening any other pipe would not increase the flow.
+Widening any other pipe would not increase the flow. A drawing shows the bottleneck, with each
+pipe labeled by its flow and capacity, the nodes colored by their side of the cut, and the three
+pipes of the cut picked out:
+
+```{python}
+pipes.set_node_attrs(
+    "pos",
+    [[0, 1], [2, 2], [2, 0], [4, 2], [4, 0], [6, 1]],
+    nodes=["s", "a", "b", "c", "d", "t"],
+)
+pipes.set_node_attrs("side", "source", nodes=source_side)
+pipes.set_node_attrs("side", "sink", nodes=sink_side)
+pipe_df = pipes.get_edge_df()
+pipes.set_edge_attrs(
+    "carried",
+    {
+        e["id"]: f"{flows.get(e['id'], 0):g}/{e['capacity']}"
+        for e in pipe_df.iter_rows(named=True)
+    },
+)
+cut = pipe_df.filter(
+    pl.col("source").is_in(source_side),
+    pl.col("target").is_in(sink_side),
+)["id"].to_list()
+pipes.plot(
+    layout="pos",
+    color_by="side",
+    label_by="label",
+    edge_label_by="carried",
+    highlight="side",
+    highlight_edges=cut,
+    node_size=12,
+    width=600,
+    height=300,
+)
+```
 
 Note that [`minimum_cut_value()`](../reference/Graph.minimum_cut_value.qmd) and
 [`minimum_edge_cut()`](../reference/Graph.minimum_edge_cut.qmd), from the previous section, count
