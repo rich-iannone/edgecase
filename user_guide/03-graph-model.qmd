@@ -204,6 +204,17 @@ edge.source, edge.target, edge.attributes
 town.find_edge_ids("Leo", "Oakdale")
 ```
 
+Drawn with [`plot()`](plotting.qmd), colored by `type` and with each edge labelled by its `rel`,
+the town shows its nodes and edges together: two people who know each other, and the place where
+both of them live:
+
+```{python}
+town.plot(
+    color_by="type", edge_label_by="rel", label_by="label",
+    width=500, height=300, seed=1,
+)
+```
+
 ### Directed and undirected graphs
 
 In an undirected graph, an edge joins its two nodes symmetrically: it can be traversed either way,
