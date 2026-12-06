@@ -270,6 +270,17 @@ transit.get_node_df()
 transit.get_edge_df()
 ```
 
+The `type` column became the node types and the `rel` column the relationship types, so both can
+be drawn. Central, the interchange, is where the blue line to Harbour meets the red line, which
+runs on through Museum to Park:
+
+```{python}
+transit.plot(
+    color_by="type", edge_label_by="rel", label_by="label",
+    width=500, height=280, seed=1,
+)
+```
+
 `nodes_df=` can be left out, in which case the nodes are created from the endpoints in
 `edges_df=`. Including it is the way to add isolated nodes and node attributes.
 
