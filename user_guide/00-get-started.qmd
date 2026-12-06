@@ -11,6 +11,16 @@ import great_docs as gd
 gd.enable_tbl_preview(n_head=8, n_tail=3)
 ```
 
+```{python}
+#| echo: false
+# The viewer's code, once for the page (see Interactive plots)
+import edgecase as ec
+from IPython.display import HTML
+
+ec.set_runtime("none")
+HTML(ec.runtime_tags())
+```
+
 EdgeCase is a Python library for building, analyzing, querying, and drawing graphs. Its algorithms
 run in a Rust core, so they stay fast on graphs with millions of edges, while its interface is
 plain Python: you build a graph with a few method calls, compute what you need, and get the results
