@@ -1993,10 +1993,13 @@ function* standSteps(base, tree, stats, cut, look) {
     if (cut[g] === 1) fadeIn[n + g] = fades[g];
     else if (fades[g] >= 0) fadeOut[n + g] = fades[g];
   }
-  // Then the nodes, in the order that the base draws them (in 2D, the builder's, by level)
+  // Then the nodes, in the order that the base draws them (in 2D, the builder's, by level), as
+  // it was at the start: in 3D the frames between the slices can give the base another, and a
+  // walk through some of each would take some nodes twice and miss others
+  const order = base.order;
   for (let q = 0; q < n; q++) {
     if (++work % SLICE_WORK === 0) yield;
-    const i = base.order ? base.order[q] : q, g = of[i] - 1;
+    const i = order ? order[q] : q, g = of[i] - 1;
     if (!shown(i) || (g >= 0 && whole[g] >= 0)) continue;
     list.push(i);
     if (g >= 0 && fades[g] >= 0) fadeOut[i] = fades[g];
