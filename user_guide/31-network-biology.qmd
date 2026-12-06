@@ -210,9 +210,9 @@ neighborhood = ppi.subgraph([ppi.get_id_from_label(gene) for gene in known + top
 neighborhood.plot(color_by="status", size_by="heat", label_by="label", seed=2)
 ```
 
-The known genes, in red, hold the most heat, since it starts on them, and `G010` keeps the most of
-all, having the fewest partners to pass it on to. The hidden genes, in blue, are all direct
-neighbors of known genes, five of them of `G012`, and most of the other candidates, in orange, are
+The known genes, in orange, hold the most heat, since it starts on them, and `G010` keeps the most
+of all, having the fewest partners to pass it on to. The hidden genes, in blue, are all direct
+neighbors of known genes, five of them of `G012`, and most of the other candidates, in red, are
 DNA repair genes that a follow-up study would examine next.
 
 ## Smoothing association scores
