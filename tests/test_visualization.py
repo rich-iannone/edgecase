@@ -644,7 +644,10 @@ class TestCompactFrames:
                 f"{_UNPACK_FRAMES_JS}\nconst F = {packed};\nunpackFrames(F, {json.dumps(fields)});\n"
                 "console.log(JSON.stringify(F));\n"
             )
-            run = subprocess.run([NODE, tmp_path / "unpack.mjs"], capture_output=True, text=True)
+            # Node writes UTF-8, which Windows would read in its own code page
+            run = subprocess.run(
+                [NODE, tmp_path / "unpack.mjs"], capture_output=True, encoding="utf-8"
+            )
             assert json.loads(run.stdout) == _unpack_frames(_packed(html), fields)
 
     def test_deleted_node_keeps_its_own_place(self):
