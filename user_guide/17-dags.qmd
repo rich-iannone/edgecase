@@ -356,6 +356,27 @@ for any directed graph.) [`dominance_frontiers()`](../reference/Graph.dominance_
 returns, for each node, the nodes where its dominance ends, which compilers use to decide where
 values from different branches must be merged.
 
+In this program every link of the dominator tree is also an edge of the graph, so the tree can be
+picked out in a drawing of the control flow. It uses all but two of the edges: the back edge from
+`update` to `test`, and the edge from `error` to `exit`, which isn't on every route to `exit`:
+
+```{python}
+program.set_node_attrs(
+    "pos",
+    [[0, 0], [1, 0], [2, 0], [4, 0], [2, -1], [3, -1], [4, -1]],
+    nodes=["entry", "init", "test", "exit", "update", "body", "error"],
+)
+tree = [
+    (label(dominator), label(node))
+    for node, dominator in program.immediate_dominators("entry").items()
+    if node != dominator
+]
+program.plot(
+    layout="pos", highlight_edges=tree, label_by="label",
+    width=500, height=220,
+)
+```
+
 ## Causal diagrams and d-separation
 
 In a causal diagram, or *Bayesian network*, the edges of a DAG point from causes to their effects.
