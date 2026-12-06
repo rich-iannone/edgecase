@@ -69,9 +69,17 @@ are easy to tabulate:
 )
 ```
 
-Pairs of authors with a single joint paper are the most common fragment by far. Many measures,
-such as distances and closeness, are only meaningful within a component, so it is common to
-restrict an analysis to the giant component. [`subgraph()`](../reference/Graph.subgraph.qmd)
+Pairs of authors with a single joint paper are the most common fragment by far.
+[`plot_profile()`](../reference/Graph.plot_profile.qmd) charts the same counts without drawing
+the graph. Its middle chart shows the components by size on log axes, with the giant component in
+the accent color, far beyond the largest fragment:
+
+```{python}
+coauthors.plot_profile()
+```
+
+Many measures, such as distances and closeness, are only meaningful within a component, so it is
+common to restrict an analysis to the giant component. [`subgraph()`](../reference/Graph.subgraph.qmd)
 extracts it from the list of its node IDs:
 
 ```{python}
