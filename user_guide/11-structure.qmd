@@ -278,6 +278,26 @@ truss = karate.k_truss(4)
 truss.count_nodes(), truss.count_edges()
 ```
 
+The 4-truss has as many friendships as the 4-core, but not the same ones. Drawing the truss's
+friendships strongly and the rest of the core's lightly shows the difference. The truss drops the
+five friendships of the core that cross between the factions, which lie in too few triangles, and
+adds `"23"` and `"29"`, who form a clique of four with `"32"` and `"33"`. What is left falls into
+two groups of six, one in each faction:
+
+```{python}
+def pairs(graph):
+    return [(u, v) for _, u, v in graph.get_edges_as_tuples()]
+
+
+karate.plot(
+    highlight_edges={"accent": pairs(truss), "soft": pairs(core)},
+    label_by="label", seed=4,
+)
+```
+
+A k-truss always lies within the (k − 1)-core, since an edge in `k - 2` triangles gives each of
+its ends at least `k - 1` neighbors, so the 4-truss is stricter than the 3-core, not the 4-core.
+
 [`densest_subgraph()`](../reference/Graph.densest_subgraph.qmd) takes a different approach, finding
 the set of nodes with the highest ratio of edges to nodes, without any threshold to choose. It
 returns the ratio and the nodes:
