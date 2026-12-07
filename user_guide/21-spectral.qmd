@@ -263,7 +263,7 @@ karate.plot(
     color_midpoint=0,
     legend=False,
     label_by="label",
-    seed=1,
+    seed=4,
     width=340,
     height=300,
 )
@@ -274,7 +274,7 @@ karate.plot(
     color_by="faction",
     legend=False,
     label_by="label",
-    seed=1,
+    seed=4,
     width=340,
     height=300,
 )
