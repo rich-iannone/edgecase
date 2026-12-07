@@ -282,10 +282,10 @@ karate.plot(
 
 :::
 
-The palest members, those between the two sides, are the instructor's members `"2"`, `"13"`, and
-`"19"`. The order puts them all at the instructor's end, but the sign change falls one place late:
-member `"2"`'s entry, 0.023 from zero, has the sign of the administrator's members, so spectral
-bisection puts it on the administrator's side, 19 members against 15.
+The members closest to gray, those between the two sides, are the instructor's members `"2"`,
+`"13"`, and `"19"`. The order puts them all at the instructor's end, but the sign change falls one
+place late: member `"2"`'s entry, 0.023 from zero, has the sign of the administrator's members, so
+spectral bisection puts it on the administrator's side, 19 members against 15.
 
 ### Spectral layouts
 
