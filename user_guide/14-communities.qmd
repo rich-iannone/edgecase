@@ -514,7 +514,7 @@ plot, Fantine and her circle, the Thénardiers, the trial of Champmathieu, and t
 barricade. Drawing the network colored by community shows how they fit together:
 
 ```{python}
-miserables.plot(color_by="cmty_leiden", size_by="degree", seed=6)
+miserables.plot(color_by="cmty_leiden", size_by="degree", seed=2)
 ```
 
 ### A network of communities
