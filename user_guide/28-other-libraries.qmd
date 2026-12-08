@@ -26,6 +26,7 @@ be used for what it does best.
 | pandas | [`from_pandas_edgelist()`](../reference/from_pandas_edgelist.qmd), [`from_pandas_adjacency()`](../reference/from_pandas_adjacency.qmd) | [`to_pandas_edgelist()`](../reference/to_pandas_edgelist.qmd), [`to_pandas_adjacency()`](../reference/to_pandas_adjacency.qmd) | an edge list or an adjacency data frame |
 | two-mode data | [`from_biadjacency_matrix()`](../reference/from_biadjacency_matrix.qmd) | [`biadjacency_matrix()`](../reference/Graph.biadjacency_matrix.qmd) | a rows-by-columns matrix |
 | LangChain | [`from_graph_documents()`](../reference/from_graph_documents.qmd), [`from_triples()`](../reference/from_triples.qmd) | | `GraphDocument` objects, or (subject, predicate, object) triples |
+| Microsoft GraphRAG | [`from_graphrag()`](../reference/from_graphrag.qmd) | [`to_graphrag()`](../reference/to_graphrag.qmd) | its `entities`, `relationships`, and other output tables |
 
 These libraries are optional dependencies, imported only when a conversion needs them (see
 [Installation](installation.qmd)). The conversions follow the conventions of NetworkX wherever
@@ -432,6 +433,60 @@ it, a repeated relationship is one edge whose attributes are combined by `combin
 both. Passing `graph=` adds to an existing graph, so a graph can grow a batch of documents at a
 time.
 
+## Microsoft GraphRAG
+
+GraphRAG's indexer writes its knowledge graph as Parquet tables in an output directory: an
+`entities` table, a `relationships` table, and tables of the text units, communities, and
+community reports built from them. [`from_graphrag()`](../reference/from_graphrag.qmd) reads the
+directory, or a dict of Polars or pandas data frames, into an undirected, weighted graph, as
+GraphRAG reads it. Each entity is a node labeled with its `title`, each relationship an edge with
+its `weight`, and every entity's communities, coarsest level first, are set in a `communities` list.
+The other tables come back as they are.
+
+```{python}
+entities = pl.DataFrame(
+    {
+        "id": ["e1", "e2", "e3", "e4"],
+        "title": ["SCROOGE", "EBENEZER SCROOGE", "MARLEY", "BOB CRATCHIT"],
+        "type": ["PERSON", "PERSON", "PERSON", "PERSON"],
+        "description": ["A miser", "Owner of a counting-house", "His late partner", "His clerk"],
+        "text_unit_ids": [["t1"], ["t2"], ["t1"], ["t2"]],
+        "frequency": [1, 1, 1, 1],
+    }
+)
+relationships = pl.DataFrame(
+    {
+        "source": ["MARLEY", "EBENEZER SCROOGE"],
+        "target": ["SCROOGE", "BOB CRATCHIT"],
+        "weight": [8.0, 6.0],
+    }
+)
+graphrag, rest = ec.from_graphrag({"entities": entities, "relationships": relationships})
+graphrag.get_node_df()
+```
+
+A language model often names one entity in two ways, as here, and GraphRAG keeps both. In
+EdgeCase they can be found with [`find_duplicate_nodes()`](../reference/Graph.find_duplicate_nodes.qmd)
+and merged with [`merge_nodes()`](../reference/Graph.merge_nodes.qmd), and
+[`to_graphrag()`](../reference/to_graphrag.qmd) writes the graph back as GraphRAG's tables, with
+each entity's `degree` and each relationship's `combined_degree` counted afresh, as GraphRAG
+counts them, so its searches rank the merged entity correctly:
+
+```{python}
+graphrag.merge_nodes(
+    ["SCROOGE", "EBENEZER SCROOGE"],
+    combine={"description": "append", "text_unit_ids": "union", "frequency": "sum"},
+)
+tables = ec.to_graphrag(graphrag, tables=rest)
+tables["entities"].select("title", "description", "text_unit_ids", "frequency", "degree")
+```
+
+Given an `output=` directory, `to_graphrag()` also writes each table there as a Parquet file, in
+place of GraphRAG's own, and when a `text_units` table is passed, each text unit's `entity_ids`
+and `relationship_ids` are recomputed to match the graph. With `text_units=True`,
+`from_graphrag()` adds each text unit as a `TextUnit` node with a `MENTIONS` edge to every entity
+found in it, and `to_graphrag()` writes those nodes back as the `text_units` table.
+
 ## Summary
 
 | Task | Function |
@@ -447,6 +502,8 @@ time.
 | Get the rows-by-columns table of a bipartite graph | `biadjacency_matrix()` |
 | Build a knowledge graph from extracted triples | `from_triples()` |
 | Read LangChain's `GraphDocument` objects | `from_graph_documents()` |
+| Read GraphRAG's output tables | `from_graphrag()` |
+| Write a graph as GraphRAG's tables | `to_graphrag()` |
 
 Whichever library computes a result, the pattern for bringing it back is the same: pair each value
 with its node label, and store it with `set_node_attrs()`, so the result joins the rest of the
