@@ -391,8 +391,20 @@ warmest = sorted(heat, key=heat.get, reverse=True)[:4]
 ```
 
 After a short time, the administrator retains a fifth of the heat, and most of the rest has passed
-to the administrator's 17 friends, in nearly equal shares. Over longer times the heat evens out over the whole
-network. [Network biology](network-biology.qmd) uses diffusion to prioritize disease genes, and
+to the administrator's 17 friends, in nearly equal shares. Without `return_dict=True`, the method
+stores the heat in a node attribute, `heat`. On a sequential scale, the administrator, member
+`"33"`, is at the top, the 17 friends about a fifth of the way up, and the other 16 members, who
+have under 0.013 each, at the low end:
+
+```{python}
+karate.heat_diffusion({34: 1.0}, t=0.1)
+karate.plot(
+    color_by="heat", color_scale="sequential", label_by="label", seed=4
+)
+```
+
+Over longer times the heat evens out over the whole network.
+[Network biology](network-biology.qmd) uses diffusion to prioritize disease genes, and
 [`random_walk_with_restart()`](../reference/Graph.random_walk_with_restart.qmd) is a related method
 based on random walks (see [Paths and distances](paths.qmd)).
 
