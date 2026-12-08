@@ -3289,7 +3289,7 @@ class Graph:
             attrs = {**shared, **_check_upsert_attrs(attrs, ("source", "target"), "edge")}
             if item_weight is not None:
                 attrs["weight"] = item_weight
-            ends = tuple(self._upsert_end(n, auto_create_nodes, new_nodes) for n in (source, target))
+            ends = tuple(self._upsert_end(n, auto_create, new_nodes) for n in (source, target))
             pairs.append(ends)
             values = tuple(attrs.get(k) for k in key_attrs)
             match = (ends if directed else tuple(sorted(ends)), values)
