@@ -1270,6 +1270,8 @@ reference:
         - from_dot
         - from_triples
         - from_graph_documents
+        - from_graphrag
+        - to_graphrag
 
     - title: Multiplex Networks
       desc: Multi-layer network container and cross-layer algorithms
