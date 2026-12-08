@@ -7,6 +7,7 @@ import os
 import re
 import warnings
 import xml.etree.ElementTree as ET
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Optional, Sequence, Union
 
@@ -14,8 +15,15 @@ import polars as pl
 
 from edgecase import _core as rust
 from edgecase.cypher import _TokenParser, cypher_error, labels_of, parse_create
-from edgecase.graph import Graph, _exact_as_floats, _mixed_items, _value_kind
-from edgecase.steps import KIND_BUILD_NODES, StepDelta
+from edgecase.graph import (
+    Graph,
+    _combine_arg,
+    _combine_lookup,
+    _exact_as_floats,
+    _mixed_items,
+    _value_kind,
+)
+from edgecase.steps import KIND_BUILD_EDGES, KIND_BUILD_NODES, StepDelta
 
 
 def from_matrix_market(
@@ -7898,6 +7906,647 @@ def to_dot(graph: Graph, filepath: Union[str, Path, None] = None) -> str:
     return _write_text(lines, filepath)
 
 
+# =============================================================================
+# Knowledge graphs
+# =============================================================================
+
+
+def _merge_types(old: Any, new: Any) -> Any:
+    """The `type` of an entity found again with `new`: the labels of both, in the order they
+    were found, as a string while there's one and a list once there are several. A `type` that
+    isn't labels (see `labels_of()`) is replaced."""
+    old_labels, new_labels = labels_of(old), labels_of(new)
+    if old_labels is None or new_labels is None:
+        return new
+    merged = list(dict.fromkeys(old_labels + new_labels))
+    return merged[0] if len(merged) == 1 else merged
+
+
+def _knowledge_graph(directed: Optional[bool], graph: Optional[Graph], graph_name: Optional[str]):
+    """The graph a knowledge-graph reader writes into: `graph`, or a new one."""
+    if graph is None:
+        return Graph(directed=True if directed is None else directed, graph_name=graph_name)
+    if not isinstance(graph, Graph):
+        raise TypeError(f"graph= must be a Graph to add to, or None; got {type(graph).__name__}")
+    if directed is not None and directed != graph.is_directed():
+        kind = "directed" if graph.is_directed() else "undirected"
+        raise ValueError(f"directed={directed!r} doesn't match graph=, which is {kind}")
+    if graph_name is not None:
+        raise ValueError("graph_name= names a new graph, so it can't be given with graph=")
+    return graph
+
+
+def _entity_label(value: Any, what: str) -> str:
+    """An entity's node label: its name or id as a string (which must not be empty)."""
+    if value is None or (isinstance(value, str) and not value):
+        raise ValueError(f"{what} has no name")
+    return str(value)
+
+
+def _upsert_knowledge(
+    graph: Graph,
+    nodes: list[tuple[str, dict]],
+    edges: list[tuple[str, str, None, dict]],
+    combine: Any,
+    defaults: dict,
+    code: str,
+) -> Graph:
+    """
+    Upsert `nodes` and then `edges` (keyed by their endpoints and `rel`) into `graph` as one
+    change: both are planned before anything changes, so an error leaves the graph as it was,
+    and the call is recorded as a single step.
+
+    `defaults` gives the policies of attributes such as `type` that `combine=` doesn't name in a
+    dictionary (a single policy for every attribute doesn't reach them).
+    """
+    base = _combine_lookup(combine)
+    named = combine if isinstance(combine, Mapping) else {}
+
+    def policy(key: str) -> Any:
+        return defaults[key] if key in defaults and key not in named else base(key)
+
+    added_nodes, merged_nodes, _ = graph._plan_upsert_nodes(nodes, {}, policy)
+    new_ends, added_edges, merged_edges, _ = graph._plan_upsert_edges(
+        edges, {}, ("rel",), policy, True
+    )
+
+    # The existing nodes and edges whose values change (not every one the call names)
+    def changes_anything(old: dict, changes: dict) -> bool:
+        return any(key not in old or old[key] != value for key, value in changes.items())
+
+    nodes_changed = [
+        node_id
+        for node_id, changes in merged_nodes.items()
+        if changes_anything(graph.get_node(node_id).attributes or {}, changes)
+    ]
+    edges_changed = []
+    for edge_id, changes in merged_edges.items():
+        edge = graph.get_edge(edge_id)
+        if changes_anything({**(edge.attributes or {}), "weight": edge.weight}, changes):
+            edges_changed.append(edge_id)
+
+    with graph._atomic():
+        graph._apply_upsert_nodes(added_nodes, merged_nodes)
+        graph._apply_upsert_edges(new_ends, added_edges, merged_edges)
+
+    if graph._recording_depth == 0:
+
+        def label(end: tuple) -> str:
+            return end[1] if end[0] == "new" else graph._node_label(end[1])
+
+        attrs_changed: dict[str, int] = {}
+        for changes in [merged_nodes[i] for i in nodes_changed] + [
+            merged_edges[i] for i in edges_changed
+        ]:
+            for key in changes:
+                attrs_changed[key] = attrs_changed.get(key, 0) + 1
+        nodes_added = list(dict.fromkeys([*added_nodes, *new_ends]))
+        graph._record_step(
+            KIND_BUILD_EDGES,
+            code.split("(", 1)[0],
+            code,
+            delta=StepDelta(
+                nodes_added=nodes_added,
+                edges_added=[(label(s), label(t)) for s, t, _ in added_edges.values()],
+                nodes_mutated=[graph._node_label(i) for i in nodes_changed],
+                edges_mutated=[graph._edge_ends(i) for i in edges_changed],
+                attrs_changed=attrs_changed,
+            ),
+            narration=_knowledge_narration(
+                len(nodes_added), len(added_edges), len(nodes_changed), len(edges_changed)
+            ),
+        )
+    return graph
+
+
+def _knowledge_narration(
+    nodes_added: int, edges_added: int, nodes_changed: int, edges_changed: int
+) -> str:
+    """Such as "4 nodes and 3 edges added, 1 node updated."."""
+
+    def counts(n_nodes: int, n_edges: int) -> str:
+        found = [(n_nodes, "node"), (n_edges, "edge")]
+        return " and ".join(f"{n} {noun}{'' if n == 1 else 's'}" for n, noun in found if n)
+
+    parts = []
+    if nodes_added or edges_added:
+        parts.append(f"{counts(nodes_added, edges_added)} added")
+    if nodes_changed or edges_changed:
+        parts.append(f"{counts(nodes_changed, edges_changed)} updated")
+    return (", ".join(parts) or "Nothing new") + "."
+
+
+def _knowledge_code(func: str, source: Any, args: dict, combine: Any, given: bool) -> str:
+    """The step code of a knowledge-graph reader, showing the arguments that aren't defaults."""
+    shown = "".join(f", {name}={value!r}" for name, value in args.items())
+    return (
+        f"{_code(func, source)[:-1]}{shown}{_combine_arg(combine)}{', graph=G' if given else ''})"
+    )
+
+
+def from_triples(
+    triples: Union[list, pl.DataFrame],
+    columns: Sequence[str] = ("subject", "predicate", "object"),
+    types: Optional[dict] = None,
+    combine: Any = None,
+    directed: Optional[bool] = None,
+    graph: Optional[Graph] = None,
+    graph_name: Optional[str] = None,
+) -> Graph:
+    """
+    Create a graph from (subject, predicate, object) triples.
+
+    ![Read triples](../assets/graphs/from-triples.light.svg){.lightbox fig-alt="Before: a table of five subject, predicate, object triples: Scrooge EMPLOYS Bob, Bob FATHER_OF Tim, Marley HAUNTS Scrooge, Scrooge EMPLOYS Bob again and Scrooge HELPS Tim, with the two EMPLOYS rows in the accent color. After from_triples(), a directed graph of the four characters with an edge for each relationship, labeled with its predicate. The repeated triple makes one edge, Scrooge EMPLOYS Bob, drawn in the accent color." width="100%"}
+
+    A triple is the simplest thing a language model writes out when it reads text for a
+    knowledge graph: two entities and the relationship between them, such as `("Scrooge",
+    "EMPLOYS", "Bob Cratchit")`. `from_triples()` reads a list or a table of them into a graph.
+    Each subject and object becomes a node labeled with its name, and each triple an edge from
+    the subject to the object with the predicate in its `rel` attribute, so that `Graph.match()`
+    and `Graph.schema_text()` read the predicate as the relationship's type.
+
+    A triple found more than once (the same subject, predicate and object) makes one edge, as
+    `Graph.upsert_edges()` would: its attributes are combined by `combine=`, with `"replace"`
+    by default, so the last value wins. Two entities joined by different predicates get an
+    edge for each.
+
+    Entity types go in through `types=`, a dict from name to type, which becomes the node's
+    `type` attribute (its label in Cypher). An entity found with a type it doesn't have yet
+    keeps both, as a list such as `["Person", "Character"]`, so an extractor that calls
+    Scrooge a Person in one chunk and a Character in the next isn't overruled by either.
+
+    With `graph=`, the triples are added to an existing graph rather than a new one: entities
+    the graph already has (by label) and edges it already has (by their endpoints and `rel`)
+    are merged into, not repeated, so a graph can be built a chunk of text at a time. Every
+    change is worked out before the graph changes, so an error leaves it as it was, and the
+    call is recorded as a single step in the step log (see `Graph.steps`).
+
+    Parameters
+    ----------
+    triples
+        The triples: a list of `(subject, predicate, object)` tuples, or `(subject,
+        predicate, object, attrs)` with a dict of edge attributes, or a Polars DataFrame with a
+        column for each part (named by `columns=`), whose other columns become edge attributes
+        (nulls are left out). Subjects and objects are names, and anything but a string is
+        converted with `str()`. A `weight` attribute becomes the edge weight.
+    columns
+        The DataFrame's subject, predicate and object columns. Default is `("subject",
+        "predicate", "object")`.
+    types
+        Optional dict from entity name to type (a string, or a list of strings for several).
+        Names that no triple mentions are ignored. Default is `None`.
+    combine
+        How the attributes of a repeated edge combine, as in `Graph.upsert_edges()`: a policy
+        for every attribute, or a dict mapping attribute names to policies. Default is `None`,
+        which uses `"replace"` throughout, except that types are gathered as described above
+        (unless a dict names `type`).
+    directed
+        Whether the new graph is directed. Default is `None`, which creates a directed graph (a
+        predicate reads from the subject to the object) or, with `graph=`, keeps that graph's
+        direction; giving the other direction raises an error.
+    graph
+        Optional graph to add the triples to. Default is `None`, which creates a new one.
+    graph_name
+        Name for the new graph (not with `graph=`).
+
+    Returns
+    -------
+    Graph
+        The new graph, or `graph` when it's given, with the triples added in a single step.
+
+    Raises
+    ------
+    ValueError
+        If a subject or object is `None` or empty, a predicate isn't a non-empty string, a
+        triple has a `rel` attribute (its predicate is its `rel`), the DataFrame lacks one of
+        `columns=`, `combine=` names an unknown policy, or `directed=` or `graph_name=` is given
+        with a `graph=` it doesn't fit.
+    TypeError
+        If a triple isn't one of the accepted shapes, `graph=` isn't a `Graph`, or a weight
+        isn't a number.
+
+    See Also
+    --------
+    from_graph_documents : Create a graph from LangChain `GraphDocument` objects.
+    Graph.upsert_edges : Add edges, or merge them into the edges already in the graph.
+    Graph.find_duplicate_nodes : Find nodes that name the same entity in different ways.
+
+    Examples
+    --------
+    Three triples make a directed graph of four characters, with the predicates in `rel`:
+
+    ```{python}
+    import edgecase as ec
+
+    graph = ec.from_triples(
+        [
+            ("Scrooge", "EMPLOYS", "Bob Cratchit"),
+            ("Bob Cratchit", "FATHER_OF", "Tiny Tim"),
+            ("Marley", "HAUNTS", "Scrooge"),
+        ]
+    )
+
+    graph.get_edge_df(labels=True)
+    ```
+
+    A table works too, with its other columns as edge attributes. The triple found in two
+    chunks makes one edge, and `"union"` keeps both chunks:
+
+    ```{python}
+    import polars as pl
+
+    found = pl.DataFrame(
+        {
+            "subject": ["Scrooge", "Bob Cratchit", "Scrooge"],
+            "predicate": ["EMPLOYS", "FATHER_OF", "EMPLOYS"],
+            "object": ["Bob Cratchit", "Tiny Tim", "Bob Cratchit"],
+            "chunk": ["c1", "c1", "c4"],
+        }
+    )
+
+    ec.from_triples(found, combine={"chunk": "union"}).get_edge_df(labels=True)
+    ```
+
+    Types become the nodes' `type`. Adding a triple that calls Scrooge a Character gives him
+    both types, while Bob keeps his one:
+
+    ```{python}
+    graph = ec.from_triples(
+        [("Scrooge", "EMPLOYS", "Bob")], types={"Scrooge": "Person", "Bob": "Person"}
+    )
+    ec.from_triples(
+        [("Scrooge", "OWNS", "the counting-house")],
+        types={"Scrooge": "Character", "the counting-house": "Place"},
+        graph=graph,
+    )
+
+    print(graph.get_node("Scrooge").attributes)
+    graph.get_node("Bob").attributes
+    ```
+
+    ### A book read a chunk at a time
+
+    A language model reading *A Christmas Carol* writes out the triples it finds in each
+    chunk. Adding each chunk's triples to one graph, with a weight of 1 each, summed, counts
+    how often every relationship was found, and `"union"` keeps the chunks it was found in:
+
+    ```{python}
+    chunks = {
+        "c1": [("Marley", "PARTNER_OF", "Scrooge"), ("Scrooge", "UNCLE_OF", "Fred")],
+        "c2": [("Marley", "WARNS", "Scrooge"), ("Scrooge", "EMPLOYS", "Bob Cratchit")],
+        "c3": [
+            ("Bob Cratchit", "FATHER_OF", "Tiny Tim"),
+            ("Scrooge", "EMPLOYS", "Bob Cratchit"),
+        ],
+        "c4": [("Scrooge", "UNCLE_OF", "Fred"), ("Scrooge", "HELPS", "Tiny Tim")],
+    }
+
+    carol = ec.Graph(directed=True)
+    for chunk, triples in chunks.items():
+        ec.from_triples(
+            [(s, p, o, {"weight": 1, "chunks": chunk}) for s, p, o in triples],
+            combine={"weight": "sum", "chunks": "union"},
+            graph=carol,
+        )
+
+    carol.get_edge_df(labels=True)
+    ```
+
+    The eight triples make six edges, and the two found twice are drawn thicker:
+
+    ```{python}
+    carol.plot(edge_width_by="weight", label_by="label", seed=1)
+    ```
+    """
+    if isinstance(triples, pl.DataFrame):
+        columns = tuple(columns)
+        if len(columns) != 3 or not all(isinstance(c, str) for c in columns):
+            raise ValueError(
+                f"columns= must name the subject, predicate and object columns; got {columns!r}"
+            )
+        missing = [c for c in columns if c not in triples.columns]
+        if missing:
+            raise ValueError(f"the DataFrame has no column {missing[0]!r} (see columns=)")
+        items = []
+        for row in triples.iter_rows(named=True):
+            subject, predicate, obj = (row.pop(c) for c in columns)
+            items.append((subject, predicate, obj, row))
+    else:
+        items = []
+        for item in triples:
+            if (
+                isinstance(item, (str, bytes))
+                or not isinstance(item, (tuple, list))
+                or not (len(item) == 3 or (len(item) == 4 and isinstance(item[3], dict)))
+            ):
+                raise TypeError(
+                    f"each triple must be (subject, predicate, object) or (subject, predicate, "
+                    f"object, attrs); got {item!r}"
+                )
+            items.append((*item[:3], dict(item[3]) if len(item) == 4 else {}))
+    if types is not None and not isinstance(types, dict):
+        raise TypeError(f"types= must be a dict from node label to type; got {types!r}")
+    types = {str(label): kind for label, kind in (types or {}).items()}
+
+    nodes, edges = [], []
+    for i, (subject, predicate, obj, attrs) in enumerate(items):
+        where = f"triple {i} ({subject!r}, {predicate!r}, {obj!r})"
+        ends = (
+            _entity_label(subject, f"the subject of {where}"),
+            _entity_label(obj, f"the object of {where}"),
+        )
+        if not isinstance(predicate, str) or not predicate:
+            raise ValueError(f"the predicate of {where} must be a non-empty string")
+        if "rel" in attrs:
+            raise ValueError(f"{where} has a 'rel' attribute, but its predicate is its rel")
+        for end in ends:
+            nodes.append((end, {} if types.get(end) is None else {"type": types[end]}))
+        edges.append((*ends, None, {**attrs, "rel": predicate}))
+
+    args: dict[str, Any] = {}
+    if tuple(columns) != ("subject", "predicate", "object"):
+        args["columns"] = tuple(columns)
+    if types:
+        args["types"] = types
+    args.update(
+        (k, v) for k, v in (("directed", directed), ("graph_name", graph_name)) if v is not None
+    )
+    code = _knowledge_code("from_triples", triples, args, combine, graph is not None)
+    graph = _knowledge_graph(directed, graph, graph_name)
+    return _upsert_knowledge(graph, nodes, edges, combine, {"type": _merge_types}, code)
+
+
+def _field(obj: Any, name: str, default: Any = None) -> Any:
+    """`obj.name`, or `obj[name]` for a mapping (a GraphDocument read from JSON)."""
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def _document_id(source: Any) -> Optional[str]:
+    """A GraphDocument's source document's id, as LangChain's `add_graph_documents()` finds it:
+    its metadata's `id`, its own `id`, or else the MD5 hash of its text."""
+    if source is None:
+        return None
+    metadata = _field(source, "metadata") or {}
+    found = metadata.get("id") or _field(source, "id")
+    if found is None:
+        import hashlib
+
+        text = _field(source, "page_content") or ""
+        found = hashlib.md5(text.encode("utf-8")).hexdigest()
+    return str(found)
+
+
+def from_graph_documents(
+    documents: Any,
+    include_source: bool = False,
+    source_ids: Optional[str] = "text_unit_ids",
+    combine: Any = None,
+    directed: Optional[bool] = None,
+    graph: Optional[Graph] = None,
+    graph_name: Optional[str] = None,
+) -> Graph:
+    """
+    Create a graph from LangChain `GraphDocument` objects.
+
+    ![Read GraphDocuments](../assets/graphs/from-graph-documents.light.svg){.lightbox fig-alt="Before: two cards, the GraphDocuments a language model wrote for chunks c1 and c2 of a book. c1 holds the nodes Scrooge and Bob, both of type Person, and the relationship Scrooge EMPLOYS Bob; c2 holds Marley, of type Ghost, and Scrooge again, with Marley HAUNTS Scrooge. After from_graph_documents(), a directed chain Marley HAUNTS Scrooge EMPLOYS Bob, each node named with its type, the Ghost in a second color, and tagged with the chunks it was found in: Marley c2, Bob c1, and Scrooge, found in both and drawn in the accent color, c1, c2." width="100%"}
+
+    LangChain's `LLMGraphTransformer` has a language model read a list of documents and writes
+    out what it finds in each as a `GraphDocument`: its `nodes` (each with an `id`, a `type`
+    and `properties`), its `relationships` (a `source` and a `target` node, a `type` and
+    `properties`) and the `source` document it was read from (with `page_content` and
+    `metadata`). `from_graph_documents()` reads a list of them into one graph, much as
+    `Neo4jGraph.add_graph_documents()` writes them to Neo4j. LangChain isn't needed, or
+    imported: any objects with those attributes will do, and so will dicts with those keys
+    (such as GraphDocuments saved as JSON with `model_dump()`).
+
+    The parts of a GraphDocument become these parts of the graph:
+
+    - a node's `id` is its label (converted to a string), its `type` goes into the `type`
+      attribute (its label in Cypher) and its properties become attributes
+    - a relationship becomes an edge from its source to its target, with its `type` in the
+      `rel` attribute and its properties as attributes (a `weight` becomes the edge weight);
+      its source and target become nodes too, if the document doesn't list them
+    - every node and edge records the documents it was found in, as a list of their ids in a
+      `text_unit_ids` attribute (the name GraphRAG uses; see `source_ids=`). A document's id
+      is the `id` in its metadata, as in LangChain, or else the document's own `id`, or else
+      the MD5 hash of its text, which is what LangChain falls back on.
+
+    An entity or relationship found in several documents is one node or edge, as in
+    `from_triples()`: nodes match by label, and edges by their endpoints and `rel`. Their
+    attributes combine by `combine=` (`"replace"` by default), the document ids are gathered
+    with `"union"`, and an entity found with two types keeps both, as a list such as
+    `["Person", "Character"]`. With `include_source=True`, each document becomes a node too,
+    of type `Document`, holding its text and metadata, with a `MENTIONS` edge to every entity
+    found in it.
+
+    With `graph=`, the documents are added to an existing graph rather than a new one, merging
+    into the entities and relationships it already has. Every change is worked out before the
+    graph changes, so an error leaves it as it was, and the call is recorded as a single step
+    in the step log (see `Graph.steps`).
+
+    Parameters
+    ----------
+    documents
+        The GraphDocuments, as a list, or a single one. Each can be an object with `nodes`,
+        `relationships` and `source` attributes or a dict with those keys, and so can its
+        nodes, relationships and source document. A relationship's source and target can also
+        be plain ids. A document without a `source` records no ids.
+    include_source
+        If `True`, add a `Document` node for each source document, with its metadata as
+        attributes and its `page_content` in `text`, joined to each entity in it by a
+        `MENTIONS` edge. Default is `False`.
+    source_ids
+        The attribute that records the ids of the documents each node and edge was found in,
+        or `None` to record none. Default is `"text_unit_ids"`.
+    combine
+        How the attributes of an entity or relationship found again combine, as in
+        `Graph.upsert_edges()`: a policy for every attribute, or a dict mapping attribute
+        names to policies. Default is `None`, which uses `"replace"` throughout, except that
+        types and document ids are gathered as described above (unless a dict names them).
+    directed
+        Whether the new graph is directed. Default is `None`, which creates a directed graph
+        (relationships read from source to target) or, with `graph=`, keeps that graph's
+        direction; giving the other direction raises an error.
+    graph
+        Optional graph to add the documents to. Default is `None`, which creates a new one.
+    graph_name
+        Name for the new graph (not with `graph=`).
+
+    Returns
+    -------
+    Graph
+        The new graph, or `graph` when it's given, with the documents added in a single step.
+
+    Raises
+    ------
+    ValueError
+        If a node has no id, a relationship's type isn't a non-empty string, a node has both a
+        type and a `type` property, a relationship has a `rel` property (its type is its
+        `rel`), `combine=` names an unknown policy, or `directed=` or `graph_name=` is given
+        with a `graph=` it doesn't fit.
+    TypeError
+        If `source_ids=` isn't a string or `None`, `graph=` isn't a `Graph`, or a weight isn't
+        a number.
+
+    See Also
+    --------
+    from_triples : Create a graph from (subject, predicate, object) triples.
+    Graph.schema_text : Describe a graph's schema for a language model.
+    Graph.find_duplicate_nodes : Find nodes that name the same entity in different ways.
+
+    Notes
+    -----
+    Nodes match by `id` alone, as in `add_graph_documents(baseEntityLabel=True)`, rather than
+    by `id` and type, so an entity typed differently in two documents is one node with both
+    types. The `Document` nodes are labeled with the document ids, so an entity with the
+    same name as a document id would be merged into it.
+
+    Examples
+    --------
+    A GraphDocument as a dict, with its two characters and the relationship between them,
+    makes a graph of two nodes. Each records the id of the chunk it came from:
+
+    ```{python}
+    import edgecase as ec
+
+    scrooge = {"id": "Scrooge", "type": "Person"}
+    bob = {"id": "Bob Cratchit", "type": "Person"}
+    doc = {
+        "nodes": [scrooge, bob],
+        "relationships": [
+            {
+                "source": scrooge,
+                "target": bob,
+                "type": "EMPLOYS",
+                "properties": {"wage": "15 shillings"},
+            }
+        ],
+        "source": {
+            "page_content": "Scrooge paid Bob fifteen shillings a week.",
+            "metadata": {"id": "c1"},
+        },
+    }
+
+    graph = ec.from_graph_documents(doc)
+    graph.get_node_df()
+    ```
+
+    The relationship's type is the edge's `rel`. With `include_source=True`, the chunk
+    becomes a `Document` node, which mentions both characters:
+
+    ```{python}
+    ec.from_graph_documents(doc, include_source=True).get_edge_df(labels=True)
+    ```
+
+    ### Four chunks of a book
+
+    An `LLMGraphTransformer` reading *A Christmas Carol* a chunk at a time returns a
+    GraphDocument for each. Here are four, written as dicts by a small helper:
+
+    ```{python}
+    def chunk(chunk_id, *found):
+        rels = [
+            {"source": {"id": s, "type": a}, "target": {"id": t, "type": b}, "type": r}
+            for s, a, r, t, b in found
+        ]
+        source = {"page_content": "...", "metadata": {"id": chunk_id}}
+        return {"nodes": [], "relationships": rels, "source": source}
+
+    docs = [
+        chunk("c1", ("Marley", "Ghost", "HAUNTS", "Scrooge", "Person")),
+        chunk("c2", ("Scrooge", "Person", "EMPLOYS", "Bob Cratchit", "Person")),
+        chunk(
+            "c3",
+            ("Bob Cratchit", "Person", "FATHER_OF", "Tiny Tim", "Person"),
+            ("Scrooge", "Person", "UNCLE_OF", "Fred", "Person"),
+        ),
+        chunk("c4", ("Scrooge", "Person", "HELPS", "Tiny Tim", "Person")),
+    ]
+
+    carol = ec.from_graph_documents(docs)
+    carol.get_node_df()
+    ```
+
+    Scrooge, found in all four chunks, is one node that lists them all. The graph's schema,
+    written for a language model's prompt, shows the types and relationships it found:
+
+    ```{python}
+    print(carol.schema_text())
+    ```
+
+    Colored by type, Marley's ghost stands apart from the people:
+
+    ```{python}
+    carol.plot(color_by="type", label_by="label", seed=1)
+    ```
+    """
+    if source_ids is not None and not isinstance(source_ids, str):
+        raise TypeError(f"source_ids= must be an attribute name or None; got {source_ids!r}")
+    if isinstance(documents, dict) or hasattr(documents, "relationships"):
+        documents = [documents]
+
+    nodes, edges = [], []
+    for d, doc in enumerate(documents):
+        source = _field(doc, "source")
+        doc_id = _document_id(source)
+        provenance = {source_ids: [doc_id]} if source_ids and doc_id is not None else {}
+        if include_source and doc_id is not None:
+            metadata = _field(source, "metadata") or {}
+            attrs = {k: v for k, v in metadata.items() if k not in ("id", "type", "label")}
+            attrs.update(text=_field(source, "page_content"), type="Document")
+            nodes.append((doc_id, attrs))
+        mentioned: dict[str, None] = {}
+
+        def entity(node: Any, where: str) -> str:
+            """Add `node` (a GraphDocument node, or a bare id) and return its label."""
+            if isinstance(node, dict) or hasattr(node, "id"):
+                label = _entity_label(_field(node, "id"), where)
+                kind = _field(node, "type")
+                props = dict(_field(node, "properties") or {})
+            else:
+                label, kind, props = _entity_label(node, where), None, {}
+            if "type" in props and kind:
+                raise ValueError(f"{where} has both a type and a 'type' property")
+            if kind:
+                props["type"] = kind
+            nodes.append((label, {**props, **provenance}))
+            mentioned[label] = None
+            return label
+
+        for n, node in enumerate(_field(doc, "nodes") or []):
+            entity(node, f"node {n} of document {d}")
+        for r, rel in enumerate(_field(doc, "relationships") or []):
+            where = f"relationship {r} of document {d}"
+            ends = (
+                entity(_field(rel, "source"), f"the source of {where}"),
+                entity(_field(rel, "target"), f"the target of {where}"),
+            )
+            kind = _field(rel, "type")
+            if not isinstance(kind, str) or not kind:
+                raise ValueError(f"the type of {where} must be a non-empty string")
+            props = dict(_field(rel, "properties") or {})
+            if "rel" in props:
+                raise ValueError(f"{where} has a 'rel' property, but its type is its rel")
+            edges.append((*ends, None, {**props, "rel": kind, **provenance}))
+        if include_source and doc_id is not None:
+            edges.extend((doc_id, label, None, {"rel": "MENTIONS"}) for label in mentioned)
+
+    args: dict[str, Any] = {"include_source": True} if include_source else {}
+    if source_ids != "text_unit_ids":
+        args["source_ids"] = source_ids
+    args.update(
+        (k, v) for k, v in (("directed", directed), ("graph_name", graph_name)) if v is not None
+    )
+    code = _knowledge_code("from_graph_documents", documents, args, combine, graph is not None)
+    graph = _knowledge_graph(directed, graph, graph_name)
+    defaults = {"type": _merge_types}
+    if source_ids:
+        defaults[source_ids] = "union"
+    return _upsert_knowledge(graph, nodes, edges, combine, defaults, code)
+
+
 __all__ = [
     "from_matrix_market",
     "from_graphml",
@@ -7951,4 +8600,6 @@ __all__ = [
     "from_cypher",
     "to_dot",
     "from_dot",
+    "from_triples",
+    "from_graph_documents",
 ]
