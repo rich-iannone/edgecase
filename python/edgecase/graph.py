@@ -3325,55 +3325,20 @@ class Graph:
                 ids[("new", label)] = self._graph.id_from_label(label)
             else:
                 ids[("new", label)] = self._graph.add_node(rust.Node(id=0, label=label))
-            for end in (end for pair in pairs for end in pair if end[0] == "id"):
-                ids[end] = end[1]
-            for source, target, attrs in added.values():
-                attrs = dict(attrs)
-                edge_weight = attrs.pop("weight", None)
-                edge = rust.Edge(
-                    id=0,
-                    source=ids[source],
-                    target=ids[target],
-                    weight=None if edge_weight is None else float(edge_weight),
-                    attributes=attrs or None,
-                )
-                self._graph.add_edge(edge)
-            for edge_id, changes in merged.items():
-                for k, value in changes.items():
-                    self._graph.set_edge_attr(edge_id, k, value)
-
-        if self._recording_depth == 0:
-
-            def label(end: tuple) -> str:
-                return end[1] if end[0] == "new" else self._node_label(end[1])
-
-            edge_list = repr(list(dict.fromkeys((label(s), label(t)) for s, t in pairs)))
-            rel_str = f", rel={rel!r}" if rel is not None else ""
-            weight_str = f", weight={weight!r}" if weight is not None else ""
-            key_str = f", key={tuple(key)!r}" if tuple(key) != ("source", "target", "rel") else ""
-            attrs_str = "".join(f", {k}={v!r}" for k, v in shared_attrs.items())
-            code = (
-                f"G.upsert_edges({edge_list}{rel_str}{weight_str}{key_str}"
-                f"{_combine_arg(combine)}{attrs_str})"
+        for source, target, attrs in added.values():
+            attrs = dict(attrs)
+            edge_weight = attrs.pop("weight", None)
+            edge = rust.Edge(
+                id=0,
+                source=ids.get(source, source[1]),
+                target=ids.get(target, target[1]),
+                weight=None if edge_weight is None else float(edge_weight),
+                attributes=attrs or None,
             )
-            changed: dict[str, int] = {}
-            for changes in merged.values():
-                for k in changes:
-                    changed[k] = changed.get(k, 0) + 1
-            self._record_step(
-                KIND_BUILD_EDGES,
-                "upsert_edges",
-                code,
-                delta=StepDelta(
-                    nodes_added=list(new_nodes),
-                    edges_added=[(label(s), label(t)) for s, t, _ in added.values()],
-                    edges_mutated=[self._edge_ends(edge_id) for edge_id in merged],
-                    attrs_changed=changed,
-                ),
-                narration=_upsert_narration("edge", len(added), len(merged)),
-            )
-
-        return self
+            self._graph.add_edge(edge)
+        for edge_id, changes in merged.items():
+            for k, value in changes.items():
+                self._graph.set_edge_attr(edge_id, k, value)
 
     def _upsert_end(self, node: Union[int, str], auto_create: bool, new_nodes: dict) -> tuple:
         """An upserted edge's endpoint: `("id", node ID)`, or `("new", label)` for a node that
