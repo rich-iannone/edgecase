@@ -244,6 +244,9 @@ merges a whole list of nodes into the first. For duplicates, such as the entitie
 graph found under several names, [`merge_nodes()`](../reference/Graph.merge_nodes.qmd) changes the
 graph in place, combines the merged nodes' attributes rather than keeping only the survivor's, and
 makes one edge of the edges that the merge leaves parallel, combining theirs too.
+[`find_duplicate_nodes()`](../reference/Graph.find_duplicate_nodes.qmd) finds the candidates, by
+labels that are the same once case and spaces are folded or that are a few edits apart, and can
+return them as groups for a single `merge_nodes()` call.
 
 [`quotient_graph()`](../reference/Graph.quotient_graph.qmd) collapses every group of a partition
 at once, giving a zoomed-out graph with one node per group and an edge wherever any edge ran
