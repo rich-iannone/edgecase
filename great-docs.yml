@@ -128,6 +128,7 @@ reference:
         - Graph.upsert_nodes
         - Graph.upsert_edges
         - Graph.merge_nodes
+        - Graph.find_duplicate_nodes
         - Graph.from_edges
         - Graph.delete_node
         - Graph.delete_edge
