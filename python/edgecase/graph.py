@@ -3314,10 +3314,16 @@ class Graph:
                 if k == "weight":
                     _checked_weight(value)
                 current[k] = changes[k] = value
+        return new_nodes, added, merged, pairs
 
-        with self._atomic():
-            ids = {}
-            for label in new_nodes:
+    def _apply_upsert_edges(self, new_nodes: dict, added: dict, merged: dict) -> None:
+        """Carry out a plan from `_plan_upsert_edges()`. A new endpoint that has been added since
+        the plan was made (by `_apply_upsert_nodes()`) is used rather than created."""
+        ids = {}
+        for label in new_nodes:
+            if self._graph.has_node_label(label):
+                ids[("new", label)] = self._graph.id_from_label(label)
+            else:
                 ids[("new", label)] = self._graph.add_node(rust.Node(id=0, label=label))
             for end in (end for pair in pairs for end in pair if end[0] == "id"):
                 ids[end] = end[1]
