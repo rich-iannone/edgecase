@@ -916,3 +916,40 @@ def generate_random_paths(s: Scene) -> None:
             steps.setdefault(k, []).append(j)
         for k, v in steps.items():
             s.badge(f"p{i}.{k}", ",".join(map(str, v)), filled=True, color=color)
+
+
+# find_duplicate_nodes() compares names, not neighborhoods: the three spellings
+# of one name are accent (with their names, set beside the nodes, in accent),
+# the two other names plain, and the card is the table of pairs it returns.
+
+DUP = {"Scrooge": (0, 0), "scrooge": (0, 1), "Scroge": (0, 2), "Marley": (1.6, 0.5),
+       "Fred": (1.6, 1.5)}
+DUP_EDGES = [("Scrooge", "Marley"), ("scrooge", "Fred"), ("Scroge", "Fred")]
+
+
+@figure("find_duplicate_nodes", "similarity", "Find duplicate nodes",
+        "Five nodes with names beside them: Scrooge, scrooge and Scroge in a column on the "
+        "left, in the accent color, and Marley and Fred on the right. In the table that "
+        "find_duplicate_nodes() with method fuzzy returns, the three spellings pair up: Scrooge "
+        "and scrooge score 1.0, the same once case is folded, and each of them with Scroge "
+        "scores 0.857, one edit in seven letters. Marley and Fred pair with nothing.")
+def find_duplicate_nodes(s: Scene) -> None:
+    import edgecase as ec
+
+    g = ec.Graph().add_nodes(list(DUP))
+    g.add_edges(DUP_EDGES)
+    pairs = g.find_duplicate_nodes("fuzzy")
+    rows = [[a, b, f"{score:.3g}"] for a, b, score in
+            pairs.select("label_1", "label_2", "score").iter_rows()]
+    assert rows == [["Scrooge", "scrooge", "1"], ["Scrooge", "Scroge", "0.857"],
+                    ["scrooge", "Scroge", "0.857"]]
+    rows[0][2] = "1.0"
+
+    left, right = compute(s, "g", 'g.find_duplicate_nodes("fuzzy")')
+    dups = {"Scrooge", "scrooge", "Scroge"}
+    s.graph(place(DUP, left, unit=UNIT), DUP_EDGES,
+            styles={k: "accent" for k in dups}, labels=False)
+    for k in DUP:
+        _name(s, k, k, "w" if k in dups else "e", "accent" if k in dups else "ink")
+    s.table_centered(right, [["label_1", "label_2", "score"], *rows], [72, 72, 52],
+                     highlight={(i, 2): "accent" for i in range(1, 4)})
