@@ -397,6 +397,22 @@ a dictionary of the nodes it reached. These are the cities within 600 km of Pari
 sorted(names(road_net.single_source_shortest_path_length("Paris", cutoff=600, return_dict=True)))
 ```
 
+The method's attribute name is too long for a legend, so to draw the distances, the dictionary can
+be stored under a shorter one. On a sequential scale, Paris is at the low end and Vienna, 1395 km
+away, at the top. Berlin, Prague, and Vienna, in the east, are the only cities more than 1000 km
+from Paris by road, and the three nearest the top:
+
+```{python}
+paris_km = road_net.single_source_shortest_path_length(
+    "Paris", return_dict=True
+)
+road_net.set_node_attrs("paris_km", paris_km)
+road_net.plot(
+    layout="pos", color_by="paris_km", color_scale="sequential",
+    label_by="label", node_size=10, height=480,
+)
+```
+
 [`single_source_shortest_path()`](../reference/Graph.single_source_shortest_path.qmd) returns the
 paths themselves, as a dictionary from each reached node to a path that leads to it. Together the
 paths form a *shortest-path tree*, which is a compact routing table for everything that starts at
