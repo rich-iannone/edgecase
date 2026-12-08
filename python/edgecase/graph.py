@@ -7,7 +7,7 @@ from typing import Any, Callable, Iterator, Optional, Union
 import polars as pl
 
 from edgecase import _core as rust
-from edgecase.cypher import Matcher, Projection, cypher_error, parse_query
+from edgecase.cypher import Matcher, Projection, cypher_error, labels_of, parse_query
 from edgecase.errors import EdgeNotFoundError, NodeNotFoundError
 from edgecase.steps import (
     KIND_ANNOTATE,
