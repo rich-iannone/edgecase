@@ -390,6 +390,52 @@ def upsert_edges(s: Scene) -> None:
             + [("B", "D", {"weight": 1, "style": "accent"})], prefix="r.")
 
 
+# merge_nodes() is a contraction that combines as the upserts do: the absorbed
+# node and its edges are `accent` → `removed` as in the contractions, while
+# the survivor, the edge the merge combines and their values are drawn as an
+# upsert's merged elements (`soft`, the value turning accent).
+
+MERGE = {"A": (0, 0), "B": (0, 1), "X": (1.2, 0), "Y": (1.2, 1)}
+MERGE_N = {"A": 2, "B": 1}
+MERGE_W = {("A", "X"): 1, ("B", "X"): 2, ("B", "Y"): 1, ("A", "B"): 1}
+
+
+@figure("merge_nodes", "mutation", "Merge nodes",
+        "Before: four nodes, with A and B, two records of one entity, grouped in a tinted "
+        "region. A carries a count of 2 and B of 1, and the edges are weighted: A to X 1, B to "
+        "X 2, B to Y 1 and A to B 1. After merge_nodes() with combine sum, A, the less "
+        "connected of the two, is gone with its edges, shown dashed. B, outlined, survives "
+        "with the count 3 in the accent color, its edge to X has the weight 3 of both edges "
+        "to X, and the edge between A and B is dropped rather than becoming a self-loop.")
+def merge_nodes(s: Scene) -> None:
+    import edgecase as ec
+
+    g = ec.Graph().add_nodes([(k, {"n": MERGE_N.get(k)}) for k in MERGE])
+    g.add_edges([(a, b, w) for (a, b), w in MERGE_W.items()])
+    g.merge_nodes(["A", "B"], combine="sum")
+    got = sorted((g.get_label_from_id(e.source), g.get_label_from_id(e.target), e.weight)
+                 for e in map(g.get_edge, g.get_edge_ids(limit=None)))
+    assert got == [("B", "X", 3.0), ("B", "Y", 1.0)]
+    assert g.get_node(g.get_id_from_label("B")).attributes["n"] == 3
+
+    left, right = transform(s, "g", 'g.merge_nodes(["A", "B"], combine="sum")')
+    for box, p, st in ((left, "l.", "accent"), (right, "r.", "removed")):
+        edges = []
+        for (a, b), w in MERGE_W.items():
+            kw = {"weight": w}
+            if "A" in (a, b):
+                kw["style"] = st
+            elif p == "r." and (a, b) == ("B", "X"):
+                kw = {"weight": 3, "style": "soft"}
+            edges.append((a, b, kw))
+        s.graph(_place(MERGE, box), edges, styles={"A": st, "B": "soft"}, prefix=p)
+        if p == "l.":
+            s.hull(["l.A", "l.B"])
+    s.badge("l.A", "2", where="w", color="ink")
+    s.badge("l.B", "1", where="w", color="ink")
+    s.badge("r.B", "3", where="w")
+
+
 FROM_EDGES = [("A", "B", 2), ("A", "C", 1), ("B", "D", 3), ("C", "D", 4)]
 
 
