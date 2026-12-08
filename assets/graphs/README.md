@@ -818,12 +818,28 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 ![Count the matches of a pattern](../assets/graphs/count-matches.light.svg){.lightbox fig-alt="A directed six-node grid A to F, where B and C point at each other and so do D and E; those four edges are in the accent color. The query MATCH (a)-->(b)-->(a) matches each 2-cycle once from each end, so the card lists B→C→B, C→B→C, D→E→D, and E→D→E, and the count is 4." width="100%"}
 ```
 
+### `get_schema()` — Get the schema of a graph
+
+<img src="get-schema.light.svg" alt="A directed graph of two people, Ana and Ben, labeled Person, and two shops, Cafe and Grocer, labeled Shop, joined by PAYS edges with an amount: Ana pays Cafe 4, Ben pays Cafe 3 and Grocer 20, and Grocer pays Ben 90. get_schema returns a table of each label and relationship type with its count and properties: Person 2 with names Ana and Ben, Shop 2 with names Cafe and Grocer, and PAYS 4 with amounts from 3 to 90. Below it, the patterns: Person PAYS Shop 3 times, in the accent color with its three edges, and Shop PAYS Person once." width="570">
+
+```markdown
+![Get the schema of a graph](../assets/graphs/get-schema.light.svg){.lightbox fig-alt="A directed graph of two people, Ana and Ben, labeled Person, and two shops, Cafe and Grocer, labeled Shop, joined by PAYS edges with an amount: Ana pays Cafe 4, Ben pays Cafe 3 and Grocer 20, and Grocer pays Ben 90. get_schema returns a table of each label and relationship type with its count and properties: Person 2 with names Ana and Ben, Shop 2 with names Cafe and Grocer, and PAYS 4 with amounts from 3 to 90. Below it, the patterns: Person PAYS Shop 3 times, in the accent color with its three edges, and Shop PAYS Person once." width="100%"}
+```
+
 ### `match()` — Match a pattern
 
 <img src="match.light.svg" alt="A directed six-node grid A to F, each node tagged with its integer id 1 to 6, where B and C point at each other and so do D and E. The query MATCH (a)--&gt;(b)--&gt;(a) finds the 2-cycles, and the result is a table with columns a and b holding node ids, one row per match: 2 3, 3 2, 4 5, and 5 4. Each cycle matches twice, once from each end. The first row and its match, B and C with both edges, are in the accent color." width="570">
 
 ```markdown
 ![Match a pattern](../assets/graphs/match.light.svg){.lightbox fig-alt="A directed six-node grid A to F, each node tagged with its integer id 1 to 6, where B and C point at each other and so do D and E. The query MATCH (a)-->(b)-->(a) finds the 2-cycles, and the result is a table with columns a and b holding node ids, one row per match: 2 3, 3 2, 4 5, and 5 4. Each cycle matches twice, once from each end. The first row and its match, B and C with both edges, are in the accent color." width="100%"}
+```
+
+### `schema_text()` — Write the schema as text
+
+<img src="schema-text.light.svg" alt="The same directed graph of two people labeled Person and two shops labeled Shop, joined by PAYS edges with an amount. schema_text returns the schema as lines of text for a language model&#x27;s prompt: under Node properties, Person and Shop each with name as a STRING; under Relationship properties, PAYS with amount as an INTEGER; and under The relationships, the two patterns, a Person PAYS a Shop (in the accent color, with its three edges) and a Shop PAYS a Person." width="570">
+
+```markdown
+![Write the schema as text](../assets/graphs/schema-text.light.svg){.lightbox fig-alt="The same directed graph of two people labeled Person and two shops labeled Shop, joined by PAYS edges with an amount. schema_text returns the schema as lines of text for a language model's prompt: under Node properties, Person and Shop each with name as a STRING; under Relationship properties, PAYS with amount as an INTEGER; and under The relationships, the two patterns, a Person PAYS a Shop (in the accent color, with its three edges) and a Shop PAYS a Person." width="100%"}
 ```
 
 ### `select_match()` — Select the matches of a pattern
