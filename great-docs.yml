@@ -427,11 +427,13 @@ reference:
         - Graph.count_selected_edges
 
     - title: Querying
-      desc: Methods for finding the matches of a Cypher pattern
+      desc: Methods for finding the matches of a Cypher pattern, and the schema for writing one
       contents:
         - Graph.match
         - Graph.select_match
         - Graph.count_matches
+        - Graph.get_schema
+        - Graph.schema_text
 
     - title: Graph Traversal
       desc: Methods for traversing the graph
