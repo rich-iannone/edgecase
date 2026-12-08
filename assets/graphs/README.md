@@ -3748,6 +3748,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 ![Leiden communities](../assets/graphs/cmty-leiden.light.svg){.lightbox fig-alt="Two dense clusters, a triangle A, B, C and a four-node cluster D, E, F, G, joined by the single edge C to D. Leiden returns the two clusters as communities, each one connected, drawn as tinted regions in the accent color and teal. The card lists community 0 as A, B, C and community 1 as D, E, F, G." width="100%"}
 ```
 
+### `cmty_leiden_hierarchical()` — Hierarchical Leiden communities
+
+<img src="cmty-leiden-hierarchical.light.svg" alt="Two triangles, A, B, C and D, E, F, joined by the edges B to E and C to D, and a five-node clique G to K, joined to F. With max_cluster_size = 6, Leiden first finds two communities: the six triangle nodes (community 0, the wide accent region) and the clique (community 1, teal). Community 0 has six nodes, so it is clustered again on its own, into A, B, C (community 2, violet) and D, E, F (community 3, gold); the clique has five and is final. The card lists the four communities by level, with each child&#x27;s parent." width="570">
+
+```markdown
+![Hierarchical Leiden communities](../assets/graphs/cmty-leiden-hierarchical.light.svg){.lightbox fig-alt="Two triangles, A, B, C and D, E, F, joined by the edges B to E and C to D, and a five-node clique G to K, joined to F. With max_cluster_size = 6, Leiden first finds two communities: the six triangle nodes (community 0, the wide accent region) and the clique (community 1, teal). Community 0 has six nodes, so it is clustered again on its own, into A, B, C (community 2, violet) and D, E, F (community 3, gold); the clique has five and is final. The card lists the four communities by level, with each child's parent." width="100%"}
+```
+
 ### `cmty_leiden_levels()` — Leiden community levels
 
 <img src="cmty-leiden-levels.light.svg" alt="A two-by-four ladder, A to D on top and E to H below. Left, Leiden&#x27;s first level (seed 0) pairs neighbors along the rails into four communities, A, B in the accent color, C, D in teal, E, F in violet and G, H in gold. Right, after refinement and aggregation the next level merges them into two communities, A, B, E, F (accent) and C, D, G, H (teal)." width="570">
