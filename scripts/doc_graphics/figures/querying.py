@@ -1,4 +1,5 @@
-"""Querying: the matches of a Cypher MATCH pattern, as a table, a selection, or a count.
+"""Querying: the matches of a Cypher MATCH pattern, as a table, a selection, or a count,
+and the schema for writing one.
 
 Template: `compute` for match() (graph → table) and count_matches() (graph →
 card), `transform` for select_match() (no selection → selection), as in the
@@ -12,11 +13,19 @@ figures teach. match() shows node ids as badges (it returns ids), its first
 row and that match in `accent`; select_match() selects every node of every
 match in `accent`; count_matches() draws the matched edges in `accent` and
 lists the four matches on the card with the count.
+
+get_schema() and schema_text() (both `compute`) share a second graph: two
+people (Person) and two shops (Shop, in `g2`), each column headed by its
+label, joined by PAYS edges with their amounts. The three payments to a shop
+are in `accent`, as is the pattern they make: a row of get_schema()'s pattern
+table, beneath its table of labels and types, and a line of schema_text()'s
+card.
 """
 
-from core import Scene, compute, figure, place, transform
+from core import SIZE_NOTE, Scene, compute, figure, place, transform
 
 from figures.selection import BASE, NODE_ID
+from figures.similarity import _name
 
 UNIT = 72  # the selection family's grid step
 
@@ -101,3 +110,88 @@ def count_matches(s: Scene) -> None:
     paths = [f"{a}→{b}→{a}" for a, b in found]
     s.card_centered(right, [f"{paths[0]}  {paths[1]}", f"{paths[2]}  {paths[3]}",
                             (f"count  {len(found)}", "accent")], title="matches")
+
+
+# get_schema and schema_text: two people and two shops, joined by PAYS edges with an amount.
+SHOP = {"Ana": (0, 0), "Ben": (0, 1.4), "Cafe": (2.4, 0), "Grocer": (2.4, 1.4)}
+PEOPLE, SHOPS = ["Ana", "Ben"], ["Cafe", "Grocer"]
+PAYS = [("Ana", "Cafe", 4), ("Ben", "Cafe", 3), ("Ben", "Grocer", 20), ("Grocer", "Ben", 90)]
+TO_SHOP = {(a, b) for a, b, _ in PAYS if b in SHOPS}
+
+
+def _shops():
+    import edgecase as ec
+
+    g = ec.Graph(directed=True)
+    g.add_nodes(PEOPLE, type="Person").add_nodes(SHOPS, type="Shop")
+    g.add_edges([(a, b, {"rel": "PAYS", "amount": x}) for a, b, x in PAYS])
+    return g
+
+
+def _draw_shops(s: Scene, box) -> None:
+    """People (ink) on the left, shops (g2) on the right, each column headed by its label;
+    the three payments to a shop are in `accent`, and every edge carries its amount."""
+    items = []
+    for a, b, x in PAYS:
+        kw = {"weight": x}
+        if (b, a) in {(p, q) for p, q, _ in PAYS}:
+            kw["bend"] = 14
+        if (a, b) in TO_SHOP:
+            kw["style"] = "accent"
+        items.append((a, b, kw))
+    nodes = s.graph(place(SHOP, box, unit=UNIT), items, directed=True,
+                    styles=dict.fromkeys(SHOPS, "g2"), labels=False)
+    for k in SHOP:
+        _name(s, k, k, "w" if k in PEOPLE else "e", "ink")
+    for label, k in (("Person", "Ana"), ("Shop", "Cafe")):
+        n = nodes[k]
+        s.text(n.x, n.y - n.r - 16, label, size=SIZE_NOTE, opacity=0.6)
+
+
+@figure("get_schema", "querying", "Get the schema of a graph",
+        "A directed graph of two people, Ana and Ben, labeled Person, and two shops, Cafe and "
+        "Grocer, labeled Shop, joined by PAYS edges with an amount: Ana pays Cafe 4, Ben pays "
+        "Cafe 3 and Grocer 20, and Grocer pays Ben 90. get_schema returns a table of each "
+        "label and relationship type with its count and properties: Person 2 with names Ana "
+        "and Ben, Shop 2 with names Cafe and Grocer, and PAYS 4 with amounts from 3 to 90. "
+        "Below it, the patterns: Person PAYS Shop 3 times, in the accent color with its "
+        "three edges, and Shop PAYS Person once.")
+def get_schema(s: Scene) -> None:
+    schema = _shops().get_schema()
+    nodes, rels = schema["nodes"], schema["relationships"]
+    assert {k: v["count"] for k, v in nodes.items()} == {"Person": 2, "Shop": 2}
+    assert [nodes[k]["properties"]["name"]["sample"] for k in nodes] == [PEOPLE, SHOPS]
+    amount = rels["PAYS"]["properties"]["amount"]
+    assert (rels["PAYS"]["count"], amount["type"], amount["min"], amount["max"]) == (
+        4, "INTEGER", 3, 90)
+    patterns = [(p["source"], p["rel"], p["target"], p["count"]) for p in schema["patterns"]]
+    assert patterns == [("Person", "PAYS", "Shop", 3), ("Shop", "PAYS", "Person", 1)]
+    left, right = compute(s, "g", "g.get_schema()")
+    _draw_shops(s, left)
+    groups = [[k, str(nodes[k]["count"]), "name", ", ".join(nodes[k]["properties"]["name"]["sample"])]
+              for k in nodes]
+    groups.append(["PAYS", str(rels["PAYS"]["count"]), "amount",
+                   f"{amount['min']} to {amount['max']}"])
+    s.table(right.cx - 123, 14, [["", "count", "property", "values"], *groups], [52, 46, 62, 86])
+    s.table(right.cx - 100, 118, [["source", "rel", "target", "count"],
+                                  *[[a, r, b, str(n)] for a, r, b, n in patterns]],
+            [56, 44, 56, 44], highlight={(1, j): "accent" for j in range(4)})
+
+
+@figure("schema_text", "querying", "Write the schema as text",
+        "The same directed graph of two people labeled Person and two shops labeled Shop, "
+        "joined by PAYS edges with an amount. schema_text returns the schema as lines of "
+        "text for a language model's prompt: under Node properties, Person and Shop each "
+        "with name as a STRING; under Relationship properties, PAYS with amount as an "
+        "INTEGER; and under The relationships, the two patterns, a Person PAYS a Shop (in "
+        "the accent color, with its three edges) and a Shop PAYS a Person.")
+def schema_text(s: Scene) -> None:
+    text = _shops().schema_text()
+    lines = text.splitlines()
+    assert lines == ["Node properties:", "Person {name: STRING}", "Shop {name: STRING}",
+                     "Relationship properties:", "PAYS {amount: INTEGER}", "The relationships:",
+                     "(:Person)-[:PAYS]->(:Shop)", "(:Shop)-[:PAYS]->(:Person)"]
+    left, right = compute(s, "g", "g.schema_text()")
+    _draw_shops(s, left)
+    s.card_centered(right, [(ln, "accent") if ln == "(:Person)-[:PAYS]->(:Shop)" else ln
+                            for ln in lines])
