@@ -34,7 +34,10 @@ accent hull, its boundary node (members with outside neighbors) `g2` and the
 rest `muted`; `harmonic_function` and `local_and_global_consistency` follow
 `label_propagation` (seed labels as badges, predicted classes as accent / g2).
 `cmty_louvain_levels` / `cmty_leiden_levels` are `transform`s on a 2 x 4
-ladder: level 0 on the left, level 1 on the right. `kernighan_lin_bisection`
+ladder: level 0 on the left, level 1 on the right. `cmty_leiden_hierarchical`
+draws its whole hierarchy on one graph (two joined triangles and a K5): a
+community split again is a wide hull around its children's hulls, each in its
+number's color, and the card lists the communities by level. `kernighan_lin_bisection`
 follows connectivity's cut recipe (sides g2 / g3, cut edges accent), from the
 starting split to the result; `lukes_partitioning` dashes its one cut edge.
 `greedy_node_swap_bipartition` repeats the Kernighan-Lin figure from the same
@@ -50,7 +53,7 @@ and `bipartite_modularity` on its docstring's customers and products, drawn
 with node_metrics_local.two_rows, each term L_c / m − k_c d_c / m².
 """
 
-from core import SIZE_NOTE, Box, Scene, compute, figure, place, transform
+from core import SIZE_NOTE, Box, Scene, compute, figure, place, ring, transform
 
 UNIT = 80  # one density for the whole family
 
@@ -776,6 +779,57 @@ def cmty_louvain_levels(s: Scene) -> None:
         "and C, D, G, H (teal).")
 def cmty_leiden_levels(s: Scene) -> None:
     _levels(s, "cmty_leiden_levels")
+
+
+# Two triangles joined twice (A-C and D-F) and a K5 (G-K), joined by F-G. With
+# max_cluster_size=6, level 0 is the six triangle nodes and the K5; the six are
+# clustered again into the two triangles, while the K5 (5 nodes) is final. Each
+# community keeps its number's color: 0 accent, 1 g2, 2 g3, 3 g4. The level-0
+# community 0 is a wider hull around its two children's hulls.
+HIER = {"A": (0, 0.6), "B": (0.85, 0), "C": (0.85, 1.2), "D": (1.85, 1.2), "E": (1.85, 0),
+        "F": (2.7, 0.6), **ring(list("GHIJK"), radius=0.72, start_deg=180, center=(4.45, 0.6))}
+HIER_EDGES = [("A", "B"), ("B", "C"), ("C", "A"), ("D", "E"), ("E", "F"), ("F", "D"),
+              ("C", "D"), ("B", "E"), ("F", "G")]
+HIER_EDGES += [(a, b) for i, a in enumerate("GHIJK") for b in "GHIJK"[i + 1:]]
+# (community, level, parent, members)
+HIER_TABLE = [(0, 0, None, "ABCDEF"), (1, 0, None, "GHIJK"), (2, 1, 0, "ABC"), (3, 1, 0, "DEF")]
+
+
+@figure("cmty_leiden_hierarchical", "communities", "Hierarchical Leiden communities",
+        "Two triangles, A, B, C and D, E, F, joined by the edges B to E and C to D, and a "
+        "five-node clique G to K, joined to F. With max_cluster_size = 6, Leiden first finds "
+        "two communities: the six triangle nodes (community 0, the wide accent region) and "
+        "the clique (community 1, teal). Community 0 has six nodes, so it is clustered again "
+        "on its own, into A, B, C (community 2, violet) and D, E, F (community 3, gold); the "
+        "clique has five and is final. The card lists the four communities by level, with "
+        "each child's parent.")
+def cmty_leiden_hierarchical(s: Scene) -> None:
+    g = _ec_graph(HIER, HIER_EDGES)
+    # Every seed gives this hierarchy, so the call needs none
+    for seed in range(10):
+        table = g.cmty_leiden_hierarchical(max_cluster_size=6, seed=seed)
+        rows = table.select("community", "level", "parent", "node_ids").rows()
+        found = [(c, lv, p, "".join(sorted(g.get_label_from_id(n) for n in ns)))
+                 for c, lv, p, ns in rows]
+        assert found == HIER_TABLE
+    call = "g.cmty_leiden_hierarchical(6)"
+    finest = {k: GROUPS[c] for c, _, _, ns in HIER_TABLE[1:] for k in ns}
+    left, right = compute(s, "g", call)
+
+    def style(a, b):
+        if finest[a] == finest[b]:
+            return {"style": finest[a]}
+        return {"style": "accent"} if a in "ABCDEF" and b in "ABCDEF" else {}
+    # room for the wide hull around A-F
+    s.graph(place(HIER, left, unit=UNIT, pad=14),
+            [(a, b, style(a, b)) for a, b in HIER_EDGES],
+            styles=finest)
+    s.hull(list("ABCDEF"), "accent", pad=19)
+    for c, _, _, ns in HIER_TABLE[1:]:
+        s.hull(list(ns), GROUPS[c])
+    s.card_centered(right, ["level 0", ("0 → A–F", "accent"), ("1 → G–K", "g2"), "level 1",
+                            ("2 → A, B, C  in 0", "g3"), ("3 → D, E, F  in 0", "g4")],
+                    title="community")
 
 
 # --- later additions: bisection and tree partitioning -------------------------
