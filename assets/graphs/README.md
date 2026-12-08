@@ -122,6 +122,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 ![Graph from edges](../assets/graphs/from-edges.light.svg){.lightbox fig-alt="Left: a card with the edge list, four (source, target, weight) tuples: A to B 2, A to C 1, B to D 3 and C to D 4, and below it nodes equal to the list with E, in the accent color. Right: the new weighted graph, a four-cycle A, B, D, C with each weight on its edge, every endpoint made a node, and the isolated node E, which only nodes= names, in the accent color beside it." width="100%"}
 ```
 
+### `merge_nodes()` — Merge nodes
+
+<img src="merge-nodes.light.svg" alt="Before: four nodes, with A and B, two records of one entity, grouped in a tinted region. A carries a count of 2 and B of 1, and the edges are weighted: A to X 1, B to X 2, B to Y 1 and A to B 1. After merge_nodes() with combine sum, A, the less connected of the two, is gone with its edges, shown dashed. B, outlined, survives with the count 3 in the accent color, its edge to X has the weight 3 of both edges to X, and the edge between A and B is dropped rather than becoming a self-loop." width="570">
+
+```markdown
+![Merge nodes](../assets/graphs/merge-nodes.light.svg){.lightbox fig-alt="Before: four nodes, with A and B, two records of one entity, grouped in a tinted region. A carries a count of 2 and B of 1, and the edges are weighted: A to X 1, B to X 2, B to Y 1 and A to B 1. After merge_nodes() with combine sum, A, the less connected of the two, is gone with its edges, shown dashed. B, outlined, survives with the count 3 in the accent color, its edge to X has the weight 3 of both edges to X, and the edge between A and B is dropped rather than becoming a self-loop." width="100%"}
+```
+
 ### `relabel_nodes()` — Relabel nodes
 
 <img src="relabel-nodes.light.svg" alt="Before: a six-node graph with each node&#x27;s id in a pill, 1 to 6. The call renames B to X and E to Y; after it those two nodes carry their new labels in the accent color, while their ids 2 and 5, the edges, and the other labels are unchanged." width="570">
