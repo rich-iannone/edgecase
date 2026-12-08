@@ -12,6 +12,7 @@ add_edges_by_id,L2,payments,G7
 upsert_nodes,L2,,
 upsert_edges,L2,,
 merge_nodes,L2,,
+find_duplicate_nodes,L2,,
 from_edges,L3,payments,G7
 delete_node,L2,payments,G7
 delete_edge,L2,payments,G7
