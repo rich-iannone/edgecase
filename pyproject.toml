@@ -49,6 +49,7 @@ test = [
     "scipy>=1.11.0",
     "pandas>=2.0",
     "ipython>=8.0",
+    "graspologic-native>=1.2.1",  # the Leiden that GraphRAG clusters with
     # the apps' frameworks, whose adapters' tests skip a framework that isn't installed; the
     # lowest Streamlit and Panel need Python 3.11 and 3.12
     "edgecase[shiny,solara]",
