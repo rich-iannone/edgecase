@@ -167,6 +167,127 @@ def _query_arg(query: str) -> str:
     return repr(text if len(text) <= 60 else text[:57] + "...")
 
 
+def _cypher_type(value: Any) -> str:
+    """The Neo4j name of a property value's type (as `apoc.meta.data()` reports it, which
+    text-to-Cypher prompts are written for), or the Python type's name for anything else."""
+    import datetime
+    import numbers
+
+    if isinstance(value, bool):
+        return "BOOLEAN"
+    if isinstance(value, numbers.Integral):
+        return "INTEGER"
+    if isinstance(value, numbers.Real):
+        return "FLOAT"
+    if isinstance(value, str):
+        return "STRING"
+    if isinstance(value, (list, tuple)):
+        return "LIST"
+    if isinstance(value, dict):
+        return "MAP"
+    if isinstance(value, datetime.datetime):
+        return "DATE_TIME"
+    if isinstance(value, datetime.date):
+        return "DATE"
+    if isinstance(value, datetime.time):
+        return "TIME"
+    if isinstance(value, datetime.timedelta):
+        return "DURATION"
+    return type(value).__name__
+
+
+# the property types with a range (a minimum and a maximum) in `get_schema()`
+_RANGED_TYPES = frozenset({"INTEGER", "FLOAT", "DATE_TIME", "DATE", "TIME", "DURATION"})
+
+
+class _PropertyTally:
+    """What `get_schema()` reports of one property over the nodes of one label (or the edges of
+    one relationship type): its types, how many have it, how many values differ, the first few
+    values and, for numbers and dates, the range."""
+
+    def __init__(self, sample: int):
+        self.sample_size = sample
+        self.count = 0
+        self.types: dict[str, int] = {}
+        self.keys: set = set()
+        self.sample: list = []
+        self.family: Optional[str] = ""  # "" before the first value, None once unordered
+        self.low: Any = None
+        self.high: Any = None
+
+    def add(self, value: Any) -> None:
+        self.count += 1
+        kind = _cypher_type(value)
+        self.types[kind] = self.types.get(kind, 0) + 1
+        try:
+            key = (type(value).__name__, value)
+            hash(key)
+        except TypeError:
+            key = (type(value).__name__, repr(value))
+        if key not in self.keys:
+            self.keys.add(key)
+            if len(self.sample) < self.sample_size:
+                self.sample.append(value)
+        # integers and floats share a range; any other mix has none
+        family = "number" if kind in ("INTEGER", "FLOAT") else kind
+        if self.family == "":
+            self.family = family if family in _RANGED_TYPES | {"number"} else None
+        elif family != self.family:
+            self.family = None
+        if self.family is None or (family == "number" and math.isnan(value)):
+            return
+        try:
+            if self.low is None or value < self.low:
+                self.low = value
+            if self.high is None or value > self.high:
+                self.high = value
+        except TypeError:  # such as a time with a time zone beside one without
+            self.family = None
+
+    def entry(self) -> dict:
+        if set(self.types) == {"INTEGER", "FLOAT"}:
+            kind = "FLOAT"
+        else:
+            kind = "|".join(sorted(self.types, key=lambda k: (-self.types[k], k)))
+        out = {
+            "type": kind,
+            "count": self.count,
+            "distinct": len(self.keys),
+            "sample": list(self.sample),
+        }
+        if self.family and self.low is not None:
+            out["min"], out["max"] = self.low, self.high
+        return out
+
+
+def _schema_order(name: Optional[str]) -> tuple:
+    """Sorts labels and relationship types by name, with `None` (no label or type) last."""
+    return (name is None, name or "")
+
+
+def _cypher_name(name: str) -> str:
+    """A label, relationship type or property as Cypher writes it: in backticks unless it's a
+    plain identifier."""
+    return name if name.isidentifier() else "`" + name.replace("`", "``") + "`"
+
+
+def _schema_example(entry: dict) -> str:
+    """The examples `schema_text(samples=True)` gives for a property, as LangChain's enhanced
+    Neo4j schema does: every string value when there are at most 10 (all of them are in the
+    sample), one otherwise, and the range of numbers and dates."""
+    if entry["type"] == "STRING" and entry["sample"]:
+        values = []
+        for value in entry["sample"]:
+            value = " ".join(value.split())
+            values.append(value if len(value) <= 50 else value[:47] + "...")
+        if entry["distinct"] <= len(values):
+            return f"Available options: {values}"
+        return f'Example: "{values[0]}"'
+    if "min" in entry:
+        return f"Min: {entry['min']}, Max: {entry['max']}"
+    return ""
+
+
 def _value_kind(value: Any) -> str:
     """The kind of an attribute value, as far as building a DataFrame column is concerned."""
     import numbers
