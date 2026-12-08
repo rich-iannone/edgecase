@@ -226,6 +226,8 @@ count_selected_edges,L1,payments;karate_club,G2
 match,L3,payments,G2
 select_match,L3,payments,G2
 count_matches,L2,payments,G2
+get_schema,L1,payments,
+schema_text,L1,payments,
 trav_out,L3,payments,G6
 trav_in,L2,payments,G6
 trav_both,L2,payments,G6
