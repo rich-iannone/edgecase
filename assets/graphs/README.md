@@ -130,6 +130,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 ![Read GraphDocuments](../assets/graphs/from-graph-documents.light.svg){.lightbox fig-alt="Before: two cards, the GraphDocuments a language model wrote for chunks c1 and c2 of a book. c1 holds the nodes Scrooge and Bob, both of type Person, and the relationship Scrooge EMPLOYS Bob; c2 holds Marley, of type Ghost, and Scrooge again, with Marley HAUNTS Scrooge. After from_graph_documents(), a directed chain Marley HAUNTS Scrooge EMPLOYS Bob, each node named with its type, the Ghost in a second color, and tagged with the chunks it was found in: Marley c2, Bob c1, and Scrooge, found in both and drawn in the accent color, c1, c2." width="100%"}
 ```
 
+### `from_graphrag()` — Read GraphRAG tables
+
+<img src="from-graphrag.light.svg" alt="Before: GraphRAG&#x27;s entities table, with the titles SCROOGE, MARLEY, BOB and TIM and their types, MARLEY a GHOST and the others PERSON, and its relationships table, with MARLEY to SCROOGE at weight 8, SCROOGE to BOB at 6 and BOB to TIM at 9; the MARLEY to SCROOGE row is in the accent color. After from_graphrag(), an undirected weighted graph of the four entities, the ghost in a second color, with an edge for each relationship labeled with its weight, and the MARLEY to SCROOGE edge in the accent color." width="570">
+
+```markdown
+![Read GraphRAG tables](../assets/graphs/from-graphrag.light.svg){.lightbox fig-alt="Before: GraphRAG's entities table, with the titles SCROOGE, MARLEY, BOB and TIM and their types, MARLEY a GHOST and the others PERSON, and its relationships table, with MARLEY to SCROOGE at weight 8, SCROOGE to BOB at 6 and BOB to TIM at 9; the MARLEY to SCROOGE row is in the accent color. After from_graphrag(), an undirected weighted graph of the four entities, the ghost in a second color, with an edge for each relationship labeled with its weight, and the MARLEY to SCROOGE edge in the accent color." width="100%"}
+```
+
 ### `from_triples()` — Read triples
 
 <img src="from-triples.light.svg" alt="Before: a table of five subject, predicate, object triples: Scrooge EMPLOYS Bob, Bob FATHER_OF Tim, Marley HAUNTS Scrooge, Scrooge EMPLOYS Bob again and Scrooge HELPS Tim, with the two EMPLOYS rows in the accent color. After from_triples(), a directed graph of the four characters with an edge for each relationship, labeled with its predicate. The repeated triple makes one edge, Scrooge EMPLOYS Bob, drawn in the accent color." width="570">
@@ -208,6 +216,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 
 ```markdown
 ![Simplify](../assets/graphs/simplify.light.svg){.lightbox fig-alt="Before: a four-node cycle with a self-loop on B and a second, parallel edge between C and D, both in the accent color. After simplify(), the self-loop and the duplicate edge are gone, shown dashed, leaving a simple four-node cycle." width="100%"}
+```
+
+### `to_graphrag()` — Write GraphRAG tables
+
+<img src="to-graphrag.light.svg" alt="Before: an undirected weighted graph of four entities, MARLEY joined to SCROOGE at weight 8, SCROOGE to BOB at 6 and BOB to TIM at 9, with the SCROOGE to BOB edge in the accent color. After to_graphrag(), GraphRAG&#x27;s entities table, giving each title its degree: SCROOGE 2, MARLEY 1, BOB 2 and TIM 1; and its relationships table, giving each relationship its combined_degree, the sum of its ends&#x27; degrees: 3 for MARLEY to SCROOGE, 4 for SCROOGE to BOB, in the accent color as the highest, which GraphRAG ranks first, and 3 for BOB to TIM." width="570">
+
+```markdown
+![Write GraphRAG tables](../assets/graphs/to-graphrag.light.svg){.lightbox fig-alt="Before: an undirected weighted graph of four entities, MARLEY joined to SCROOGE at weight 8, SCROOGE to BOB at 6 and BOB to TIM at 9, with the SCROOGE to BOB edge in the accent color. After to_graphrag(), GraphRAG's entities table, giving each title its degree: SCROOGE 2, MARLEY 1, BOB 2 and TIM 1; and its relationships table, giving each relationship its combined_degree, the sum of its ends' degrees: 3 for MARLEY to SCROOGE, 4 for SCROOGE to BOB, in the accent color as the highest, which GraphRAG ranks first, and 3 for BOB to TIM." width="100%"}
 ```
 
 ### `upsert_edges()` — Upsert edges
