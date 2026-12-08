@@ -2626,6 +2626,551 @@ class Graph:
 
         return self
 
+    def upsert_nodes(
+        self,
+        nodes: Union[list, range, dict, pl.DataFrame],
+        type: Optional[str] = None,
+        combine: Optional[Union[str, Callable, dict]] = None,
+        **shared_attrs,
+    ) -> "Graph":
+        """
+        Add nodes, or merge them into the nodes that already have their labels.
+
+        ![Upsert nodes](../assets/graphs/upsert-nodes.light.svg){.lightbox fig-alt="Before: a four-node cycle whose nodes carry a count n in a badge, A 2, B 1, C 1, D 3, and a card of two more nodes, B with n 1 and E with n 1. After upsert_nodes() with combine sum, B, outlined, is merged and its count reads 2 in the accent color, while E, which the graph lacked, is added in the accent color with a count of 1." width="100%"}
+
+        Pipelines that build a graph from many sources meet the same entity again and again: a
+        knowledge graph extracted from documents by a language model, for example, finds the
+        same person in chunk after chunk. `add_nodes()` raises on a label the graph already has.
+        `upsert_nodes()` adds the nodes whose labels are new and merges the others into the
+        nodes that have those labels, attribute by attribute. A label that appears more than once
+        in `nodes=` is merged in the order given, as if each appearance were a call of its own.
+
+        How a new value combines with the one a node already has is set by `combine=`, either as
+        one policy for every attribute or as a dictionary of policies by attribute name (the
+        attributes it leaves out use `"replace"`):
+
+        - `"replace"` (the default): the new value wins, as in a dictionary update.
+        - `"keep"`: the existing value wins, and a new one only fills a gap.
+        - `"append"`: the values are collected in a list, in the order they arrive. A list adds
+          its items.
+        - `"union"`: as `"append"`, but without repeats, which suits the IDs of the documents or
+          chunks a node was found in.
+        - `"sum"`, `"max"` or `"min"`: for numbers, such as a count of mentions.
+        - a function `(old, new) -> value`, called only when the node already has a value.
+
+        A missing value (`None`, or a null in a DataFrame) means "not given", and never
+        overwrites anything. `"append"` and `"union"` store a list from a node's first value on,
+        so the column they fill holds lists throughout.
+
+        Every node's new attributes are worked out before the graph changes, so an error, such
+        as `"sum"` meeting a string, leaves the graph as it was. The whole call is recorded as a
+        single step in the step log (see `steps`), listing the nodes added and those merged.
+
+        Parameters
+        ----------
+        nodes
+            The nodes, in any of the shapes `add_nodes()` takes: a list of labels and
+            `(label, attrs_dict)` tuples, or a dict mapping each label to its attribute dict.
+            A Polars DataFrame works too: its `label` column gives the labels and its other
+            columns the attributes. An `id` column, such as `get_node_df()` writes, is ignored,
+            since the graph assigns its own IDs. Labels are converted to strings.
+        type
+            Optional type for every node that doesn't give its own (as a `"type"` key or
+            column). Like any attribute, it follows its `combine=` policy. Default is `None`.
+        combine
+            How to combine a new value with an existing one: a policy for every attribute, or a
+            dict mapping attribute names to policies. Default is `None`, which uses `"replace"`
+            throughout.
+        **shared_attrs
+            Attributes given to every node, unless the node gives its own value.
+
+        Returns
+        -------
+        Graph
+            Returns self to enable method chaining.
+
+        Raises
+        ------
+        ValueError
+            If a node has no label, an attribute is named `label`, or `combine=` names an
+            unknown policy.
+        TypeError
+            If an item isn't one of the accepted shapes, or `"sum"`, `"max"` or `"min"` meets a
+            value that isn't a number.
+
+        See Also
+        --------
+        add_nodes : Add many nodes, all of them new.
+        upsert_edges : Add edges, or merge them into existing ones.
+        set_node_attrs : Overwrite one attribute on existing nodes.
+
+        Examples
+        --------
+        The nodes whose labels are new are added, and the others are merged. Under the default
+        `"replace"`, Bob's new team overwrites his old one:
+
+        ```{python}
+        import edgecase as ec
+
+        graph = ec.Graph().add_nodes(["Alice", "Bob"], team="red")
+        graph.upsert_nodes(["Bob", "Carol"], team="blue")
+
+        graph.get_node_df()
+        ```
+
+        `combine=` sets a policy per attribute. Here the mentions add up, and `seen_in` collects
+        the documents each person was found in, once each:
+
+        ```{python}
+        graph = ec.Graph().upsert_nodes(
+            [
+                ("Alice", {"mentions": 1, "seen_in": "doc1"}),
+                ("Bob", {"mentions": 1, "seen_in": "doc1"}),
+                ("Alice", {"mentions": 1, "seen_in": "doc2"}),
+                ("Alice", {"mentions": 1, "seen_in": "doc2"}),
+            ],
+            combine={"mentions": "sum", "seen_in": "union"},
+        )
+
+        graph.get_node_df()
+        ```
+
+        A DataFrame gives one node per row. A null means "not given", so Dan joins without a
+        `seen_in`, while Bob's mentions add up and his list grows:
+
+        ```{python}
+        import polars as pl
+
+        more = pl.DataFrame(
+            {"label": ["Bob", "Dan"], "mentions": [2, 1], "seen_in": ["doc3", None]}
+        )
+        graph.upsert_nodes(more, combine={"mentions": "sum", "seen_in": "union"})
+
+        graph.get_node_df()
+        ```
+
+        ### Entities from several chunks
+
+        A language model reading *A Christmas Carol* a chunk at a time writes out the characters
+        in each one, with a short description. The same characters come back chunk after chunk:
+
+        ```{python}
+        found = pl.DataFrame(
+            {
+                "label": [
+                    "Scrooge", "Marley", "Marley", "Scrooge",
+                    "Bob Cratchit", "Scrooge", "Tiny Tim",
+                ],
+                "description": [
+                    "A miserly moneylender", "Scrooge's late partner",
+                    "A ghost in chains", "Visited by Marley's ghost",
+                    "Scrooge's clerk", "Bob's employer", "Bob's ill son",
+                ],
+                "chunk": ["c1", "c1", "c2", "c2", "c3", "c3", "c3"],
+                "mentions": [1] * 7,
+            }
+        )
+
+        carol = ec.Graph(directed=True).upsert_nodes(
+            found,
+            type="PERSON",
+            combine={"description": "append", "chunk": "union", "mentions": "sum"},
+        )
+        carol.get_node_df()
+        ```
+
+        Each character is one node. Scrooge's three descriptions wait in a list, ready to be
+        summarized into one, and his chunks show where in the book to look for him.
+        """
+        policy = _combine_lookup(combine)
+        if isinstance(nodes, pl.DataFrame):
+            if "label" not in nodes.columns:
+                raise ValueError("a DataFrame of nodes needs a 'label' column")
+            items = []
+            for row in nodes.iter_rows(named=True):
+                label = row.pop("label")
+                row.pop("id", None)
+                items.append((label, row))
+        elif isinstance(nodes, dict):
+            items = [(label, _node_attrs(label, attrs)) for label, attrs in nodes.items()]
+        else:
+            items = [_parse_node_item(item) for item in nodes]
+        shared = _check_upsert_attrs(shared_attrs, ("label",), "node")
+        if type is not None:
+            shared["type"] = type
+
+        # Work out every node's attributes before changing anything, so that an error (a bad
+        # item, or a policy that can't combine two values) leaves the graph as it was
+        added: dict[str, dict] = {}
+        merged: dict[int, dict] = {}
+        labels: list[str] = []
+        for label, attrs in items:
+            if label is None:
+                raise ValueError("every upserted node needs a label, which is its key")
+            label = str(label)
+            labels.append(label)
+            attrs = {**shared, **_check_upsert_attrs(attrs, ("label",), "node")}
+            if label in added:
+                current = changes = added[label]
+            elif self._graph.has_node_label(label):
+                node_id = self._graph.id_from_label(label)
+                changes = merged.setdefault(node_id, {})
+                current = {**(self.get_node(node_id).attributes or {}), **changes}
+            else:
+                current = changes = added.setdefault(label, {})
+            for key, new in attrs.items():
+                value = _combine_value(key, policy(key), current.get(key), new)
+                current[key] = changes[key] = value
+
+        with self._atomic():
+            for label, attrs in added.items():
+                self._graph.add_node(rust.Node(id=0, label=label, attributes=attrs or None))
+            for node_id, changes in merged.items():
+                for key, value in changes.items():
+                    self._graph.set_node_attr(node_id, key, value)
+
+        if self._recording_depth == 0:
+            node_list = repr(list(dict.fromkeys(labels)))
+            type_str = f", type={type!r}" if type is not None else ""
+            attrs_str = "".join(f", {k}={v!r}" for k, v in shared_attrs.items())
+            code = f"G.upsert_nodes({node_list}{type_str}{_combine_arg(combine)}{attrs_str})"
+            changed: dict[str, int] = {}
+            for changes in merged.values():
+                for key in changes:
+                    changed[key] = changed.get(key, 0) + 1
+            self._record_step(
+                KIND_BUILD_NODES,
+                "upsert_nodes",
+                code,
+                delta=StepDelta(
+                    nodes_added=list(added),
+                    nodes_mutated=[self._node_label(node_id) for node_id in merged],
+                    attrs_changed=changed,
+                ),
+                narration=_upsert_narration("node", len(added), len(merged)),
+            )
+
+        return self
+
+    def upsert_edges(
+        self,
+        edges: Union[list, pl.DataFrame],
+        rel: Optional[str] = None,
+        weight: Optional[float] = None,
+        key: tuple = ("source", "target", "rel"),
+        combine: Optional[Union[str, Callable, dict]] = None,
+        auto_create_nodes: bool = False,
+        **shared_attrs,
+    ) -> "Graph":
+        """
+        Add edges, or merge them into the edges that already join the same nodes.
+
+        ![Upsert edges](../assets/graphs/upsert-edges.light.svg){.lightbox fig-alt="Before: four nodes joined by three weighted edges, A to B 2, A to C 1 and C to D 1, and a card of two more edges, A to B with weight 1 and B to D with weight 1. After upsert_edges() with combine sum, the A to B edge, drawn in a light accent stroke, is merged and its weight reads 3, while B to D, which the graph lacked, is added in the accent color with weight 1, closing the cycle." width="100%"}
+
+        The edge counterpart of `upsert_nodes()`. A relationship extracted from many documents
+        should become one edge that remembers where it was found and how often, not a pile of
+        parallel edges. `upsert_edges()` adds the edges that are new and merges the others into
+        the matching edges already in the graph, attribute by attribute, by the same `combine=`
+        policies as `upsert_nodes()`: `"replace"` (the default), `"keep"`, `"append"`,
+        `"union"`, `"sum"`, `"max"`, `"min"` or a function `(old, new) -> value`.
+
+        Which edges match is set by `key=`: the two endpoints and any attributes, all of which
+        must be equal. By default an edge matches one with the same source, target and `rel`, so
+        a pair of nodes can still be joined by edges of several kinds. With `key=("source",
+        "target")`, every edge between two nodes is one edge. In an undirected graph a pair
+        matches either way round. The key's attributes aren't combined, since they're equal by
+        definition. If the graph already has several matching edges, the one with the lowest ID
+        takes the merge.
+
+        Endpoints are resolved as in `add_edges()`: integers are node IDs and strings are node
+        labels. With `auto_create_nodes=True`, a label the graph doesn't have yet becomes a new
+        node. The weight combines like any other attribute (`"sum"` suits a count of
+        mentions), but it must stay a number. A missing value (`None`, or a null in a DataFrame)
+        means "not given" and never overwrites anything.
+
+        Every edge's new attributes are worked out before the graph changes, so an error leaves
+        the graph as it was. The whole call is recorded as a single step in the step log (see
+        `steps`), listing the edges added and those merged.
+
+        Parameters
+        ----------
+        edges
+            The edges, in any of the shapes `add_edges()` takes: `(source, target)`,
+            `(source, target, weight)`, `(source, target, attrs_dict)` or
+            `(source, target, weight, attrs_dict)`. A Polars DataFrame works too, with
+            `source` and `target` columns (as `get_edge_df(labels=True)` writes them) and the
+            attributes, including `rel` and `weight`, in the others. An `id` column is ignored.
+        rel
+            Optional relationship type for every edge that doesn't give its own. Default is
+            `None`.
+        weight
+            Optional weight for every edge that doesn't give its own. Default is `None`.
+        key
+            What makes two edges the same: a tuple of `"source"`, `"target"` and any attribute
+            names. Default is `("source", "target", "rel")`.
+        combine
+            How to combine a new value with an existing one: a policy for every attribute, or a
+            dict mapping attribute names to policies. Default is `None`, which uses `"replace"`
+            throughout.
+        auto_create_nodes
+            If `True`, create a node for each endpoint label that doesn't exist yet (integer IDs
+            are never created). If `False` (default), every endpoint must already exist.
+        **shared_attrs
+            Attributes given to every edge, unless the edge gives its own value.
+
+        Returns
+        -------
+        Graph
+            Returns self to enable method chaining.
+
+        Raises
+        ------
+        NodeNotFoundError
+            If an endpoint doesn't exist (and `auto_create_nodes=` is `False`).
+        ValueError
+            If `key=` lacks `"source"` or `"target"`, `combine=` names an unknown policy, an
+            attribute is named `source` or `target`, or a weight is NaN.
+        TypeError
+            If an item isn't one of the accepted shapes, `"sum"`, `"max"` or `"min"` meets a
+            value that isn't a number, or a weight isn't a number.
+
+        See Also
+        --------
+        add_edges : Add many edges, all of them new.
+        upsert_nodes : Add nodes, or merge them into existing ones.
+        remove_duplicate_edges : Drop parallel edges after the fact.
+
+        Examples
+        --------
+        The edge from A to B is already in the graph, so its weight goes up, while the edge from
+        B to C is new, and so is the node C:
+
+        ```{python}
+        import edgecase as ec
+
+        graph = ec.Graph(directed=True).add_edges(
+            [("A", "B", 1)], rel="knows", auto_create_nodes=True
+        )
+        graph.upsert_edges(
+            [("A", "B", 1), ("B", "C", 1)],
+            rel="knows",
+            combine={"weight": "sum"},
+            auto_create_nodes=True,
+        )
+
+        graph.get_edge_df(labels=True)
+        ```
+
+        In an undirected graph, B to A is the same pair as A to B. Without a `rel`, all three
+        contacts here have the same key, so they become one edge, and `"append"` keeps every
+        kind:
+
+        ```{python}
+        contacts = [
+            ("A", "B", {"kind": "email"}),
+            ("B", "A", {"kind": "call"}),
+            ("A", "B", {"kind": "email"}),
+        ]
+
+        by_pair = ec.Graph().upsert_edges(
+            contacts, combine="append", auto_create_nodes=True
+        )
+        by_pair.get_edge_df(labels=True)
+        ```
+
+        With the kind in `key=`, the emails and the call stay apart:
+
+        ```{python}
+        by_kind = ec.Graph().upsert_edges(
+            contacts, key=("source", "target", "kind"), auto_create_nodes=True
+        )
+        by_kind.get_edge_df(labels=True)
+        ```
+
+        ### Relationships from several chunks
+
+        A language model reading *A Christmas Carol* a chunk at a time writes out the
+        relationships between characters it finds in each one. Some come back from several
+        chunks. Upserting them with a weight of 1 each, summed, counts how often each was found,
+        and `"union"` keeps the chunks:
+
+        ```{python}
+        found = [
+            ("Marley", "Scrooge", "PARTNER_OF", "c1"),
+            ("Scrooge", "Fred", "UNCLE_OF", "c1"),
+            ("Marley", "Scrooge", "WARNS", "c2"),
+            ("Scrooge", "Bob Cratchit", "EMPLOYS", "c3"),
+            ("Bob Cratchit", "Tiny Tim", "FATHER_OF", "c3"),
+            ("Scrooge", "Bob Cratchit", "EMPLOYS", "c4"),
+            ("Scrooge", "Fred", "UNCLE_OF", "c5"),
+            ("Bob Cratchit", "Tiny Tim", "FATHER_OF", "c5"),
+            ("Scrooge", "Tiny Tim", "HELPS", "c5"),
+        ]
+
+        carol = ec.Graph(directed=True).upsert_edges(
+            [(s, t, 1, {"rel": rel, "chunks": c}) for s, t, rel, c in found],
+            combine={"weight": "sum", "chunks": "union"},
+            auto_create_nodes=True,
+        )
+        carol.get_edge_df(labels=True)
+        ```
+
+        The nine relationships make six edges. Marley's two, as partner and as warning ghost,
+        stay apart, since their `rel` differs, and the three found twice are drawn thicker:
+
+        ```{python}
+        carol.plot(edge_width_by="weight", label_by="label", seed=1)
+        ```
+        """
+        policy = _combine_lookup(combine)
+        if (
+            isinstance(key, str)
+            or not isinstance(key, (tuple, list))
+            or not all(isinstance(k, str) for k in key)
+            or "source" not in key
+            or "target" not in key
+        ):
+            raise ValueError(
+                f"key= must be a tuple of 'source', 'target' and any attribute names, such as "
+                f"('source', 'target', 'rel'); got {key!r}"
+            )
+        key_attrs = tuple(dict.fromkeys(k for k in key if k not in ("source", "target")))
+        if isinstance(edges, pl.DataFrame):
+            if "source" not in edges.columns or "target" not in edges.columns:
+                raise ValueError("a DataFrame of edges needs 'source' and 'target' columns")
+            parsed = []
+            for row in edges.iter_rows(named=True):
+                source, target = row.pop("source"), row.pop("target")
+                row.pop("id", None)
+                parsed.append((source, target, None, row))
+        else:
+            parsed = [_parse_edge_item(item) for item in edges]
+        shared = _check_upsert_attrs(shared_attrs, ("source", "target"), "edge")
+        if rel is not None:
+            shared["rel"] = rel
+        if weight is not None:
+            shared["weight"] = weight
+
+        # Work out every edge's attributes before changing anything, as upsert_nodes() does.
+        # An endpoint is ("id", node ID) or, for a node still to be created, ("new", label).
+        directed = self.is_directed()
+        new_nodes: dict[str, None] = {}
+        added: dict[tuple, tuple] = {}
+        merged: dict[int, dict] = {}
+        pairs: list[tuple] = []
+        for source, target, item_weight, attrs in parsed:
+            attrs = {**shared, **_check_upsert_attrs(attrs, ("source", "target"), "edge")}
+            if item_weight is not None:
+                attrs["weight"] = item_weight
+            ends = tuple(self._upsert_end(n, auto_create_nodes, new_nodes) for n in (source, target))
+            pairs.append(ends)
+            values = tuple(attrs.get(k) for k in key_attrs)
+            match = (ends if directed else tuple(sorted(ends)), values)
+            if match in added:
+                current = changes = added[match][2]
+            else:
+                edge_id = None
+                if ends[0][0] == "id" and ends[1][0] == "id":
+                    edge_id = self._upsert_match(ends[0][1], ends[1][1], key_attrs, values)
+                if edge_id is None:
+                    stored = {k: v for k, v in zip(key_attrs, values) if v is not None}
+                    added[match] = (ends[0], ends[1], stored)
+                    current = changes = stored
+                else:
+                    changes = merged.setdefault(edge_id, {})
+                    edge = self.get_edge(edge_id)
+                    current = {**(edge.attributes or {}), "weight": edge.weight, **changes}
+            for k, new in attrs.items():
+                if k in key_attrs:
+                    continue
+                value = _combine_value(k, policy(k), current.get(k), new)
+                if k == "weight":
+                    if not _is_number(value):
+                        raise TypeError(f"an edge's weight must be a number; got {value!r}")
+                    if math.isnan(value):
+                        raise ValueError("Edge weight must not be NaN")
+                current[k] = changes[k] = value
+
+        with self._atomic():
+            ids = {}
+            for label in new_nodes:
+                ids[("new", label)] = self._graph.add_node(rust.Node(id=0, label=label))
+            for end in (end for pair in pairs for end in pair if end[0] == "id"):
+                ids[end] = end[1]
+            for source, target, attrs in added.values():
+                attrs = dict(attrs)
+                edge_weight = attrs.pop("weight", None)
+                edge = rust.Edge(
+                    id=0,
+                    source=ids[source],
+                    target=ids[target],
+                    weight=None if edge_weight is None else float(edge_weight),
+                    attributes=attrs or None,
+                )
+                self._graph.add_edge(edge)
+            for edge_id, changes in merged.items():
+                for k, value in changes.items():
+                    self._graph.set_edge_attr(edge_id, k, value)
+
+        if self._recording_depth == 0:
+
+            def label(end: tuple) -> str:
+                return end[1] if end[0] == "new" else self._node_label(end[1])
+
+            edge_list = repr(list(dict.fromkeys((label(s), label(t)) for s, t in pairs)))
+            rel_str = f", rel={rel!r}" if rel is not None else ""
+            weight_str = f", weight={weight!r}" if weight is not None else ""
+            key_str = f", key={tuple(key)!r}" if tuple(key) != ("source", "target", "rel") else ""
+            attrs_str = "".join(f", {k}={v!r}" for k, v in shared_attrs.items())
+            code = (
+                f"G.upsert_edges({edge_list}{rel_str}{weight_str}{key_str}"
+                f"{_combine_arg(combine)}{attrs_str})"
+            )
+            changed: dict[str, int] = {}
+            for changes in merged.values():
+                for k in changes:
+                    changed[k] = changed.get(k, 0) + 1
+            self._record_step(
+                KIND_BUILD_EDGES,
+                "upsert_edges",
+                code,
+                delta=StepDelta(
+                    nodes_added=list(new_nodes),
+                    edges_added=[(label(s), label(t)) for s, t, _ in added.values()],
+                    edges_mutated=[self._edge_ends(edge_id) for edge_id in merged],
+                    attrs_changed=changed,
+                ),
+                narration=_upsert_narration("edge", len(added), len(merged)),
+            )
+
+        return self
+
+    def _upsert_end(self, node: Union[int, str], auto_create: bool, new_nodes: dict) -> tuple:
+        """An upserted edge's endpoint: `("id", node ID)`, or `("new", label)` for a node that
+        `auto_create` lets the upsert create (recorded in `new_nodes`)."""
+        if isinstance(node, str) and not self._graph.has_node_label(node):
+            if not auto_create:
+                raise NodeNotFoundError(
+                    f"Node with label '{node}' not found in graph. Add it first or use "
+                    f"auto_create_nodes=True."
+                )
+            new_nodes[node] = None
+            return ("new", node)
+        return ("id", self._resolve_node_id(node))
+
+    def _upsert_match(self, source: int, target: int, key_attrs: tuple, values: tuple):
+        """The lowest-ID edge from `source` to `target` whose `key_attrs` equal `values`."""
+        found = None
+        for edge_id in self._graph.find_edge_ids(source, target):
+            edge = self.get_edge(edge_id)
+            attrs = edge.attributes or {}
+            if all(
+                (edge.weight if k == "weight" else attrs.get(k)) == v
+                for k, v in zip(key_attrs, values)
+            ):
+                found = edge_id if found is None else min(found, edge_id)
+        return found
+
     @classmethod
     def from_edges(
         cls,
