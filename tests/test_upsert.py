@@ -1,0 +1,450 @@
+"""Tests for upsert_nodes() and upsert_edges()."""
+
+import math
+
+import edgecase as ec
+import polars as pl
+import pytest
+from edgecase import NodeNotFoundError
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+
+def _nodes(g):
+    """(label, attributes) for every node, in ID order."""
+    return [
+        (g.get_label_from_id(node_id), dict(g.get_node(node_id).attributes or {}))
+        for node_id in sorted(g.get_node_ids())
+    ]
+
+
+def _edges(g):
+    """(source label, target label, weight, attributes) for every edge, in ID order."""
+    out = []
+    for edge_id in sorted(g.get_edge_ids()):
+        e = g.get_edge(edge_id)
+        out.append(
+            (
+                g.get_label_from_id(e.source),
+                g.get_label_from_id(e.target),
+                e.weight,
+                dict(e.attributes or {}),
+            )
+        )
+    return out
+
+
+def _attrs(g, label):
+    attrs = dict(g.get_node(g.get_id_from_label(label)).attributes or {})
+    attrs.pop("type", None)
+    return attrs
+
+
+class TestUpsertNodes:
+    def test_adds_new_and_merges_existing(self):
+        g = ec.Graph().add_nodes(["A", "B"], team="red")
+        result = g.upsert_nodes(["B", "C"], team="blue")
+        assert result is g
+        assert [label for label, _ in _nodes(g)] == ["A", "B", "C"]
+        assert [_attrs(g, label)["team"] for label in "ABC"] == ["red", "blue", "blue"]
+
+    def test_keeps_the_node_id(self):
+        g = ec.Graph().add_nodes(["A", "B"])
+        before = g.get_id_from_label("B")
+        g.upsert_nodes([("B", {"x": 1})])
+        assert g.get_id_from_label("B") == before
+        assert g.count_nodes() == 2
+
+    def test_untouched_attributes_stay(self):
+        g = ec.Graph().add_nodes([("A", {"x": 1, "y": 2})])
+        g.upsert_nodes([("A", {"y": 3})])
+        assert _attrs(g, "A") == {"x": 1, "y": 3}
+
+    def test_keep(self):
+        g = ec.Graph().add_nodes([("A", {"x": 1})])
+        g.upsert_nodes([("A", {"x": 2, "y": 5})], combine="keep")
+        assert _attrs(g, "A") == {"x": 1, "y": 5}
+
+    def test_append(self):
+        g = ec.Graph().add_nodes([("A", {"x": "old"})])
+        g.upsert_nodes([("A", {"x": "new"}), ("A", {"x": ["more", "new"]})], combine="append")
+        assert _attrs(g, "A") == {"x": ["old", "new", "more", "new"]}
+
+    def test_append_and_union_start_a_list_on_a_new_node(self):
+        g = ec.Graph().upsert_nodes(
+            [("A", {"x": "a", "y": "b"})], combine={"x": "append", "y": "union"}
+        )
+        assert _attrs(g, "A") == {"x": ["a"], "y": ["b"]}
+
+    def test_union(self):
+        g = ec.Graph().upsert_nodes(
+            [("A", {"x": "c1"}), ("A", {"x": "c2"}), ("A", {"x": ["c1", "c3"]})],
+            combine="union",
+        )
+        assert _attrs(g, "A") == {"x": ["c1", "c2", "c3"]}
+
+    @pytest.mark.parametrize(("policy", "expected"), [("sum", 9), ("max", 5), ("min", 1)])
+    def test_numeric_policies(self, policy, expected):
+        items = [("A", {"n": 3}), ("A", {"n": 5}), ("A", {"n": 1})]
+        g = ec.Graph().upsert_nodes(items, combine=policy)
+        assert _attrs(g, "A") == {"n": expected}
+
+    def test_function_policy_called_only_with_an_old_value(self):
+        calls = []
+
+        def longer(old, new):
+            calls.append((old, new))
+            return old if len(old) >= len(new) else new
+
+        g = ec.Graph().upsert_nodes(
+            [("A", {"d": "short"}), ("A", {"d": "much longer"}), ("A", {"d": "mid"})],
+            combine={"d": longer},
+        )
+        assert _attrs(g, "A") == {"d": "much longer"}
+        assert calls == [("short", "much longer"), ("much longer", "mid")]
+
+    def test_policies_by_attribute_default_to_replace(self):
+        g = ec.Graph().upsert_nodes(
+            [("A", {"n": 1, "s": "x"}), ("A", {"n": 2, "s": "y"})], combine={"n": "sum"}
+        )
+        assert _attrs(g, "A") == {"n": 3, "s": "y"}
+
+    def test_none_never_overwrites(self):
+        g = ec.Graph().add_nodes([("A", {"x": 1})])
+        g.upsert_nodes([("A", {"x": None, "y": None})])
+        assert _attrs(g, "A") == {"x": 1}
+
+    def test_dict_input(self):
+        g = ec.Graph().add_nodes(["A"])
+        g.upsert_nodes({"A": {"x": 1}, "B": {"x": 2}})
+        assert [(label, attrs.get("x")) for label, attrs in _nodes(g)] == [("A", 1), ("B", 2)]
+
+    def test_labels_become_strings(self):
+        g = ec.Graph().upsert_nodes([1, 2, 1])
+        assert [label for label, _ in _nodes(g)] == ["1", "2"]
+
+    def test_type(self):
+        g = ec.Graph().upsert_nodes(["A", ("B", {"type": "ORG"})], type="PERSON")
+        types = {label: attrs.get("type") for label, attrs in _nodes(g)}
+        assert types == {"A": "PERSON", "B": "ORG"}
+        g.upsert_nodes(["A"])
+        assert g.get_node(g.get_id_from_label("A")).attributes["type"] == "PERSON"
+
+    def test_shared_attrs_give_way_to_the_item(self):
+        g = ec.Graph().upsert_nodes(["A", ("B", {"src": "own"})], src="shared")
+        assert [attrs["src"] for _, attrs in _nodes(g)] == ["shared", "own"]
+
+    def test_dataframe(self):
+        g = ec.Graph().add_nodes([("Bob", {"n": 1})])
+        df = pl.DataFrame({"id": [7, 8], "label": ["Bob", "Dan"], "n": [2, None]})
+        g.upsert_nodes(df, combine={"n": "sum"})
+        assert _attrs(g, "Bob") == {"n": 3}
+        assert _attrs(g, "Dan") == {}
+        assert g.get_id_from_label("Dan") == 2
+
+    def test_dataframe_round_trip_adds_up(self):
+        g = ec.Graph().add_nodes([("A", {"n": 1}), ("B", {"n": 2})])
+        g.upsert_nodes(g.get_node_df().drop("degree"), combine={"n": "sum"})
+        assert [_attrs(g, label)["n"] for label in "AB"] == [2, 4]
+
+    def test_dataframe_needs_a_label_column(self):
+        with pytest.raises(ValueError, match="'label' column"):
+            ec.Graph().upsert_nodes(pl.DataFrame({"name": ["A"]}))
+
+    def test_label_none_raises(self):
+        with pytest.raises(ValueError, match="needs a label"):
+            ec.Graph().upsert_nodes(pl.DataFrame({"label": ["A", None]}))
+
+    def test_label_attribute_raises(self):
+        with pytest.raises(ValueError, match="'label' can't be an attribute"):
+            ec.Graph().upsert_nodes([("A", {"label": "B"})])
+
+    @pytest.mark.parametrize("combine", ["merge", {"x": "avg"}, 3])
+    def test_unknown_policy_raises(self, combine):
+        with pytest.raises(ValueError, match="must be one of"):
+            ec.Graph().upsert_nodes(["A"], combine=combine)
+
+    def test_bad_item_shape_raises(self):
+        with pytest.raises(TypeError):
+            ec.Graph().upsert_nodes([("A", "B", "C")])
+
+    def test_error_leaves_the_graph_unchanged(self):
+        g = ec.Graph().add_nodes([("A", {"n": 1})])
+        before = _nodes(g)
+        with pytest.raises(TypeError, match="needs numbers"):
+            g.upsert_nodes([("A", {"n": 2}), ("B", {"n": 1}), ("A", {"n": "x"})], combine="sum")
+        assert _nodes(g) == before
+        assert len(g.steps) == 1
+
+    def test_one_step_per_call(self):
+        g = ec.Graph().add_nodes(["A"])
+        g.upsert_nodes([("A", {"n": 1}), ("B", {"n": 1}), ("C", {}), ("B", {"n": 2})])
+        assert len(g.steps) == 2
+        step = g.steps[1]
+        assert step.method == "upsert_nodes"
+        assert step.kind == "build_nodes"
+        assert step.narration == "2 nodes added and 1 node merged."
+        assert step.delta.nodes_added == ["B", "C"]
+        assert step.delta.nodes_mutated == ["A"]
+        assert step.delta.attrs_changed == {"n": 1}
+        assert step.code == "G.upsert_nodes(['A', 'B', 'C'])"
+
+    def test_step_code_shows_functions_by_name(self):
+        def pick(old, new):
+            return old
+
+        g = ec.Graph().upsert_nodes(["A"], combine={"x": pick, "n": "sum"})
+        assert g.steps[0].code == "G.upsert_nodes(['A'], combine={'x': pick, 'n': 'sum'})"
+
+    def test_empty(self):
+        g = ec.Graph().upsert_nodes([])
+        assert g.count_nodes() == 0
+        assert g.steps[0].narration == "No nodes given."
+
+
+class TestUpsertEdges:
+    def test_merges_and_adds(self):
+        g = ec.Graph(directed=True).add_edges([("A", "B", 1)], rel="knows", auto_create_nodes=True)
+        result = g.upsert_edges(
+            [("A", "B", 1), ("B", "C", 1)],
+            rel="knows",
+            combine={"weight": "sum"},
+            auto_create_nodes=True,
+        )
+        assert result is g
+        assert _edges(g) == [
+            ("A", "B", 2.0, {"rel": "knows"}),
+            ("B", "C", 1.0, {"rel": "knows"}),
+        ]
+
+    def test_default_key_tells_rels_apart(self):
+        g = ec.Graph(directed=True).add_nodes(["A", "B"])
+        g.upsert_edges([("A", "B", {"rel": "x"}), ("A", "B", {"rel": "y"}), ("A", "B")])
+        assert [attrs.get("rel") for *_, attrs in _edges(g)] == ["x", "y", None]
+        g.upsert_edges([("A", "B", {"rel": "y", "n": 1})])
+        assert g.count_edges() == 3
+        assert _edges(g)[1][3] == {"rel": "y", "n": 1}
+
+    def test_key_of_endpoints_only(self):
+        g = ec.Graph(directed=True).add_nodes(["A", "B"])
+        g.upsert_edges(
+            [("A", "B", {"rel": "x"}), ("A", "B", {"rel": "y"})],
+            key=("source", "target"),
+            combine={"rel": "union"},
+        )
+        assert _edges(g) == [("A", "B", None, {"rel": ["x", "y"]})]
+
+    def test_key_with_another_attribute(self):
+        g = ec.Graph(directed=True).add_nodes(["A", "B"])
+        items = [("A", "B", {"kind": "a", "n": 1}), ("A", "B", {"kind": "b", "n": 1})] * 2
+        g.upsert_edges(items, key=("source", "target", "kind"), combine={"n": "sum"})
+        assert [attrs for *_, attrs in _edges(g)] == [
+            {"kind": "a", "n": 2},
+            {"kind": "b", "n": 2},
+        ]
+
+    def test_key_attributes_are_not_combined(self):
+        g = ec.Graph(directed=True).add_nodes(["A", "B"])
+        g.upsert_edges([("A", "B", {"rel": "x"})] * 3, combine="append")
+        assert _edges(g) == [("A", "B", None, {"rel": "x"})]
+
+    def test_undirected_matches_either_way_round(self):
+        g = ec.Graph().add_nodes(["A", "B"]).add_edge("A", "B", weight=1)
+        g.upsert_edges([("B", "A", 1), ("A", "B", 1), ("B", "A", 1)], combine="sum")
+        assert _edges(g) == [("A", "B", 4.0, {})]
+
+    def test_undirected_new_edges_match_either_way_round(self):
+        g = ec.Graph().upsert_edges(
+            [("A", "B", 1), ("B", "A", 1)], combine="sum", auto_create_nodes=True
+        )
+        assert _edges(g) == [("A", "B", 2.0, {})]
+
+    def test_directed_keeps_directions_apart(self):
+        g = ec.Graph(directed=True).upsert_edges(
+            [("A", "B", 1), ("B", "A", 1)], combine="sum", auto_create_nodes=True
+        )
+        assert _edges(g) == [("A", "B", 1.0, {}), ("B", "A", 1.0, {})]
+
+    def test_lowest_id_parallel_edge_takes_the_merge(self):
+        g = ec.Graph(directed=True).add_edges(
+            [("A", "B", 1), ("A", "C", 1), ("A", "B", 1)], auto_create_nodes=True
+        )
+        g.delete_edge_by_id(1)
+        g.add_edge("A", "B", weight=1)
+        g.upsert_edges([("A", "B", 5)], combine="sum")
+        weights = {edge_id: g.get_edge(edge_id).weight for edge_id in g.get_edge_ids()}
+        assert weights == {2: 1.0, 3: 6.0, 4: 1.0}
+
+    def test_existing_weight_combines(self):
+        g = ec.Graph(directed=True).add_edges([("A", "B", 3.0)], auto_create_nodes=True)
+        g.upsert_edges([("A", "B", 1.0)], combine={"weight": "max"})
+        assert _edges(g)[0][2] == 3.0
+        g.upsert_edges([("A", "B", 7.0)], combine={"weight": "max"})
+        assert _edges(g)[0][2] == 7.0
+
+    def test_weight_fills_a_gap(self):
+        g = ec.Graph(directed=True).add_edges([("A", "B")], auto_create_nodes=True)
+        g.upsert_edges([("A", "B", 2)], combine="sum")
+        assert _edges(g)[0][2] == 2.0
+
+    def test_weight_must_stay_a_number(self):
+        g = ec.Graph(directed=True).add_edges([("A", "B", 1.0)], auto_create_nodes=True)
+        with pytest.raises(TypeError, match="weight must be a number"):
+            g.upsert_edges([("A", "B", 2.0)], combine="append")
+        with pytest.raises(TypeError, match="weight must be a number"):
+            g.upsert_edges([("A", "C", {"weight": "heavy"})], auto_create_nodes=True)
+        assert _edges(g) == [("A", "B", 1.0, {})]
+        assert g.count_nodes() == 2
+
+    def test_nan_weight_raises(self):
+        g = ec.Graph(directed=True).add_nodes(["A", "B"])
+        with pytest.raises(ValueError, match="NaN"):
+            g.upsert_edges([("A", "B", math.nan)])
+        assert g.count_edges() == 0
+
+    def test_shared_rel_and_weight_give_way_to_the_item(self):
+        g = ec.Graph(directed=True).add_nodes(["A", "B", "C"])
+        g.upsert_edges([("A", "B"), ("B", "C", 2, {"rel": "own"})], rel="shared", weight=1)
+        assert _edges(g) == [
+            ("A", "B", 1.0, {"rel": "shared"}),
+            ("B", "C", 2.0, {"rel": "own"}),
+        ]
+
+    def test_ids_and_labels_as_endpoints(self):
+        g = ec.Graph(directed=True).add_nodes(["A", "B"])
+        a, b = g.get_id_from_label("A"), g.get_id_from_label("B")
+        g.upsert_edges([(a, b, 1), ("A", "B", 1)], combine="sum")
+        assert _edges(g) == [("A", "B", 2.0, {})]
+
+    def test_missing_node_raises_and_changes_nothing(self):
+        g = ec.Graph(directed=True).add_nodes(["A", "B"])
+        with pytest.raises(NodeNotFoundError, match="auto_create_nodes=True"):
+            g.upsert_edges([("A", "B"), ("A", "Z")])
+        with pytest.raises(NodeNotFoundError):
+            g.upsert_edges([("A", "B"), (0, 99)])
+        assert g.count_edges() == 0
+
+    def test_auto_create_nodes(self):
+        g = ec.Graph(directed=True).add_nodes(["A"])
+        g.upsert_edges([("A", "B"), ("B", "C"), ("C", "C")], auto_create_nodes=True)
+        assert [label for label, _ in _nodes(g)] == ["A", "B", "C"]
+        assert [(s, t) for s, t, *_ in _edges(g)] == [("A", "B"), ("B", "C"), ("C", "C")]
+
+    def test_error_leaves_auto_created_nodes_out(self):
+        g = ec.Graph(directed=True).add_nodes(["A"])
+        with pytest.raises(TypeError):
+            g.upsert_edges(
+                [("A", "B", {"n": 1}), ("A", "B", {"n": "x"})],
+                combine="sum",
+                auto_create_nodes=True,
+            )
+        assert g.count_nodes() == 1
+        assert g.count_edges() == 0
+        assert len(g.steps) == 1
+
+    def test_dataframe_round_trip(self):
+        g = ec.Graph(directed=True).add_edges(
+            [("A", "B", 1, {"rel": "x"}), ("B", "C", 2, {"rel": "y"})], auto_create_nodes=True
+        )
+        g.upsert_edges(g.get_edge_df(labels=True), combine={"weight": "sum"})
+        assert [w for *_, w, _ in _edges(g)] == [2.0, 4.0]
+
+    def test_dataframe_nulls_are_not_given(self):
+        g = ec.Graph(directed=True).add_edges([("A", "B", 1, {"n": 5})], auto_create_nodes=True)
+        df = pl.DataFrame({"source": ["A"], "target": ["B"], "weight": [None], "n": [None]})
+        g.upsert_edges(df.with_columns(pl.col("weight").cast(pl.Float64)))
+        assert _edges(g) == [("A", "B", 1.0, {"n": 5})]
+
+    def test_dataframe_needs_source_and_target(self):
+        with pytest.raises(ValueError, match="'source' and 'target' columns"):
+            ec.Graph().upsert_edges(pl.DataFrame({"source": ["A"]}))
+
+    @pytest.mark.parametrize("key", ["source", ("source",), ("target", "rel"), ("source", 1)])
+    def test_bad_key_raises(self, key):
+        g = ec.Graph().add_nodes(["A", "B"])
+        with pytest.raises(ValueError, match="key= must be"):
+            g.upsert_edges([("A", "B")], key=key)
+
+    def test_reserved_attribute_raises(self):
+        g = ec.Graph().add_nodes(["A", "B"])
+        with pytest.raises(ValueError, match="'source' can't be an attribute"):
+            g.upsert_edges([("A", "B", {"source": "doc1"})])
+
+    def test_one_step_per_call(self):
+        g = ec.Graph(directed=True).add_edges([("A", "B", 1)], auto_create_nodes=True)
+        g.upsert_edges(
+            [("A", "B", 1), ("B", "C", 1), ("A", "B", 1)],
+            combine={"weight": "sum"},
+            auto_create_nodes=True,
+        )
+        assert len(g.steps) == 2
+        step = g.steps[1]
+        assert step.method == "upsert_edges"
+        assert step.kind == "build_edges"
+        assert step.narration == "1 edge added and 1 edge merged."
+        assert step.delta.nodes_added == ["C"]
+        assert step.delta.edges_added == [("B", "C")]
+        assert step.delta.edges_mutated == [("A", "B")]
+        assert step.delta.attrs_changed == {"weight": 1}
+        assert step.code == ("G.upsert_edges([('A', 'B'), ('B', 'C')], combine={'weight': 'sum'})")
+
+    def test_step_code_shows_a_non_default_key(self):
+        g = ec.Graph().add_nodes(["A", "B"])
+        g.upsert_edges([("A", "B")], rel="x", key=("source", "target"))
+        assert g.steps[1].code == "G.upsert_edges([('A', 'B')], rel='x', key=('source', 'target'))"
+
+
+_LABELS = st.sampled_from(["A", "B", "C", "D"])
+_NODE_ITEMS = st.lists(
+    st.tuples(
+        _LABELS,
+        st.fixed_dictionaries(
+            {},
+            optional={
+                "n": st.integers(-5, 5),
+                "tag": st.sampled_from(["x", "y", "z"]),
+                "note": st.sampled_from(["p", "q"]),
+            },
+        ),
+    ),
+    max_size=12,
+)
+_EDGE_ITEMS = st.lists(
+    st.tuples(
+        _LABELS,
+        _LABELS,
+        st.integers(1, 3),
+        st.fixed_dictionaries(
+            {},
+            optional={"rel": st.sampled_from(["r", "s"]), "tag": st.sampled_from(["x", "y"])},
+        ),
+    ),
+    max_size=12,
+)
+_COMBINE = {"n": "sum", "tag": "union", "note": "append", "weight": "sum"}
+
+
+class TestBatchEqualsOneAtATime:
+    """Upserting a batch gives the graph that upserting its items one call at a time gives."""
+
+    @settings(max_examples=150, deadline=None)
+    @given(start=_NODE_ITEMS, items=_NODE_ITEMS)
+    def test_nodes(self, start, items):
+        batch = ec.Graph().upsert_nodes(start, combine=_COMBINE)
+        single = ec.Graph().upsert_nodes(start, combine=_COMBINE)
+        batch.upsert_nodes(items, combine=_COMBINE)
+        for item in items:
+            single.upsert_nodes([item], combine=_COMBINE)
+        assert _nodes(batch) == _nodes(single)
+
+    @settings(max_examples=150, deadline=None)
+    @given(directed=st.booleans(), start=_EDGE_ITEMS, items=_EDGE_ITEMS)
+    def test_edges(self, directed, start, items):
+        kwargs = {"combine": _COMBINE, "auto_create_nodes": True}
+        batch = ec.Graph(directed=directed).upsert_edges(start, **kwargs)
+        single = ec.Graph(directed=directed).upsert_edges(start, **kwargs)
+        batch.upsert_edges(items, **kwargs)
+        for item in items:
+            single.upsert_edges([item], **kwargs)
+        assert _nodes(batch) == _nodes(single)
+        assert _edges(batch) == _edges(single)
