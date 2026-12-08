@@ -302,6 +302,105 @@ def _parse_node_item(item: Any) -> tuple[Any, dict]:
     return item, {}
 
 
+_COMBINE_POLICIES = ("replace", "keep", "append", "union", "sum", "max", "min")
+
+
+def _check_policy(where: str, policy: Any) -> None:
+    if callable(policy) or policy in _COMBINE_POLICIES:
+        return
+    raise ValueError(
+        f"{where} must be one of {', '.join(map(repr, _COMBINE_POLICIES))} or a function "
+        f"(old, new) -> value; got {policy!r}"
+    )
+
+
+def _combine_lookup(combine: Any) -> Callable[[str], Any]:
+    """Validate an upsert's `combine=` and return a lookup from attribute name to policy."""
+    if combine is None:
+        return lambda key: "replace"
+    if isinstance(combine, Mapping):
+        for key, policy in combine.items():
+            _check_policy(f"combine[{key!r}]", policy)
+        return lambda key: combine.get(key, "replace")
+    _check_policy("combine=", combine)
+    return lambda key: combine
+
+
+def _as_list(value: Any) -> list:
+    return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
+def _combine_value(key: str, policy: Any, old: Any, new: Any) -> Any:
+    """
+    The value of attribute `key` after an upsert gives `new` where the graph has `old`.
+
+    `old` is `None` when the attribute is missing. A policy only decides between two values,
+    except that `"append"` and `"union"` always store a list, so an attribute they collect is a
+    list from its first value on.
+    """
+    if policy in ("append", "union"):
+        values = ([] if old is None else _as_list(old)) + _as_list(new)
+        if policy == "append":
+            return values
+        unique: list = []
+        for value in values:
+            if value not in unique:
+                unique.append(value)
+        return unique
+    if old is None or policy == "replace":
+        return new
+    if policy == "keep":
+        return old
+    if callable(policy):
+        return policy(old, new)
+    if not (_is_number(old) and _is_number(new)):
+        raise TypeError(
+            f"combine policy {policy!r} for attribute {key!r} needs numbers; got {old!r} and "
+            f"{new!r}"
+        )
+    if policy == "sum":
+        return old + new
+    return max(old, new) if policy == "max" else min(old, new)
+
+
+def _check_upsert_attrs(attrs: dict, reserved: tuple, what: str) -> dict:
+    """The attributes of one upserted item without its `None` values (which mean "not given")."""
+    for key in reserved:
+        if key in attrs:
+            raise ValueError(
+                f"{key!r} can't be an attribute of an upserted {what}; it's part of the "
+                f"{what} itself"
+            )
+    return {key: value for key, value in attrs.items() if value is not None}
+
+
+def _upsert_narration(noun: str, n_added: int, n_merged: int) -> str:
+    """The step narration for an upsert, such as "2 nodes added and 1 node merged."."""
+
+    def count(n: int) -> str:
+        return f"{n} {noun}{'' if n == 1 else 's'}"
+
+    if n_added and n_merged:
+        return f"{count(n_added)} added and {count(n_merged)} merged."
+    if n_added or n_merged:
+        return f"{count(n_added or n_merged)} {'added' if n_added else 'merged'}."
+    return f"No {noun}s given."
+
+
+def _combine_arg(combine: Any) -> str:
+    """The `combine=` argument of an upsert as step-log code (a function shows as its name)."""
+    if combine is None:
+        return ""
+
+    def show(policy: Any) -> str:
+        return getattr(policy, "__name__", "function") if callable(policy) else repr(policy)
+
+    if isinstance(combine, Mapping):
+        inner = ", ".join(f"{key!r}: {show(policy)}" for key, policy in combine.items())
+        return f", combine={{{inner}}}"
+    return f", combine={show(combine)}"
+
+
 def _with_alpha(color: str, alpha: float) -> str:
     """Append an alpha channel (`alpha=` as a 0-100 percentage) to a `#RGB`/`#RRGGBB` color."""
     digits = color[1:] if isinstance(color, str) and color.startswith("#") else ""
