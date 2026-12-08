@@ -588,6 +588,10 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(algorithms::regularity::is_k_regular, m)?)?;
     m.add_function(wrap_pyfunction!(algorithms::dispersion::dispersion, m)?)?;
     m.add_function(wrap_pyfunction!(
+        algorithms::string_similarity::similar_string_pairs,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
         algorithms::efficiency::global_efficiency,
         m
     )?)?;
