@@ -3230,8 +3230,56 @@ class Graph:
         if weight is not None:
             shared["weight"] = weight
 
-        # Work out every edge's attributes before changing anything, as upsert_nodes() does.
-        # An endpoint is ("id", node ID) or, for a node still to be created, ("new", label).
+        # Work out every edge's attributes before changing anything, as upsert_nodes() does
+        new_nodes, added, merged, pairs = self._plan_upsert_edges(
+            parsed, shared, key_attrs, policy, auto_create_nodes
+        )
+        with self._atomic():
+            self._apply_upsert_edges(new_nodes, added, merged)
+
+        if self._recording_depth == 0:
+
+            def label(end: tuple) -> str:
+                return end[1] if end[0] == "new" else self._node_label(end[1])
+
+            edge_list = repr(list(dict.fromkeys((label(s), label(t)) for s, t in pairs)))
+            rel_str = f", rel={rel!r}" if rel is not None else ""
+            weight_str = f", weight={weight!r}" if weight is not None else ""
+            key_str = f", key={tuple(key)!r}" if tuple(key) != ("source", "target", "rel") else ""
+            attrs_str = "".join(f", {k}={v!r}" for k, v in shared_attrs.items())
+            code = (
+                f"G.upsert_edges({edge_list}{rel_str}{weight_str}{key_str}"
+                f"{_combine_arg(combine)}{attrs_str})"
+            )
+            changed: dict[str, int] = {}
+            for changes in merged.values():
+                for k in changes:
+                    changed[k] = changed.get(k, 0) + 1
+            self._record_step(
+                KIND_BUILD_EDGES,
+                "upsert_edges",
+                code,
+                delta=StepDelta(
+                    nodes_added=list(new_nodes),
+                    edges_added=[(label(s), label(t)) for s, t, _ in added.values()],
+                    edges_mutated=[self._edge_ends(edge_id) for edge_id in merged],
+                    attrs_changed=changed,
+                ),
+                narration=_upsert_narration("edge", len(added), len(merged)),
+            )
+
+        return self
+
+    def _plan_upsert_edges(
+        self, parsed: list, shared: dict, key_attrs: tuple, policy: Callable, auto_create: bool
+    ) -> tuple:
+        """
+        What upserting the `parsed` edges (`(source, target, weight, attrs)`) would do, without
+        changing the graph: `(new_nodes, added, merged, pairs)`, with `new_nodes` the endpoint
+        labels to create, `added` the new edges by key, `merged` the changed attributes of each
+        existing edge ID, and `pairs` every edge's endpoints, in order. An endpoint is
+        `("id", node ID)` or, for a node still to be created, `("new", label)`.
+        """
         directed = self.is_directed()
         new_nodes: dict[str, None] = {}
         added: dict[tuple, tuple] = {}
