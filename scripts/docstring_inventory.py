@@ -2,7 +2,7 @@
 
 Reads `python/edgecase/graph.py` and the reference sections in `great-docs.yml`, records what
 each public method's Examples section contains, and compares the level it reaches with the
-target in `docs_plan/levels.csv` (see DOCSTRING_EXAMPLES_PLAN.md, §3 and §11).
+target in `scripts/docstring_levels.csv` (see DOCSTRING_EXAMPLES_PLAN.md, §3 and §11).
 
 Usage (from the repository root):
 
@@ -31,7 +31,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 GRAPH = ROOT / "python" / "edgecase" / "graph.py"
 CONFIG = ROOT / "great-docs.yml"
-LEVELS = ROOT / "docs_plan" / "levels.csv"
+LEVELS = ROOT / "scripts" / "docstring_levels.csv"
 
 LEVEL_ORDER = ["-", "L0", "L1", "L2", "L3"]
 
