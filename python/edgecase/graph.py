@@ -314,16 +314,42 @@ def _check_policy(where: str, policy: Any) -> None:
     )
 
 
-def _combine_lookup(combine: Any) -> Callable[[str], Any]:
-    """Validate an upsert's `combine=` and return a lookup from attribute name to policy."""
+def _combine_lookup(combine: Any, default: str = "replace") -> Callable[[str], Any]:
+    """Validate an upsert's `combine=` and return a lookup from attribute name to policy (with
+    `default` for the attributes it doesn't name)."""
     if combine is None:
-        return lambda key: "replace"
+        return lambda key: default
     if isinstance(combine, Mapping):
         for key, policy in combine.items():
             _check_policy(f"combine[{key!r}]", policy)
-        return lambda key: combine.get(key, "replace")
+        return lambda key: combine.get(key, default)
     _check_policy("combine=", combine)
     return lambda key: combine
+
+
+def _edge_key_attrs(key: Any) -> tuple:
+    """Validate an edge `key=` and return the attribute names in it (besides the endpoints)."""
+    if (
+        isinstance(key, str)
+        or not isinstance(key, (tuple, list))
+        or not all(isinstance(k, str) for k in key)
+        or "source" not in key
+        or "target" not in key
+    ):
+        raise ValueError(
+            f"key= must be a tuple of 'source', 'target' and any attribute names, such as "
+            f"('source', 'target', 'rel'); got {key!r}"
+        )
+    return tuple(dict.fromkeys(k for k in key if k not in ("source", "target")))
+
+
+def _checked_weight(value: Any) -> Any:
+    """A combined edge weight, which must still be a number (and not NaN)."""
+    if not _is_number(value):
+        raise TypeError(f"an edge's weight must be a number; got {value!r}")
+    if math.isnan(value):
+        raise ValueError("Edge weight must not be NaN")
+    return value
 
 
 def _as_list(value: Any) -> list:
@@ -385,6 +411,23 @@ def _upsert_narration(noun: str, n_added: int, n_merged: int) -> str:
     if n_added or n_merged:
         return f"{count(n_added or n_merged)} {'added' if n_added else 'merged'}."
     return f"No {noun}s given."
+
+
+def _merge_narration(n_nodes: int, survivors: list, n_edges: int, n_loops: int) -> str:
+    """The step narration for a merge, such as "3 nodes merged into 'A', with 2 edges merged
+    and 1 self-loop dropped." (or "into 2" for several groups)."""
+    if n_nodes == len(survivors):
+        if n_nodes == 1:
+            return f"Only {survivors[0]!r} given; nothing merged."
+        return "No group has more than one node; nothing merged."
+    into = repr(survivors[0]) if len(survivors) == 1 else str(len(survivors))
+    parts = []
+    if n_edges:
+        parts.append(f"{n_edges} edge{'' if n_edges == 1 else 's'} merged")
+    if n_loops:
+        parts.append(f"{n_loops} self-loop{'' if n_loops == 1 else 's'} dropped")
+    tail = f", with {' and '.join(parts)}" if parts else ""
+    return f"{n_nodes} nodes merged into {into}{tail}."
 
 
 def _combine_arg(combine: Any) -> str:
@@ -2780,7 +2823,13 @@ class Graph:
         ```
 
         Each character is one node. Scrooge's three descriptions wait in a list, ready to be
-        summarized into one, and his chunks show where in the book to look for him.
+        summarized into one, and his chunks show where in the book to look for him. Sized by
+        their mentions, the characters show who the chunks so far are about (the relationships
+        between them come with `upsert_edges()`):
+
+        ```{python}
+        carol.plot(size_by="mentions", label_by="label", seed=1)
+        ```
         """
         policy = _combine_lookup(combine)
         if isinstance(nodes, pl.DataFrame):
@@ -3023,18 +3072,7 @@ class Graph:
         ```
         """
         policy = _combine_lookup(combine)
-        if (
-            isinstance(key, str)
-            or not isinstance(key, (tuple, list))
-            or not all(isinstance(k, str) for k in key)
-            or "source" not in key
-            or "target" not in key
-        ):
-            raise ValueError(
-                f"key= must be a tuple of 'source', 'target' and any attribute names, such as "
-                f"('source', 'target', 'rel'); got {key!r}"
-            )
-        key_attrs = tuple(dict.fromkeys(k for k in key if k not in ("source", "target")))
+        key_attrs = _edge_key_attrs(key)
         if isinstance(edges, pl.DataFrame):
             if "source" not in edges.columns or "target" not in edges.columns:
                 raise ValueError("a DataFrame of edges needs 'source' and 'target' columns")
@@ -3085,10 +3123,7 @@ class Graph:
                     continue
                 value = _combine_value(k, policy(k), current.get(k), new)
                 if k == "weight":
-                    if not _is_number(value):
-                        raise TypeError(f"an edge's weight must be a number; got {value!r}")
-                    if math.isnan(value):
-                        raise ValueError("Edge weight must not be NaN")
+                    _checked_weight(value)
                 current[k] = changes[k] = value
 
         with self._atomic():
@@ -3170,6 +3205,363 @@ class Graph:
             ):
                 found = edge_id if found is None else min(found, edge_id)
         return found
+
+    def merge_nodes(
+        self,
+        nodes: list,
+        into: Optional[Union[int, str]] = None,
+        combine: Optional[Union[str, Callable, dict]] = None,
+        key: tuple = ("source", "target", "rel"),
+        self_loops: bool = False,
+    ) -> "Graph":
+        """
+        Merge several nodes into one, combining their attributes and their edges.
+
+        ![Merge nodes](../assets/graphs/merge-nodes.light.svg){.lightbox fig-alt="Before: four nodes, with A and B, two records of one entity, grouped in a tinted region. A carries a count of 2 and B of 1, and the edges are weighted: A to X 1, B to X 2, B to Y 1 and A to B 1. After merge_nodes() with combine sum, A, the less connected of the two, is gone with its edges, shown dashed. B, outlined, survives with the count 3 in the accent color, its edge to X has the weight 3 of both edges to X, and the edge between A and B is dropped rather than becoming a self-loop." width="100%"}
+
+        When the same entity comes into a graph under several names ("Scrooge", "Ebenezer
+        Scrooge", "Mr. Scrooge"), `merge_nodes()` makes them one node. One of them survives,
+        keeping its ID and label, and the others are deleted. Their attributes are combined into
+        the survivor's, and their edges move over to it.
+
+        The survivor is `into=`, or else the most connected of the nodes (the one with the most
+        edges, and the first listed of those). If `into=` isn't among `nodes`, it joins them.
+
+        Attributes are combined by the `combine=` policies of `upsert_nodes()`, starting from the
+        survivor's values and going through the others' in the order of `nodes`. The default here
+        is `"keep"`, so the survivor's values stay and the others only fill in what it lacks. The
+        other policies are `"replace"`, `"append"`, `"union"`, `"sum"`, `"max"`, `"min"` and a
+        function `(old, new) -> value`.
+
+        Moving the edges can make several of them alike: Bob and Robert both knew Ann, and now
+        the merged node knows her twice. Edges at the merged node with the same `key=`, as in
+        `upsert_edges()`, become one, by the same `combine=` policies (so `"sum"` adds up their
+        weights). The edge that keeps its ID is the lowest-ID one that was already the
+        survivor's. Edges between two of the merged nodes would become self-loops, and are
+        dropped unless `self_loops=True`. A self-loop that one of them already had is kept.
+
+        A list of lists merges several groups at once, each into its own survivor. That's much
+        faster than a call for each group on a large graph, since every call has to go through
+        all of its edges once; resolving the duplicates of a whole knowledge graph should be one
+        call.
+
+        Everything is worked out before the graph changes, so an error leaves the graph as it
+        was. The merge is recorded as a single step in the step log (see `steps`).
+
+        Parameters
+        ----------
+        nodes
+            The node IDs or labels to merge, or a list of such lists to merge several groups at
+            once. A node can't be listed twice, in one group or in two.
+        into
+            Optional node ID or label of the node to keep, or with several groups, a list of
+            them (or `None`) with one for each group. Default is `None`, which keeps the most
+            connected node of each group.
+        combine
+            How to combine the values of an attribute: a policy for every attribute, or a dict
+            mapping attribute names to policies. It applies to the nodes' attributes and to the
+            merged edges' attributes, including `weight`. Default is `None`, which uses
+            `"keep"` throughout.
+        key
+            What makes two edges at the merged node the same: a tuple of `"source"`, `"target"`
+            and any attribute names. Default is `("source", "target", "rel")`.
+        self_loops
+            If `True`, edges between two of the merged nodes become self-loops on the survivor.
+            If `False` (default), they're dropped.
+
+        Returns
+        -------
+        Graph
+            Returns self to enable method chaining.
+
+        Raises
+        ------
+        NodeNotFoundError
+            If a node in `nodes` or `into=` doesn't exist.
+        ValueError
+            If `nodes` (or a group in it) is empty or a node is listed twice, `into=` doesn't
+            have one entry for each group, `key=` lacks `"source"` or `"target"`, `combine=`
+            names an unknown policy, or a combined weight is NaN.
+        TypeError
+            If `nodes` is a single label or mixes nodes and lists, `"sum"`, `"max"` or `"min"`
+            meets a value that isn't a number, or a combined weight isn't a number.
+
+        See Also
+        --------
+        contract_nodes_multi : Contract nodes into a new graph, keeping the survivor's attributes.
+        upsert_nodes : Add nodes, or merge them into existing ones.
+        upsert_edges : Add edges, or merge them into existing ones.
+
+        Examples
+        --------
+        Robert has two edges and Bob one, so Bob merges into Robert. Both knew Ann, and with
+        `"sum"` the two edges to her become one with the weights added up:
+
+        ```{python}
+        import edgecase as ec
+
+        graph = ec.Graph().add_edges(
+            [("Bob", "Ann", 2), ("Robert", "Ann", 1), ("Robert", "Cy", 1)],
+            auto_create_nodes=True,
+        )
+        graph.merge_nodes(["Bob", "Robert"], combine="sum")
+
+        graph.get_edge_df(labels=True)
+        ```
+
+        With `into=`, Bob survives instead. His email stays (by the default `"keep"`), but
+        `"union"` collects both, and Robert's phone number fills in a gap. The `SAME_AS` edge
+        between them is dropped, since it would only be a self-loop:
+
+        ```{python}
+        people = ec.Graph().add_nodes(
+            [
+                ("Bob", {"email": "bob@acme.com"}),
+                ("Robert", {"email": "rob@acme.com", "phone": "555-0100"}),
+            ]
+        )
+        people.add_edge("Bob", "Robert", rel="SAME_AS")
+        people.merge_nodes(["Bob", "Robert"], into="Bob", combine={"email": "union"})
+
+        people.get_node_df(), people.count_edges()
+        ```
+
+        Two groups merge in one call. Bob and Robert become Bob, Ann and Anne become Anne, and
+        the edges from Bob to Ann and from Robert to Anne now join the same two nodes, so they
+        become one:
+
+        ```{python}
+        names = ec.Graph().add_edges(
+            [("Bob", "Ann"), ("Robert", "Anne"), ("Anne", "Cy")],
+            auto_create_nodes=True,
+        )
+        names.merge_nodes([["Bob", "Robert"], ["Ann", "Anne"]])
+
+        names.get_edge_df(labels=True)
+        ```
+
+        ### One Scrooge, not three
+
+        A language model reading *A Christmas Carol* a chunk at a time names Scrooge in three
+        ways, and each name becomes a node of its own:
+
+        ```{python}
+        found = [
+            ("Marley", "Scrooge", "PARTNER_OF", "c1"),
+            ("Ebenezer Scrooge", "Bob Cratchit", "EMPLOYS", "c1"),
+            ("Mr. Scrooge", "Bob Cratchit", "EMPLOYS", "c2"),
+            ("Scrooge", "Fred", "UNCLE_OF", "c3"),
+            ("Bob Cratchit", "Tiny Tim", "FATHER_OF", "c3"),
+            ("Mr. Scrooge", "Fred", "UNCLE_OF", "c4"),
+            ("Scrooge", "Tiny Tim", "HELPS", "c5"),
+        ]
+        policies = {"weight": "sum", "chunks": "union"}
+
+        carol = ec.Graph(directed=True).upsert_edges(
+            [(s, t, 1, {"rel": rel, "chunks": c}) for s, t, rel, c in found],
+            combine=policies,
+            auto_create_nodes=True,
+        )
+        carol.count_nodes(), carol.count_edges()
+        ```
+
+        Merging the three names leaves the plain "Scrooge", which has the most edges. Each
+        relationship found under two names is now one edge, found twice and in both chunks:
+
+        ```{python}
+        carol.merge_nodes(
+            ["Scrooge", "Ebenezer Scrooge", "Mr. Scrooge"], combine=policies
+        )
+        carol.get_edge_df(labels=True)
+        ```
+
+        The relationships found twice are drawn thicker:
+
+        ```{python}
+        carol.plot(edge_width_by="weight", label_by="label", seed=1)
+        ```
+
+        [Transforming graphs](../user-guide/transforming.qmd#merging-nodes) compares the methods
+        that merge nodes.
+        """
+        if isinstance(nodes, (str, int)):
+            raise TypeError(f"nodes= must be a list of node IDs or labels; got {nodes!r}")
+        nodes = list(nodes)
+        several = bool(nodes) and all(isinstance(n, (list, tuple)) for n in nodes)
+        if not several and any(isinstance(n, (list, tuple)) for n in nodes):
+            raise TypeError(
+                "nodes= must be a list of node IDs or labels, or a list of such lists, not a mix"
+            )
+        if several and into is not None:
+            if not isinstance(into, (list, tuple)) or len(into) != len(nodes):
+                raise ValueError(
+                    "with several groups, into= must be a list with one node (or None) for each "
+                    f"group; got {into!r}"
+                )
+        policy = _combine_lookup(combine, default="keep")
+        key_attrs = _edge_key_attrs(key)
+        groups_given = nodes if several else [nodes]
+        listed = [[self._resolve_node_id(n) for n in group] for group in groups_given]
+        intos = (into or [None] * len(listed)) if several else [into]
+
+        # Each group's survivor and the nodes it absorbs
+        plans: list[tuple[int, list]] = []
+        survivor_of: dict[int, int] = {}
+        incident: dict[int, list] = {}
+        for group, target in zip(listed, intos):
+            members = list(group)
+            if target is not None:
+                survivor = self._resolve_node_id(target)
+                if survivor not in members:
+                    members.insert(0, survivor)
+            if not members:
+                where = " in each group" if several else ""
+                raise ValueError(f"merge_nodes() needs at least one node{where}")
+            for node_id in members:
+                if node_id in survivor_of:
+                    raise ValueError(f"node {self._node_label(node_id)!r} is listed twice")
+                survivor_of[node_id] = node_id
+                incident[node_id] = self._graph._incident_edges(node_id, "both")
+            if target is None:
+                # max() gives the first of the nodes with the most edges
+                survivor = max(members, key=lambda node_id: len(incident[node_id]))
+            for node_id in members:
+                survivor_of[node_id] = survivor
+            plans.append((survivor, [node_id for node_id in members if node_id != survivor]))
+        merging = [(survivor, absorbed) for survivor, absorbed in plans if absorbed]
+        absorbed_all = {node_id for _, absorbed in merging for node_id in absorbed}
+
+        def fold(items: list, skip: tuple = ()) -> dict:
+            # Combine the attribute dicts in turn, starting from nothing, so that "append" and
+            # "union" make a list of every value, the first one's included
+            current: dict = {}
+            for attrs in items:
+                for k, new in attrs.items():
+                    if new is not None and k not in skip:
+                        current[k] = _combine_value(k, policy(k), current.get(k), new)
+            return current
+
+        # Each survivor's new attributes, with the ones that change
+        node_changes: dict[int, dict] = {}
+        for survivor, absorbed in merging:
+            before = dict(self.get_node(survivor).attributes or {})
+            after = fold([before] + [self.get_node(n).attributes or {} for n in absorbed])
+            changed = {k: v for k, v in after.items() if before.get(k, None) != v}
+            if changed:
+                node_changes[survivor] = changed
+
+        # The edges at the merged nodes, grouped by key, each with its ends after the merge
+        directed = self.is_directed()
+        groups: dict[tuple, list] = {}
+        dropped: list[int] = []
+        seen: set[int] = set()
+        for node_id in (n for survivor, absorbed in merging for n in [survivor, *absorbed]):
+            for edge_id, _ in incident[node_id]:
+                if edge_id in seen:
+                    continue
+                seen.add(edge_id)
+                edge = self.get_edge(edge_id)
+                ends = tuple(survivor_of.get(n, n) for n in (edge.source, edge.target))
+                if edge.source != edge.target and ends[0] == ends[1] and not self_loops:
+                    dropped.append(edge_id)
+                    continue
+                attrs = {**(edge.attributes or {}), "weight": edge.weight}
+                values = tuple(attrs.get(k) for k in key_attrs)
+                match = (ends if directed else tuple(sorted(ends)), values)
+                moved = edge.source in absorbed_all or edge.target in absorbed_all
+                groups.setdefault(match, []).append((edge_id, ends, attrs, moved))
+
+        # Each group becomes one edge: the lowest-ID edge that doesn't move, updated in place,
+        # or, if they all move, a new edge in place of the lowest-ID one
+        updates: dict[int, dict] = {}
+        new_edges: list[tuple] = []
+        # The edges that go: those at the absorbed nodes go with them, the others by ID
+        gone_with_nodes: list[int] = list(dropped)
+        to_delete: list[int] = []
+        n_edges_merged = 0
+        for edges in groups.values():
+            edges.sort(key=lambda e: e[0])
+            keeper = next((e for e in edges if not e[3]), edges[0])
+            others = [e for e in edges if e is not keeper]
+            attrs = keeper[2]
+            if others:
+                n_edges_merged += len(others)
+                values = {k: attrs[k] for k in key_attrs if attrs.get(k) is not None}
+                attrs = {**values, **fold([e[2] for e in [keeper] + others], skip=key_attrs)}
+                if attrs.get("weight") is not None:
+                    _checked_weight(attrs["weight"])
+            for edge_id, _, _, moved in others:
+                (gone_with_nodes if moved else to_delete).append(edge_id)
+            if keeper[3]:
+                gone_with_nodes.append(keeper[0])
+                new_edges.append((keeper[1], attrs))
+            else:
+                changed = {k: v for k, v in attrs.items() if keeper[2].get(k) != v}
+                if changed:
+                    updates[keeper[0]] = changed
+
+        # The labels for the step log, while the edge index is still built (changing the edges
+        # drops it, and building it again costs as much as a pass over every edge)
+        listed_labels = [[self._node_label(node_id) for node_id in group] for group in listed]
+        absorbed_labels = [self._node_label(n) for _, absorbed in merging for n in absorbed]
+        survivor_labels = [self._node_label(survivor) for survivor, _ in plans]
+        removed_ends = [self._edge_ends(edge_id) for edge_id in sorted(gone_with_nodes)]
+        added_ends = [tuple(self._node_label(n) for n in ends) for ends, _ in new_edges]
+        mutated_ends = [self._edge_ends(edge_id) for edge_id in updates]
+
+        with self._atomic():
+            for (source, target), attrs in new_edges:
+                attrs = dict(attrs)
+                weight = attrs.pop("weight", None)
+                edge = rust.Edge(
+                    id=0,
+                    source=source,
+                    target=target,
+                    weight=None if weight is None else float(weight),
+                    attributes=attrs or None,
+                )
+                self._graph.add_edge(edge)
+            for edge_id, changed in updates.items():
+                for k, value in changed.items():
+                    self._graph.set_edge_attr(edge_id, k, value)
+            for survivor, changed in node_changes.items():
+                for k, value in changed.items():
+                    self._graph.set_node_attr(survivor, k, value)
+            for edge_id in to_delete:
+                self._graph.delete_edge_by_id(edge_id)
+            for node_id in absorbed_all:
+                self._graph.delete_node(node_id)
+
+        if self._recording_depth == 0:
+            into_str = f", into={into!r}" if into is not None else ""
+            key_str = f", key={tuple(key)!r}" if tuple(key) != ("source", "target", "rel") else ""
+            loops_str = ", self_loops=True" if self_loops else ""
+            code = (
+                f"G.merge_nodes({listed_labels if several else listed_labels[0]!r}{into_str}"
+                f"{_combine_arg(combine)}{key_str}{loops_str})"
+            )
+            changed_count: dict[str, int] = {}
+            for changed in [*node_changes.values(), *updates.values()]:
+                for k in changed:
+                    changed_count[k] = changed_count.get(k, 0) + 1
+            self._record_step(
+                KIND_MUTATE,
+                "merge_nodes",
+                code,
+                delta=StepDelta(
+                    nodes_removed=absorbed_labels,
+                    nodes_mutated=[self._node_label(survivor) for survivor, _ in merging],
+                    edges_added=added_ends,
+                    edges_removed=removed_ends,
+                    edges_mutated=mutated_ends,
+                    attrs_changed=changed_count,
+                ),
+                narration=_merge_narration(
+                    len(survivor_of), survivor_labels, n_edges_merged, len(dropped)
+                ),
+            )
+
+        return self
 
     @classmethod
     def from_edges(
@@ -52435,6 +52827,7 @@ class Graph:
         See Also
         --------
         contract_nodes : Merge just two nodes.
+        merge_nodes : Merge nodes in place, combining their attributes and edges.
         quotient_graph : Collapse every block of a partition at once.
         cmty_louvain : Find communities to collapse.
 
