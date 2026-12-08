@@ -316,6 +316,80 @@ def add_edges_by_id(s: Scene) -> None:
         _node_ids(s, p, "BCD")
 
 
+# --- upserts -----------------------------------------------------------------------
+#
+# SQUARE again. The left panel holds the graph and, beside it, a card of the
+# items the call passes in (`more`). An item that matches an element already
+# in the graph merges into it: that element is `soft` in both panels and its
+# combined value turns accent on the right. An item that matches nothing is
+# added, `accent` on the right, as in the adders above.
+
+UPSERT_N = {"A": 2, "B": 1, "C": 1, "D": 3}
+UPSERT_W = {("A", "B"): 2, ("A", "C"): 1, ("C", "D"): 1}
+
+
+def _upsert_split(left: Box) -> tuple[Box, Box]:
+    """The left panel's graph area and, to its right, the area for the `more` card."""
+    mid = left.x0 + 170
+    return Box(left.x0, left.y0, mid, left.y1), Box(mid, left.y0, left.x1, left.y1)
+
+
+@figure("upsert_nodes", "mutation", "Upsert nodes",
+        "Before: a four-node cycle whose nodes carry a count n in a badge, A 2, B 1, C 1, D 3, "
+        "and a card of two more nodes, B with n 1 and E with n 1. After upsert_nodes() with "
+        "combine sum, B, outlined, is merged and its count reads 2 in the accent color, while "
+        "E, which the graph lacked, is added in the accent color with a count of 1.")
+def upsert_nodes(s: Scene) -> None:
+    import edgecase as ec
+
+    g = ec.Graph().add_nodes([(k, {"n": v}) for k, v in UPSERT_N.items()])
+    g.upsert_nodes([("B", {"n": 1}), ("E", {"n": 1})], combine="sum")
+    after = {g.get_label_from_id(i): g.get_node(i).attributes["n"] for i in g.get_node_ids()}
+    assert after == {**UPSERT_N, "B": 2, "E": 1}
+
+    left, right = transform(s, "g", 'g.upsert_nodes(more, combine="sum")')
+    graph_box, card_box = _upsert_split(left)
+    s.graph(_place(SQUARE, graph_box), SQUARE_EDGES, styles={"B": "soft"}, prefix="l.")
+    s.card_centered(card_box, ['("B", {"n": 1})', ('("E", {"n": 1})', "accent")], title="more")
+    coords = {**SQUARE, "E": (2.4, 0.5)}
+    s.graph(_place(coords, right), SQUARE_EDGES, styles={"B": "soft", "E": "accent"},
+            prefix="r.")
+    for prefix, values in (("l.", UPSERT_N), ("r.", after)):
+        for k, v in values.items():
+            changed = prefix == "r." and k in "BE"
+            s.badge(prefix + k, str(v), where="e" if k == "E" else "n" if SQUARE[k][1] == 0 else "s",
+                    color="accent" if changed else "ink")
+
+
+@figure("upsert_edges", "mutation", "Upsert edges",
+        "Before: four nodes joined by three weighted edges, A to B 2, A to C 1 and C to D 1, "
+        "and a card of two more edges, A to B with weight 1 and B to D with weight 1. After "
+        "upsert_edges() with combine sum, the A to B edge, drawn in a light accent stroke, is "
+        "merged and its weight reads 3, while B to D, which the graph lacked, is added in the "
+        "accent color with weight 1, closing the cycle.")
+def upsert_edges(s: Scene) -> None:
+    import edgecase as ec
+
+    g = ec.Graph(weighted=True).add_edges(
+        [(a, b, w) for (a, b), w in UPSERT_W.items()], auto_create_nodes=True
+    )
+    g.upsert_edges([("A", "B", 1), ("B", "D", 1)], combine="sum")
+    got = sorted((g.get_label_from_id(e.source), g.get_label_from_id(e.target), e.weight)
+                 for e in map(g.get_edge, g.get_edge_ids(limit=None)))
+    assert got == [("A", "B", 3.0), ("A", "C", 1.0), ("B", "D", 1.0), ("C", "D", 1.0)]
+
+    left, right = transform(s, "g", 'g.upsert_edges(more, combine="sum")')
+    graph_box, card_box = _upsert_split(left)
+    s.graph(_place(SQUARE, graph_box),
+            [(a, b, {"weight": w, **({"style": "soft"} if (a, b) == ("A", "B") else {})})
+             for (a, b), w in UPSERT_W.items()], prefix="l.")
+    s.card_centered(card_box, ['("A", "B", 1)', ('("B", "D", 1)', "accent")], title="more")
+    s.graph(_place(SQUARE, right),
+            [(a, b, {"weight": 3, "style": "soft"}) if (a, b) == ("A", "B")
+             else (a, b, {"weight": w}) for (a, b), w in UPSERT_W.items()]
+            + [("B", "D", {"weight": 1, "style": "accent"})], prefix="r.")
+
+
 FROM_EDGES = [("A", "B", 2), ("A", "C", 1), ("B", "D", 3), ("C", "D", 4)]
 
 
