@@ -1,4 +1,5 @@
 import math
+import unicodedata
 from collections.abc import Mapping
 from contextlib import contextmanager, nullcontext
 from typing import Any, Callable, Iterator, Optional, Union
@@ -411,6 +412,13 @@ def _upsert_narration(noun: str, n_added: int, n_merged: int) -> str:
     if n_added or n_merged:
         return f"{count(n_added or n_merged)} {'added' if n_added else 'merged'}."
     return f"No {noun}s given."
+
+
+def _normalize_text(text: str) -> str:
+    """A label as `find_duplicate_nodes()` compares it: in Unicode's NFKC form, case-folded, and
+    with whitespace trimmed and collapsed to single spaces."""
+    folded = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
+    return " ".join(folded.split())
 
 
 def _merge_narration(n_nodes: int, survivors: list, n_edges: int, n_loops: int) -> str:
