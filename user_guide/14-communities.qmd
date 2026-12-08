@@ -364,6 +364,22 @@ The first level groups the 77 characters into ten communities, and the second me
 six. Each level is a partition in its own right, and can be scored with `modularity()` or stored as
 an attribute with [`set_node_attrs()`](../reference/Graph.set_node_attrs.qmd).
 
+Microsoft's GraphRAG builds its hierarchy the other way, from the top down.
+[`cmty_leiden_hierarchical()`](../reference/Graph.cmty_leiden_hierarchical.qmd) runs Leiden on the
+whole graph, then clusters each community of `max_cluster_size` nodes or more (10 by default) again
+on its own, and so on down. It returns a table with a row for each community, giving its level, its
+parent and its children:
+
+```{python}
+hierarchy = miserables.cmty_leiden_hierarchical(seed=1)
+hierarchy.select("community", "level", "parent", "children", "size").head(8)
+```
+
+Four of the six communities at level 0 split, into ten communities at level 1. Community 0 has ten
+characters, but Leiden leaves it whole, so it has no children. Each character also gets two
+attributes: `communities`, its path down the hierarchy, and `community`, the last community on that
+path.
+
 ## A fixed number of groups
 
 When the number of groups is known, or is part of the question, several methods take it as an
