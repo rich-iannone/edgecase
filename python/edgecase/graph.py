@@ -50462,6 +50462,289 @@ class Graph:
         """
         return self._levels(True, resolution, seed)
 
+    def cmty_leiden_hierarchical(
+        self,
+        max_cluster_size: int = 10,
+        resolution: float = 1.0,
+        seed: int | None = None,
+        objective: str = "modularity",
+        theta: float = 0.01,
+        use_lcc: bool = False,
+    ) -> pl.DataFrame:
+        """
+        Split communities until none is too large, as Microsoft GraphRAG clusters a graph.
+
+        ![Hierarchical Leiden communities](../assets/graphs/cmty-leiden-hierarchical.light.svg){.lightbox fig-alt="Two triangles, A, B, C and D, E, F, joined by the edges B to E and C to D, and a five-node clique G to K, joined to F. With max_cluster_size = 6, Leiden first finds two communities: the six triangle nodes (community 0, the wide accent region) and the clique (community 1, teal). Community 0 has six nodes, so it is clustered again on its own, into A, B, C (community 2, violet) and D, E, F (community 3, gold); the clique has five and is final. The card lists the four communities by level, with each child's parent." width="100%"}
+
+        GraphRAG builds its community hierarchy this way (with graspologic's
+        `hierarchical_leiden()`). Leiden on the whole graph gives level 0. Then each community of
+        `max_cluster_size` nodes or more is clustered again on its own, with Leiden on the graph
+        induced on its nodes, and the communities it splits into make up level 1. The same goes
+        for the communities of level 1, and so on, until no community is that large or none of the
+        large ones splits. A community that Leiden leaves whole stays as it is, however large.
+
+        Only the communities that split have children, so the deeper levels cover fewer nodes:
+        a node in a small community of level 0 has a community at level 0 only. This differs
+        from `cmty_leiden_levels()`, which merges small communities into larger ones and gives
+        every node a community at every level.
+
+        Each node gets two attributes:
+
+        - `communities`: its community at each level it's in, coarsest first. `from_graphrag()`
+          sets the same attribute from GraphRAG's communities table.
+        - `community`: its finest community, the last of `communities`, for
+          `plot(color_by="community")`.
+
+        Edge direction is ignored, as GraphRAG ignores it: an edge links its two ends either way,
+        and two edges between the same nodes (in either direction) add up. Edge weights are used
+        on weighted graphs (`Graph(weighted=True)`).
+
+        Parameters
+        ----------
+        max_cluster_size
+            The size at which a community is clustered again. As in graspologic, a community of
+            exactly this size is too, so the communities that end up final have fewer nodes, but
+            for those Leiden won't split. Must be a positive integer. Default is `10`, GraphRAG's
+            default.
+        resolution
+            The resolution parameter of the objective, used at every level. With modularity,
+            values above `1.0` produce more, smaller communities. Default is `1.0`.
+        seed
+            Random seed. A seed makes the result reproducible in EdgeCase, but graspologic's
+            Leiden uses a different random number generator, so it doesn't make the communities
+            match GraphRAG's.
+        objective
+            The quality Leiden maximizes: `"modularity"` (default, as in GraphRAG) or `"cpm"`.
+            See `cmty_leiden()`.
+        theta
+            Randomness of Leiden's refinement step. Must be positive. Default is `0.01`.
+        use_lcc
+            If `True`, cluster only the largest connected component, as GraphRAG's
+            `use_lcc` setting does. The other nodes get `None` for both attributes. Default is
+            `False`.
+
+        Returns
+        -------
+        pl.DataFrame
+            One row per community, by level and then community number, with the columns:
+
+            - `community`: its number. The numbers run on from one level to the next, so each
+              community has its own; within a level, they follow the order of the parents, and
+              then of the lowest node ID.
+            - `level`: its level, `0` for the communities of the whole graph.
+            - `parent`: the community it was split from, `null` at level 0.
+            - `children`: the communities it was split into (empty if it wasn't).
+            - `node_ids`: its nodes' IDs.
+            - `edge_ids`: the IDs of the edges with both ends in it.
+            - `size`: its number of nodes.
+
+        Raises
+        ------
+        ValueError
+            If `max_cluster_size=` isn't a positive integer, `objective=` is not
+            `"modularity"` or `"cpm"`, or `theta=` is not positive.
+
+        Technical Notes
+        ---------------
+        Each community is clustered with `cmty_leiden()`'s algorithm, on the graph induced on its
+        nodes, so modularity is that of the subnetwork, with its own degrees and total edge
+        weight, as in graspologic. Leiden is run until the quality stops improving, where GraphRAG
+        runs it once; one random number generator is used throughout, so a seed fixes the whole
+        hierarchy.
+
+        The algorithm follows graspologic (and `graspologic-native`), and its results are
+        compared with them in the tests: on the classic small networks, level 0 has the same
+        number of communities and the deeper levels similar ones. They needn't agree community
+        for community, since Leiden is random. GraphRAG drops a repeated edge where this method
+        adds the weights up, and its `use_lcc` also changes the node titles, upper-casing them.
+
+        See Also
+        --------
+        cmty_leiden : Leiden on the whole graph, the hierarchy's level 0.
+        cmty_leiden_levels : The levels of one Leiden run, merging communities into larger ones.
+        from_graphrag : Read GraphRAG's tables, its communities included.
+
+        Examples
+        --------
+        `karate_club()` is Zachary's karate club, 34 members linked when they spent time together
+        outside the club. Leiden finds four communities in it, and two have 10 members or more,
+        so each is split at level 1:
+
+        ```{python}
+        import edgecase as ec
+
+        karate = ec.karate_club()
+        karate.cmty_leiden_hierarchical(max_cluster_size=10, seed=1)
+        ```
+
+        Each member's `communities` lists their community at each level, coarsest first, and
+        `community` holds the finest. The members of the split communities have two:
+
+        ```{python}
+        karate.get_node_df().select("label", "communities", "community").head(6)
+        ```
+
+        Colored by their finest community:
+
+        ```{python}
+        karate.plot(color_by="community", edge_color_by="community", seed=2)
+        ```
+
+        ### How large communities may be
+
+        GraphRAG writes a report on each community, so `max_cluster_size=` sets how much a report
+        covers. In *Les Misérables*, the smaller it is, the more levels it takes and the more
+        communities there are:
+
+        ```{python}
+        import polars as pl
+
+        miserables = ec.les_miserables()
+
+        pl.DataFrame([
+            {
+                "max_cluster_size": size,
+                "levels": table["level"].max() + 1,
+                "communities": table.height,
+                "largest_final": table.filter(pl.col("children").list.len() == 0)["size"].max(),
+            }
+            for size in [40, 20, 10, 5]
+            for table in [miserables.cmty_leiden_hierarchical(max_cluster_size=size, seed=1)]
+        ])
+        ```
+
+        The limit isn't a guarantee: a final community can be larger than it, when Leiden finds
+        no better split of it than the whole.
+
+        ### From a community to its parts
+
+        The `parent` and `children` columns link the levels. With labels in place of IDs, the
+        largest community of level 0 and the communities it splits into:
+
+        ```{python}
+        table = miserables.cmty_leiden_hierarchical(max_cluster_size=10, seed=1)
+        names = dict(miserables.get_node_df().select("id", "label").iter_rows())
+
+        largest = table.filter(pl.col("level") == 0).sort("size", descending=True)
+        top = largest["community"][0]
+
+        (
+            table.filter((pl.col("community") == top) | (pl.col("parent") == top))
+            .with_columns(
+                pl.col("node_ids").list.eval(pl.element().replace_strict(names)).alias("members")
+            )
+            .select("community", "level", "parent", "size", "members")
+        )
+        ```
+        """
+        if (
+            isinstance(max_cluster_size, bool)
+            or not isinstance(max_cluster_size, int)
+            or max_cluster_size < 1
+        ):
+            raise ValueError(
+                f"max_cluster_size must be a positive integer, got {max_cluster_size!r}"
+            )
+        rows = rust.leiden_hierarchical(
+            self._graph,
+            max_cluster_size=max_cluster_size,
+            resolution=resolution,
+            seed=seed,
+            objective=objective,
+            theta=theta,
+            use_lcc=use_lcc,
+        )
+        found = pl.DataFrame(
+            rows,
+            schema={
+                "node_id": pl.Int64,
+                "level": pl.Int64,
+                "community": pl.Int64,
+                "parent": pl.Int64,
+            },
+            orient="row",
+        )
+        edges = pl.DataFrame(
+            list(self._graph.edges()),
+            schema={"edge_id": pl.Int64, "source": pl.Int64, "target": pl.Int64},
+            orient="row",
+        )
+        member = found.select("node_id", "level", "community")
+        inside = (
+            edges.join(member, left_on="source", right_on="node_id")
+            .join(member, left_on=["target", "level"], right_on=["node_id", "level"])
+            .filter(pl.col("community") == pl.col("community_right"))
+            .group_by("community")
+            .agg(pl.col("edge_id").sort().alias("edge_ids"))
+        )
+        children = (
+            found.filter(pl.col("parent").is_not_null())
+            .group_by("parent")
+            .agg(pl.col("community").unique().sort().alias("children"))
+            .rename({"parent": "community"})
+        )
+        table = (
+            found.group_by("community")
+            .agg(
+                pl.col("level").first(),
+                pl.col("parent").first(),
+                pl.col("node_id").sort().alias("node_ids"),
+            )
+            .join(children, on="community", how="left")
+            .join(inside, on="community", how="left")
+            .with_columns(
+                pl.col("children").fill_null(pl.lit([], dtype=pl.List(pl.Int64))),
+                pl.col("edge_ids").fill_null(pl.lit([], dtype=pl.List(pl.Int64))),
+                pl.col("node_ids").list.len().cast(pl.Int64).alias("size"),
+            )
+            .select("community", "level", "parent", "children", "node_ids", "edge_ids", "size")
+            .sort("level", "community")
+        )
+
+        levels: dict[int, list[int]] = {}
+        for node_id, _, community, _ in rows:
+            levels.setdefault(node_id, []).append(community)
+        everyone = self._graph.get_node_ids()
+        for node_id in everyone:
+            path = levels.get(node_id)
+            self._graph.set_node_attr(node_id, "communities", path)
+            self._graph.set_node_attr(node_id, "community", path[-1] if path else None)
+
+        params = {}
+        if max_cluster_size != 10:
+            params["max_cluster_size"] = max_cluster_size
+        if resolution != 1.0:
+            params["resolution"] = resolution
+        if seed is not None:
+            params["seed"] = seed
+        if objective != "modularity":
+            params["objective"] = objective
+        if theta != 0.01:
+            params["theta"] = theta
+        if use_lcc:
+            params["use_lcc"] = use_lcc
+        method = "cmty_leiden_hierarchical"
+        self._computations.append((method, params, "communities"))
+        self._computations.append((method, params, "community"))
+        if self._recording_depth == 0:
+            args = ", ".join(f"{k}={v!r}" for k, v in params.items())
+            groups = {self._node_label(n): p[-1] for n, p in sorted(levels.items())}
+            n_levels = int(table["level"].max() + 1) if table.height else 0
+            self._record_step(
+                KIND_METRIC,
+                method,
+                f"G.{method}({args})",
+                delta=StepDelta(
+                    attrs_changed={"communities": len(everyone), "community": len(everyone)},
+                    node_groups=groups,
+                ),
+                result=table,
+                narration=f"{method}() found {table.height} "
+                f"communit{'y' if table.height == 1 else 'ies'} on {n_levels} "
+                f"level{'' if n_levels == 1 else 's'}.",
+            )
+        return table
+
     def kernighan_lin_bisection(
         self,
         partition: tuple[list, list] | None = None,
