@@ -125,6 +125,8 @@ reference:
         - Graph.add_edges
         - Graph.add_edge_by_id
         - Graph.add_edges_by_id
+        - Graph.upsert_nodes
+        - Graph.upsert_edges
         - Graph.from_edges
         - Graph.delete_node
         - Graph.delete_edge
