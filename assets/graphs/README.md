@@ -186,6 +186,22 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 ![Simplify](../assets/graphs/simplify.light.svg){.lightbox fig-alt="Before: a four-node cycle with a self-loop on B and a second, parallel edge between C and D, both in the accent color. After simplify(), the self-loop and the duplicate edge are gone, shown dashed, leaving a simple four-node cycle." width="100%"}
 ```
 
+### `upsert_edges()` — Upsert edges
+
+<img src="upsert-edges.light.svg" alt="Before: four nodes joined by three weighted edges, A to B 2, A to C 1 and C to D 1, and a card of two more edges, A to B with weight 1 and B to D with weight 1. After upsert_edges() with combine sum, the A to B edge, drawn in a light accent stroke, is merged and its weight reads 3, while B to D, which the graph lacked, is added in the accent color with weight 1, closing the cycle." width="570">
+
+```markdown
+![Upsert edges](../assets/graphs/upsert-edges.light.svg){.lightbox fig-alt="Before: four nodes joined by three weighted edges, A to B 2, A to C 1 and C to D 1, and a card of two more edges, A to B with weight 1 and B to D with weight 1. After upsert_edges() with combine sum, the A to B edge, drawn in a light accent stroke, is merged and its weight reads 3, while B to D, which the graph lacked, is added in the accent color with weight 1, closing the cycle." width="100%"}
+```
+
+### `upsert_nodes()` — Upsert nodes
+
+<img src="upsert-nodes.light.svg" alt="Before: a four-node cycle whose nodes carry a count n in a badge, A 2, B 1, C 1, D 3, and a card of two more nodes, B with n 1 and E with n 1. After upsert_nodes() with combine sum, B, outlined, is merged and its count reads 2 in the accent color, while E, which the graph lacked, is added in the accent color with a count of 1." width="570">
+
+```markdown
+![Upsert nodes](../assets/graphs/upsert-nodes.light.svg){.lightbox fig-alt="Before: a four-node cycle whose nodes carry a count n in a badge, A 2, B 1, C 1, D 3, and a card of two more nodes, B with n 1 and E with n 1. After upsert_nodes() with combine sum, B, outlined, is merged and its count reads 2 in the accent color, while E, which the graph lacked, is added in the accent color with a count of 1." width="100%"}
+```
+
 ## transforms
 
 ### `bipartite_projection()` — Bipartite projection
@@ -5614,6 +5630,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 ![Circular layout](../assets/graphs/layout-circular.light.svg){.lightbox fig-alt="On the left, an eight-node graph scattered at random: a ring of eight nodes with two chords. On the right, layout_circular() puts the nodes evenly around a circle in the order a depth-first search from node 1 meets them, which here is id order, so the ring becomes a regular octagon and the two chords cross its middle." width="100%"}
 ```
 
+### `layout_embedding()` — Embedding layout
+
+<img src="layout-embedding.light.svg" alt="On the left, a ring of eight nodes scattered at random; each node&#x27;s dist attribute lists its number of hops to each of the eight nodes. On the right, layout_embedding(&#x27;dist&#x27;) places the nodes by the first two principal components of those vectors, which puts the ring back together as a regular octagon." width="570">
+
+```markdown
+![Embedding layout](../assets/graphs/layout-embedding.light.svg){.lightbox fig-alt="On the left, a ring of eight nodes scattered at random; each node's dist attribute lists its number of hops to each of the eight nodes. On the right, layout_embedding('dist') places the nodes by the first two principal components of those vectors, which puts the ring back together as a regular octagon." width="100%"}
+```
+
 ### `layout_force()` — Force layout
 
 <img src="layout-force.light.svg" alt="On the left, a ladder graph (two rails of five nodes, joined rung by rung) scattered at random. On the right, layout_force(seed=5) holds each edge to about one length and pushes the nodes apart, so the ladder lies flat, bent into an arch, with no edges crossing." width="570">
@@ -5628,6 +5652,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 
 ```markdown
 ![ForceAtlas2 layout](../assets/graphs/layout-forceatlas2.light.svg){.lightbox fig-alt="On the left, a ring of three triangles, each joined to the next by one edge, scattered at random. On the right, layout_forceatlas2(seed=1) pulls each triangle together and pushes the triangles apart, so they sit as three separate clusters linked in a ring." width="100%"}
+```
+
+### `layout_group_in_a_box()` — Group-in-a-box layout
+
+<img src="layout-group-in-a-box.light.svg" alt="On the left, a twelve-node graph scattered at random, in three groups: six nodes in the accent color, joined in a ring with one chord, and two triangles, in teal and violet, with one edge between each two groups. On the right, layout_group_in_a_box(&#x27;group&#x27;, seed=30) splits the frame into three boxes, shaded in the groups&#x27; colors, with areas in proportion to the groups: the group of six in the large box on the left and the triangles in two smaller boxes stacked on the right. Each group is laid out inside its own box, and the three edges between the groups run from box to box." width="570">
+
+```markdown
+![Group-in-a-box layout](../assets/graphs/layout-group-in-a-box.light.svg){.lightbox fig-alt="On the left, a twelve-node graph scattered at random, in three groups: six nodes in the accent color, joined in a ring with one chord, and two triangles, in teal and violet, with one edge between each two groups. On the right, layout_group_in_a_box('group', seed=30) splits the frame into three boxes, shaded in the groups' colors, with areas in proportion to the groups: the group of six in the large box on the left and the triangles in two smaller boxes stacked on the right. Each group is laid out inside its own box, and the three edges between the groups run from box to box." width="100%"}
 ```
 
 ### `layout_kamada_kawai()` — Kamada-Kawai layout
@@ -5660,6 +5692,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 
 ```markdown
 ![Random layout](../assets/graphs/layout-random.light.svg){.lightbox fig-alt="On the left, a ring of eight nodes with two chords, drawn on a circle. On the right, layout_random(seed=71) drops each node at a uniformly random point in a square, ignoring the edges, so the ring is scrambled." width="100%"}
+```
+
+### `layout_rings()` — Rings layout
+
+<img src="layout-rings.light.svg" alt="On the left, a ten-node graph scattered at random, its nodes colored by their ring attribute: a hub in the accent color, its three neighbors in teal and six outer nodes in violet, two on each neighbor. On the right, layout_rings(&#x27;ring&#x27;, seed=1) puts the hub at the center and the others on two rings around it, in the order that keeps the edges short, so each pair of outer nodes sits on either side of its neighbor and no edges cross." width="570">
+
+```markdown
+![Rings layout](../assets/graphs/layout-rings.light.svg){.lightbox fig-alt="On the left, a ten-node graph scattered at random, its nodes colored by their ring attribute: a hub in the accent color, its three neighbors in teal and six outer nodes in violet, two on each neighbor. On the right, layout_rings('ring', seed=1) puts the hub at the center and the others on two rings around it, in the order that keeps the edges short, so each pair of outer nodes sits on either side of its neighbor and no edges cross." width="100%"}
 ```
 
 ### `layout_shell()` — Shell layout
