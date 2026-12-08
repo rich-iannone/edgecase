@@ -5,6 +5,7 @@ import math
 import numbers
 import os
 import re
+import uuid
 import warnings
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
@@ -8547,6 +8548,797 @@ def from_graph_documents(
     return _upsert_knowledge(graph, nodes, edges, combine, defaults, code)
 
 
+# =============================================================================
+# GraphRAG tables
+# =============================================================================
+
+# The tables GraphRAG's indexer writes, in the order it writes them
+_GRAPHRAG_TABLES = (
+    "documents",
+    "text_units",
+    "entities",
+    "relationships",
+    "communities",
+    "community_reports",
+    "covariates",
+)
+
+# The columns `to_graphrag()` writes first, in GraphRAG's order, with their types
+_GRAPHRAG_COLUMNS = {
+    "entities": {
+        "id": pl.String,
+        "human_readable_id": pl.Int64,
+        "title": pl.String,
+        "type": pl.String,
+        "description": pl.String,
+        "text_unit_ids": pl.List(pl.String),
+        "frequency": pl.Int64,
+        "degree": pl.Int64,
+    },
+    "relationships": {
+        "id": pl.String,
+        "human_readable_id": pl.Int64,
+        "source": pl.String,
+        "target": pl.String,
+        "description": pl.String,
+        "weight": pl.Float64,
+        "combined_degree": pl.Int64,
+        "text_unit_ids": pl.List(pl.String),
+    },
+    "text_units": {
+        "id": pl.String,
+        "human_readable_id": pl.Int64,
+        "text": pl.String,
+        "n_tokens": pl.Int64,
+        "document_id": pl.String,
+        "entity_ids": pl.List(pl.String),
+        "relationship_ids": pl.List(pl.String),
+        "covariate_ids": pl.List(pl.String),
+    },
+}
+
+
+def _polars_table(table: Any, name: str) -> pl.DataFrame:
+    """A table given as a Polars or pandas DataFrame, as a Polars one."""
+    if isinstance(table, pl.DataFrame):
+        return table
+    if type(table).__module__.split(".")[0] == "pandas" and hasattr(table, "columns"):
+        return pl.from_pandas(table)
+    raise TypeError(
+        f"the {name} table must be a Polars or pandas DataFrame; got {type(table).__name__}"
+    )
+
+
+def _graphrag_tables(output: Any) -> dict[str, pl.DataFrame]:
+    """GraphRAG's tables by name, from its output directory (every `*.parquet` file in it, in
+    the order GraphRAG writes them and then by name) or from a dict of DataFrames."""
+    if isinstance(output, Mapping):
+        tables = {}
+        for name, table in output.items():
+            if not isinstance(name, str):
+                raise TypeError(f"table names must be strings; got {name!r}")
+            tables[name] = _polars_table(table, name)
+        for name in ("entities", "relationships"):
+            if name not in tables:
+                raise ValueError(f"the tables have no {name!r} table")
+        return tables
+    if not isinstance(output, (str, os.PathLike)):
+        raise TypeError(
+            "output= must be GraphRAG's output directory or a dict of tables; "
+            f"got {type(output).__name__}"
+        )
+    folder = Path(output)
+    if not folder.is_dir():
+        raise FileNotFoundError(f"{str(folder)!r} isn't a directory")
+    files = {path.stem: path for path in folder.glob("*.parquet") if path.is_file()}
+    for name in ("entities", "relationships"):
+        if name not in files:
+            raise FileNotFoundError(f"{str(folder)!r} has no {name}.parquet")
+    order = [n for n in _GRAPHRAG_TABLES if n in files] + sorted(set(files) - {*_GRAPHRAG_TABLES})
+    tables = {}
+    for name in order:
+        table = pl.read_parquet(files[name])
+        # pandas writes an index that isn't a plain row count as a column of its own
+        index = [c for c in table.columns if re.fullmatch(r"__index_level_\d+__", c)]
+        tables[name] = table.drop(index)
+    return tables
+
+
+def _graphrag_rows(table: pl.DataFrame, name: str, required: Sequence[str]) -> list[dict]:
+    """The rows of a GraphRAG table as dicts, without their nulls."""
+    for column in required:
+        if column not in table.columns:
+            raise ValueError(f"the {name} table has no {column!r} column")
+    return [{k: v for k, v in row.items() if v is not None} for row in table.to_dicts()]
+
+
+def _graphrag_communities(table: pl.DataFrame, entity_ids: dict[Any, str]) -> dict[str, list[int]]:
+    """Each entity's community at each level (by its title, as a list by level) from GraphRAG's
+    `communities` table. `entity_ids` maps the entities' `id` values to their titles."""
+    found: dict[str, dict[int, Any]] = {}
+    for row in _graphrag_rows(table, "communities", ("community", "level", "entity_ids")):
+        if "level" not in row or "community" not in row:
+            continue
+        level, community = row["level"], row["community"]
+        for entity_id in row.get("entity_ids") or []:
+            title = entity_ids.get(entity_id)
+            if title is None:
+                continue
+            levels = found.setdefault(title, {})
+            if levels.get(level, community) != community:
+                raise ValueError(
+                    f"entity {title!r} is in communities {levels[level]!r} and {community!r}, "
+                    f"both at level {level!r}"
+                )
+            levels[level] = community
+    return {title: [levels[k] for k in sorted(levels)] for title, levels in found.items()}
+
+
+def from_graphrag(
+    output: Union[str, Path, Mapping],
+    text_units: bool = False,
+    directed: bool = False,
+    graph_name: Optional[str] = None,
+) -> tuple[Graph, dict[str, pl.DataFrame]]:
+    """
+    Create a graph from Microsoft GraphRAG's output tables.
+
+    ![Read GraphRAG tables](../assets/graphs/from-graphrag.light.svg){.lightbox fig-alt="Before: GraphRAG's entities table, with the titles SCROOGE, MARLEY, BOB and TIM and their types, MARLEY a GHOST and the others PERSON, and its relationships table, with MARLEY to SCROOGE at weight 8, SCROOGE to BOB at 6 and BOB to TIM at 9; the MARLEY to SCROOGE row is in the accent color. After from_graphrag(), an undirected weighted graph of the four entities, the ghost in a second color, with an edge for each relationship labeled with its weight, and the MARLEY to SCROOGE edge in the accent color." width="100%"}
+
+    Microsoft GraphRAG builds a knowledge graph by having a language model read a corpus a chunk
+    (a *text unit*) at a time, then clusters the graph into a hierarchy of communities and has
+    the model write a report on each. Its indexer writes the results as Parquet tables in its
+    output directory: `entities`, `relationships`, `communities`, `community_reports`,
+    `text_units`, `documents` and, when claims are extracted, `covariates`. `from_graphrag()`
+    reads them back, giving the graph and the other tables:
+
+    - each row of `entities` becomes a node labeled with its `title`. Its `type` goes into the
+      `type` attribute (its label in Cypher) and its other columns (`description`,
+      `text_unit_ids`, `frequency` and the rest) become attributes, with its `id` kept in
+      `file_id`, as `from_parquet()` keeps ids that can't be node IDs.
+    - each row of `relationships` becomes an edge between the entities its `source` and
+      `target` name, weighted by its `weight`, with its other columns as attributes and its `id`
+      in `file_id`.
+    - with a `communities` table, each node gets a `communities` attribute: the community it's
+      in at each level, so `communities[0]` is its community at level 0, the coarsest, and the
+      last is the finest. Entities outside the communities (GraphRAG clusters only the largest
+      connected component) don't get one.
+    - the other tables come back as they are, as Polars DataFrames in a dict by name, ready to
+      be looked up by community or passed back to `to_graphrag()`.
+
+    The entities' `degree` and the relationships' `combined_degree` are left out, since they're
+    counts of the graph that would go stale as it changes; `to_graphrag()` counts them again.
+
+    GraphRAG keeps each relationship's source and target in the order the language model wrote
+    them, but treats the graph as undirected: it counts degrees and finds communities without
+    regard to direction. The graph is undirected by default for the same reason, and each edge
+    keeps its source and target in their order. With `text_units=True`, each text unit becomes a
+    node too, of type `TextUnit`, with a `MENTIONS` edge to every entity found in it.
+
+    Parameters
+    ----------
+    output
+        GraphRAG's output directory, holding `entities.parquet`, `relationships.parquet` and the
+        other tables (every `.parquet` file in it is read), or a dict from table name to a
+        Polars or pandas DataFrame. Only `entities` and `relationships` are needed, and in them
+        only the entities' `title` and the relationships' `source` and `target` columns.
+    text_units
+        If `True`, add a node for each row of the `text_units` table (which must be there),
+        labeled with its `id` and holding its other columns, of type `TextUnit`, with a
+        `MENTIONS` edge to each entity whose `text_unit_ids` include it. The table is then left
+        out of the tables returned. Default is `False`.
+    directed
+        Whether the graph is directed, with each edge from its relationship's source to its
+        target. Default is `False`, which counts degrees and finds communities as GraphRAG does.
+    graph_name
+        Name for the graph.
+
+    Returns
+    -------
+    tuple[Graph, dict[str, pl.DataFrame]]
+        The graph, built as a single step, and the other tables by name, as Polars DataFrames:
+        those GraphRAG writes in its order, then any others by name.
+
+    Raises
+    ------
+    FileNotFoundError
+        If `output` isn't a directory, or has no `entities.parquet` or `relationships.parquet`.
+    ValueError
+        If the dict has no `entities` or `relationships` table, either table lacks its needed
+        columns, an entity's title is missing or another entity's too, a relationship names an
+        entity that isn't there, a weight is NaN, an entity is in two communities at one level,
+        or `text_units=True` and the `text_units` table is missing, lacks an `id`, repeats one,
+        uses an entity's title or has a `type` column.
+    TypeError
+        If `output` isn't a path or a dict, or a table isn't a Polars or pandas DataFrame.
+
+    See Also
+    --------
+    to_graphrag : Write a graph as GraphRAG's tables.
+    from_graph_documents : Create a graph from LangChain `GraphDocument` objects.
+    from_parquet : Create a graph from Parquet files of a node table and an edge table.
+
+    Notes
+    -----
+    GraphRAG counts two relationships between the same pair of entities once in an entity's
+    degree, where `Graph.degree()` counts both, so the two differ for a pair joined both ways.
+
+    Examples
+    --------
+    GraphRAG's two main tables, as a language model reading *A Christmas Carol* might fill them
+    (in GraphRAG the ids are UUIDs):
+
+    ```{python}
+    import polars as pl
+
+    import edgecase as ec
+
+    entities = pl.DataFrame(
+        [
+            ("e1", "SCROOGE", "PERSON", "A miser who keeps a counting-house", ["t1", "t2"]),
+            ("e2", "MARLEY", "PERSON", "Scrooge's late partner, now a ghost", ["t1"]),
+            ("e3", "BOB CRATCHIT", "PERSON", "Scrooge's clerk", ["t2", "t3"]),
+            ("e4", "TINY TIM", "PERSON", "Bob Cratchit's youngest son", ["t3"]),
+        ],
+        schema=["id", "title", "type", "description", "text_unit_ids"],
+        orient="row",
+    )
+    relationships = pl.DataFrame(
+        [
+            ("r1", "MARLEY", "SCROOGE", "Marley's ghost warns Scrooge", 8.0, ["t1"]),
+            ("r2", "SCROOGE", "BOB CRATCHIT", "Scrooge employs Bob", 6.0, ["t2"]),
+            ("r3", "BOB CRATCHIT", "TINY TIM", "Bob is Tiny Tim's father", 9.0, ["t3"]),
+        ],
+        schema=["id", "source", "target", "description", "weight", "text_unit_ids"],
+        orient="row",
+    )
+
+    graph, tables = ec.from_graphrag({"entities": entities, "relationships": relationships})
+    graph.get_node_df()
+    ```
+
+    Each relationship is an edge, weighted by its `weight`, and the ids are kept in `file_id`:
+
+    ```{python}
+    graph.get_edge_df(labels=True)
+    ```
+
+    ### Communities and their reports
+
+    GraphRAG clusters the entities into a hierarchy of communities and writes a report on each.
+    Here level 0 has one community of all four, which level 1 splits in two:
+
+    ```{python}
+    communities = pl.DataFrame(
+        {
+            "community": [0, 1, 2],
+            "level": [0, 1, 1],
+            "parent": [-1, 0, 0],
+            "children": [[1, 2], [], []],
+            "entity_ids": [["e1", "e2", "e3", "e4"], ["e1", "e2"], ["e3", "e4"]],
+        }
+    )
+    reports = pl.DataFrame(
+        {
+            "community": [0, 1, 2],
+            "title": ["Scrooge's Christmas Eve", "Marley's warning", "The Cratchit household"],
+        }
+    )
+
+    graph, tables = ec.from_graphrag(
+        {
+            "entities": entities,
+            "relationships": relationships,
+            "communities": communities,
+            "community_reports": reports,
+        }
+    )
+    graph.get_node("TINY TIM").attributes["communities"]
+    ```
+
+    Tiny Tim is in community 0 at level 0 and in community 2 at level 1. The reports come back
+    as a table, so the one on his own community is a filter away:
+
+    ```{python}
+    finest = graph.get_node("TINY TIM").attributes["communities"][-1]
+
+    tables["community_reports"].filter(pl.col("community") == finest)
+    ```
+
+    ### An output directory, with its text units
+
+    GraphRAG writes its tables to its output directory. Here they go into a temporary one, with
+    the three chunks of the book they were found in, and are read back with `text_units=True`:
+
+    ```{python}
+    import tempfile
+    from pathlib import Path
+
+    text_units = pl.DataFrame(
+        {
+            "id": ["t1", "t2", "t3"],
+            "text": [
+                "Marley was dead: to begin with.",
+                "The door of Scrooge's counting-house was open that he might keep his eye...",
+                "Alas for Tiny Tim, he bore a little crutch...",
+            ],
+        }
+    )
+    output = Path(tempfile.mkdtemp())
+    for name, table in [
+        ("entities", entities),
+        ("relationships", relationships),
+        ("text_units", text_units),
+    ]:
+        table.write_parquet(output / f"{name}.parquet")
+
+    carol, _ = ec.from_graphrag(output, text_units=True)
+    carol.plot(color_by="type", label_by="label", seed=1)
+    ```
+
+    Each chunk is a `TextUnit` node that mentions the entities found in it, so an entity's
+    neighbors include the passages it came from.
+    """
+    tables = _graphrag_tables(output)
+    entity_table, relationship_table = tables.pop("entities"), tables.pop("relationships")
+    entities = _graphrag_rows(entity_table, "entities", ("title",))
+    relationships = _graphrag_rows(relationship_table, "relationships", ("source", "target"))
+
+    nodes, titles, entity_ids = [], set(), {}
+    own_file_id = _FILE_ID in entity_table.columns
+    for i, row in enumerate(entities):
+        title = row.pop("title", None)
+        if not isinstance(title, str) or not title:
+            raise ValueError(f"entity {i} has no title")
+        if title in titles:
+            raise ValueError(f"two entities have the title {title!r}")
+        titles.add(title)
+        row.pop("degree", None)
+        attrs = {}
+        if "id" in row:
+            entity_ids[row["id"]] = title
+            if not own_file_id:
+                attrs[_FILE_ID] = row.pop("id")
+        attrs.update(row)
+        nodes.append((title, title, attrs))
+
+    if "communities" in tables:
+        if "communities" in entity_table.columns:
+            raise ValueError(
+                "the entities table has a 'communities' column, which the communities table "
+                "would replace"
+            )
+        found = _graphrag_communities(tables["communities"], entity_ids)
+        for title, _, attrs in nodes:
+            if title in found:
+                attrs["communities"] = found[title]
+
+    weighted = "weight" in relationship_table.columns and (
+        relationship_table.schema["weight"].is_numeric()
+    )
+    own_file_id = _FILE_ID in relationship_table.columns
+    edges = []
+    for i, row in enumerate(relationships):
+        ends = row.pop("source", None), row.pop("target", None)
+        for end, value in zip(("source", "target"), ends):
+            if value not in titles:
+                raise ValueError(f"the {end} of relationship {i}, {value!r}, isn't an entity")
+        row.pop("combined_degree", None)
+        weight = None
+        if weighted and "weight" in row:
+            weight = float(row.pop("weight"))
+            if math.isnan(weight):
+                raise ValueError(f"relationship {i} has a NaN weight")
+        attrs = {_FILE_ID: row.pop("id")} if "id" in row and not own_file_id else {}
+        attrs.update(row)
+        edges.append((*ends, weight, attrs))
+
+    if text_units:
+        if "text_units" not in tables:
+            raise ValueError("text_units=True needs a 'text_units' table")
+        units = _graphrag_rows(tables.pop("text_units"), "text_units", ("id",))
+        unit_ids: dict[Any, str] = {}
+        for i, row in enumerate(units):
+            unit_id = row.pop("id", None)
+            if unit_id is None or unit_id == "":
+                raise ValueError(f"text unit {i} has no id")
+            if "type" in row:
+                raise ValueError(
+                    "the text_units table has a 'type' column, but a text unit's type is TextUnit"
+                )
+            label = str(unit_id)
+            if label in titles:
+                raise ValueError(f"text unit {label!r} has the same id as an entity's title")
+            if unit_id in unit_ids:
+                raise ValueError(f"two text units have the id {label!r}")
+            unit_ids[unit_id] = label
+            row.pop("entity_ids", None)
+            row.pop("relationship_ids", None)
+            nodes.append((label, label, {"type": "TextUnit", **row}))
+        mentions: dict[Any, list[str]] = {unit_id: [] for unit_id in unit_ids}
+        for title, _, attrs in nodes[: len(entities)]:
+            for unit_id in attrs.get("text_unit_ids") or []:
+                if unit_id in mentions and title not in mentions[unit_id]:
+                    mentions[unit_id].append(title)
+        for unit_id, found_in in mentions.items():
+            edges.extend(
+                (unit_ids[unit_id], title, None, {"rel": "MENTIONS"}) for title in found_in
+            )
+
+    args = [("text_units", text_units, False), ("directed", directed, False)]
+    args.append(("graph_name", graph_name, None))
+    shown = "".join(f", {name}={value!r}" for name, value, default in args if value != default)
+    code = f"{_code('from_graphrag', output)[:-1]}{shown})"
+    graph = _build_graph(nodes, edges, bool(directed), weighted, graph_name, code)
+    return graph, tables
+
+
+def _graphrag_degrees(rows: list[tuple[str, str]], titles: list[str]) -> dict[str, int]:
+    """Each entity's degree as GraphRAG counts it: the relationships at it, with a pair of
+    entities joined more than once (either way round) counted once, and a self-loop twice."""
+    degree = dict.fromkeys(titles, 0)
+    for a, b in dict.fromkeys(tuple(sorted(pair)) for pair in rows):
+        degree[a] += 1
+        degree[b] += 1
+    return degree
+
+
+def _graphrag_id(attrs: dict, seed: str) -> str:
+    """A row's `id`: its `file_id`, or else a UUID made from `seed` (the same each time)."""
+    value = attrs.get(_FILE_ID)
+    if value is not None and value != "":
+        return str(value)
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"edgecase:{seed}"))
+
+
+def _graphrag_readable_ids(rows: list[dict]) -> list[int]:
+    """The `human_readable_id` values: those the rows have, if every row has a distinct integer,
+    and otherwise the row numbers from 0, as GraphRAG numbers them."""
+    found = [row.get("human_readable_id") for row in rows]
+    usable = all(isinstance(v, int) and not isinstance(v, bool) for v in found)
+    if usable and len(set(found)) == len(found):
+        return found
+    return list(range(len(rows)))
+
+
+def _graphrag_text(value: Any) -> str:
+    """A `description` as text: a list of them (from merging) is joined by line breaks."""
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple)):
+        return "\n".join(str(v) for v in value if v is not None)
+    return str(value)
+
+
+def _graphrag_ids(value: Any) -> list[str]:
+    """A list of ids, such as `text_unit_ids`, as strings."""
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return [str(v) for v in value if v is not None]
+    return [str(value)]
+
+
+def _graphrag_frame(name: str, core: dict[str, list], rows: list[dict]) -> pl.DataFrame:
+    """A table with `core`'s columns first, typed as GraphRAG types them, then a column for each
+    other attribute in `rows`, typed as `to_parquet()` types them."""
+    types = _GRAPHRAG_COLUMNS[name]
+    columns = [pl.Series(column, values, dtype=types[column]) for column, values in core.items()]
+    reserved = {_FILE_ID, *types, "communities"}
+    extra, _ = _parquet_columns(rows, reserved)
+    return pl.DataFrame(columns + extra)
+
+
+def to_graphrag(
+    graph: Graph,
+    output: Union[str, Path, None] = None,
+    tables: Optional[Mapping] = None,
+    text_unit_type: str = "TextUnit",
+) -> dict[str, pl.DataFrame]:
+    """
+    Write a graph as Microsoft GraphRAG's output tables.
+
+    ![Write GraphRAG tables](../assets/graphs/to-graphrag.light.svg){.lightbox fig-alt="Before: an undirected weighted graph of four entities, MARLEY joined to SCROOGE at weight 8, SCROOGE to BOB at 6 and BOB to TIM at 9, with the SCROOGE to BOB edge in the accent color. After to_graphrag(), GraphRAG's entities table, giving each title its degree: SCROOGE 2, MARLEY 1, BOB 2 and TIM 1; and its relationships table, giving each relationship its combined_degree, the sum of its ends' degrees: 3 for MARLEY to SCROOGE, 4 for SCROOGE to BOB, in the accent color as the highest, which GraphRAG ranks first, and 3 for BOB to TIM." width="100%"}
+
+    Microsoft GraphRAG's search (its global, local and DRIFT search) reads the tables its
+    indexer writes. `to_graphrag()` writes a graph as those tables, so that a graph built or
+    cleaned up in EdgeCase can be searched by GraphRAG: one read with `from_graphrag()` whose
+    duplicate entities have been merged with `Graph.merge_nodes()`, say, or one built from a
+    language model's triples with `from_triples()`. The tables are written with GraphRAG's
+    columns, in its order:
+
+    - `entities` has a row per node: its label as `title`, its `type` (the first, if it has
+      several), and its `description`, `text_unit_ids` and `frequency` attributes. A
+      description that's a list, as merging gives, is joined by line breaks, and `frequency`
+      defaults to the number of text units. `degree` is the number of entities it's joined to.
+    - `relationships` has a row per edge between two entities: the titles of its `source` and
+      `target`, its `description` and `text_unit_ids`, and its `weight` (1.0 for an edge
+      without one, as in GraphRAG). `combined_degree` is the sum of its ends' degrees, which
+      GraphRAG ranks relationships by.
+    - `text_units` has a row per text-unit node (of type `text_unit_type=`), or else is the
+      `text_units` table given in `tables=`. Either way, its `entity_ids` and
+      `relationship_ids` are worked out again from the entities' and relationships'
+      `text_unit_ids`, so they name the entities and relationships the graph has now. The edges
+      at text-unit nodes, such as the `MENTIONS` edges `from_graphrag()` adds, aren't
+      relationships.
+    - every other table in `tables=` (the communities, their reports, the documents) is written
+      as it's given.
+
+    Each entity and relationship keeps the `id` that `from_graphrag()` put in its `file_id`.
+    The others get a UUID made from the entity's title, or from the relationship's ends and edge
+    ID, so writing the same graph twice gives the same ids. `human_readable_id` is kept when
+    every row has a distinct one (community reports cite entities by it), and otherwise numbers
+    the rows from 0. Other attributes are written as extra columns, which GraphRAG ignores.
+
+    Parameters
+    ----------
+    graph
+        The graph to write.
+    output
+        The directory to write the tables into, as `<name>.parquet` files, which is created if
+        it doesn't exist. Default is `None`, which writes no files and only returns the tables.
+    tables
+        The other tables to write, as a dict from name to a Polars or pandas DataFrame, such as
+        those `from_graphrag()` returns. Default is `None`, which writes only the tables made
+        from the graph.
+    text_unit_type
+        The `type` of the nodes that are text units rather than entities. Default is
+        `"TextUnit"`, the type `from_graphrag(text_units=True)` gives them.
+
+    Returns
+    -------
+    dict[str, pl.DataFrame]
+        The tables by name, as written: `entities`, `relationships`, `text_units` when there
+        are text-unit nodes, then those of `tables=`.
+
+    Raises
+    ------
+    ValueError
+        If `tables=` has an `entities` or `relationships` table, a name that isn't a file name,
+        or a `text_units` table without an `id` column or beside text-unit nodes, or two
+        entities or relationships have the same `file_id`.
+    TypeError
+        If `graph` isn't a `Graph`, or a table isn't a Polars or pandas DataFrame.
+
+    See Also
+    --------
+    from_graphrag : Create a graph from GraphRAG's output tables.
+    Graph.merge_nodes : Merge nodes that name the same entity.
+    to_parquet : Write a graph as typed node and edge tables.
+
+    Notes
+    -----
+    The tables of `tables=` are written as they're given, so after entities are merged or
+    removed, the `entity_ids` of the communities can name entities the graph no longer has.
+    GraphRAG's global search needs the `entities`, `communities` and `community_reports`
+    tables. Its local and DRIFT search also need `text_units` and `relationships`, and the
+    embeddings of the entities' descriptions in GraphRAG's vector store, which `to_graphrag()`
+    doesn't write.
+
+    Examples
+    --------
+    A graph read from a language model's triples becomes GraphRAG's tables. Each node is an
+    entity, with an id made from its title and its degree as GraphRAG counts it:
+
+    ```{python}
+    import edgecase as ec
+
+    carol = ec.from_triples(
+        [
+            ("Marley", "HAUNTS", "Scrooge"),
+            ("Scrooge", "EMPLOYS", "Bob Cratchit"),
+            ("Bob Cratchit", "FATHER_OF", "Tiny Tim"),
+        ],
+        types={
+            "Marley": "Ghost",
+            "Scrooge": "Person",
+            "Bob Cratchit": "Person",
+            "Tiny Tim": "Person",
+        },
+    )
+
+    tables = ec.to_graphrag(carol)
+    tables["entities"]
+    ```
+
+    Each edge is a relationship, with a weight of 1.0 and its `rel` as an extra column:
+
+    ```{python}
+    tables["relationships"].drop("id")
+    ```
+
+    ### Merging duplicate entities before GraphRAG searches
+
+    A language model reading a long book often finds one person under two names. Here
+    GraphRAG's output has Scrooge as both SCROOGE and EBENEZER SCROOGE, which a loose fuzzy
+    match finds:
+
+    ```{python}
+    import tempfile
+    from pathlib import Path
+
+    import polars as pl
+
+    output = Path(tempfile.mkdtemp())
+    pl.DataFrame(
+        [
+            ("e1", "SCROOGE", "PERSON", "A miser", ["t1", "t2"], 2),
+            ("e2", "EBENEZER SCROOGE", "PERSON", "Marley's partner", ["t3"], 1),
+            ("e3", "MARLEY", "PERSON", "A ghost in chains", ["t3"], 1),
+            ("e4", "BOB CRATCHIT", "PERSON", "Scrooge's clerk", ["t2"], 1),
+        ],
+        schema=["id", "title", "type", "description", "text_unit_ids", "frequency"],
+        orient="row",
+    ).write_parquet(output / "entities.parquet")
+    pl.DataFrame(
+        [
+            ("r1", "SCROOGE", "BOB CRATCHIT", "Scrooge employs Bob", 5.0, ["t2"]),
+            ("r2", "MARLEY", "EBENEZER SCROOGE", "Marley warns Scrooge", 8.0, ["t3"]),
+        ],
+        schema=["id", "source", "target", "description", "weight", "text_unit_ids"],
+        orient="row",
+    ).write_parquet(output / "relationships.parquet")
+
+    graph, rest = ec.from_graphrag(output)
+    graph.find_duplicate_nodes("fuzzy", threshold=0.4)
+    ```
+
+    Merging the two keeps both descriptions and every text unit, and adds up the frequencies.
+    Writing the tables back over GraphRAG's gives the entities their new degrees:
+
+    ```{python}
+    graph.merge_nodes(
+        ["SCROOGE", "EBENEZER SCROOGE"],
+        combine={"description": "append", "text_unit_ids": "union", "frequency": "sum"},
+    )
+    ec.to_graphrag(graph, output, tables=rest)
+
+    pl.read_parquet(output / "entities.parquet").drop("id", "type")
+    ```
+    """
+    if not isinstance(graph, Graph):
+        raise TypeError(f"graph must be a Graph; got {type(graph).__name__}")
+    given: dict[str, pl.DataFrame] = {}
+    for name, table in (tables or {}).items():
+        if not isinstance(name, str) or not name or Path(name).name != name or name in (".", ".."):
+            raise ValueError(f"table names must be file names, without a directory; got {name!r}")
+        if name in ("entities", "relationships"):
+            raise ValueError(f"tables= can't have an {name!r} table, which is made from the graph")
+        given[name] = _polars_table(table, name)
+
+    def is_unit(attrs: dict) -> bool:
+        return text_unit_type in (labels_of(attrs.get("type")) or [])
+
+    nodes = _nodes_of(graph)
+    keys = _node_keys(nodes)
+    entities = [(nid, attrs) for nid, _, attrs in nodes if not is_unit(attrs)]
+    units = [(nid, attrs) for nid, _, attrs in nodes if is_unit(attrs)]
+    if units and "text_units" in given:
+        raise ValueError(
+            f"the graph has {text_unit_type} nodes and tables= has a 'text_units' table, and "
+            "only one can be written"
+        )
+    entity_nodes = {nid for nid, _ in entities}
+    edges = []
+    for eid, _, _ in sorted(graph._graph.edges()):
+        edge = graph.get_edge(eid)
+        if edge.source in entity_nodes and edge.target in entity_nodes:
+            edges.append((eid, edge))
+
+    def unique(ids: list[str], what: str) -> list[str]:
+        if len(set(ids)) < len(ids):
+            seen: set[str] = set()
+            dupe = next(i for i in ids if i in seen or seen.add(i))
+            raise ValueError(f"two {what} have the id {dupe!r} (their 'file_id')")
+        return ids
+
+    titles = [keys[nid] for nid, _ in entities]
+    entity_rows = [attrs for _, attrs in entities]
+    entity_ids = unique(
+        [_graphrag_id(attrs, f"entity:{title}") for title, attrs in zip(titles, entity_rows)],
+        "entities",
+    )
+    ends = [(keys[edge.source], keys[edge.target]) for _, edge in edges]
+    edge_rows = [dict(edge.attributes or {}) for _, edge in edges]
+    relationship_ids = unique(
+        [
+            _graphrag_id(attrs, f"relationship:{source}:{target}:{eid}")
+            for (eid, _), (source, target), attrs in zip(edges, ends, edge_rows)
+        ],
+        "relationships",
+    )
+    degree = _graphrag_degrees(ends, titles)
+
+    entity_units = [_graphrag_ids(attrs.get("text_unit_ids")) for attrs in entity_rows]
+    frequency = []
+    for attrs, found_in in zip(entity_rows, entity_units):
+        value = attrs.get("frequency")
+        usable = isinstance(value, int) and not isinstance(value, bool)
+        frequency.append(value if usable else len(found_in))
+    out = {
+        "entities": _graphrag_frame(
+            "entities",
+            {
+                "id": entity_ids,
+                "human_readable_id": _graphrag_readable_ids(entity_rows),
+                "title": titles,
+                "type": [(labels_of(attrs.get("type")) or [None])[0] for attrs in entity_rows],
+                "description": [_graphrag_text(attrs.get("description")) for attrs in entity_rows],
+                "text_unit_ids": entity_units,
+                "frequency": frequency,
+                "degree": [degree[title] for title in titles],
+            },
+            entity_rows,
+        )
+    }
+
+    weights = []
+    for (_, edge), attrs in zip(edges, edge_rows):
+        weight = edge.weight if edge.weight is not None else attrs.get("weight")
+        weights.append(float(weight) if _is_number(weight) else 1.0)
+    relationship_units = [_graphrag_ids(attrs.get("text_unit_ids")) for attrs in edge_rows]
+    out["relationships"] = _graphrag_frame(
+        "relationships",
+        {
+            "id": relationship_ids,
+            "human_readable_id": _graphrag_readable_ids(edge_rows),
+            "source": [source for source, _ in ends],
+            "target": [target for _, target in ends],
+            "description": [_graphrag_text(attrs.get("description")) for attrs in edge_rows],
+            "weight": weights,
+            "combined_degree": [degree[source] + degree[target] for source, target in ends],
+            "text_unit_ids": relationship_units,
+        },
+        edge_rows,
+    )
+
+    # Each text unit's entities and relationships, gathered as GraphRAG gathers them
+    found: dict[str, tuple[list[str], list[str]]] = {}
+    for ids, kind in ((entity_ids, 0), (relationship_ids, 1)):
+        for row_id, unit_ids in zip(ids, entity_units if kind == 0 else relationship_units):
+            for unit_id in unit_ids:
+                found.setdefault(unit_id, ([], []))[kind].append(row_id)
+
+    if units:
+        unit_rows = [{k: v for k, v in attrs.items() if k != "type"} for _, attrs in units]
+        unit_ids = [keys[nid] for nid, _ in units]
+        n_tokens = [attrs.get("n_tokens") for attrs in unit_rows]
+        n_tokens = [v if isinstance(v, int) and not isinstance(v, bool) else None for v in n_tokens]
+        documents = [attrs.get("document_id") for attrs in unit_rows]
+        out["text_units"] = _graphrag_frame(
+            "text_units",
+            {
+                "id": unit_ids,
+                "human_readable_id": _graphrag_readable_ids(unit_rows),
+                "text": [_graphrag_text(attrs.get("text")) for attrs in unit_rows],
+                "n_tokens": n_tokens,
+                "document_id": [None if v is None else str(v) for v in documents],
+                "entity_ids": [found.get(u, ([], []))[0] for u in unit_ids],
+                "relationship_ids": [found.get(u, ([], []))[1] for u in unit_ids],
+                "covariate_ids": [_graphrag_ids(a.get("covariate_ids")) for a in unit_rows],
+            },
+            unit_rows,
+        )
+    elif "text_units" in given:
+        table = given["text_units"]
+        if "id" not in table.columns:
+            raise ValueError("the text_units table has no 'id' column")
+        unit_ids = [None if v is None else str(v) for v in table["id"].to_list()]
+        list_type = pl.List(pl.String)
+        given["text_units"] = table.with_columns(
+            pl.Series("entity_ids", [found.get(u, ([], []))[0] for u in unit_ids], list_type),
+            pl.Series("relationship_ids", [found.get(u, ([], []))[1] for u in unit_ids], list_type),
+        )
+    out.update(given)
+
+    if output is not None:
+        folder = Path(output)
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, table in out.items():
+            table.write_parquet(folder / f"{name}.parquet")
+    return out
+
+
 __all__ = [
     "from_matrix_market",
     "from_graphml",
@@ -8602,4 +9394,6 @@ __all__ = [
     "from_dot",
     "from_triples",
     "from_graph_documents",
+    "from_graphrag",
+    "to_graphrag",
 ]
