@@ -122,6 +122,22 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 ![Graph from edges](../assets/graphs/from-edges.light.svg){.lightbox fig-alt="Left: a card with the edge list, four (source, target, weight) tuples: A to B 2, A to C 1, B to D 3 and C to D 4, and below it nodes equal to the list with E, in the accent color. Right: the new weighted graph, a four-cycle A, B, D, C with each weight on its edge, every endpoint made a node, and the isolated node E, which only nodes= names, in the accent color beside it." width="100%"}
 ```
 
+### `from_graph_documents()` — Read GraphDocuments
+
+<img src="from-graph-documents.light.svg" alt="Before: two cards, the GraphDocuments a language model wrote for chunks c1 and c2 of a book. c1 holds the nodes Scrooge and Bob, both of type Person, and the relationship Scrooge EMPLOYS Bob; c2 holds Marley, of type Ghost, and Scrooge again, with Marley HAUNTS Scrooge. After from_graph_documents(), a directed chain Marley HAUNTS Scrooge EMPLOYS Bob, each node named with its type, the Ghost in a second color, and tagged with the chunks it was found in: Marley c2, Bob c1, and Scrooge, found in both and drawn in the accent color, c1, c2." width="570">
+
+```markdown
+![Read GraphDocuments](../assets/graphs/from-graph-documents.light.svg){.lightbox fig-alt="Before: two cards, the GraphDocuments a language model wrote for chunks c1 and c2 of a book. c1 holds the nodes Scrooge and Bob, both of type Person, and the relationship Scrooge EMPLOYS Bob; c2 holds Marley, of type Ghost, and Scrooge again, with Marley HAUNTS Scrooge. After from_graph_documents(), a directed chain Marley HAUNTS Scrooge EMPLOYS Bob, each node named with its type, the Ghost in a second color, and tagged with the chunks it was found in: Marley c2, Bob c1, and Scrooge, found in both and drawn in the accent color, c1, c2." width="100%"}
+```
+
+### `from_triples()` — Read triples
+
+<img src="from-triples.light.svg" alt="Before: a table of five subject, predicate, object triples: Scrooge EMPLOYS Bob, Bob FATHER_OF Tim, Marley HAUNTS Scrooge, Scrooge EMPLOYS Bob again and Scrooge HELPS Tim, with the two EMPLOYS rows in the accent color. After from_triples(), a directed graph of the four characters with an edge for each relationship, labeled with its predicate. The repeated triple makes one edge, Scrooge EMPLOYS Bob, drawn in the accent color." width="570">
+
+```markdown
+![Read triples](../assets/graphs/from-triples.light.svg){.lightbox fig-alt="Before: a table of five subject, predicate, object triples: Scrooge EMPLOYS Bob, Bob FATHER_OF Tim, Marley HAUNTS Scrooge, Scrooge EMPLOYS Bob again and Scrooge HELPS Tim, with the two EMPLOYS rows in the accent color. After from_triples(), a directed graph of the four characters with an edge for each relationship, labeled with its predicate. The repeated triple makes one edge, Scrooge EMPLOYS Bob, drawn in the accent color." width="100%"}
+```
+
 ### `merge_nodes()` — Merge nodes
 
 <img src="merge-nodes.light.svg" alt="Before: four nodes, with A and B, two records of one entity, grouped in a tinted region. A carries a count of 2 and B of 1, and the edges are weighted: A to X 1, B to X 2, B to Y 1 and A to B 1. After merge_nodes() with combine sum, A, the less connected of the two, is gone with its edges, shown dashed. B, outlined, survives with the count 3 in the accent color, its edge to X has the weight 3 of both edges to X, and the edge between A and B is dropped rather than becoming a self-loop." width="570">
