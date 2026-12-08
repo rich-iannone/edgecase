@@ -741,6 +741,7 @@ reference:
         - Graph.cmty_semisync_label_propagation
         - Graph.cmty_louvain_levels
         - Graph.cmty_leiden_levels
+        - Graph.cmty_leiden_hierarchical
         - Graph.kernighan_lin_bisection
         - Graph.spectral_modularity_bipartition
         - Graph.greedy_node_swap_bipartition
