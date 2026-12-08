@@ -3297,6 +3297,7 @@ class Graph:
         See Also
         --------
         contract_nodes_multi : Contract nodes into a new graph, keeping the survivor's attributes.
+        find_duplicate_nodes : Find nodes that look like the same entity under different names.
         upsert_nodes : Add nodes, or merge them into existing ones.
         upsert_edges : Add edges, or merge them into existing ones.
 
@@ -3570,6 +3571,264 @@ class Graph:
             )
 
         return self
+
+    def find_duplicate_nodes(
+        self,
+        method: str = "normalized",
+        by: str = "label",
+        threshold: Optional[float] = None,
+        same_type: bool = True,
+        groups: bool = False,
+    ) -> Union[pl.DataFrame, list[list]]:
+        """
+        Find nodes that look like the same entity under different names.
+
+        ![Find duplicate nodes](../assets/graphs/find-duplicate-nodes.light.svg){.lightbox fig-alt="Five nodes with names beside them: Scrooge, scrooge and Scroge in a column on the left, in the accent color, and Marley and Fred on the right. In the table that find_duplicate_nodes() with method fuzzy returns, the three spellings pair up: Scrooge and scrooge score 1.0, the same once case is folded, and each of them with Scroge scores 0.857, one edit in seven letters. Marley and Fred pair with nothing." width="100%"}
+
+        A graph built from extracted text often has one entity under several names: "New York"
+        and "new york", or "Bob Cratchit" and a misspelled "Bob Cratchitt".
+        `find_duplicate_nodes()` compares the nodes' labels (or another attribute, with `by=`)
+        and returns the pairs that look alike, with a score, to review before merging them with
+        `merge_nodes()`. The graph is not modified.
+
+        Labels are normalized before they're compared: Unicode compatibility forms are folded
+        (NFKC), case is folded, and whitespace is trimmed and collapsed to single spaces. With
+        `method="normalized"`, two nodes are a pair when their normalized labels are the same,
+        with a score of `1.0`. With `method="fuzzy"`, they're a pair when their normalized labels
+        are close: the score is `1 - d / n`, where `d` is the edit distance (the fewest
+        characters inserted, deleted or replaced to turn one into the other) and `n` the length
+        of the longer, and pairs score at least `threshold=`. The comparison runs in parallel in
+        Rust, and skips the pairs whose lengths are too far apart to reach the threshold.
+
+        By default only nodes of the same `type` attribute are compared, so a city called Paris
+        isn't paired with a person called Paris. Nodes without a `type` are compared with each
+        other. Nodes without the label or attribute are left out.
+
+        With `groups=True`, the result is the pairs joined into groups (connected through any
+        pair), ready for `merge_nodes()`. Pairs chain, so "AB" and "ABC" and "ABCD" can make one
+        group although the first and last don't pair; check the pairs first when the threshold
+        is low.
+
+        Parameters
+        ----------
+        method
+            How to compare: `"normalized"` (default) for normalized labels that are the same, or
+            `"fuzzy"` for normalized labels within an edit distance.
+        by
+            What to compare: `"label"` (default), or the name of a node attribute with string
+            values.
+        threshold
+            With `method="fuzzy"`, the lowest score a pair can have, greater than 0 and at most
+            1. Default is `None`, which uses `0.85`: one edit in a label of 7 to 13 characters,
+            two in 14 to 19, and none (an exact match) below 7. Not used with `"normalized"`.
+        same_type
+            If `True` (default), only compare nodes with the same `type` attribute.
+        groups
+            If `True`, return the groups of duplicates instead of the pairs. Default is `False`.
+
+        Returns
+        -------
+        pl.DataFrame | list[list]
+            A table of the pairs, with the columns `id_1`, `id_2` (the smaller ID first),
+            `label_1`, `label_2` and `score`, highest score first and then by IDs. With `by=`
+            an attribute, its values are in two more columns, named after it with `_1` and `_2`.
+            With `groups=True`, a list of groups, each a list of nodes (labels, or IDs for nodes
+            without a label) in ID order, the groups in the order of their first node.
+
+        Raises
+        ------
+        ValueError
+            If `method=` isn't `"normalized"` or `"fuzzy"`, or `threshold=` is out of range or
+            given with `"normalized"`.
+        TypeError
+            If a node's value of `by=` isn't a string.
+
+        See Also
+        --------
+        merge_nodes : Merge nodes in place, combining their attributes and edges.
+        upsert_nodes : Add nodes, or merge them into existing ones.
+
+        Examples
+        --------
+        Three spellings of New York are the same once case and spaces are folded, which makes
+        three pairs:
+
+        ```{python}
+        import edgecase as ec
+
+        cities = ec.Graph().add_nodes(["New York", "new  york", "NEW YORK", "Boston"])
+        cities.find_duplicate_nodes()
+        ```
+
+        A misspelling takes `"fuzzy"`. "Scroge" is one edit from "Scrooge", a score of 1 - 1/7,
+        while "Ebenezer Scrooge" is too far from either:
+
+        ```{python}
+        names = ec.Graph().add_nodes(["Scrooge", "Scroge", "Ebenezer Scrooge", "Marley"])
+        names.find_duplicate_nodes("fuzzy", threshold=0.8)
+        ```
+
+        A city and a person are never paired, unless `same_type=False`:
+
+        ```{python}
+        places = ec.Graph().add_nodes(["Paris"], type="CITY")
+        places.add_nodes(["paris"], type="PERSON")
+
+        places.find_duplicate_nodes(), places.find_duplicate_nodes(same_type=False)
+        ```
+
+        ### Tidying a language model's names
+
+        A model extracting relationships from *A Christmas Carol* a chunk at a time doesn't
+        always write a name the same way:
+
+        ```{python}
+        found = [
+            ("Scrooge", "Bob Cratchit", "EMPLOYS"),
+            ("scrooge", "Fred", "UNCLE_OF"),
+            ("Bob Cratchitt", "Tiny Tim", "FATHER_OF"),
+            ("Bob Cratchit", "Mrs. Cratchit", "MARRIED_TO"),
+            ("Tiny  Tim", "Mrs. Cratchit", "SON_OF"),
+            ("Marley", "Scrooge", "PARTNER_OF"),
+        ]
+        carol = ec.Graph(directed=True).upsert_edges(
+            [(s, t, 1, {"rel": rel}) for s, t, rel in found],
+            auto_create_nodes=True,
+        )
+        carol.find_duplicate_nodes("fuzzy")
+        ```
+
+        The three pairs look right, so their groups go to `merge_nodes()` in one call. Each
+        group keeps its most connected name, and "Mrs. Cratchit", four edits from "Bob
+        Cratchit", stays apart:
+
+        ```{python}
+        carol.merge_nodes(carol.find_duplicate_nodes("fuzzy", groups=True))
+        carol.plot(label_by="label", seed=1)
+        ```
+
+        [Transforming graphs](../user-guide/transforming.qmd#merging-nodes) shows the other
+        methods that merge nodes.
+        """
+        if method not in ("normalized", "fuzzy"):
+            raise ValueError(f"method= must be 'normalized' or 'fuzzy'; got {method!r}")
+        if not isinstance(by, str):
+            raise TypeError(f"by= must be 'label' or an attribute name; got {by!r}")
+        if method == "normalized" and threshold is not None:
+            raise ValueError("threshold= applies to method='fuzzy' only")
+        if method == "fuzzy":
+            if threshold is None:
+                threshold = 0.85
+            elif not _is_number(threshold) or not 0 < threshold <= 1:
+                raise ValueError(
+                    f"threshold= must be greater than 0 and at most 1; got {threshold!r}"
+                )
+
+        # The nodes to compare, each with its normalized text and the block (type) it's in
+        ids: list[int] = []
+        labels: list = []
+        values: list[str] = []
+        texts: list[str] = []
+        blocks: list[int] = []
+        block_of: dict[str, int] = {}
+        for node_id in sorted(self.get_node_ids(limit=None)):
+            node = self.get_node(node_id)
+            attrs = node.attributes or {}
+            value = node.label if by == "label" else attrs.get(by)
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                raise TypeError(
+                    f"find_duplicate_nodes() compares strings; node {self._node_label(node_id)!r} "
+                    f"has {by}={value!r}"
+                )
+            text = _normalize_text(value)
+            if not text:
+                continue
+            kind = repr(attrs.get("type")) if same_type else ""
+            ids.append(node_id)
+            labels.append(node.label)
+            values.append(value)
+            texts.append(text)
+            blocks.append(block_of.setdefault(kind, len(block_of)))
+
+        # Pairs as (index, index, score) into those lists
+        if method == "fuzzy":
+            found = rust.similar_string_pairs(texts, blocks, float(threshold))
+        else:
+            alike: dict[tuple, list[int]] = {}
+            for i, text in enumerate(texts):
+                alike.setdefault((blocks[i], text), []).append(i)
+            found = [
+                (members[a], members[b], 1.0)
+                for members in alike.values()
+                for a in range(len(members))
+                for b in range(a + 1, len(members))
+            ]
+        found = sorted(found, key=lambda pair: (-pair[2], pair[0], pair[1]))
+
+        # The pairs' connected components, each in ID order, in the order of their first node
+        parent = {i: i for pair in found for i in pair[:2]}
+
+        def root(i: int) -> int:
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        for i, j, _ in found:
+            parent[max(root(i), root(j))] = min(root(i), root(j))
+        components: dict[int, list[int]] = {}
+        for i in sorted(parent):
+            components.setdefault(root(i), []).append(i)
+        group_list = [
+            [labels[i] if labels[i] else ids[i] for i in members]
+            for members in components.values()
+        ]
+
+        if self._recording_depth == 0:
+            args = [] if method == "normalized" else [f"{method!r}"]
+            if by != "label":
+                args.append(f"by={by!r}")
+            if method == "fuzzy" and threshold != 0.85:
+                args.append(f"threshold={threshold!r}")
+            if not same_type:
+                args.append("same_type=False")
+            if groups:
+                args.append("groups=True")
+            n_pairs = len(found)
+            in_groups = {
+                self._node_label(ids[i]): g
+                for g, members in enumerate(components.values())
+                for i in members
+            }
+            self._record_step(
+                KIND_QUERY,
+                "find_duplicate_nodes",
+                f"G.find_duplicate_nodes({', '.join(args)})",
+                delta=StepDelta(nodes_selected=list(in_groups), node_groups=in_groups),
+                narration=(
+                    f"find_duplicate_nodes() found {n_pairs} pair{'' if n_pairs == 1 else 's'}"
+                    f" of {len(in_groups)} nodes in {len(components)} "
+                    f"group{'' if len(components) == 1 else 's'}."
+                    if n_pairs
+                    else "find_duplicate_nodes() found no duplicates."
+                ),
+            )
+
+        if groups:
+            return group_list
+        columns = {
+            "id_1": pl.Series([ids[i] for i, _, _ in found], dtype=pl.Int64),
+            "id_2": pl.Series([ids[j] for _, j, _ in found], dtype=pl.Int64),
+            "label_1": pl.Series([labels[i] for i, _, _ in found], dtype=pl.String),
+            "label_2": pl.Series([labels[j] for _, j, _ in found], dtype=pl.String),
+        }
+        if by != "label":
+            columns[f"{by}_1"] = pl.Series([values[i] for i, _, _ in found], dtype=pl.String)
+            columns[f"{by}_2"] = pl.Series([values[j] for _, j, _ in found], dtype=pl.String)
+        columns["score"] = pl.Series([score for _, _, score in found], dtype=pl.Float64)
+        return pl.DataFrame(columns)
 
     @classmethod
     def from_edges(
