@@ -1268,6 +1268,8 @@ reference:
         - from_cypher
         - to_dot
         - from_dot
+        - from_triples
+        - from_graph_documents
 
     - title: Multiplex Networks
       desc: Multi-layer network container and cross-layer algorithms
