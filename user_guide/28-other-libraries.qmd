@@ -25,6 +25,7 @@ be used for what it does best.
 | SciPy | [`from_scipy_sparse_array()`](../reference/from_scipy_sparse_array.qmd) | [`to_scipy_sparse_array()`](../reference/to_scipy_sparse_array.qmd) | a sparse adjacency matrix |
 | pandas | [`from_pandas_edgelist()`](../reference/from_pandas_edgelist.qmd), [`from_pandas_adjacency()`](../reference/from_pandas_adjacency.qmd) | [`to_pandas_edgelist()`](../reference/to_pandas_edgelist.qmd), [`to_pandas_adjacency()`](../reference/to_pandas_adjacency.qmd) | an edge list or an adjacency data frame |
 | two-mode data | [`from_biadjacency_matrix()`](../reference/from_biadjacency_matrix.qmd) | [`biadjacency_matrix()`](../reference/Graph.biadjacency_matrix.qmd) | a rows-by-columns matrix |
+| LangChain | [`from_graph_documents()`](../reference/from_graph_documents.qmd), [`from_triples()`](../reference/from_triples.qmd) | | `GraphDocument` objects, or (subject, predicate, object) triples |
 
 These libraries are optional dependencies, imported only when a conversion needs them (see
 [Installation](installation.qmd)). The conversions follow the conventions of NetworkX wherever
@@ -398,6 +399,39 @@ len(rows), len(columns), sum(map(sum, matrix))
 The 89 ones of the table are the 89 attendances. `row_nodes=` and `column_nodes=` choose the two
 sides and their order, which is needed when a bipartite graph has several components.
 
+## LangChain and extracted triples
+
+A knowledge graph built by a language model arrives as what the model found in each chunk of text,
+in one of two shapes. The simplest is a list of (subject, predicate, object) triples, which
+[`from_triples()`](../reference/from_triples.qmd) reads into a graph: each subject and object
+becomes a node, and each triple an edge with the predicate in its `rel` attribute, the relationship
+type that [Cypher queries](cypher.qmd) match on.
+
+```{python}
+carol = ec.from_triples(
+    [
+        ("Scrooge", "EMPLOYS", "Bob Cratchit"),
+        ("Bob Cratchit", "FATHER_OF", "Tiny Tim"),
+        ("Marley", "HAUNTS", "Scrooge"),
+    ],
+    types={"Scrooge": "Person", "Bob Cratchit": "Person", "Marley": "Ghost"},
+)
+carol.get_edge_df(labels=True)
+```
+
+The other is LangChain's `GraphDocument`, which `LLMGraphTransformer` returns for each document it
+reads, with typed nodes, relationships, and the source document.
+[`from_graph_documents()`](../reference/from_graph_documents.qmd) reads a list of them without
+importing LangChain (dicts with the same keys work too) and records on every node and edge the ids
+of the documents it was found in, in a `text_unit_ids` list. With `include_source=True`, each
+document also becomes a `Document` node with a `MENTIONS` edge to every entity in it.
+
+Both readers merge what's found more than once: an entity is one node however many chunks name
+it, a repeated relationship is one edge whose attributes are combined by `combine=`, as in
+[`upsert_edges()`](../reference/Graph.upsert_edges.qmd), and an entity given two types keeps
+both. Passing `graph=` adds to an existing graph, so a graph can grow a batch of documents at a
+time.
+
 ## Summary
 
 | Task | Function |
@@ -411,6 +445,8 @@ sides and their order, which is needed when a bipartite graph has several compon
 | Read an adjacency table | `from_pandas_adjacency()` |
 | Build a bipartite graph from a rows-by-columns table | `from_biadjacency_matrix()` |
 | Get the rows-by-columns table of a bipartite graph | `biadjacency_matrix()` |
+| Build a knowledge graph from extracted triples | `from_triples()` |
+| Read LangChain's `GraphDocument` objects | `from_graph_documents()` |
 
 Whichever library computes a result, the pattern for bringing it back is the same: pair each value
 with its node label, and store it with `set_node_attrs()`, so the result joins the rest of the
