@@ -35294,6 +35294,377 @@ class Graph:
             )
         return n
 
+    def get_schema(self, sample: int = 3, label_key: Optional[str] = "name") -> dict:
+        """
+        Describe the graph's labels, relationship types and properties, as Cypher sees them.
+
+        ![Get the schema of a graph](../assets/graphs/get-schema.light.svg){.lightbox fig-alt="A directed graph of two people, Ana and Ben, labeled Person, and two shops, Cafe and Grocer, labeled Shop, joined by PAYS edges with an amount: Ana pays Cafe 4, Ben pays Cafe 3 and Grocer 20, and Grocer pays Ben 90. get_schema returns a table of each label and relationship type with its count and properties: Person 2 with names Ana and Ben, Shop 2 with names Cafe and Grocer, and PAYS 4 with amounts from 3 to 90. Below it, the patterns: Person PAYS Shop 3 times, in the accent color with its three edges, and Shop PAYS Person once." width="100%"}
+
+        The schema is what a person, or a language model, needs to know to write a query for
+        `match()`: which node labels and relationship types there are, which properties each
+        has and of what type, and which labels each relationship type connects. Text-to-Cypher
+        prompts give a model the schema along with the question. `schema_text()` writes it in
+        the layout those prompts are written for, and `get_schema()` returns it as plain dicts
+        and lists, which `json.dumps()` can write when the values are JSON types.
+
+        The graph is read the way `match()` reads it:
+
+        - a node's labels are its `type` attribute (a string, or a list of strings for several
+          labels);
+        - a relationship's type is its `rel` attribute;
+        - `name` is the node's label when the node has no `name` attribute (see `label_key=`);
+        - `weight` is the edge weight;
+        - every other attribute is a property, and a missing or `None` value isn't counted.
+
+        Nodes without labels are listed under `None`, and so are edges without a type, since
+        `match()` finds them with `(n)` and `-->`. Property types have Neo4j's names: `STRING`,
+        `INTEGER`, `FLOAT`, `BOOLEAN`, `LIST`, `MAP`, `DATE`, `DATE_TIME`, `TIME` and
+        `DURATION` (any other value gives its Python type's name). Integers beside floats are
+        `FLOAT`, and any other mix lists each type, most common first, as in
+        `"STRING|INTEGER"`. The graph is not modified.
+
+        Parameters
+        ----------
+        sample
+            How many different values to keep for each property, the first found in ID order.
+            Default is `3`, and `0` keeps none.
+        label_key
+            The property that reads the node label when a node has no attribute of that name
+            (`"name"` by default, as in `match()`), or `None` to leave the label out.
+
+        Returns
+        -------
+        dict
+            The schema, with these keys:
+
+            - `"nodes"`: a dict from each label to `{"count": ..., "properties": {...}}`, the
+              number of nodes with the label and their properties by name. Labels with the most
+              nodes come first, and `None` (no label) last. A node with several labels counts
+              under each.
+            - `"relationships"`: the same, for each relationship type.
+            - `"patterns"`: a list of dicts with the keys `"source"`, `"rel"`, `"target"` and
+              `"count"`: each pair of labels a relationship type connects, with the number of
+              edges, most first. In an undirected graph, `"source"` is the label first in
+              alphabetical order.
+            - `"totals"`: `{"nodes": ..., "relationships": ...}`, the numbers of nodes and edges.
+            - `"directed"`: whether the graph is directed.
+
+            Each property is a dict with its `"type"`, `"count"` (the nodes or edges that have
+            it), `"distinct"` (how many different values it takes), `"sample"` (its first
+            different values), and for numbers and dates, `"min"` and `"max"`.
+
+        Raises
+        ------
+        ValueError
+            If `sample=` isn't a non-negative integer.
+        TypeError
+            If `label_key=` isn't a string or `None`.
+
+        See Also
+        --------
+        schema_text : Write the graph's schema as text for a text-to-Cypher prompt.
+        match : Find the matches of a Cypher `MATCH` pattern, as a table.
+        describe : Print a comprehensive description of the graph.
+
+        Examples
+        --------
+        A few people and a place from *A Christmas Carol*, with their labels in `type` and the
+        relationship types in `rel`. Marley has two labels:
+
+        ```{python}
+        import edgecase as ec
+
+        carol = ec.Graph(directed=True).add_nodes(
+            [
+                ("Scrooge", {"type": "Person", "stave": 1}),
+                ("Bob Cratchit", {"type": "Person", "stave": 1}),
+                ("Fred", {"type": "Person", "stave": 1}),
+                ("Marley", {"type": ["Person", "Ghost"], "stave": 1}),
+                ("Tiny Tim", {"type": "Person", "stave": 3}),
+                ("London", {"type": "Place"}),
+            ]
+        )
+        carol.add_edges(
+            [
+                ("Bob Cratchit", "Scrooge", {"rel": "WORKS_FOR", "wage": 15}),
+                ("Fred", "Scrooge", {"rel": "NEPHEW_OF"}),
+                ("Marley", "Scrooge", {"rel": "PARTNER_OF"}),
+                ("Tiny Tim", "Bob Cratchit", {"rel": "SON_OF"}),
+                ("Scrooge", "London", {"rel": "LIVES_IN"}),
+            ]
+        )
+        schema = carol.get_schema()
+        schema["nodes"]
+        ```
+
+        Each relationship type connects one pair of labels, but Marley's edge counts once for
+        each of his labels, so `PARTNER_OF` starts at both a `Person` and a `Ghost`:
+
+        ```{python}
+        schema["patterns"]
+        ```
+
+        ### Labels hiding in a property
+
+        `payments()` is a month of payments between 18 accounts at a made-up bank. Its nodes
+        have no labels, so they're all under `None`, but the schema shows that the `kind`
+        property takes only two values:
+
+        ```{python}
+        payments = ec.payments()
+        payments.get_schema()["nodes"][None]["properties"]["kind"]
+        ```
+
+        Two values make good labels. With `kind` copied into `type`, the patterns show which
+        way the money runs: people pay businesses three times as often as businesses pay
+        people:
+
+        ```{python}
+        kinds = payments.get_node_attrs("kind")
+        payments.set_node_attrs("type", {n: k.capitalize() for n, k in kinds.items()})
+        payments.get_schema()["patterns"]
+        ```
+
+        [Cypher queries](../user-guide/cypher.qmd#the-schema) shows the schema as text, for a
+        prompt that asks a model to write a query.
+        """
+        if isinstance(sample, bool) or not isinstance(sample, int) or sample < 0:
+            raise ValueError(f"sample= must be a non-negative integer; got {sample!r}")
+        if label_key is not None and not isinstance(label_key, str):
+            raise TypeError(
+                f"label_key= must be an attribute name or None; got {type(label_key).__name__}"
+            )
+
+        def tally(groups: dict, name: Optional[str], props: dict) -> None:
+            group = groups.setdefault(name, {"count": 0, "properties": {}})
+            group["count"] += 1
+            for key, value in props.items():
+                if value is not None:
+                    group["properties"].setdefault(key, _PropertyTally(sample)).add(value)
+
+        # Nodes, by label, with their properties as match() reads them
+        nodes: dict = {}
+        labels_of_node: dict[int, list] = {}
+        node_ids = sorted(self.get_node_ids(limit=None))
+        for node_id in node_ids:
+            node = self.get_node(node_id)
+            props = dict(node.attributes or {})
+            labels = labels_of(props.get("type"))
+            if labels is not None:
+                del props["type"]
+            if label_key is not None and label_key not in props:
+                props[label_key] = node.label
+            labels = list(dict.fromkeys(labels)) if labels else [None]
+            labels_of_node[node_id] = labels
+            for label in labels:
+                tally(nodes, label, props)
+
+        # Edges, by type, and the pairs of labels each type connects
+        rels: dict = {}
+        patterns: dict[tuple, int] = {}
+        directed = self.is_directed()
+        edge_ids = sorted(self.get_edge_ids(limit=None))
+        for edge_id in edge_ids:
+            edge = self.get_edge(edge_id)
+            props = dict(edge.attributes or {})
+            rel = props.get("rel")
+            if isinstance(rel, str):
+                del props["rel"]
+            else:
+                rel = None
+            if edge.weight is not None:
+                props["weight"] = edge.weight
+            tally(rels, rel, props)
+            for source in labels_of_node[edge.source]:
+                for target in labels_of_node[edge.target]:
+                    ends = (source, target)
+                    if not directed and _schema_order(target) < _schema_order(source):
+                        ends = (target, source)
+                    key = (ends[0], rel, ends[1])
+                    patterns[key] = patterns.get(key, 0) + 1
+
+        def finish(groups: dict) -> dict:
+            order = sorted(groups, key=lambda k: (k is None, -groups[k]["count"], k or ""))
+            return {
+                name: {
+                    "count": groups[name]["count"],
+                    "properties": {
+                        key: tallied.entry()
+                        for key, tallied in sorted(groups[name]["properties"].items())
+                    },
+                }
+                for name in order
+            }
+
+        return {
+            "nodes": finish(nodes),
+            "relationships": finish(rels),
+            "patterns": [
+                {"source": s, "rel": r, "target": t, "count": n}
+                for (s, r, t), n in sorted(
+                    patterns.items(),
+                    key=lambda item: (
+                        -item[1],
+                        *(_schema_order(name) for name in item[0]),
+                    ),
+                )
+            ],
+            "totals": {"nodes": len(node_ids), "relationships": len(edge_ids)},
+            "directed": directed,
+        }
+
+    def schema_text(self, samples: bool = False, label_key: Optional[str] = "name") -> str:
+        """
+        Write the graph's schema as text for a text-to-Cypher prompt.
+
+        ![Write the schema as text](../assets/graphs/schema-text.light.svg){.lightbox fig-alt="The same directed graph of two people labeled Person and two shops labeled Shop, joined by PAYS edges with an amount. schema_text returns the schema as lines of text for a language model's prompt: under Node properties, Person and Shop each with name as a STRING; under Relationship properties, PAYS with amount as an INTEGER; and under The relationships, the two patterns, a Person PAYS a Shop (in the accent color, with its three edges) and a Shop PAYS a Person." width="100%"}
+
+        A language model asked to turn a question into Cypher needs to know the graph's labels,
+        relationship types and properties. `schema_text()` writes the schema of `get_schema()`
+        in the layout of LangChain's `Neo4jGraph.get_schema`, which text-to-Cypher prompts
+        (LangChain's `GraphCypherQAChain` among them) are written for: the properties of each
+        label, then of each relationship type, then the patterns the relationships make. The
+        query the model writes can then go to `match()`.
+
+        Nodes without labels are listed as `(no label)`, and edges without a type as
+        `(no type)`. In the patterns they're `()` and `-->`, which is how a query matches them.
+        In an undirected graph the patterns have no arrowheads (`-[:KNOWS]-`), since `match()`
+        follows its edges both ways. Names that aren't plain identifiers are in backticks, as
+        Cypher needs them. Labels and relationship types without properties appear only in the
+        patterns.
+
+        With `samples=True`, each property also gets examples, in the layout of LangChain's
+        enhanced schema: every value of a string property with at most 10 of them ("Available
+        options"), or else one ("Example"), and the range of numbers and dates. That gives a
+        model the values to compare with, for more tokens.
+
+        Parameters
+        ----------
+        samples
+            If `True`, add examples of each property's values. Default is `False`.
+        label_key
+            The property that reads the node label when a node has no attribute of that name
+            (`"name"` by default, as in `match()`), or `None` to leave the label out.
+
+        Returns
+        -------
+        str
+            The schema, as lines of text.
+
+        Raises
+        ------
+        TypeError
+            If `label_key=` isn't a string or `None`.
+
+        See Also
+        --------
+        get_schema : Describe the graph's labels, relationship types and properties.
+        match : Find the matches of a Cypher `MATCH` pattern, as a table.
+
+        Examples
+        --------
+        A few people and a place from *A Christmas Carol*, with their labels in `type` and the
+        relationship types in `rel`:
+
+        ```{python}
+        import edgecase as ec
+
+        carol = ec.Graph(directed=True).add_nodes(
+            [
+                ("Scrooge", {"type": "Person", "stave": 1}),
+                ("Bob Cratchit", {"type": "Person", "stave": 1}),
+                ("Tiny Tim", {"type": "Person", "stave": 3}),
+                ("London", {"type": "Place"}),
+            ]
+        )
+        carol.add_edges(
+            [
+                ("Bob Cratchit", "Scrooge", {"rel": "WORKS_FOR", "wage": 15}),
+                ("Tiny Tim", "Bob Cratchit", {"rel": "SON_OF"}),
+                ("Scrooge", "London", {"rel": "LIVES_IN"}),
+            ]
+        )
+        print(carol.schema_text())
+        ```
+
+        With `samples=True`, the names are listed, since there are only three, along with the
+        range of the staves and of the wages:
+
+        ```{python}
+        print(carol.schema_text(samples=True))
+        ```
+
+        ### A prompt for a question about payments
+
+        `payments()` is a month of payments between 18 accounts at a made-up bank. A prompt
+        that asks a model to answer a question with Cypher puts the schema beside the question:
+
+        ```{python}
+        payments = ec.payments()
+        question = "Which businesses received the most money from people?"
+        prompt = (
+            "Write a Cypher query that answers the question, using only this schema.\\n"
+            f"{payments.schema_text(samples=True)}\\n"
+            f"Question: {question}"
+        )
+        print(prompt)
+        ```
+
+        The schema has no labels, but it shows that `kind` tells people from businesses and
+        that payments have an `amount`. A query a model might write from it runs in `match()`:
+
+        ```{python}
+        payments.match(
+            "MATCH ({kind: 'person'})-[r]->(b {kind: 'business'}) "
+            "RETURN b.name AS business, sum(r.amount) AS total "
+            "ORDER BY total DESC"
+        )
+        ```
+
+        [Cypher queries](../user-guide/cypher.qmd#the-schema) describes the rest of the Cypher
+        that `match()` reads.
+        """
+        schema = self.get_schema(sample=10 if samples else 0, label_key=label_key)
+
+        def name(value: Optional[str], missing: str) -> str:
+            return missing if value is None else _cypher_name(value)
+
+        def section(groups: dict, missing: str) -> list[str]:
+            lines = []
+            for group, info in groups.items():
+                props = info["properties"]
+                if not props:
+                    continue
+                if samples:
+                    lines.append(f"- **{missing if group is None else group}**")
+                    for key, entry in props.items():
+                        example = _schema_example(entry)
+                        lines.append(f"  - `{key}`: {entry['type']} {example}".rstrip())
+                else:
+                    listed = ", ".join(
+                        f"{_cypher_name(key)}: {entry['type']}" for key, entry in props.items()
+                    )
+                    lines.append(f"{name(group, missing)} {{{listed}}}")
+            return lines
+
+        arrow = "->" if schema["directed"] else "-"
+        patterns = []
+        for p in schema["patterns"]:
+            source = "()" if p["source"] is None else f"(:{_cypher_name(p['source'])})"
+            target = "()" if p["target"] is None else f"(:{_cypher_name(p['target'])})"
+            rel = "-" if p["rel"] is None else f"-[:{_cypher_name(p['rel'])}]"
+            patterns.append(f"{source}{rel}{arrow}{target}")
+        return "\n".join(
+            [
+                "Node properties:",
+                *section(schema["nodes"], "(no label)"),
+                "Relationship properties:",
+                *section(schema["relationships"], "(no type)"),
+                "The relationships:",
+                *patterns,
+            ]
+        )
+
     # ========================================
     # Graph Traversal System
     # ========================================
