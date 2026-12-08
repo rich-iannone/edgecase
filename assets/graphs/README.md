@@ -2998,6 +2998,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 ![Edge overlap](../assets/graphs/edge-overlap.light.svg){.lightbox fig-alt="Two graphs on nodes A to D. G and H share edges A–B and B–D, drawn in accent; A–C is only in G and C–D only in H. The card counts 2 shared edges out of 4 in the union, one unique to each side, for a Jaccard index of 0.5." width="100%"}
 ```
 
+### `find_duplicate_nodes()` — Find duplicate nodes
+
+<img src="find-duplicate-nodes.light.svg" alt="Five nodes with names beside them: Scrooge, scrooge and Scroge in a column on the left, in the accent color, and Marley and Fred on the right. In the table that find_duplicate_nodes() with method fuzzy returns, the three spellings pair up: Scrooge and scrooge score 1.0, the same once case is folded, and each of them with Scroge scores 0.857, one edit in seven letters. Marley and Fred pair with nothing." width="570">
+
+```markdown
+![Find duplicate nodes](../assets/graphs/find-duplicate-nodes.light.svg){.lightbox fig-alt="Five nodes with names beside them: Scrooge, scrooge and Scroge in a column on the left, in the accent color, and Marley and Fred on the right. In the table that find_duplicate_nodes() with method fuzzy returns, the three spellings pair up: Scrooge and scrooge score 1.0, the same once case is folded, and each of them with Scroge scores 0.857, one edit in seven letters. Marley and Fred pair with nothing." width="100%"}
+```
+
 ### `find_isomorphism()` — Find isomorphism
 
 <img src="find-isomorphism.light.svg" alt="Two directed graphs drawn differently. Graph a is a workflow where fetch points to build and test, and build points to test; graph b has nodes s1, s2, s3 with s1 pointing to s2 and s3, and s2 pointing to s3. Matching colors pair each node of a with its partner in b, and the card returns the mapping fetch to s1 (accent), build to s2 (teal), and test to s3 (violet), under which every edge of a lands on an edge of b." width="570">
