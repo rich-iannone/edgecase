@@ -2979,33 +2979,9 @@ class Graph:
 
         # Work out every node's attributes before changing anything, so that an error (a bad
         # item, or a policy that can't combine two values) leaves the graph as it was
-        added: dict[str, dict] = {}
-        merged: dict[int, dict] = {}
-        labels: list[str] = []
-        for label, attrs in items:
-            if label is None:
-                raise ValueError("every upserted node needs a label, which is its key")
-            label = str(label)
-            labels.append(label)
-            attrs = {**shared, **_check_upsert_attrs(attrs, ("label",), "node")}
-            if label in added:
-                current = changes = added[label]
-            elif self._graph.has_node_label(label):
-                node_id = self._graph.id_from_label(label)
-                changes = merged.setdefault(node_id, {})
-                current = {**(self.get_node(node_id).attributes or {}), **changes}
-            else:
-                current = changes = added.setdefault(label, {})
-            for key, new in attrs.items():
-                value = _combine_value(key, policy(key), current.get(key), new)
-                current[key] = changes[key] = value
-
+        added, merged, labels = self._plan_upsert_nodes(items, shared, policy)
         with self._atomic():
-            for label, attrs in added.items():
-                self._graph.add_node(rust.Node(id=0, label=label, attributes=attrs or None))
-            for node_id, changes in merged.items():
-                for key, value in changes.items():
-                    self._graph.set_node_attr(node_id, key, value)
+            self._apply_upsert_nodes(added, merged)
 
         if self._recording_depth == 0:
             node_list = repr(list(dict.fromkeys(labels)))
