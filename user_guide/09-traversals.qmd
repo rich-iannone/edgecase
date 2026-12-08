@@ -158,7 +158,23 @@ the third the nodes two steps away, and so on:
 
 Machine Learning is three steps from Calculus I, by way of Multivariable Calculus, and the
 Capstone four. Statistics is also three steps away, but the longer route from it to Machine
-Learning doesn't matter: each node belongs to the layer of its shortest distance. When only one ring is needed,
+Learning doesn't matter: each node belongs to the layer of its shortest distance. Storing each
+course's layer number as an attribute and drawing it on a sequential scale puts Calculus I at the
+low end and the Capstone at the top, with Statistics and Machine Learning both at three. The four
+courses that Calculus I doesn't lead to are gray, with no value:
+
+```{python}
+layers = courses.bfs_layers("Calculus I")
+courses.set_node_attrs(
+    "steps", {node: i for i, layer in enumerate(layers) for node in layer}
+)
+courses.plot(
+    layout="pos", color_by="steps", color_scale="sequential",
+    label_by="label", node_size=10, height=450,
+)
+```
+
+When only one ring is needed,
 [`descendants_at_distance()`](../reference/Graph.descendants_at_distance.qmd) returns it as a set.
 Its `mode=` argument works as in `get_neighbors()`, so in the karate club, where the default `"out"`
 is the same as `"all"`, this gives the friends of the instructor's friends who aren't friends of
