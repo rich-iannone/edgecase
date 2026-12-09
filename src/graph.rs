@@ -471,6 +471,27 @@ impl Graph {
         ids
     }
 
+    /// The attributes of every node or edge, in no particular order, each with whether it has
+    /// a label (a node) or a weight (an edge)
+    pub(crate) fn element_attributes(
+        &self,
+        nodes: bool,
+    ) -> Box<dyn Iterator<Item = (Option<&Py<PyDict>>, bool)> + '_> {
+        if nodes {
+            Box::new(
+                self.nodes
+                    .values()
+                    .map(|node| (node.attributes.as_ref(), node.label.is_some())),
+            )
+        } else {
+            Box::new(
+                self.edges
+                    .iter()
+                    .map(|edge| (edge.attributes.as_ref(), edge.weight.is_some())),
+            )
+        }
+    }
+
     /// The IDs of the edges that `incident_pairs()` lists
     fn incident_edge_ids(&self, node_id: u64, out: bool, inward: bool) -> Vec<u64> {
         self.incident_pairs(node_id, out, inward)
@@ -757,6 +778,34 @@ impl Graph {
         inputs: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<PyObject> {
         crate::cypher::run(self, py, program, limit, count_only, table, inputs)
+    }
+
+    /// For the schema check of `match()` (see `schema_problems()` in `cypher.py`): which of
+    /// `labels` some node has (with `nodes=False`, which relationship types some edge has), and
+    /// for each `(labels, keys)` group, which of the keys some node with one of the labels has
+    /// (any node, for `None`). It stops looking once it has found them all.
+    #[pyo3(name = "_cypher_schema_found", signature = (nodes, label_key, labels, groups))]
+    pub fn cypher_schema_found(
+        &self,
+        py: Python,
+        nodes: bool,
+        label_key: Option<String>,
+        labels: Vec<String>,
+        groups: Vec<(Option<Vec<String>>, Vec<String>)>,
+    ) -> PyResult<(Vec<bool>, Vec<Vec<bool>>)> {
+        crate::cypher::schema_found(self, py, nodes, label_key.as_deref(), &labels, &groups)
+    }
+
+    /// The labels of the nodes (with `nodes=False`, the types of the edges), each with the
+    /// property keys of the nodes that have it, sorted; `None` stands for the nodes with no label
+    #[pyo3(name = "_cypher_schema_names", signature = (nodes, label_key))]
+    pub fn cypher_schema_names(
+        &self,
+        py: Python,
+        nodes: bool,
+        label_key: Option<String>,
+    ) -> PyResult<Vec<(Option<String>, Vec<String>)>> {
+        crate::cypher::schema_names(self, py, nodes, label_key.as_deref())
     }
 
     /// A mark for `_discard_additions()`: the lengths of the node and edge creation logs and
