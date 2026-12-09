@@ -138,6 +138,7 @@ from edgecase.svg_renderer import StepPlayer, runtime_tags, set_runtime, write_r
 # Polars integration: Use Graph(nodes_df=..., edges_df=...) to create from DataFrames
 # Use graph.get_node_df() and graph.get_edge_df() to export to DataFrames
 from edgecase.tables import tbl_centrality, tbl_network_summary
+from edgecase.vectors import Vector
 
 # NetworkX interoperability (optional)
 try:
@@ -174,6 +175,7 @@ __all__ = [
     "Node",
     "Edge",
     "Context",
+    "Vector",
     # I/O
     "to_networkx",
     "from_networkx",
