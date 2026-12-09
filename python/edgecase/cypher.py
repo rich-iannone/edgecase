@@ -204,8 +204,37 @@ class IsNull:
     pos: int = field(default=0, compare=False)
 
 
+@dataclass
+class Subquery:
+    """A pattern or a subquery in an expression, which reads the variables of the query around
+    it.
+
+    - **Forms:** `form` is `"pattern"` for a pattern on its own, as in `WHERE (a)-->(b)`, and
+      `"exists"` for `exists(pattern)` and `EXISTS { ... }`, which are all true when the query
+      inside has a row and false when it has none. It's `"count"` for `COUNT { ... }`, the
+      number of rows, and `"collect"` for `COLLECT { ... }`, the list of the values of its one
+      column.
+    - **The query inside:** `query` is its last part, as `parse_query()` gives it. A pattern,
+      or a body of patterns with a `WHERE`, is a query of one `MATCH` clause, and a body that
+      starts with `MATCH` may have `WITH` parts and a `RETURN`, or end with `WITH`.
+    - **Variables:** `names` holds every variable the query inside names, in its own
+      subqueries too. Those that the query around it defines where it's used are `imports`, as
+      `Var`s, in the order the query around it defines them; they are the inputs of the first
+      part (`Query.inputs`), found when the query around it is checked. The others are new
+      variables of the query inside.
+    """
+
+    form: str
+    query: "Query"
+    names: set[str] = field(default_factory=set, compare=False, repr=False)
+    imports: list[Var] = field(default_factory=list)
+    pos: int = field(default=0, compare=False)
+    # the end of its text
+    end: int = field(default=0, compare=False, repr=False)
+
+
 Expr = Union[Literal, Param, Var, Prop, HasLabels, Call, Aggregate, ListExpr, Not, Neg, BoolOp,
-             Compare, IsNull]
+             Compare, IsNull, Subquery]
 
 
 @dataclass
@@ -340,9 +369,41 @@ class Query:
         """The patterns of every clause, in order."""
         return [pattern for clause in self.clauses for pattern in clause.patterns]
 
+    @property
+    def parts(self) -> list["Query"]:
+        """This part and those before it, first to last."""
+        parts, part = [], self
+        while part is not None:
+            parts.append(part)
+            part = part.previous
+        return parts[::-1]
+
+
+def _query_names(query: Query) -> set[str]:
+    """Every variable that the parts of `query` name, in their subqueries too."""
+    names: set[str] = set()
+    for part in query.parts:
+        exprs = [clause.where for clause in part.clauses]
+        for pattern in part.patterns:
+            names.update(p.variable for p in [*pattern.nodes, *pattern.rels, pattern]
+                         if p.variable is not None)
+        returns = part.returns
+        if returns is not None:
+            exprs += [item.expr for item in returns.items]
+            exprs += [key.expr for key in returns.order]
+            exprs += [returns.skip, returns.limit, returns.where]
+        for expr in exprs:
+            for sub in walk(expr) if expr is not None else ():
+                if isinstance(sub, Var):
+                    names.add(sub.name)
+                elif isinstance(sub, Subquery):
+                    names |= sub.names
+    return names
+
 
 def _children(expr: Expr) -> list[Expr]:
-    """The expressions directly inside `expr`."""
+    """The expressions directly inside `expr`. Those of a subquery are its imports, the
+    variables it reads from the query around it."""
     if isinstance(expr, (Prop, HasLabels)):
         return [expr.subject]
     if isinstance(expr, (Not, Neg, IsNull)):
@@ -357,6 +418,8 @@ def _children(expr: Expr) -> list[Expr]:
         return expr.items
     if isinstance(expr, BoolOp):
         return expr.operands
+    if isinstance(expr, Subquery):
+        return list(expr.imports)
     return []
 
 
@@ -383,7 +446,8 @@ def _outside(expr: Expr) -> set[str]:
 
 def substitute(expr: Expr, names: dict[str, Expr]) -> Expr:
     """`expr` with each variable named in `names` replaced by its expression there (which is
-    left as it is, so a name it uses isn't replaced again)."""
+    left as it is, so a name it uses isn't replaced again). A subquery is left as it is too,
+    since `ORDER BY` doesn't let one read a column that isn't the variable it's named for."""
     if isinstance(expr, Var):
         return names.get(expr.name, expr)
     if isinstance(expr, (Prop, HasLabels)):
@@ -465,6 +529,8 @@ class _CypherParser(_TokenParser):
         self._projecting = False
         # the aggregating function being parsed, as written, to reject another inside it
         self._aggregating: Optional[str] = None
+        # the variables that patterns and subqueries in expressions define inside them
+        self._inner: set[str] = set()
         pos = 0
         while pos < len(text):
             m = _TOKEN.match(text, pos)
@@ -535,6 +601,12 @@ class _CypherParser(_TokenParser):
         return patterns
 
     def parse_query(self) -> Query:
+        return self._query()
+
+    def _query(self, nested: bool = False) -> Query:
+        """A query, or with `nested`, the query in a subquery's braces, up to its `}` (which
+        may end with `WITH`). The parts of a nested query are checked later, with the variables
+        of the query around it (see `_resolve()`)."""
         if not (self._at_keyword("MATCH") or self._at_keyword("OPTIONAL")):
             if self.i >= len(self.tokens):
                 self._fail("a query starts with MATCH, but the text is empty")
@@ -561,18 +633,26 @@ class _CypherParser(_TokenParser):
             if self._accept_keyword("WHERE"):
                 returns.where = self._expr()
             part = Query(clauses, returns, previous=previous)
-            self._check_variables(part)
+            if not nested:
+                self._check_variables(part)
             previous = part
         if self._accept_keyword("RETURN"):
             returns = self._return(pos)
-        self._accept(";")
-        ended = self.i >= len(self.tokens)
+        if nested:
+            ended = self._peek() == "}" and self.tokens[self.i][0] == "punct"
+            end = "'}' to close the subquery"
+        else:
+            self._accept(";")
+            ended = self.i >= len(self.tokens)
+            end = "the end of the query"
         after_with = previous is not None and not clauses and returns is None
-        if ended and after_with:
+        if ended and after_with and not nested:
             self._fail("a query can't end with WITH; finish it with RETURN (or MATCH)",
                        previous.returns.pos)
         if not ended:
-            kind, word, _ = self.tokens[self.i]
+            # only a subquery can be cut off: its `}` is missing
+            kind, word, _ = (self.tokens[self.i] if self.i < len(self.tokens)
+                             else ("end", None, None))
             upper = word.upper() if kind == "name" else None
             reason = None if upper is None else _unsupported(upper)
             if upper in ("ORDER", "SKIP", "LIMIT"):
@@ -587,12 +667,12 @@ class _CypherParser(_TokenParser):
             if reason is None:
                 last = previous.returns if after_with else returns
                 if last is None:
-                    options = ["MATCH", "WITH", "RETURN", "the end of the query"]
+                    options = ["MATCH", "WITH", "RETURN", end]
                     if not clauses[-1].where:
                         options.insert(0, "WHERE")
                 else:
-                    options = (["MATCH", "WITH", "RETURN"] if after_with
-                               else ["the end of the query"])
+                    options = (["MATCH", "WITH", "RETURN"] + ([end] if nested else [])
+                               if after_with else [end])
                     if after_with and last.where is None:
                         options.insert(0, "WHERE")
                     if last.where is None:
@@ -604,10 +684,12 @@ class _CypherParser(_TokenParser):
                         options[:0] = tail
                 expected = (options[0] if len(options) == 1 else
                             ", ".join(options[:-1]) + " or " + options[-1])
-                reason = f"expected {expected}, found {word!r}"
+                found = "but the text ended" if word is None else f"found {word!r}"
+                reason = f"expected {expected}, {found}"
             self._fail(reason)
         query = Query(clauses, returns, previous=previous)
-        self._check_variables(query)
+        if not nested:
+            self._check_variables(query)
         return query
 
     def _undefined(self, query: Query, name: str, pos: int, extra: str = "") -> None:
@@ -619,13 +701,17 @@ class _CypherParser(_TokenParser):
                            "list it in that WITH to use it after", pos)
             earlier = earlier.previous
         where = "MATCH" if query.previous is None else "MATCH or WITH"
+        if name in self._inner:
+            extra += (f"; a new variable in a pattern or subquery in an expression, as `{name}` "
+                      "is, is only defined inside it")
         self._fail(f"the variable `{name}` isn't defined in {where}{extra}", pos)
 
     def _check_variables(self, query: Query) -> None:
         kinds = query.variables
         if query.previous is not None:
             query.inputs = self._carried(query.previous)
-            kinds.update(query.inputs)
+        # (the first part of a subquery has inputs too: its imports)
+        kinds.update(query.inputs)
         # every pattern variable, to tell a WHERE that looks ahead from one that has a typo
         anywhere = {part.variable for pattern in query.patterns
                     for part in [*pattern.nodes, *pattern.rels, pattern]}
@@ -649,6 +735,7 @@ class _CypherParser(_TokenParser):
                 for part in parts:
                     self._check_part(part, kinds, in_clause)
             if clause.where is not None:
+                self._resolve(clause.where, kinds)
                 for sub in walk(clause.where):
                     if isinstance(sub, Var) and sub.name not in kinds:
                         if sub.name in anywhere:
@@ -670,6 +757,7 @@ class _CypherParser(_TokenParser):
                 kind = _column_kind(item.expr, part.variables)
                 carried[item.name] = kind if kind in ("node", "relationship") else "value"
         where = part.returns.where
+        self._resolve(where, carried)
         for sub in walk(where) if where is not None else ():
             if isinstance(sub, Var) and sub.name not in carried:
                 if sub.name in part.variables:
@@ -677,6 +765,33 @@ class _CypherParser(_TokenParser):
                                "isn't one; list it in the WITH to use it", sub.pos)
                 self._undefined(part, sub.name, sub.pos)
         return carried
+
+    def _resolve(self, expr: Optional[Expr], kinds: dict[str, str]) -> None:
+        """Check the subqueries in `expr`, where the query around them has the variables
+        `kinds`: each imports those of its names that are there, and then its parts are checked
+        in order, the first with the imports as its inputs. The percentile of an aggregation
+        reads no variables, and nor do the subqueries in it."""
+        if expr is None:
+            return
+        if isinstance(expr, Aggregate) and expr.percentile is not None:
+            self._resolve(expr.arg, kinds)
+            self._resolve(expr.percentile, {})
+            return
+        if not isinstance(expr, Subquery):
+            for sub in _children(expr):
+                self._resolve(sub, kinds)
+            return
+        parts = expr.query.parts
+        parts[0].inputs = {name: kind for name, kind in kinds.items() if name in expr.names}
+        expr.imports = [Var(name, expr.pos) for name in parts[0].inputs]
+        for part in parts:
+            self._check_variables(part)
+        self._inner.update(name for part in parts for name in part.variables
+                           if name not in kinds)
+        returns = expr.query.returns
+        if expr.form == "collect" and len(returns.items) != 1:
+            self._fail(f"COLLECT {{ }} gives a list of the values of one column, but its RETURN "
+                       f"has {len(returns.items)}", returns.pos)
 
     def _value_in_pattern(self, name: str, pos: int) -> None:
         self._fail(f"`{name}` holds a value that WITH carries over, not a node or relationship, "
@@ -696,6 +811,7 @@ class _CypherParser(_TokenParser):
                                  for name in kinds]
         columns: dict[str, Expr] = {}
         for item in returns.items:
+            self._resolve(item.expr, kinds)
             for sub in walk(item.expr):
                 if isinstance(sub, Var) and sub.name not in kinds:
                     self._undefined(query, sub.name, sub.pos)
@@ -737,11 +853,22 @@ class _CypherParser(_TokenParser):
 
         for key in returns.order:
             for sub in walk(key.expr):
+                if isinstance(sub, Subquery):
+                    # it reads variables, so a column it names must be the variable itself
+                    for name in sorted(sub.names & set(columns)):
+                        if columns[name] != Var(name):
+                            self._fail(f"a subquery in ORDER BY reads the variables of the query, "
+                                       f"not the columns of {word}, and `{name}` is a column; "
+                                       f"sort by the column, or name it differently", sub.pos)
+            self._resolve(key.expr, kinds)
+            for sub in walk(key.expr):
                 if isinstance(sub, Var) and sub.name not in kinds and sub.name not in columns:
                     self._undefined(query, sub.name, sub.pos, f", or as a column of {word}")
             check(key.expr)
             key.expr = substitute(key.expr, columns)
         for what, expr in (("SKIP", returns.skip), ("LIMIT", returns.limit)):
+            # a count reads no variables, and nor do the subqueries in it
+            self._resolve(expr, {})
             for sub in walk(expr) if expr is not None else ():
                 if isinstance(sub, Var):
                     self._fail(f"{what} can't use the variable `{sub.name}`; it takes a number "
@@ -1112,6 +1239,12 @@ class _CypherParser(_TokenParser):
                 return expr
 
     def _atom(self) -> Expr:
+        if self._starts_pattern():
+            pos = self._pos()
+            pattern = self._chain(create=False)
+            pattern.pos = pos
+            query = Query([Clause([pattern], pos=pos)])
+            return Subquery("pattern", query, _query_names(query), pos=pos, end=self._end())
         kind, value, pos = self._next("an expression")
         if kind == "string":
             return Literal(self._unquote(value, pos), pos)
@@ -1125,6 +1258,8 @@ class _CypherParser(_TokenParser):
             upper = value.upper()
             if upper in ("TRUE", "FALSE", "NULL"):
                 return Literal({"TRUE": True, "FALSE": False, "NULL": None}[upper], pos)
+            if upper in ("COUNT", "EXISTS", "COLLECT") and self._peek() == "{":
+                return self._subquery(value, pos)
             if self._accept("("):
                 if value.lower() in _AGGREGATES:
                     return self._aggregate(value, pos)
@@ -1134,6 +1269,14 @@ class _CypherParser(_TokenParser):
                     while self._accept(","):
                         args.append(self._expr())
                     self._expect(")", "',' or ')' in the arguments")
+                if len(args) == 1 and isinstance(args[0], Subquery) and args[0].form == "pattern":
+                    pattern = args[0]
+                    if value.lower() == "exists":
+                        return replace(pattern, form="exists", pos=pos, end=self._end())
+                    if value.lower() in ("size", "length"):
+                        self._fail(f"{value}() of a pattern isn't supported, since a pattern in "
+                                   "an expression is true or false; to count its matches, write "
+                                   f"COUNT {{ {self.text[pattern.pos:pattern.end]} }}", pos)
                 return Call(value, args, pos)
             if upper in _RESERVED:
                 self._fail(f"expected an expression, found {value!r}", pos)
@@ -1153,6 +1296,82 @@ class _CypherParser(_TokenParser):
         if value == "{":
             self._fail("map values aren't supported in expressions", pos)
         self._fail(f"expected an expression, found {value!r}", pos)
+
+    def _starts_pattern(self) -> bool:
+        """Whether the next tokens are a node and then the start of a relationship, as in
+        `(a:Person)-->` or `()<-[`, which makes them a pattern rather than a parenthesized
+        expression."""
+        tokens, i = self.tokens, self.i
+
+        def punct(k: int, text: str) -> bool:
+            return k < len(tokens) and tokens[k][:2] == ("punct", text)
+
+        def name(k: int) -> bool:
+            return k < len(tokens) and tokens[k][0] in ("name", "quoted")
+
+        if not punct(i, "("):
+            return False
+        i += 1 + name(i + 1)
+        while punct(i, ":") or (punct(i, "|") and i > self.i + 1):
+            if not name(i + 1):
+                return False
+            i += 2
+        if punct(i, "{"):
+            depth = 0
+            while i < len(tokens):
+                depth += punct(i, "{") - punct(i, "}")
+                i += 1
+                if depth == 0:
+                    break
+        if not punct(i, ")"):
+            return False
+        i += 1
+        if punct(i, "<"):
+            i += 1
+        elif not punct(i, "-"):
+            return False
+        return punct(i, "-") and (punct(i + 1, "-") or punct(i + 1, "["))
+
+    def _subquery(self, written: str, pos: int) -> Subquery:
+        """The rest of `COUNT { ... }`, `EXISTS { ... }` or `COLLECT { ... }`, from its `{`:
+        patterns with an optional `WHERE`, or a query that starts with `MATCH`. Its parts are
+        checked later (see `_resolve()`)."""
+        form = written.lower()
+        self.i += 1  # the `{`
+        outside = self._projecting, self._aggregating
+        self._projecting, self._aggregating = False, None
+        if self._at_keyword("MATCH") or self._at_keyword("OPTIONAL"):
+            query = self._query(nested=True)
+        else:
+            word = self._peek() if self._at_name() else None
+            follows = self.tokens[self.i + 1][1] if self.i + 1 < len(self.tokens) else None
+            if self._peek() != "(" and not (word is not None and (
+                    follows == "=" or follows == "(" and word.lower() in _SHORTEST)):
+                if self.i >= len(self.tokens):
+                    self._fail(f"expected a pattern or MATCH in {written} {{ }}, but the text "
+                               "ended")
+                kind, word, _ = self.tokens[self.i]
+                reason = _unsupported(word.upper()) if kind == "name" else None
+                self._fail(reason or f"{written} {{ }} holds a pattern, or a query that starts "
+                                     f"with MATCH, not {word!r}")
+            start = self._pos()
+            patterns = [self._pattern(create=False)]
+            while self._accept(","):
+                patterns.append(self._pattern(create=False))
+            where = self._expr() if self._accept_keyword("WHERE") else None
+            query = Query([Clause(patterns, where, pos=start)])
+            if self._peek() != "}":
+                options = "',', WHERE or '}'" if where is None else "'}'"
+                if self.i >= len(self.tokens):
+                    self._fail(f"expected {options} to close the subquery, but the text ended")
+                self._fail(f"expected {options} to close the subquery, found {self._peek()!r}; "
+                           "a subquery with more than patterns and a WHERE starts with MATCH")
+        self._expect("}", "'}' to close the subquery")
+        self._projecting, self._aggregating = outside
+        if form == "collect" and query.returns is None:
+            self._fail("COLLECT { } gives a list of the values of one column, so it needs a "
+                       "RETURN, as in COLLECT { MATCH (a)-->(b) RETURN b.name }", pos)
+        return Subquery(form, query, _query_names(query), pos=pos, end=self._end())
 
     def _aggregate(self, written: str, pos: int) -> Aggregate:
         """The rest of an aggregating function call, after its `(`."""
@@ -1449,7 +1668,8 @@ class Evaluator:
     `$name` parameters, and `view` reads the graph. Errors point at the query `text`.
 
     An aggregating function call reads its value from the binding, under the key
-    `("aggregate", k)` for the call that equals `aggregates[k]` (see `Projection`).
+    `("aggregate", k)` for the call that equals `aggregates[k]` (see `Projection`). A subquery
+    is compiled by `subqueries`, a function that `Matcher` gives.
     """
 
     def __init__(self, text: str, variables: dict[str, str], params: Optional[dict],
@@ -1459,6 +1679,7 @@ class Evaluator:
         self.params = {} if params is None else params
         self.view = view
         self.aggregates: list[Aggregate] = []
+        self.subqueries = None
 
     def _fail(self, pos: int, message: str):
         raise cypher_error(self.text, pos, message)
@@ -1517,6 +1738,9 @@ class Evaluator:
                                  "WITH and ORDER BY can use")
         key = ("aggregate", self.aggregates.index(expr))
         return lambda binding: binding[key]
+
+    def _subquery(self, expr: Subquery):
+        return self.subqueries(expr)
 
     def _listexpr(self, expr: ListExpr):
         items = [self.compile(item) for item in expr.items]
@@ -1586,8 +1810,8 @@ class Evaluator:
                                  f"{len(expr.args)}")
         if name == "exists":
             if not isinstance(expr.args[0], Prop):
-                self._fail(expr.args[0].pos, "exists() takes a property, such as "
-                                             "exists(n.age)")
+                self._fail(expr.args[0].pos, "exists() takes a property or a pattern, such as "
+                                             "exists(n.age) or exists((n)-->())")
             prop = self.compile(expr.args[0])
             return lambda binding: prop(binding) is not None
         args, view = [self.compile(arg) for arg in expr.args], self.view
@@ -2498,6 +2722,43 @@ def _native(expr: Expr, kinds: dict[str, str], index: dict[str, int],
     return None
 
 
+def _input_key(values: tuple, kinds: list[str]) -> Optional[tuple]:
+    """A key for the values a subquery imports (as a binding holds them, for variables of
+    `kinds`), under which to keep its result, or `None` when they can't make one. A `"value"`
+    keeps its type, so that `1` and `1.0` (and `true`) aren't the same, and only a `null`, a
+    boolean, an integer, a string or a float other than NaN can make one."""
+    key = []
+    for value, kind in zip(values, kinds):
+        if kind == "value":
+            if type(value) not in _SIMPLE and type(value) is not bool or value != value:
+                return None
+            value = (type(value), value)
+        key.append(value)
+    return tuple(key)
+
+
+def _as_shortest(query: Query) -> Query:
+    """`query`, a subquery that only needs to know whether it has a match, with its pattern
+    made a shortest path when that has the same matches and is faster to search: the pattern
+    is one variable-length relationship of at least 0 or 1 hops, without a variable, between
+    two nodes that the query around it binds. A walk can then reach the far node in some
+    number of hops exactly when a shortest path can."""
+    if query.previous is not None or len(query.clauses) != 1:
+        return query
+    clause = query.clauses[0]
+    if len(clause.patterns) != 1:
+        return query
+    pattern = clause.patterns[0]
+    if pattern.variable is not None or pattern.shortest is not None or len(pattern.rels) != 1:
+        return query
+    rel, ends = pattern.rels[0], pattern.nodes
+    if (rel.length is None or rel.length[0] > 1 or rel.variable is not None
+            or any(node.variable not in query.inputs for node in ends)):
+        return query
+    shortest = replace(pattern, shortest="one")
+    return replace(query, clauses=[replace(clause, patterns=[shortest])])
+
+
 class Matcher:
     """Finds the matches of a parsed query in a Rust graph, by a backtracking search over its
     `Plan`.
@@ -2531,6 +2792,13 @@ class Matcher:
       of the `WITH` that passes its `WHERE` becomes one of `inputs`, a tuple of values (as a
       binding holds them) for the first slots, and the search runs once for each input in
       turn. `limit` counts the matches of all of them.
+    - **Subqueries:** a pattern or subquery in an expression has a matcher of its own (and a
+      `Projection`, when it has a `RETURN`), which shares the graph's `view` and settings, and
+      runs once for each different set of values it imports (`Subquery.imports`), as the
+      input of its first part. A pattern, or `EXISTS`, stops at the first row, and one that is
+      a single variable-length relationship between two imported nodes, as in `EXISTS
+      ((a)-[*]-(b))`, is searched as a shortest path, which has the same matches when it
+      only needs one.
     - **When errors are raised:** conditions are compiled when the matcher is made, so a missing
       parameter or an unknown function raises then, even on an empty graph. Errors in values
       (`WHERE n.name`, say) raise when a row meets them.
@@ -2543,22 +2811,24 @@ class Matcher:
 
     def __init__(self, query: Query, text: str, graph: Any, params: Optional[dict] = None,
                  label_key: Optional[str] = "name", distinct_nodes: bool = False,
-                 engine: str = "rust"):
+                 engine: str = "rust", view: Optional[GraphView] = None):
         if engine not in ("rust", "python"):
             raise ValueError(f"engine must be 'rust' or 'python', not {engine!r}")
+        self.view = GraphView(graph, label_key) if view is None else view
+        # how to make the matcher of a subquery
+        self._settings = (text, graph, params, label_key, distinct_nodes, engine)
         self.inputs: Optional[list[tuple]] = None
         self._source: Optional[Projection] = None
         if query.previous is not None:
-            before = Matcher(query.previous, text, graph, params, label_key, distinct_nodes,
-                             engine)
+            before = Matcher(query.previous, *self._settings, view=self.view)
             self._source = Projection(query.previous, before)
         self.plan = plan = Plan(query, graph.is_directed)
         self.graph = graph
         self.distinct_nodes = distinct_nodes
         self.engine = engine
-        self.view = GraphView(graph, label_key)
         kinds = {**plan.slots, plan.edge_slot: "relationship"}
         self.evaluator = evaluator = Evaluator(text, kinds, params, self.view)
+        evaluator.subqueries = self._subquery
         self._input_kinds = list(query.inputs.values())
         where = None if query.previous is None else query.previous.returns.where
         self._where = None if where is None else evaluator.condition(where)
@@ -2651,6 +2921,49 @@ class Matcher:
             names = self._names[:len(self._input_kinds)]
             rows = [row for row in rows if self._where(dict(zip(names, row)))]
         self.inputs = rows
+
+    def _restart(self, inputs: list[tuple]) -> None:
+        """Make `inputs` those of the first part, for the next search, and have the later
+        parts find theirs again."""
+        matcher = self
+        while matcher._source is not None:
+            matcher.inputs = None
+            matcher = matcher._source.matcher
+        matcher.inputs = inputs
+
+    def _subquery(self, expr: Subquery):
+        """A function of a binding that gives the value of the subquery `expr` (see
+        `Subquery`), from a matcher of its own that runs once for each different set of values
+        it imports."""
+        query = expr.query
+        names = [var.name for var in expr.imports]
+        kinds = [query.parts[0].inputs[name] for name in names]
+        form = expr.form
+        if form in ("pattern", "exists") and query.returns is None:
+            query = _as_shortest(query)
+        matcher = Matcher(query, *self._settings, view=self.view)
+        projection = None if query.returns is None else Projection(query, matcher)
+        cache: dict[tuple, Any] = {}
+
+        def run(binding):
+            values = tuple([binding[name] for name in names])
+            key = _input_key(values, kinds)
+            if key is not None and key in cache:
+                found = cache[key]
+                return list(found) if form == "collect" else found
+            matcher._restart([values])
+            if form == "collect":
+                found = projection.values()
+            elif form == "count":
+                found = (matcher if projection is None else projection).count()[0]
+            elif projection is None:
+                found = bool(matcher.rows(1))
+            else:
+                found = projection.count()[0] > 0
+            if key is not None:
+                cache[key] = found
+            return list(found) if form == "collect" else found
+        return run
 
     def rows(self, limit: Optional[int] = None) -> list[tuple]:
         """The matches, or the first `limit` of them, as tuples."""
@@ -3062,6 +3375,13 @@ def _column_kind(expr: Expr, variables: dict[str, str]) -> str:
         return "property"
     if isinstance(expr, (Compare, BoolOp, Not, IsNull, HasLabels)):
         return "boolean"
+    if isinstance(expr, Subquery):
+        if expr.form != "collect":
+            return "integer" if expr.form == "count" else "boolean"
+        [item] = expr.query.returns.items
+        inner = _column_kind(item.expr, expr.query.variables)
+        return {"node": "nodes", "relationship": "relationships",
+                "string": "strings"}.get(inner, "value")
     if isinstance(expr, Call):
         name = expr.name.lower()
         if name in ("head", "last") and len(expr.args) == 1:
@@ -3372,6 +3692,16 @@ class Projection:
                 columns.append(column)
         return list(zip(*columns))
 
+    def values(self) -> list:
+        """The values of the table's first column, as an expression's values, in order (for
+        `COLLECT { }`)."""
+        _, values, _ = self._groups(None, True) if self.grouping else self._rows(None, True)
+        spec, column = self._specs[0], values[0]
+        if spec[0] == "slot":
+            kind = self.matcher.plan.slots[spec[1]]
+            return [_cypher_value(kind, v) for v in column]
+        return column
+
     def count(self) -> tuple[int, Optional[tuple]]:
         """The number of rows of the table, and the first match in search order (or `None`).
         Only `DISTINCT` evaluates the columns, and aggregation only the grouping keys."""
@@ -3632,7 +3962,8 @@ def _schema_uses(query: Query) -> tuple[dict, dict, dict, dict]:
     `(m:Movie|Film)` either. A label that an `OPTIONAL MATCH` gives a variable bound before it
     doesn't count, since the row stays when the node doesn't have it, and a label test in
     `WHERE` doesn't count either. A variable that `WITH` carries keeps its labels, and a column
-    computed from others (`max(m)`) can be any node.
+    computed from others (`max(m)`) can be any node. The patterns and subqueries in expressions
+    count too, and a variable that one imports keeps its labels inside it.
     """
     labels: dict[str, int] = {}
     types: dict[str, int] = {}
@@ -3648,6 +3979,11 @@ def _schema_uses(query: Query) -> tuple[dict, dict, dict, dict]:
 
     def visit(expr: Optional[Expr], kinds: dict[str, str], context: dict) -> None:
         for sub in walk(expr) if expr is not None else ():
+            if isinstance(sub, Subquery):
+                # its imports keep the labels they have where it's used
+                uses(sub.query, {var.name: context[var.name] for var in sub.imports
+                                 if var.name in context})
+                continue
             if not isinstance(sub, (Prop, HasLabels)) or not isinstance(sub.subject, Var):
                 continue
             kind = kinds.get(sub.subject.name)
@@ -3661,59 +3997,58 @@ def _schema_uses(query: Query) -> tuple[dict, dict, dict, dict]:
                 for name, pos in zip(names, sub.label_pos):
                     note(labels if kind == "node" else types, name, pos)
 
-    parts = []
-    part: Optional[Query] = query
-    while part is not None:
-        parts.append(part)
-        part = part.previous
-    carried: dict[str, frozenset] = {}
-    for i, part in enumerate(reversed(parts)):
-        inherited = {name: carried[name] for name in part.inputs if name in carried}
-        context = dict(inherited)
-        bound = set(part.inputs)
-        for clause in part.clauses:
-            mentions: dict[str, set[str]] = {}
-            named = set()
-            for pattern in clause.patterns:
+    def uses(query: Query, carried: dict[str, frozenset]) -> None:
+        # the parts of `query`, whose first part has inputs with the labels in `carried` (when
+        # it's a subquery)
+        for i, part in enumerate(query.parts):
+            inherited = {name: carried[name] for name in part.inputs if name in carried}
+            context = dict(inherited)
+            bound = set(part.inputs)
+            for clause in part.clauses:
+                mentions: dict[str, set[str]] = {}
+                named = set()
+                for pattern in clause.patterns:
+                    for node in pattern.nodes:
+                        names = [name for alternatives in node.labels for name in alternatives]
+                        for name, pos in zip(names, node.label_pos):
+                            note(labels, name, pos)
+                        if node.variable is not None:
+                            named.add(node.variable)
+                            mentions.setdefault(node.variable, set()).update(names)
+                    for rel in pattern.rels:
+                        for name, pos in zip(rel.types, rel.type_pos):
+                            note(types, name, pos)
+                        if rel.variable is not None:
+                            named.add(rel.variable)
+                            mentions.setdefault(rel.variable, set()).update(rel.types)
+                for name, names in mentions.items():
+                    if names and not (clause.optional and name in bound):
+                        context[name] = frozenset(names | context.get(name, frozenset()))
+                bound |= named
+            for pattern in part.patterns:
                 for node in pattern.nodes:
-                    names = [name for alternatives in node.labels for name in alternatives]
-                    for name, pos in zip(names, node.label_pos):
-                        note(labels, name, pos)
-                    if node.variable is not None:
-                        named.add(node.variable)
-                        mentions.setdefault(node.variable, set()).update(names)
+                    own = [name for alternatives in node.labels for name in alternatives]
+                    labelled = own if node.variable is None else context.get(node.variable)
+                    for key, pos in node.prop_pos.items():
+                        note(node_keys, (group(labelled), key), pos)
                 for rel in pattern.rels:
-                    for name, pos in zip(rel.types, rel.type_pos):
-                        note(types, name, pos)
-                    if rel.variable is not None:
-                        named.add(rel.variable)
-                        mentions.setdefault(rel.variable, set()).update(rel.types)
-            for name, names in mentions.items():
-                if names and not (clause.optional and name in bound):
-                    context[name] = frozenset(names | context.get(name, frozenset()))
-            bound |= named
-        for pattern in part.patterns:
-            for node in pattern.nodes:
-                own = [name for alternatives in node.labels for name in alternatives]
-                labelled = own if node.variable is None else context.get(node.variable)
-                for key, pos in node.prop_pos.items():
-                    note(node_keys, (group(labelled), key), pos)
-            for rel in pattern.rels:
-                typed = rel.types if rel.variable is None else context.get(rel.variable)
-                for key, pos in rel.prop_pos.items():
-                    note(rel_keys, (group(typed), key), pos)
-        if i > 0:
-            # the WHERE of the WITH before this part, which sees the columns it carries
-            visit(part.previous.returns.where, part.inputs, inherited)
-        for clause in part.clauses:
-            visit(clause.where, part.variables, context)
-        if part.returns is not None:
-            for item in part.returns.items:
-                visit(item.expr, part.variables, context)
-            for item in part.returns.order:
-                visit(item.expr, part.variables, context)
-            carried = {item.name: context[item.expr.name] for item in part.returns.items
-                       if isinstance(item.expr, Var) and item.expr.name in context}
+                    typed = rel.types if rel.variable is None else context.get(rel.variable)
+                    for key, pos in rel.prop_pos.items():
+                        note(rel_keys, (group(typed), key), pos)
+            if i > 0:
+                # the WHERE of the WITH before this part, which sees the columns it carries
+                visit(part.previous.returns.where, part.inputs, inherited)
+            for clause in part.clauses:
+                visit(clause.where, part.variables, context)
+            if part.returns is not None:
+                for item in part.returns.items:
+                    visit(item.expr, part.variables, context)
+                for item in part.returns.order:
+                    visit(item.expr, part.variables, context)
+                carried = {item.name: context[item.expr.name] for item in part.returns.items
+                           if isinstance(item.expr, Var) and item.expr.name in context}
+
+    uses(query, {})
     return labels, types, node_keys, rel_keys
 
 
