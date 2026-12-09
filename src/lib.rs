@@ -9,6 +9,7 @@ pub mod algorithms;
 pub mod cypher;
 pub mod graph;
 pub mod layout;
+pub mod retrieval;
 pub mod scene;
 pub mod temporal;
 pub mod utils;
@@ -28,6 +29,13 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(vectors::vector_top_k, m)?)?;
     m.add_function(wrap_pyfunction!(vectors::vector_knn_pairs, m)?)?;
     m.add_function(wrap_pyfunction!(vectors::similar_vector_pairs, m)?)?;
+    m.add_function(wrap_pyfunction!(retrieval::retrieval_hops, m)?)?;
+    m.add_function(wrap_pyfunction!(retrieval::retrieval_pagerank, m)?)?;
+    m.add_function(wrap_pyfunction!(retrieval::retrieval_steiner, m)?)?;
+    m.add_function(wrap_pyfunction!(retrieval::retrieval_paths, m)?)?;
+    m.add_function(wrap_pyfunction!(retrieval::retrieval_degrees, m)?)?;
+    m.add_function(wrap_pyfunction!(retrieval::retrieval_edges, m)?)?;
+    m.add_function(wrap_pyfunction!(retrieval::retrieval_graph, m)?)?;
 
     // Algorithm functions
     m.add_function(wrap_pyfunction!(
@@ -601,6 +609,10 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(algorithms::dispersion::dispersion, m)?)?;
     m.add_function(wrap_pyfunction!(
         algorithms::string_similarity::similar_string_pairs,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        algorithms::string_similarity::string_scores,
         m
     )?)?;
     m.add_function(wrap_pyfunction!(
