@@ -45,7 +45,12 @@ from edgecase.datasets import (
     web_google,
     wiki_vote,
 )
-from edgecase.errors import EdgeNotFoundError, NodeNotFoundError
+from edgecase.errors import (
+    CypherSchemaError,
+    CypherSchemaWarning,
+    EdgeNotFoundError,
+    NodeNotFoundError,
+)
 from edgecase.example_networks import (
     causal,
     citations,
@@ -173,6 +178,8 @@ __all__ = [
     # Exceptions
     "NodeNotFoundError",
     "EdgeNotFoundError",
+    "CypherSchemaWarning",
+    "CypherSchemaError",
     "Node",
     "Edge",
     "Context",
