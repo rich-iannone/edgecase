@@ -497,6 +497,28 @@ relationships among them. The merged entity's two descriptions are on one line, 
 print(graphrag.to_context())
 ```
 
+GraphRAG's local search starts from the entities whose description embeddings are nearest the
+embedding of the question. Embeddings from any model can be given to the nodes with
+[`set_node_vectors()`](../reference/Graph.set_node_vectors.qmd), each one kept as a `Vector`, and
+[`vector_search()`](../reference/Graph.vector_search.qmd) finds the nodes nearest a vector, or
+nearest another node, best first. The three-number vectors here stand in for a model's hundreds,
+and the entities found make the graph for the prompt:
+
+```{python}
+graphrag.set_node_vectors(
+    "embedding",
+    {"SCROOGE": [0.9, 0.3, 0.1], "MARLEY": [0.5, 0.9, 0.1], "BOB CRATCHIT": [0.2, 0.1, 0.9]},
+)
+found = graphrag.vector_search([0.7, 0.7, 0.0], "embedding", k=2)
+print(graphrag.subgraph(found["id"].to_list()).to_context())
+```
+
+The same vectors can join the graph's nodes too:
+[`add_knn_edges()`](../reference/Graph.add_knn_edges.qmd) gives each node a `SIMILAR_TO` edge to
+the `k` nodes nearest it, weighted by their similarity, and
+`find_duplicate_nodes(method="vector")` pairs up entities whose embeddings are alike, which finds
+names for one entity that share no words.
+
 ## Summary
 
 | Task | Function |
@@ -515,6 +537,9 @@ print(graphrag.to_context())
 | Read GraphRAG's output tables | `from_graphrag()` |
 | Write a graph as GraphRAG's tables | `to_graphrag()` |
 | Write a graph as text for a language model's prompt | `Graph.to_context()` |
+| Give nodes embeddings | `Graph.set_node_vectors()` |
+| Find the nodes nearest a vector or another node | `Graph.vector_search()` |
+| Join each node to the nodes most like it | `Graph.add_knn_edges()` |
 
 Whichever library computes a result, the pattern for bringing it back is the same: pair each value
 with its node label, and store it with `set_node_attrs()`, so the result joins the rest of the
