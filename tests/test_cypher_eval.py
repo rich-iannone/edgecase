@@ -308,8 +308,8 @@ class TestErrors:
         ("stdv(a.born)", r"the function stdv\(\) isn't supported; did you mean stDev\(\)"),
         ("tolower(a.x, 1)", r"toLower\(\) takes one argument, not 2"),
         ("id()", r"id\(\) takes one argument, not 0"),
-        ("exists(a)", r"exists\(\) takes a property, such as exists\(n.age\) "
-                      r"\(line 1, column 33\)"),
+        ("exists(a)", r"exists\(\) takes a property or a pattern, such as exists\(n.age\) or "
+                      r"exists\(\(n\)-->\(\)\) \(line 1, column 33\)"),
         ("a.name =~ '('", r"the regular expression '\(' is invalid"),
     ])
     def test_compile_errors(self, g, binding, expr, message):
