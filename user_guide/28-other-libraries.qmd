@@ -519,6 +519,21 @@ the `k` nodes nearest it, weighted by their similarity, and
 `find_duplicate_nodes(method="vector")` pairs up entities whose embeddings are alike, which finds
 names for one entity that share no words.
 
+The names in a question find their entities without embeddings:
+[`find_nodes()`](../reference/Graph.find_nodes.qmd) matches text in the labels, or in any text
+attribute, exactly, as a part of the value, or within a few typos. The nodes found either way are
+the seeds for [`retrieve()`](../reference/Graph.retrieve.qmd), which gathers the part of the graph
+around them as GraphRAG systems do: the nodes within a few hops, the nodes a personalized
+PageRank from them ranks highest, a prize-collecting Steiner tree joining them, the shortest paths
+between them, or the members of their communities. It returns a `Retrieval`, ranked and kept to a
+budget of nodes and edges, whose `to_context()` writes it for the prompt in that order:
+
+```{python}
+seeds = graphrag.find_nodes("bob")
+found = graphrag.retrieve(seeds, max_nodes=2)
+print(found.to_context())
+```
+
 ## Summary
 
 | Task | Function |
@@ -540,6 +555,8 @@ names for one entity that share no words.
 | Give nodes embeddings | `Graph.set_node_vectors()` |
 | Find the nodes nearest a vector or another node | `Graph.vector_search()` |
 | Join each node to the nodes most like it | `Graph.add_knn_edges()` |
+| Find the nodes a question names | `Graph.find_nodes()` |
+| Gather the part of a graph around some nodes for a prompt | `Graph.retrieve()` |
 
 Whichever library computes a result, the pattern for bringing it back is the same: pair each value
 with its node label, and store it with `set_node_attrs()`, so the result joins the rest of the
