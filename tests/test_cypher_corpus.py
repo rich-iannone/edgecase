@@ -59,8 +59,8 @@ EXAMPLES = [
     ("RETURN 1 AS x", {"leading_projection"}),
     ("MATCH (n) RETURN n; MATCH (m) RETURN m", {"several_statements"}),
     ("MATCH (n) RETURN n OFFSET 2", {"offset"}),
-    ("MATCH (n) RETURN toFloat(n.x) AS x", {"fn:toFloat"}),
-    ("MATCH (n) RETURN TOFLOAT(n.x) AS x", {"fn:toFloat"}),
+    ("MATCH (n) RETURN toBoolean(n.x) AS x", {"fn:toBoolean"}),
+    ("MATCH (n) RETURN TOBOOLEAN(n.x) AS x", {"fn:toBoolean"}),
     ("MATCH (n) RETURN duration.between(n.a, n.b) AS d", {"fn:duration.between"}),
     ("MATCH (n) WHERE any(x IN n.xs WHERE x > 1) RETURN n", {"fn:any"}),
     ("MATCH (n) RETURN reduce(s = 0, x IN n.xs | s + x) AS t", {"fn:reduce", "arithmetic"}),
@@ -162,18 +162,18 @@ class TestScanner:
         assert corpus.features(text)[0] == {"arithmetic": text.index("-")}
 
     def test_positions_of_several(self):
-        text = "MATCH (m) UNWIND m.xs AS x RETURN toFloat(x) AS f"
+        text = "MATCH (m) UNWIND m.xs AS x RETURN toBoolean(x) AS f"
         assert corpus.features(text)[0] == {
-            "unwind": text.index("UNWIND"), "fn:toFloat": text.index("toFloat"),
+            "unwind": text.index("UNWIND"), "fn:toBoolean": text.index("toBoolean"),
         }
 
     def test_features_inside_subqueries(self):
-        text = "MATCH (s) WHERE EXISTS { MATCH (s)-->(t) WHERE toFloat(t.x) > 1 } RETURN s"
-        assert found(text) == {"subquery_expression", "fn:toFloat"}
+        text = "MATCH (s) WHERE EXISTS { MATCH (s)-->(t) WHERE toBoolean(t.x) > 1 } RETURN s"
+        assert found(text) == {"subquery_expression", "fn:toBoolean"}
 
     def test_features_inside_patterns(self):
-        assert found("MATCH (n {x: toFloat('1')}) RETURN n") == {
-            "property_expression", "fn:toFloat",
+        assert found("MATCH (n {x: toBoolean('1')}) RETURN n") == {
+            "property_expression", "fn:toBoolean",
         }
 
     def test_list_of_literals_is_a_literal(self):
@@ -217,20 +217,20 @@ class TestScanner:
 
 class TestFunctionsAndKinds:
     def test_function_key(self):
-        assert corpus.function_key("TOFLOAT") == "fn:toFloat"
+        assert corpus.function_key("TOBOOLEAN") == "fn:toBoolean"
         assert corpus.function_key("myFunc") == "fn:myFunc"
         assert corpus.function_key("apoc.coll.sum") == "plugin:apoc"
         assert corpus.function_key("GDS.similarity.cosine") == "plugin:gds"
 
     def test_describe(self):
-        assert corpus.describe("fn:toFloat") == "`toFloat()`"
+        assert corpus.describe("fn:toBoolean") == "`toBoolean()`"
         assert corpus.describe("proc:db.labels") == "`CALL db.labels()`"
         assert corpus.describe("union") == "`UNION`"
         assert corpus.describe("writes").startswith("writing")
         assert corpus.describe("invalid:not_equal").startswith("`!=`")
 
     def test_kind(self):
-        assert corpus.kind("fn:toFloat") == "feature"
+        assert corpus.kind("fn:toBoolean") == "feature"
         assert corpus.kind("proc:db.labels") == "feature"
         assert corpus.kind("union") == "feature"
         assert corpus.kind("plugin:apoc") == "out of scope"
@@ -255,10 +255,10 @@ class TestRun:
         assert corpus.run("MATCH (n) WHERE n.x = $x RETURN n LIMIT $k")[0]
 
     def test_error_and_position(self):
-        text = "MATCH (n)\nRETURN toFloat(n.x)"
+        text = "MATCH (n)\nRETURN toBoolean(n.x)"
         ok, error, pos = corpus.run(text)
-        assert not ok and pos == text.index("toFloat")
-        assert error.startswith("ValueError: Cypher: the function toFloat() isn't supported")
+        assert not ok and pos == text.index("toBoolean")
+        assert error.startswith("ValueError: Cypher: the function toBoolean() isn't supported")
         assert "line" not in error
 
     def test_normalize(self):
@@ -267,7 +267,7 @@ class TestRun:
     def test_generalize(self):
         message = (
             "ValueError: Cypher: the variable `abc` isn't defined; found 'x1' and \"y\" in "
-            "toFloat() at $p, \\d 12"
+            "toBoolean() at $p, \\d 12"
         )
         assert corpus.generalize(message) == (
             "ValueError: Cypher: the variable `…` isn't defined; found '…' and '…' in …() at "
@@ -293,8 +293,8 @@ class TestMeasure:
         ("MATCH (n) RETURN n", "neo4jLabs_synthetic_gpt4o"),
         ("MATCH (n) RETURN n", "neo4j_crowdsourced"),
         ("MATCH (n)\\nRETURN n", "neo4j_crowdsourced"),
-        ("MATCH (n) UNWIND n.xs AS x RETURN toFloat(x) AS f", "neo4jLabs_functional_cypher"),
-        ("MATCH (n) RETURN toFloat(n.x) AS f", "neo4jLabs_functional_cypher"),
+        ("MATCH (n) UNWIND n.xs AS x RETURN toBoolean(x) AS f", "neo4jLabs_functional_cypher"),
+        ("MATCH (n) RETURN toBoolean(n.x) AS f", "neo4jLabs_functional_cypher"),
         ("MATCH (n) SET n.x = 1", "neo4j_crowdsourced"),
         ("MATCH (n) WHERE n.x != 1 RETURN n", "neo4j_crowdsourced"),
         ("MATCH (b) WITH b WHERE nope > 4 RETURN b", "neo4j_crowdsourced"),
@@ -305,7 +305,7 @@ class TestMeasure:
         assert [r["id"] for r in results] == list(range(7))
         assert results[0]["sources"] == ["neo4jLabs_synthetic_gpt4o", "neo4j_crowdsourced"]
         assert results[0]["runs"] and results[0]["explained"]
-        assert results[2]["features"] == {"unwind": 10, "fn:toFloat": 34}
+        assert results[2]["features"] == {"unwind": 10, "fn:toBoolean": 34}
         assert not results[2]["runs"] and results[2]["explained"]
         assert results[6]["features"] == {} and not results[6]["runs"]
 
@@ -316,15 +316,15 @@ class TestMeasure:
 
     def test_unexplained(self):
         # an error the scanner doesn't see, well before the feature it finds
-        [r] = corpus.measure([("MATCH (b) WITH b WHERE nope > 4 RETURN toFloat(b.x) AS f", "s")])
+        [r] = corpus.measure([("MATCH (b) WITH b WHERE nope > 4 RETURN toBoolean(b.x) AS f", "s")])
         assert not r["runs"] and not r["explained"]
 
     def test_summary(self):
         s = corpus.summarize(corpus.measure(self.ROWS))
         assert (s["total"], s["runs"], s["blocked"], s["out"], s["not_cypher"],
                 s["unclassified"]) == (7, 2, 2, 1, 1, 1)
-        assert s["order"] == [("fn:toFloat", 1, 2), ("unwind", 1, 1)]
-        assert s["together"] == {("fn:toFloat", "unwind"): 1}
+        assert s["order"] == [("fn:toBoolean", 1, 2), ("unwind", 1, 1)]
+        assert s["together"] == {("fn:toBoolean", "unwind"): 1}
         assert s["families"]["crowdsourced"] == [5, 2, 0, 1, 2]
 
     def test_report(self):
@@ -333,9 +333,9 @@ class TestMeasure:
         assert "8 rows, 7 distinct queries" in text
         assert "EdgeCase 9.9" in text
         assert "| run | 2 | 28.6% |" in text
-        assert "| 1 | `toFloat()` | 1 | 42.9% | 2 |" in text
+        assert "| 1 | `toBoolean()` | 1 | 42.9% | 2 |" in text
         assert "| 2 | `UNWIND` | 1 | 57.1% | 1 |" in text
-        assert "| `toFloat()`; `UNWIND` | 1 |" in text
+        assert "| `toBoolean()`; `UNWIND` | 1 |" in text
         assert "| writing (" in text and "| `!=` (Cypher writes `<>`) | not Cypher | 1 |" in text
         assert "False positives (a query that runs, with a feature found): 0" in text
         assert "the variable `…` isn't defined in MATCH" in text
