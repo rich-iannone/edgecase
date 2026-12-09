@@ -15,6 +15,7 @@ from edgecase.colors import (
     COLOR_PALETTES,
     list_palettes,
 )
+from edgecase.context import Context
 from edgecase.datasets import (
     ca_grqc,
     celegans,
@@ -170,6 +171,7 @@ __all__ = [
     "EdgeNotFoundError",
     "Node",
     "Edge",
+    "Context",
     # I/O
     "to_networkx",
     "from_networkx",
