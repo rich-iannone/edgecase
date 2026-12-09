@@ -9,8 +9,8 @@ Written by `python scripts/cypher_corpus.py report`; see the script's docstring.
 
 | | queries | share |
 |---|--:|--:|
-| run | 33,689 | 89.0% |
-| blocked by missing features | 3,689 | 9.7% |
+| run | 34,623 | 91.5% |
+| blocked by missing features | 2,755 | 7.3% |
 | need a feature left out on purpose | 66 | 0.2% |
 | not Cypher | 401 | 1.1% |
 | fail with no feature found | 2 | 0.0% |
@@ -22,10 +22,10 @@ By source (a query in several sources counts in each):
 | source | queries | run | blocked | left out | other |
 |---|--:|--:|--:|--:|--:|
 | synthetic, by language models | 19,078 | 92.1% | 7.6% | 0.3% | 0.0% |
-| functional, by templates | 14,788 | 82.9% | 14.4% | 0.0% | 2.7% |
-| text2cypher 2023 | 2,672 | 98.5% | 1.5% | 0.0% | 0.0% |
-| crowdsourced | 396 | 89.6% | 10.4% | 0.0% | 0.0% |
-| Cy-Spider | 376 | 99.7% | 0.3% | 0.0% | 0.0% |
+| functional, by templates | 14,788 | 89.1% | 8.2% | 0.0% | 2.7% |
+| text2cypher 2023 | 2,672 | 98.9% | 1.1% | 0.0% | 0.0% |
+| crowdsourced | 396 | 90.4% | 9.6% | 0.0% | 0.0% |
+| Cy-Spider | 376 | 100.0% | 0.0% | 0.0% | 0.0% |
 | other Hugging Face sets | 264 | 96.2% | 3.8% | 0.0% | 0.0% |
 | RAG evaluation | 263 | 98.5% | 1.5% | 0.0% | 0.0% |
 | other | 24 | 0.0% | 29.2% | 70.8% | 0.0% |
@@ -36,37 +36,36 @@ Each feature in turn is the one that lets the most more blocked queries run, giv
 
 | # | feature | unblocks | run | used by |
 |--:|---|--:|--:|--:|
-| 1 | `UNION` | 934 | 91.5% | 938 |
-| 2 | `date()` | 799 | 93.6% | 848 |
-| 3 | arithmetic and `+` concatenation (`+ - * / % ^`) | 323 | 94.4% | 374 |
-| 4 | `datetime()` | 308 | 95.3% | 333 |
-| 5 | pattern properties that aren't literals or parameters (`(n {born: x})`) | 122 | 95.6% | 133 |
-| 6 | `UNWIND` | 82 | 95.8% | 91 |
-| 7 | list and map subscripts (`list[0]`, `n['key']`) | 48 | 95.9% | 855 |
-| 8 | `any()` | 816 | 98.1% | 817 |
-| 9 | `duration.between()` | 42 | 98.2% | 44 |
-| 10 | pattern comprehensions (`[(a)-->(b) | b.name]`) | 31 | 98.3% | 31 |
-| 11 | `all()` | 22 | 98.3% | 22 |
-| 12 | relationships with both arrowheads (`<-[r]->`, the same as `-[r]-`) | 21 | 98.4% | 21 |
-| 13 | map literals (`{key: value}`) in expressions | 20 | 98.4% | 35 |
-| 14 | list slices (`list[1..3]`) | 19 | 98.5% | 21 |
-| 15 | list comprehensions (`[x IN list WHERE ... | ...]`) | 20 | 98.5% | 21 |
-| 16 | `CASE` expressions | 15 | 98.6% | 18 |
-| 17 | `duration.inDays()` | 14 | 98.6% | 14 |
-| 18 | `duration()` | 12 | 98.7% | 16 |
-| 19 | `CALL { }` subqueries | 12 | 98.7% | 12 |
-| 20 | `reduce()` | 8 | 98.7% | 9 |
-| 21 | a query that starts with `WITH` or `RETURN` | 6 | 98.7% | 6 |
-| 22 | `duration.inSeconds()` | 4 | 98.7% | 4 |
-| 23 | `timestamp()` | 3 | 98.7% | 3 |
-| 24 | map projections (`n {.name, .born}`) | 2 | 98.7% | 2 |
-| 25 | label expressions with `&`, `!`, `%` or parentheses | 2 | 98.8% | 2 |
-| 26 | `CALL db.schema.visualization()` | 1 | 98.8% | 1 |
-| 27 | parenthesized and quantified path patterns (`((a)-->(b)){1,3}`) | 1 | 98.8% | 1 |
-| 28 | `time()` | 1 | 98.8% | 1 |
-| 29 | `duration.inMonths()` | 1 | 98.8% | 1 |
+| 1 | `date()` | 799 | 93.6% | 848 |
+| 2 | arithmetic and `+` concatenation (`+ - * / % ^`) | 323 | 94.4% | 374 |
+| 3 | `datetime()` | 308 | 95.3% | 333 |
+| 4 | pattern properties that aren't literals or parameters (`(n {born: x})`) | 122 | 95.6% | 133 |
+| 5 | `UNWIND` | 82 | 95.8% | 91 |
+| 6 | list and map subscripts (`list[0]`, `n['key']`) | 48 | 95.9% | 855 |
+| 7 | `any()` | 816 | 98.1% | 817 |
+| 8 | `duration.between()` | 42 | 98.2% | 44 |
+| 9 | pattern comprehensions (`[(a)-->(b) | b.name]`) | 31 | 98.3% | 31 |
+| 10 | `all()` | 22 | 98.3% | 22 |
+| 11 | relationships with both arrowheads (`<-[r]->`, the same as `-[r]-`) | 21 | 98.4% | 21 |
+| 12 | map literals (`{key: value}`) in expressions | 20 | 98.4% | 35 |
+| 13 | list slices (`list[1..3]`) | 19 | 98.5% | 21 |
+| 14 | list comprehensions (`[x IN list WHERE ... | ...]`) | 20 | 98.5% | 21 |
+| 15 | `CASE` expressions | 15 | 98.6% | 18 |
+| 16 | `duration.inDays()` | 14 | 98.6% | 14 |
+| 17 | `duration()` | 12 | 98.7% | 16 |
+| 18 | `CALL { }` subqueries | 12 | 98.7% | 12 |
+| 19 | `reduce()` | 8 | 98.7% | 9 |
+| 20 | a query that starts with `WITH` or `RETURN` | 6 | 98.7% | 6 |
+| 21 | `duration.inSeconds()` | 4 | 98.7% | 4 |
+| 22 | `timestamp()` | 3 | 98.7% | 3 |
+| 23 | map projections (`n {.name, .born}`) | 2 | 98.7% | 2 |
+| 24 | label expressions with `&`, `!`, `%` or parentheses | 2 | 98.8% | 2 |
+| 25 | `CALL db.schema.visualization()` | 1 | 98.8% | 1 |
+| 26 | parenthesized and quantified path patterns (`((a)-->(b)){1,3}`) | 1 | 98.8% | 1 |
+| 27 | `time()` | 1 | 98.8% | 1 |
+| 28 | `duration.inMonths()` | 1 | 98.8% | 1 |
 
-One feature at a time misses those that are only used together: a query that needs two features is unblocked by neither alone. Of the blocked queries, 931 (25.2%) need more than one feature. The sets they need most often:
+One feature at a time misses those that are only used together: a query that needs two features is unblocked by neither alone. Of the blocked queries, 927 (33.6%) need more than one feature. The sets they need most often:
 
 | features | queries |
 |---|--:|
@@ -82,9 +81,9 @@ One feature at a time misses those that are only used together: a query that nee
 | arithmetic and `+` concatenation (`+ - * / % ^`); `datetime()`; `duration()` | 5 |
 | `date()`; map literals (`{key: value}`) in expressions | 4 |
 | `date()`; `duration.inDays()` | 4 |
-| `CALL { }` subqueries; `UNION` | 3 |
 | arithmetic and `+` concatenation (`+ - * / % ^`); list comprehensions (`[x IN list WHERE ... | ...]`) | 3 |
 | arithmetic and `+` concatenation (`+ - * / % ^`); pattern properties that aren't literals or parameters (`(n {born: x})`) | 3 |
+| arithmetic and `+` concatenation (`+ - * / % ^`); `date()`; `datetime()`; `duration()`; `timestamp()`; map literals (`{key: value}`) in expressions | 2 |
 
 ## Left out on purpose, and not Cypher
 
