@@ -882,6 +882,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 ![Select the matches of a pattern](../assets/graphs/select-match.light.svg){.lightbox fig-alt="A directed six-node grid A to F with no selection, where B and C point at each other and so do D and E. After select_match with MATCH (a)-->(b)-->(a), every node in a 2-cycle is selected: B, C, D, and E, in the accent color. A and F are in no cycle and stay plain." width="100%"}
 ```
 
+### `to_context()` — Write the graph as prompt text
+
+<img src="to-context.light.svg" alt="A directed graph of six people from A Christmas Carol, each with its number of relationships in its circle and each edge labeled with its relationship type: Scrooge 4, Bob 3, Fred 2, and Marley, Tim and Belle 1. to_context with a budget of 25 tokens writes the top-ranked people and the edges among them, as lines of triples: Bob WORKS_FOR Scrooge, Fred NEPHEW_OF Scrooge, Fred HELPS Bob and Marley HAUNTS Scrooge. Those four people and four edges are in the accent color; Tim and Belle, ranked last, are left out." width="570">
+
+```markdown
+![Write the graph as prompt text](../assets/graphs/to-context.light.svg){.lightbox fig-alt="A directed graph of six people from A Christmas Carol, each with its number of relationships in its circle and each edge labeled with its relationship type: Scrooge 4, Bob 3, Fred 2, and Marley, Tim and Belle 1. to_context with a budget of 25 tokens writes the top-ranked people and the edges among them, as lines of triples: Bob WORKS_FOR Scrooge, Fred NEPHEW_OF Scrooge, Fred HELPS Bob and Marley HAUNTS Scrooge. Those four people and four edges are in the accent color; Tim and Belle, ranked last, are left out." width="100%"}
+```
+
 ## data
 
 ### `adjacency_matrix()` — Adjacency matrix
