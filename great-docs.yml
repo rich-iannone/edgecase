@@ -1310,10 +1310,12 @@ reference:
           members: true
 
     - title: Exceptions
-      desc: Errors raised for nodes and edges that don't exist
+      desc: Errors and warnings for nodes, edges and query names that don't exist
       contents:
         - NodeNotFoundError
         - EdgeNotFoundError
+        - CypherSchemaWarning
+        - CypherSchemaError
 
     - title: Utilities
       desc: Utility functions for visualization and palettes
