@@ -438,6 +438,16 @@ reference:
         - name: Context
           members: false
 
+    - title: Vectors
+      desc: Methods for giving nodes vectors, such as embeddings of their descriptions, and finding the nodes whose vectors are nearest a query or each other, with the Vector each node holds
+      contents:
+        - Graph.set_node_vectors
+        - Graph.get_node_vectors
+        - Graph.vector_search
+        - Graph.add_knn_edges
+        - name: Vector
+          members: false
+
     - title: Graph Traversal
       desc: Methods for traversing the graph
       contents:
