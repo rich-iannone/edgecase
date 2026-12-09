@@ -20,6 +20,8 @@ from edgecase.cypher import (
     conjuncts,
     element_conditions,
     hashable,
+    make_matcher,
+    make_projection,
     parse_query,
     plain,
     sort_key,
@@ -1417,6 +1419,51 @@ def test_with_against_its_parts(g, text, data):
             + (f" WHERE {where}" if where else "") + " " + second.format(x="x") + " RETURN *")
     assert g.match(full, params=params).rows() == expected, full
     assert g.count_matches(full, params=params) == len(expected), full
+
+
+_UNION_ITEMS = ["{}.k", "id({})", "{}", "count({})", "null", "{}.k > 0"]
+
+
+def _union_part(draw, text, templates, reverse):
+    """`text` with a RETURN of a column `c{i}` for each of `templates`, filled in with one of
+    its node variables (in reverse order, with `reverse`), and whether the RETURN only lists
+    them (without DISTINCT, an aggregation, ORDER BY, SKIP or LIMIT)."""
+    nodes = [v for v, kind in parse_query(text).variables.items() if kind == "node"]
+    assume(nodes)
+    v = draw(st.sampled_from(nodes))
+    items = [f"{t.format(v)} AS c{i}" for i, t in enumerate(templates)]
+    distinct = "DISTINCT " if draw(st.booleans()) else ""
+    tail = draw(st.sampled_from(["", "", " ORDER BY c0", " ORDER BY c0 DESC LIMIT 2", " SKIP 1"]))
+    text += f" RETURN {distinct}{', '.join(items[::-1] if reverse else items)}{tail}"
+    return text, not distinct and not tail and not any("count" in t for t in templates)
+
+
+@given(g=graphs(), first=st.one_of(BROAD_QUERIES, queries()),
+       second=st.one_of(BROAD_QUERIES, queries()), data=st.data(), all_rows=st.booleans(),
+       limit=st.sampled_from([None, None, 0, 1, 3]))
+@settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+def test_union_against_its_parts(g, first, second, data, all_rows, limit):
+    # UNION ALL gives the rows of each query in turn, with the columns in the order of the
+    # first query's, and UNION the first of each set of equal rows
+    templates = data.draw(st.lists(st.sampled_from(_UNION_ITEMS), min_size=1, max_size=2))
+    first, first_plain = _union_part(data.draw, first, templates, False)
+    second, second_plain = _union_part(data.draw, second, templates, True)
+    params = {"k": 1}
+    rows = g.match(first, params=params).rows()
+    rows += [row[::-1] for row in g.match(second, params=params).rows()]
+    if not all_rows:
+        rows = list(dict.fromkeys(rows))
+    text = f"{first} UNION {'ALL ' if all_rows else ''}{second}"
+    query = parse_query(text)
+    for engine in ("rust", "python"):
+        projection = make_projection(query, make_matcher(query, text, g._graph, params,
+                                                         engine=engine))
+        assert list(zip(*projection.table(None, False)[0])) == rows, (text, engine)
+        assert projection.count()[0] == len(rows), (text, engine)
+    # with UNION ALL, limit= is passed to each query, where it stops the search before the
+    # aggregation and ORDER BY
+    if limit is not None and (not all_rows or first_plain and second_plain):
+        assert g.match(text, params=params, limit=limit).rows() == rows[:limit], text
 
 
 _CELLS = st.one_of(
