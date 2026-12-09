@@ -14,11 +14,12 @@ from edgecase import context as _context
 from edgecase import vectors as _vectors
 from edgecase.context import Context
 from edgecase.cypher import (
-    Matcher,
-    Projection,
+    branches,
     cypher_error,
     labels_of,
     line_column,
+    make_matcher,
+    make_projection,
     parse_query,
     schema_problems,
 )
@@ -34660,10 +34661,10 @@ class Graph:
     def _matcher(
         self, query: Any, params: Any, label_key: Any, distinct_nodes: bool, strict: bool
     ):
-        """Parse `query` and make its `Matcher`, after checking the arguments the query methods
-        share. Then check the labels, types and properties it names against the graph: each one
-        the graph doesn't have is a `CypherSchemaWarning`, or with `strict`, all of them make
-        one `CypherSchemaError`."""
+        """Parse `query` and make its matcher (see `make_matcher()`), after checking the
+        arguments the query methods share. Then check the labels, types and properties it
+        names against the graph: each one the graph doesn't have is a `CypherSchemaWarning`,
+        or with `strict`, all of them make one `CypherSchemaError`."""
         if not isinstance(query, str):
             raise TypeError(f"query= must be a string of Cypher; got {type(query).__name__}")
         if params is not None and not isinstance(params, Mapping):
@@ -34675,7 +34676,7 @@ class Graph:
                 f"label_key= must be an attribute name or None; got {type(label_key).__name__}"
             )
         parsed = parse_query(query)
-        matcher = Matcher(
+        matcher = make_matcher(
             parsed,
             query,
             self._graph,
@@ -34752,7 +34753,7 @@ class Graph:
 
         The query is one or more `MATCH` clauses, each with an optional `WHERE`, and then an
         optional `RETURN`. `WITH` can split it into parts, each of which runs on the rows of
-        the one before:
+        the one before, and `UNION` can join several such queries into one table:
 
         - **Patterns:** nodes such as `(p:Person {born: 1964})` and relationships such as
           `-[r:ACTED_IN]->`, `<-[:KNOWS]-` or `--`. Several patterns can be listed with commas,
@@ -34819,6 +34820,12 @@ class Graph:
           people, for the rest of the query to go on from. Each expression that isn't a
           variable needs a name (`WITH p.name AS name`), and the next part sees only the
           columns `WITH` lists (`WITH *` lists every named variable).
+        - **`UNION`:** joins queries, each with its own clauses and variables, into one table,
+          so `MATCH (p:Person) RETURN p.name AS name UNION MATCH (m:Movie) RETURN m.title AS
+          name` lists people and movies in one column. `UNION` drops repeated rows and
+          `UNION ALL` keeps them (`UNION DISTINCT` is `UNION`), and a query uses one of them
+          throughout. The queries return the same columns, by name in any order, or without
+          `RETURN`, name the same variables.
         - **Patterns and subqueries in expressions:** a pattern is an expression too, which is
           true when the pattern has a match, so `WHERE (p)-[:DIRECTED]->()` keeps the people who
           directed something and `WHERE NOT (p)-->()` those with no outgoing relationships;
@@ -34829,7 +34836,8 @@ class Graph:
           `COUNT { (p)-->(m) WHERE m.released > 2000 }`, or a query that starts with `MATCH`,
           which may go on with `OPTIONAL MATCH`, `WITH` and `RETURN`, and end without a
           `RETURN` (but for `COLLECT`, whose `RETURN` has one column). They can go anywhere an
-          expression can: in `WHERE`, `RETURN`, `WITH`, `ORDER BY`, or inside each other.
+          expression can: in `WHERE`, `RETURN`, `WITH`, `ORDER BY`, or inside each other, and
+          the query in them can be a `UNION`.
 
         The query reads EdgeCase graphs the way `from_cypher()` writes them:
 
@@ -34909,6 +34917,14 @@ class Graph:
           `WITH` comes after its `ORDER BY`, `SKIP` and `LIMIT`, and sees only its columns. A
           variable that `WITH` doesn't list is gone from the next part, which can use its name
           for a new variable.
+        - **`UNION`:** the table has the rows of each query in turn, with the columns in the
+          order of the first query. `UNION` keeps the first of each set of equal rows,
+          comparing values as `RETURN DISTINCT` does, but where the queries give a column
+          values of different kinds (such as nodes in one and integers in another), a node
+          doesn't equal its ID. `ORDER BY`, `SKIP` and `LIMIT` belong to the query whose
+          `RETURN` they follow, as in Neo4j, so after the last `RETURN` they sort and cut that
+          query's rows, not the whole table. A column of integers in one query and floats in
+          another is `Float64`, and one of other different kinds holds any values.
         - **Patterns and subqueries:** a pattern or subquery in an expression reads the
           variables of the query around it (which keep their values there) and matches the
           rest anew for each row, so `COUNT { (p)-->(m) }` counts the neighbors of each `p`. A
@@ -34922,6 +34938,8 @@ class Graph:
           stop at the first match, and a variable-length relationship between two nodes that
           the query has bound, as in `WHERE (a)-[*]-(b)`, is searched as a shortest path, so it
           needs no upper bound. Each one runs once for each different set of values it reads.
+          Each query of a `UNION` inside reads only the variables it uses, and `COUNT { }`
+          and `COLLECT { }` count and list the rows of the union.
 
         Without `ORDER BY`, rows are sorted by the IDs of the named variables, in the order they
         first appear in the query (with `null` last), so the same query on the same graph always
@@ -34929,7 +34947,7 @@ class Graph:
         `RETURN DISTINCT` keeps each row at the place of its first match, and an aggregation
         puts each group at the place of its first row. After `WITH`, the rows follow the
         order of the rows of `WITH`, and for each of those, the IDs of the variables that the
-        part adds.
+        part adds. With `UNION`, each query's rows are in this order, one query after another.
 
         Parameters
         ----------
@@ -34949,7 +34967,9 @@ class Graph:
             applies before `ORDER BY`, `SKIP` and `LIMIT` in the query, which sort and slice the
             rows it found; it's a cap on the work, while the query's own `LIMIT` gives the top
             rows of the full result. After `WITH`, it applies to the last part only, so the
-            parts before it see every match.
+            parts before it see every match. With `UNION`, it counts the rows of the table:
+            with `UNION ALL`, each query searches for the rows still needed, and with `UNION`,
+            the table is cut after its repeated rows are dropped.
         use_labels
             If `True`, nodes show as their labels instead of IDs, in node columns and inside
             values such as `nodes(p)` or `[a, b]`. Edges have no labels, so relationships always
@@ -35004,12 +35024,13 @@ class Graph:
             `ORDER BY` or inside another, if a column beside an aggregation uses a variable that
             isn't a grouping key, if `WITH` lists an expression without a name, if a part uses
             a variable that the `WITH` before it doesn't list, if a pattern uses a column of
-            `WITH` that holds a value (and not a node or relationship), if the query ends with
-            `WITH`, if `SKIP` or `LIMIT` isn't a non-negative integer, if the percentile of
+            `WITH` that holds a value (and not a node or relationship), if the query (or a
+            query of a `UNION`) ends with `WITH`, if the queries of a `UNION` don't return the
+            same columns, if a query mixes `UNION` and `UNION ALL`, if `SKIP` or `LIMIT` isn't a non-negative integer, if the percentile of
             `percentileCont()` or `percentileDisc()` isn't a number from 0 to 1 or reads a
             variable, if `size()` or `length()` is given a pattern, if the query uses a
             variable that only a pattern or subquery in an expression defines, if `COLLECT { }`
-            doesn't end with a `RETURN` of one column, if a subquery in `ORDER BY` names a
+            (or each query of a `UNION` in it) doesn't end with a `RETURN` of one column, if a subquery in `ORDER BY` names a
             column of `RETURN` that isn't the variable of the same name, or if `limit=` isn't a
             non-negative integer.
         CypherSchemaError
@@ -35250,6 +35271,19 @@ class Graph:
         graph.match("MATCH (p:Person) WHERE NOT (p)-[:ACTED_IN]->() RETURN p.name")
         ```
 
+        `UNION` stacks the tables of queries that return the same columns, which line up by
+        name. Here, everyone who worked on The Matrix and what they did:
+
+        ```{python}
+        graph.match(
+            "MATCH (p)-[:ACTED_IN]->({title: 'The Matrix'}) "
+            "RETURN p.name AS name, 'acted' AS role "
+            "UNION "
+            "MATCH (p)-[:DIRECTED]->({title: 'The Matrix'}) "
+            "RETURN 'directed' AS role, p.name AS name"
+        )
+        ```
+
         A label, relationship type or property that the graph doesn't have isn't an error in
         Cypher, so a misspelled one quietly matches nothing. The query warns about each one
         with a `CypherSchemaWarning`, and `strict=True` makes them an error instead, which
@@ -35311,12 +35345,12 @@ class Graph:
         ):
             raise ValueError(f"limit= must be a non-negative integer or None; got {limit!r}")
         parsed, matcher = self._matcher(query, params, label_key, distinct_nodes, strict)
-        if parsed.returns is None and not parsed.variables:
+        if not parsed.columns:
             raise ValueError(
                 "the query names no variables, so match() would have no columns; name the "
                 "parts to return, as in MATCH (a)-->(b), or use count_matches()"
             )
-        projection = Projection(parsed, matcher)
+        projection = make_projection(parsed, matcher)
         cells, first = projection.table(limit, use_labels)
 
         node = pl.String if use_labels else pl.Int64
@@ -35378,8 +35412,8 @@ class Graph:
         graph that fit a pattern.
 
         The query is the same as for `match()` (see there for the supported Cypher and how it
-        reads the graph), except that it can't have a `RETURN` clause, since `select=` chooses
-        what to keep.
+        reads the graph), except that it can't have a `RETURN` clause (nor can any query of a
+        `UNION`), since `select=` chooses what to keep.
 
         A graph holds a selection of nodes or a selection of edges, never both, so `select=`
         names one kind:
@@ -35396,6 +35430,9 @@ class Graph:
           or relationships. `select=None` selects the nodes of the last part's matches, which
           include the nodes that `WITH` passes on, but not the ones that earlier parts matched
           and `WITH` dropped.
+        - With `UNION`, the matches are those of every query, which all name the same
+          variables. A variable that `select=` names must be a node (or path) in every query,
+          or a relationship in every query. `UNION` and `UNION ALL` select the same elements.
 
         A variable that an `OPTIONAL MATCH` left `null` selects nothing. Patterns and subqueries
         in expressions, as in `WHERE NOT (p)-->()`, only test the matches: the nodes they match
@@ -35443,8 +35480,9 @@ class Graph:
         ------
         ValueError
             If the query is invalid (as for `match()`) or has a `RETURN` clause; if `select=`
-            names a variable that the query doesn't bind or that holds a value, or mixes node
-            and relationship variables; or if `set_op=` is not `"union"`, `"replace"`, `"intersect"`, or
+            names a variable that the query doesn't bind or that holds a value, mixes node
+            and relationship variables, or names a variable that is a node in one query of a
+            `UNION` and a relationship in another; or if `set_op=` is not `"union"`, `"replace"`, `"intersect"`, or
             `"difference"`. The selection is left unchanged.
         CypherSchemaError
             With `strict=True`, if the query names a label, relationship type or property that
@@ -35575,29 +35613,39 @@ class Graph:
                 f"select= must be None, a variable name or a list of names; got {select!r}"
             )
         parsed, matcher = self._matcher(query, params, label_key, distinct_nodes, strict)
-        if parsed.returns is not None:
-            raise cypher_error(
-                query,
-                parsed.returns.pos,
-                "select_match() doesn't take RETURN; choose what to select with select=",
-            )
+        # the queries of a UNION, which all name the same variables, and their matchers
+        queries = branches(parsed)
+        matchers = getattr(matcher, "matchers", [matcher])
+        for part in queries:
+            if part.returns is not None:
+                raise cypher_error(
+                    query,
+                    part.returns.pos,
+                    "select_match() doesn't take RETURN; choose what to select with select=",
+                )
         if names is None:
             kind = "node"
         else:
             for name in names:
-                if name not in parsed.variables:
-                    known = ", ".join(map(repr, parsed.variables))
+                if name not in queries[0].variables:
+                    known = ", ".join(map(repr, queries[0].variables))
                     raise ValueError(
                         f"select= names {name!r}, which the query doesn't bind; "
                         + (f"its variables are {known}" if known else "it names no variables")
                     )
-                if parsed.variables[name] == "value":
+                if any(part.variables[name] == "value" for part in queries):
                     raise ValueError(
                         f"select= names {name!r}, which holds a value that WITH carries over, "
                         "not a node or relationship, so it has nothing to select"
                     )
+                if len({part.variables[name] in ("node", "path") for part in queries}) > 1:
+                    raise ValueError(
+                        f"select= names {name!r}, which is a node in one query of the UNION and "
+                        "a relationship in another, but a graph selects nodes or edges, not both"
+                    )
             kinds = {
-                "node" if parsed.variables[name] in ("node", "path") else "edge" for name in names
+                "node" if queries[0].variables[name] in ("node", "path") else "edge"
+                for name in names
             }
             if len(kinds) > 1:
                 raise ValueError(
@@ -35607,21 +35655,22 @@ class Graph:
             kind = kinds.pop()
 
         ids: set = set()
-        slots = list(matcher.plan.slots)
-        for row in matcher.rows():
-            if names is None:
-                ids.update(matcher.nodes_of(row))
-                continue
-            for name in names:
-                value = row[slots.index(name)]
-                if value is None:  # an OPTIONAL MATCH that found nothing
+        for part, part_matcher in zip(queries, matchers):
+            slots = list(part_matcher.plan.slots)
+            for row in part_matcher.rows():
+                if names is None:
+                    ids.update(part_matcher.nodes_of(row))
                     continue
-                if parsed.variables[name] == "relationships":
-                    ids.update(value)
-                elif parsed.variables[name] == "path":
-                    ids.update(value[0])
-                else:
-                    ids.add(value)
+                for name in names:
+                    value = row[slots.index(name)]
+                    if value is None:  # an OPTIONAL MATCH that found nothing
+                        continue
+                    if part.variables[name] == "relationships":
+                        ids.update(value)
+                    elif part.variables[name] == "path":
+                        ids.update(value[0])
+                    else:
+                        ids.add(value)
         if kind == "node":
             self._select("nodes", set_op, lambda: self._graph.select_nodes_by_id(sorted(ids)))
         else:
@@ -35673,7 +35722,9 @@ class Graph:
             Without `DISTINCT`, the columns of `RETURN` aren't computed, and with aggregation
             only the grouping keys are, so an expression that would raise an error in
             `match()` (such as `toLower()` of a number, or `sum()` of strings) doesn't raise
-            one here. The columns of `WITH` are always computed.
+            one here. The columns of `WITH` are always computed. With `UNION ALL`, the count
+            is the sum of the counts of the queries, and with `UNION`, the number of different
+            rows, so `UNION` computes every column to compare them.
         params
             Values for the `$name` parameters in the query, as a dict such as `{"year": 1999}`.
         distinct_nodes
@@ -35773,7 +35824,7 @@ class Graph:
         rules affect the counts of symmetric patterns.
         """
         parsed, matcher = self._matcher(query, params, label_key, distinct_nodes, strict)
-        n, first = Projection(parsed, matcher).count()
+        n, first = make_projection(parsed, matcher).count()
 
         if self._recording_depth == 0:
             extras = self._match_args(
