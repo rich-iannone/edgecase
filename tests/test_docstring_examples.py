@@ -202,8 +202,8 @@ def test_all_docstring_examples():
         print(f"Error: Could not find edgecase directory at {edgecase_dir}")
         sys.exit(1)
 
-    # Collect all Python files
-    python_files = list(edgecase_dir.rglob("*.py"))
+    # Collect all Python files, and the stubs that document the Rust classes
+    python_files = list(edgecase_dir.rglob("*.py")) + list(edgecase_dir.rglob("*.pyi"))
 
     print(f"Found {len(python_files)} Python files to scan")
     print("=" * 80)
