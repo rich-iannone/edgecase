@@ -210,6 +210,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 ![Set node attributes](../assets/graphs/set-node-attrs.light.svg){.lightbox fig-alt="Every node of a six-node graph carries a value x in a badge (A 3, B 5, C 2, D 4, E 6, F 1). The call names nodes B and F, outlined in the accent color; after it both read 7, while the other four nodes keep their values." width="100%"}
 ```
 
+### `set_node_vectors()` — Give nodes vectors
+
+<img src="set-node-vectors.light.svg" alt="Before: a matrix of four rows of two numbers each, 1 0.2, 0.8 0.6, 0.5 0.9 and 0.1 1, with the first row in the accent color. After set_node_vectors(), four people from A Christmas Carol in a row, Scrooge, Marley, Bob and Tim, each with one row of the matrix as its vector, in a pill below it. The rows go to the nodes in the order of their IDs, so the first row is Scrooge&#x27;s, and Scrooge is in the accent color." width="570">
+
+```markdown
+![Give nodes vectors](../assets/graphs/set-node-vectors.light.svg){.lightbox fig-alt="Before: a matrix of four rows of two numbers each, 1 0.2, 0.8 0.6, 0.5 0.9 and 0.1 1, with the first row in the accent color. After set_node_vectors(), four people from A Christmas Carol in a row, Scrooge, Marley, Bob and Tim, each with one row of the matrix as its vector, in a pill below it. The rows go to the nodes in the order of their IDs, so the first row is Scrooge's, and Scrooge is in the accent color." width="100%"}
+```
+
 ### `simplify()` — Simplify
 
 <img src="simplify.light.svg" alt="Before: a four-node cycle with a self-loop on B and a second, parallel edge between C and D, both in the accent color. After simplify(), the self-loop and the duplicate edge are gone, shown dashed, leaving a simple four-node cycle." width="570">
@@ -890,6 +898,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 ![Write the graph as prompt text](../assets/graphs/to-context.light.svg){.lightbox fig-alt="A directed graph of six people from A Christmas Carol, each with its number of relationships in its circle and each edge labeled with its relationship type: Scrooge 4, Bob 3, Fred 2, and Marley, Tim and Belle 1. to_context with a budget of 25 tokens writes the top-ranked people and the edges among them, as lines of triples: Bob WORKS_FOR Scrooge, Fred NEPHEW_OF Scrooge, Fred HELPS Bob and Marley HAUNTS Scrooge. Those four people and four edges are in the accent color; Tim and Belle, ranked last, are left out." width="100%"}
 ```
 
+### `vector_search()` — Search by vector
+
+<img src="vector-search.light.svg" alt="Four people from A Christmas Carol in a row, Scrooge, Marley, Bob and Tim, in the order of their two-number vectors&#x27; directions, each vector in a pill below its node. vector_search() from Tim, the query, drawn in a light accent stroke, with k equal to 2 returns a table of the two nodes whose vectors are nearest Tim&#x27;s by cosine similarity, best first: Bob at 0.918 and Marley at 0.677, both in the accent color. Tim himself is left out." width="570">
+
+```markdown
+![Search by vector](../assets/graphs/vector-search.light.svg){.lightbox fig-alt="Four people from A Christmas Carol in a row, Scrooge, Marley, Bob and Tim, in the order of their two-number vectors' directions, each vector in a pill below its node. vector_search() from Tim, the query, drawn in a light accent stroke, with k equal to 2 returns a table of the two nodes whose vectors are nearest Tim's by cosine similarity, best first: Bob at 0.918 and Marley at 0.677, both in the accent color. Tim himself is left out." width="100%"}
+```
+
 ## data
 
 ### `adjacency_matrix()` — Adjacency matrix
@@ -1122,6 +1138,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 
 ```markdown
 ![Node ids by edge id](../assets/graphs/get-node-ids-by-edge-id.light.svg){.lightbox fig-alt="The shared four-node graph with node ids in pills and edge ids on the edges. The queried edge 3, between B and C, is in the accent color, and so are its endpoints B and C with ids 2 and 3. The card returns the (source, target) pair (2, 3)." width="100%"}
+```
+
+### `get_node_vectors()` — Get node vectors
+
+<img src="get-node-vectors.light.svg" alt="Four people from A Christmas Carol in a row, Scrooge, Marley, Bob and Tim, each with a two-number vector in a pill below it, except Marley, who has none and is faded. get_node_vectors() returns a table with the columns id, label and embedding, one row for each node with a vector, in ID order: 1 Scrooge [1, 0.2], 3 Bob [0.5, 0.9] and 4 Tim [0.1, 1]. Marley is left out." width="570">
+
+```markdown
+![Get node vectors](../assets/graphs/get-node-vectors.light.svg){.lightbox fig-alt="Four people from A Christmas Carol in a row, Scrooge, Marley, Bob and Tim, each with a two-number vector in a pill below it, except Marley, who has none and is faded. get_node_vectors() returns a table with the columns id, label and embedding, one row for each node with a vector, in ID order: 1 Scrooge [1, 0.2], 3 Bob [0.5, 0.9] and 4 Tim [0.1, 1]. Marley is left out." width="100%"}
 ```
 
 ### `has_edge()` — Has edge
@@ -2980,6 +3004,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 
 ```markdown
 ![Adamic-Adar index](../assets/graphs/adamic-adar-index.light.svg){.lightbox fig-alt="Nodes B and E are outlined in the accent color with their shared neighbors C and D filled in accent; badges give C degree 3 and D degree 2. The card sums 1 over the log of each degree, 0.910 + 1.443, for an Adamic-Adar index of 2.353." width="100%"}
+```
+
+### `add_knn_edges()` — Join the nearest nodes
+
+<img src="add-knn-edges.light.svg" alt="Before: four people from A Christmas Carol in a row, Scrooge, Marley, Bob and Tim, each with a two-number vector in a pill below it, and one edge, joining Bob and Tim. After add_knn_edges() with k equal to 1, each person is joined to the one whose vector is nearest by cosine similarity, and each new edge, in the accent color, has that similarity as its weight: Scrooge and Marley 0.90, and Marley and Bob 0.91. Bob and Tim are each other&#x27;s nearest, but they&#x27;re already joined, so they get no second edge." width="570">
+
+```markdown
+![Join the nearest nodes](../assets/graphs/add-knn-edges.light.svg){.lightbox fig-alt="Before: four people from A Christmas Carol in a row, Scrooge, Marley, Bob and Tim, each with a two-number vector in a pill below it, and one edge, joining Bob and Tim. After add_knn_edges() with k equal to 1, each person is joined to the one whose vector is nearest by cosine similarity, and each new edge, in the accent color, has that similarity as its weight: Scrooge and Marley 0.90, and Marley and Bob 0.91. Bob and Tim are each other's nearest, but they're already joined, so they get no second edge." width="100%"}
 ```
 
 ### `canonical_labeling()` — Canonical labeling
