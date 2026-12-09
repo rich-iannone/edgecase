@@ -341,7 +341,9 @@ that use edge weights, or for path computations over a whole graph, see
 - `IS NULL`, `IS NOT NULL`, and `IN [...]` (or `IN $list`),
 - string tests with `STARTS WITH`, `ENDS WITH`, `CONTAINS`, and `=~`, a regular expression that
   must match the whole string,
-- label tests such as `n:Person` or `n:A|B`, and
+- label tests such as `n:Person` or `n:A|B`,
+- patterns such as `(p)-[:DIRECTED]->()`, which are true when they have a match (see
+  [Patterns and subqueries in expressions](#patterns-and-subqueries-in-expressions) below), and
 - functions such as `size()`, `toLower()`, and `exists()` (see [Functions](#functions) below).
 
 Literals can be numbers, strings, `true`, `false`, `null`, or lists. This finds the roles in which
@@ -558,6 +560,71 @@ movies.match(
 )
 ```
 
+A pattern in `WHERE`, the subject of the next section, says the same in fewer words.
+
+### Patterns and subqueries in expressions
+
+A pattern is also an expression, which is true when the pattern has a match. With `NOT`, it finds
+the people who never acted:
+
+```{python}
+movies.match("MATCH (p:Person) WHERE NOT (p)-[:ACTED_IN]->() RETURN p.name")
+```
+
+For each row, the pattern starts from that row's `p` and matches the rest anew. A new variable in
+it, as `m` would be in `(p)-[:ACTED_IN]->(m)`, is defined only inside the pattern, so `RETURN`
+can't use it. `exists((p)-[:ACTED_IN]->())` means the same as the bare pattern.
+
+Three subqueries go further. Each holds, in braces, one or more patterns with an optional `WHERE`:
+
+- `EXISTS { ... }` is true when there's a match,
+- `COUNT { ... }` counts the matches, and
+- `COLLECT { ... }` lists the values of a column, one for each match.
+
+They work wherever an expression does. Here, for each actor, the number of roles, the films since
+2005, and whether they know anyone (in either direction):
+
+```{python}
+movies.match(
+    "MATCH (p:Person) WHERE (p)-[:ACTED_IN]->() "
+    "RETURN p.name AS name, "
+    "COUNT { (p)-[:ACTED_IN]->() } AS roles, "
+    "COLLECT { MATCH (p)-[:ACTED_IN]->(m) WHERE m.released > 2005 RETURN m.title } AS recent, "
+    "EXISTS { (p)-[:KNOWS]-() } AS knows "
+    "ORDER BY roles DESC, name"
+)
+```
+
+The braces can also hold a query that starts with `MATCH`, goes on with `OPTIONAL MATCH`, `WITH`,
+and `WHERE` if need be, and may end with a `RETURN`. `COLLECT` needs that `RETURN`, with one
+column, whose values it lists. `COUNT` counts the rows of the `RETURN`, which makes
+`RETURN DISTINCT` the way to count different nodes rather than matches.
+Each costar of Keanu Reeves's, for instance, gives a match for each film they share:
+
+```{python}
+movies.match(
+    "MATCH (p:Person) WHERE (p)-[:ACTED_IN]->() "
+    "RETURN p.name AS name, "
+    "COUNT { (p)-[:ACTED_IN]->()<-[:ACTED_IN]-(other) } AS pairings, "
+    "COUNT { MATCH (p)-[:ACTED_IN]->()<-[:ACTED_IN]-(other) RETURN DISTINCT other } AS costars "
+    "ORDER BY costars DESC, name"
+)
+```
+
+A few rules apply:
+
+- A pattern that uses a variable holding `null`, such as one that `OPTIONAL MATCH` left empty,
+  matches nothing, so it's false, `COUNT` gives 0, and `COLLECT` gives an empty list.
+- A pattern is true or false, not a list of paths, so `size((p)-->())` raises an error that
+  suggests `COUNT { (p)-->() }`.
+- The relationships inside may be the same edges as those outside: the edges must differ only
+  within each clause.
+- In `ORDER BY`, a subquery reads the query's variables, not the columns of `RETURN`.
+- Each pattern or subquery runs once for each different set of values it reads from the rows,
+  and `EXISTS` stops at the first match. A variable-length pattern between two nodes the query
+  has already bound, such as `WHERE (a)-[:KNOWS*]-(b)`, is searched as a shortest path, so it
+  needs no upper bound.
+
 ## Working with the table
 
 The result of `match()` is an ordinary Polars DataFrame, so anything that Cypher can't express is
@@ -716,7 +783,6 @@ The common cases, and what to use instead:
 | `CREATE`, `MERGE`, `SET`, `DELETE`, `REMOVE` | `from_cypher()` to build a graph, and `select_match()` followed by the `_ws` methods to change one |
 | arithmetic, such as `m.released - p.born` | compute in Polars on the `match()` table |
 | `CASE`, list comprehensions, and functions not listed [above](#functions) | compute in Polars |
-| pattern predicates, such as `WHERE NOT (p)-->()` | `OPTIONAL MATCH` with `WITH ... WHERE count(...) = 0`, as shown above |
 | `UNION` | run two queries and use `pl.concat()` |
 | `UNWIND`, `CALL`, and procedures | Python code around the query, or EdgeCase's own methods |
 
