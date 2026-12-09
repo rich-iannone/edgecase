@@ -259,8 +259,9 @@ class TestErrors:
     @pytest.mark.parametrize(
         "kwargs, error, match",
         [
-            ({"method": "vector"}, ValueError, "'normalized' or 'fuzzy'"),
-            ({"threshold": 0.9}, ValueError, "method='fuzzy' only"),
+            ({"method": "semantic"}, ValueError, "'normalized', 'fuzzy' or 'vector'"),
+            ({"method": "vector"}, ValueError, "pass by= the attribute"),
+            ({"threshold": 0.9}, ValueError, "method='fuzzy' or 'vector' only"),
             ({"method": "fuzzy", "threshold": 0}, ValueError, "greater than 0"),
             ({"method": "fuzzy", "threshold": 1.5}, ValueError, "at most 1"),
             ({"method": "fuzzy", "threshold": "high"}, ValueError, "at most 1"),
