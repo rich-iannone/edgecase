@@ -13,6 +13,7 @@ from edgecase import vectors as _vectors
 from edgecase.context import Context
 from edgecase.cypher import Matcher, Projection, cypher_error, labels_of, parse_query
 from edgecase.errors import EdgeNotFoundError, NodeNotFoundError
+from edgecase.retrieval import Retrieval
 from edgecase.steps import (
     KIND_ANNOTATE,
     KIND_BUILD_EDGES,
@@ -35928,6 +35929,22 @@ class Graph:
         print(prompt)
         ```
         """
+        return self._write_context(
+            format, max_tokens, node_attrs, edge_attrs, rank_by, count_tokens
+        )
+
+    def _write_context(
+        self,
+        format: str,
+        max_tokens: Optional[int],
+        node_attrs: Union[str, list[str], None],
+        edge_attrs: Union[str, list[str], None],
+        rank_by: str,
+        count_tokens: Optional[Callable[[str], int]],
+        order: Optional[tuple[list[int], list[int]]] = None,
+    ) -> Context:
+        """`to_context()`, or with `order=` (every node ID and every edge ID, in the order to
+        write them) in that order instead of by rank, as `Retrieval.to_context()` writes it."""
         if not isinstance(format, str) or format not in _context.FORMATS:
             raise ValueError(
                 f"format= must be one of {', '.join(map(repr, _context.FORMATS))}; got {format!r}"
@@ -36008,10 +36025,13 @@ class Graph:
             found = nodes[node_id].label
             return str(found) if found else str(node_id)
 
-        ranked = sorted(
-            node_ids,
-            key=lambda n: (n not in rank, -rank[n] if n in rank else 0, n),
-        )
+        if order is None:
+            ranked = sorted(
+                node_ids,
+                key=lambda n: (n not in rank, -rank[n] if n in rank else 0, n),
+            )
+        else:
+            ranked = list(order[0])
         entities = [
             _context.Entity(
                 node_id,
@@ -36038,8 +36058,14 @@ class Graph:
                     props,
                 )
             )
-        # By the sum of the ends' ranks (a missing rank counting as 0), then by ID
-        relationships.sort(key=lambda r: (-(rank.get(r.source, 0) + rank.get(r.target, 0)), r.id))
+        if order is None:
+            # By the sum of the ends' ranks (a missing rank counting as 0), then by ID
+            relationships.sort(
+                key=lambda r: (-(rank.get(r.source, 0) + rank.get(r.target, 0)), r.id)
+            )
+        else:
+            place = {edge_id: i for i, edge_id in enumerate(order[1])}
+            relationships.sort(key=lambda r: place[r.id])
         return _context.build(
             entities,
             relationships,
@@ -36054,6 +36080,18 @@ class Graph:
     # ========================================
     # Vectors
     # ========================================
+
+    def _of_types(self, node_ids: list[int], types: Union[str, list[str]]) -> list[int]:
+        """The nodes of `node_ids` whose `type` attribute is one of `types` (or, for a node with a
+        list of types, includes one)."""
+        wanted = {types} if isinstance(types, str) else set(types)
+        kept = []
+        for node_id in node_ids:
+            kind = (self.get_node(node_id).attributes or {}).get("type")
+            kinds = set(kind) if isinstance(kind, (list, tuple)) else {kind}
+            if kinds & wanted:
+                kept.append(node_id)
+        return kept
 
     def set_node_vectors(
         self,
@@ -36462,16 +36500,9 @@ class Graph:
             candidates = sorted({self._resolve_node_id(node) for node in nodes})
             given = len(candidates)
         if types is not None:
-            wanted = {types} if isinstance(types, str) else set(types)
-            of_type = []
             if candidates is None:
                 candidates = sorted(self.get_node_ids(limit=None))
-            for node_id in candidates:
-                kind = (self.get_node(node_id).attributes or {}).get("type")
-                kinds = set(kind) if isinstance(kind, (list, tuple)) else {kind}
-                if kinds & wanted:
-                    of_type.append(node_id)
-            candidates = of_type
+            candidates = self._of_types(candidates, types)
         if candidates is None:
             ids, vectors = self._node_vectors(name)
         else:
@@ -36702,6 +36733,728 @@ class Graph:
                 f"nodes.",
             )
         return self
+
+    # ========================================
+    # Retrieval
+    # ========================================
+
+    def find_nodes(
+        self,
+        text: str,
+        by: str = "label",
+        method: str = "contains",
+        k: Optional[int] = 10,
+        threshold: Optional[float] = None,
+        types: Union[str, list[str], None] = None,
+    ) -> pl.DataFrame:
+        """
+        Find the nodes whose label or text attribute matches some text.
+
+        ![Find nodes by name](../assets/graphs/find-nodes.light.svg){.lightbox fig-alt="Four nodes from A Christmas Carol: Ebenezer Scrooge, the firm of Scrooge & Marley, and Jacob Marley in a row, joined to the firm in the middle, and Bob Cratchit below the firm, also joined to it. find_nodes() with the text marley returns a table of the two nodes whose labels contain it, best first, both in the accent color: Jacob Marley at 0.500 and Scrooge & Marley at 0.375. The score is the share of the label that the text covers." width="100%"}
+
+        A question names the things it's about, and the nodes with those names are where an
+        answer starts. `find_nodes()` finds them by their labels, or by a text attribute with
+        `by=`, and returns them as `vector_search()` does, best first, so they can go straight
+        to `retrieve()` as its seeds. It needs no embeddings, so it suits names, which
+        embeddings place poorly, and is the other half of hybrid search, with
+        `vector_search()`.
+
+        The text and the values are compared normalized, as `find_duplicate_nodes()` compares
+        them: in Unicode's compatibility form, case-folded and with runs of whitespace as one
+        space. The `method=` decides what matches:
+
+        - `"contains"` (the default): the value contains the text, as `"scrooge"` is in
+          `"Ebenezer Scrooge"`. The score is the share of the value the text covers, so an
+          exact match scores 1 and comes first.
+        - `"exact"`: the value is the text. Every match scores 1.
+        - `"fuzzy"`: the value is within a few edits of the text: its Levenshtein ratio, `1 -
+          d / n` for `d` edits (insertions, deletions and substitutions of characters) and `n`
+          the longer length, is at least `threshold=`, 0.85 by default. That allows a typo in
+          seven characters, two in fourteen. The comparisons run in parallel in Rust.
+
+        A node with a list of values in `by=` matches with its best, and nodes without a value
+        are skipped. Ties go by node ID. The graph is not modified.
+
+        Parameters
+        ----------
+        text
+            The text to find, such as a name from a question.
+        by
+            What to match: `"label"` (the default), or the name of a node attribute with text
+            (a string, or a list of strings).
+        method
+            `"contains"` (the default), `"exact"` or `"fuzzy"`.
+        k
+            How many nodes to return. Default is `10`; `None` returns every match.
+        threshold
+            With `"fuzzy"`, the lowest Levenshtein ratio that matches, greater than 0 and at
+            most 1. Default is `None`, for 0.85.
+        types
+            Only search the nodes whose `type` attribute is one of these (or, for a node with a
+            list of types, includes one). Default is `None`, for every type.
+
+        Returns
+        -------
+        pl.DataFrame
+            The matching nodes, best first, with their `id`, `label` and `score`.
+
+        Raises
+        ------
+        ValueError
+            If the text is empty or only whitespace, `method=` isn't one of the three, `k=`
+            isn't a positive integer or `None`, or `threshold=` is given without `"fuzzy"` or
+            is out of range.
+        TypeError
+            If the text or `by=` isn't a string, or a node's value of `by=` isn't text.
+
+        See Also
+        --------
+        vector_search : Find the nodes whose vectors are nearest a query.
+        retrieve : Gather the part of the graph around the nodes found.
+        find_duplicate_nodes : Find the nodes that name the same thing.
+
+        Examples
+        --------
+        Some of the people of *A Christmas Carol*, with their full names as labels and a
+        description of each:
+
+        ```{python}
+        import edgecase as ec
+
+        carol = ec.Graph().add_nodes(
+            [
+                ("Ebenezer Scrooge", {"description": "A miser who scorns Christmas"}),
+                ("Jacob Marley", {"description": "Scrooge's late partner, in chains"}),
+                ("Bob Cratchit", {"description": "Scrooge's clerk"}),
+                ("Tiny Tim", {"description": "Bob's youngest son"}),
+                ("Fred", {"description": "Scrooge's nephew"}),
+                ("Fan", {"description": "Scrooge's sister, Fred's mother"}),
+            ]
+        )
+        carol.find_nodes("scrooge")
+        ```
+
+        A question about "Scrooge" finds Ebenezer Scrooge, though the label is longer. Searching
+        the descriptions finds everyone they say is related to him, the shortest (and so the
+        most about him) first:
+
+        ```{python}
+        carol.find_nodes("scrooge's", by="description")
+        ```
+
+        Names in a question are often misspelled, and `"fuzzy"` allows for it:
+
+        ```{python}
+        carol.find_nodes("Bob Crachit", method="fuzzy")
+        ```
+
+        ### Hybrid search
+
+        Names and embeddings find different things, and many GraphRAG systems search with both
+        and keep what either finds. Here the made-up embeddings say how much each person is
+        about money and about family, and a question about "Fred and his family" finds Fred by
+        name and, by embedding, the people most about family:
+
+        ```{python}
+        import polars as pl
+
+        carol.set_node_vectors(
+            "embedding",
+            [[0.9, 0.1], [0.8, 0.0], [0.4, 0.8], [0.1, 1.0], [0.3, 0.9], [0.2, 0.8]],
+        )
+        by_name = carol.find_nodes("fred")
+        by_meaning = carol.vector_search([0.1, 1.0], "embedding", k=3)
+        pl.concat([by_name, by_meaning]).unique("id", keep="first", maintain_order=True)
+        ```
+        """
+        if not isinstance(text, str):
+            raise TypeError(f"find_nodes() finds text; got {type(text).__name__}")
+        if not isinstance(by, str):
+            raise TypeError(f"by= must be 'label' or an attribute name; got {type(by).__name__}")
+        if not isinstance(method, str) or method not in ("contains", "exact", "fuzzy"):
+            raise ValueError(f"method= must be 'contains', 'exact' or 'fuzzy'; got {method!r}")
+        if k is not None and (isinstance(k, bool) or not isinstance(k, int) or k < 1):
+            raise ValueError(f"k= must be a positive integer or None; got {k!r}")
+        if method != "fuzzy" and threshold is not None:
+            raise ValueError("threshold= applies to method='fuzzy' only")
+        limit = 0.85 if threshold is None else threshold
+        if not _is_number(limit) or not 0 < limit <= 1:
+            raise ValueError(f"threshold= must be greater than 0 and at most 1; got {threshold!r}")
+        query = _normalize_text(text)
+        if not query:
+            raise ValueError(f"find_nodes() needs text to find; got {text!r}")
+
+        node_ids = sorted(self.get_node_ids(limit=None))
+        if types is not None:
+            node_ids = self._of_types(node_ids, types)
+        # Each value to compare, normalized, and the node it's from
+        owners: list[int] = []
+        values: list[str] = []
+        for node_id in node_ids:
+            node = self.get_node(node_id)
+            found = node.label if by == "label" else (node.attributes or {}).get(by)
+            if found is None:
+                continue
+            for item in found if isinstance(found, (list, tuple)) else [found]:
+                if item is None:
+                    continue
+                if not isinstance(item, str):
+                    raise TypeError(
+                        f"find_nodes() matches text; node {self._node_label(node_id)!r} has "
+                        f"{by}={found!r}"
+                    )
+                normal = _normalize_text(item)
+                if normal:
+                    owners.append(node_id)
+                    values.append(normal)
+
+        if method == "fuzzy":
+            matches = [
+                (owners[i], score) for i, score in rust.string_scores(query, values, float(limit))
+            ]
+        elif method == "exact":
+            matches = [(owner, 1.0) for owner, value in zip(owners, values) if value == query]
+        else:
+            matches = [
+                (owner, len(query) / len(value))
+                for owner, value in zip(owners, values)
+                if query in value
+            ]
+        best: dict[int, float] = {}
+        for owner, score in matches:
+            best[owner] = max(best.get(owner, score), score)
+        ranked = sorted(best.items(), key=lambda item: (-item[1], item[0]))[:k]
+
+        found_ids = [node_id for node_id, _ in ranked]
+        if self._recording_depth == 0:
+            args = [repr(text)]
+            if by != "label":
+                args.append(f"by={by!r}")
+            if method != "contains":
+                args.append(f"method={method!r}")
+            if k != 10:
+                args.append(f"k={k!r}")
+            if threshold is not None and threshold != 0.85:
+                args.append(f"threshold={threshold!r}")
+            if types is not None:
+                args.append(f"types={types!r}")
+            shown = [self._node_label(i) for i in found_ids]
+            n = len(shown)
+            self._record_step(
+                KIND_QUERY,
+                "find_nodes",
+                f"G.find_nodes({', '.join(args)})",
+                delta=StepDelta(
+                    nodes_selected=shown,
+                    metric_values={label: score for label, (_, score) in zip(shown, ranked)},
+                ),
+                narration=f"find_nodes() found {n} node{'' if n == 1 else 's'} matching {text!r}.",
+            )
+        return pl.DataFrame(
+            [
+                pl.Series("id", found_ids, dtype=pl.Int64),
+                pl.Series("label", [self.get_label_from_id(i) for i in found_ids], dtype=pl.String),
+                pl.Series("score", [score for _, score in ranked], dtype=pl.Float64),
+            ]
+        )
+
+    def _seed_scores(self, seeds: Any) -> list[tuple[int, float]]:
+        """`retrieve()`'s seeds as `(ID, score)`, best first, ties in the order given."""
+        if isinstance(seeds, pl.DataFrame):
+            if "id" not in seeds.columns:
+                raise ValueError(
+                    "a table of seeds needs an 'id' column, as vector_search() and find_nodes() "
+                    "return"
+                )
+            ids = seeds["id"].to_list()
+            scores = seeds["score"].to_list() if "score" in seeds.columns else [1.0] * len(ids)
+            pairs = list(zip(ids, scores))
+        elif isinstance(seeds, Mapping):
+            pairs = list(seeds.items())
+        elif isinstance(seeds, (str, int)) and not isinstance(seeds, bool):
+            pairs = [(seeds, 1.0)]
+        elif isinstance(seeds, (list, tuple)):
+            pairs = [(seed, 1.0) for seed in seeds]
+        else:
+            raise TypeError(
+                f"seeds must be a node, a list of nodes, a dict of nodes to scores or a table "
+                f"with an 'id' column; got {type(seeds).__name__}"
+            )
+        best: dict[int, float] = {}
+        for node, score in pairs:
+            node_id = self._resolve_node_id(node)
+            if not _is_number(score) or math.isnan(score) or score < 0:
+                raise ValueError(
+                    f"seed scores must be non-negative numbers; {self._node_label(node_id)!r} "
+                    f"has {score!r}"
+                )
+            best[node_id] = max(best.get(node_id, 0.0), float(score))
+        if not best:
+            raise ValueError("retrieve() needs at least one seed")
+        place = {node_id: i for i, node_id in enumerate(best)}
+        return sorted(best.items(), key=lambda item: (-item[1], place[item[0]]))
+
+    def _community_scores(
+        self, seeded: list[tuple[int, float]], level: Optional[int]
+    ) -> dict[int, tuple[float, str]]:
+        """For `retrieve(method="community")`: the seeds and the other members of their
+        communities, each with its community's share of the seed scores, and its reason."""
+        name = "community" if level is None else "communities"
+        community: dict[int, Any] = {}
+        for node_id in self.get_node_ids(limit=None):
+            found = (self.get_node(node_id).attributes or {}).get(name)
+            if level is not None:
+                # A node whose hierarchy stops above the level is in its finest community
+                if isinstance(found, list) and found:
+                    found = found[min(level, len(found) - 1)]
+                else:
+                    found = None
+            if found is not None:
+                community[node_id] = found
+        if not community:
+            raise ValueError(
+                f"method='community' needs the communities in the nodes' {name!r} attribute, "
+                f"which cmty_leiden_hierarchical() stores"
+            )
+        total = sum(score for _, score in seeded)
+
+        def share_of(score: float) -> float:
+            return score / total if total > 0 else 1 / len(seeded)
+
+        share: dict[Any, float] = {}
+        for node_id, score in seeded:
+            if node_id in community:
+                share[community[node_id]] = share.get(community[node_id], 0.0) + share_of(score)
+        scored: dict[int, tuple[float, str]] = {}
+        for node_id, score in seeded:
+            own = share[community[node_id]] if node_id in community else share_of(score)
+            scored[node_id] = (own, "seed")
+        for node_id in sorted(community):
+            if node_id not in scored and community[node_id] in share:
+                scored[node_id] = (share[community[node_id]], f"community {community[node_id]}")
+        return scored
+
+    def retrieve(
+        self,
+        seeds: Any,
+        method: str = "khop",
+        max_nodes: Optional[int] = 50,
+        max_edges: Optional[int] = None,
+        hops: Optional[int] = None,
+        damping: Optional[float] = None,
+        cost: Optional[float] = None,
+        level: Optional[int] = None,
+        rels: Union[str, list[str], None] = None,
+        mode: str = "all",
+        weight: Optional[str] = None,
+    ) -> Retrieval:
+        """
+        Gather the part of the graph around some nodes, for a language model's prompt.
+
+        ![Gather the graph around some nodes](../assets/graphs/retrieve.light.svg){.lightbox fig-alt="Six people from A Christmas Carol: Tim, Bob and Scrooge in a row, then Marley and Fred, both joined to Scrooge, and Belle, joined to Marley. retrieve() from Bob, the seed, drawn in a light accent stroke, with a budget of four nodes, gathers the nodes within two hops of him and keeps the best four: Bob, then Scrooge and Tim, one hop away, then Marley, two hops away. They and the edges among them are in the accent color, and the table ranks them with their scores and reasons: Bob 1 seed, Scrooge 0.5 1 hop, Tim 0.5 1 hop, Marley 0.33 2 hops. Fred, also two hops away but with fewer relationships than Marley, is left out, and Belle is three hops away." width="100%"}
+
+        Retrieval-augmented generation answers a question with what's known about it in the
+        prompt. With a graph, that's the nodes the question is about (the seeds, found with
+        `vector_search()` or `find_nodes()`) and what the graph says around them. `retrieve()`
+        gathers that part of the graph, ranked, within a budget of `max_nodes=` and
+        `max_edges=`, in one of the ways GraphRAG systems do. The `method=` decides how:
+
+        - `"khop"` (the default): the nodes within `hops=` edges of the seeds (2 by default),
+          the nearest first and then the most connected, as LightRAG gathers them. Each scores
+          `1 / (1 + d)` at `d` edges from the nearest seed.
+        - `"ppr"`: the nodes a random walk from the seeds visits most, by personalized
+          PageRank, as HippoRAG ranks them. The walk restarts at a seed with probability `1 -
+          damping=` (`damping=` is 0.85 by default), at each seed in proportion to its score,
+          and follows the edges in proportion to their `weight=`, when that's given. The score
+          is the PageRank.
+        - `"pcst"`: a prize-collecting Steiner tree on the seeds, as G-Retriever builds them.
+          Each seed's prize is its score over the best seed's, each edge costs `cost=` (0.25 by
+          default), and the tree grows from the best seed by the path to the seed whose prize
+          most exceeds its cost, until no seed is worth its path. So it joins the seeds that
+          are near each other and leaves out the rest. The score is the prize (0 for the nodes
+          that join seeds).
+        - `"paths"`: a shortest path between each pair of seeds, for questions about how
+          things are connected. The score is the share of the paths through the node.
+        - `"community"`: the members of the seeds' communities, from
+          `cmty_leiden_hierarchical()`, at `level=` (its finest communities by default), as
+          GraphRAG's local search takes in the communities of the entities it found. The score
+          is the community's share of the seed scores.
+
+        The seeds can be a node, a list of nodes (each scoring 1), a dict of nodes to scores,
+        or a table with an `id` column and, optionally, a `score` column, such as the ones
+        `vector_search()` and `find_nodes()` return.
+
+        Nodes are ranked by score, ties going to the seeds (the best first), then to the nodes
+        with more relationships (counted as `to_context()` counts them), then by ID, and the
+        top `max_nodes=` are kept. `"pcst"` ranks the nodes in the order the tree grew and
+        `"paths"` puts the seeds first and then the nodes of each path, the shortest first:
+        both keep whole paths, the ones that fit, so the nodes kept stay joined. `"khop"`,
+        `"ppr"` and `"community"` keep every edge among the nodes kept, and `"pcst"` and
+        `"paths"` the edges of their paths. The edges are ranked by the sum of their ends'
+        relationships in the whole graph (GraphRAG's combined degree), or by `weight=`, and the
+        top `max_edges=` are kept.
+
+        On a directed graph the walks follow the edges either way, or with `mode=` only out or
+        in, and `rels=` keeps them to the edges with these relationship types in `rel`. The
+        graph is not modified.
+
+        Parameters
+        ----------
+        seeds
+            The nodes to start from: a node, a list of nodes, a dict of nodes to scores (at
+            least 0), or a table with an `id` column and, optionally, `score`.
+        method
+            `"khop"` (the default), `"ppr"`, `"pcst"`, `"paths"` or `"community"`.
+        max_nodes
+            The most nodes to keep. Default is `50`; `None` keeps them all.
+        max_edges
+            The most edges to keep. Default is `None`, for every edge among the nodes kept.
+        hops
+            With `"khop"`, how many edges from the seeds to go. Default is `None`, for 2.
+        damping
+            With `"ppr"`, the chance at each step that the walk goes on rather than restarting
+            at a seed, at least 0 and less than 1. Default is `None`, for 0.85.
+        cost
+            With `"pcst"`, what each edge costs, against the prizes of at most 1. Default is
+            `None`, for 0.25, so the best seed reaches up to three edges for another of the same
+            score.
+        level
+            With `"community"`, the level of the communities, 0 being the coarsest. A node
+            whose communities stop above it is in its finest. Default is `None`, for the finest.
+        rels
+            Only follow the edges whose `rel` attribute is one of these (or, for an edge with a
+            list, includes one), and only keep those edges. Default is `None`, for every edge.
+        mode
+            On a directed graph, which edges the walks follow: `"all"` (the default), `"out"`
+            or `"in"`.
+        weight
+            An edge attribute with numbers (or `"weight"`, the edge weight): the strengths of
+            the relationships, which `"ppr"` follows in proportion and which rank the edges.
+            Default is `None`, which walks every edge alike and ranks them by combined degree.
+
+        Returns
+        -------
+        Retrieval
+            The nodes and edges gathered, as a `graph`, and as `nodes` and `edges` tables,
+            ranked, with what the budget left out in `dropped_nodes` and `dropped_edges`. Its
+            `to_context()` writes it as text for the prompt, in that order.
+
+        Raises
+        ------
+        ValueError
+            If `method=` or `mode=` isn't one of its choices, a parameter is given for another
+            method or is out of range, a seed's score is negative, no seed scores above 0 with
+            `"ppr"` or `"pcst"`, no node has communities with `"community"`, or an edge has no
+            number in `weight=`.
+        TypeError
+            If the seeds aren't nodes, or `rels=` or `weight=` aren't strings.
+        NodeNotFoundError
+            If a seed isn't in the graph.
+
+        See Also
+        --------
+        vector_search : Find the nodes nearest a question's embedding, as seeds.
+        find_nodes : Find the nodes a question names, as seeds.
+        to_context : Write a graph as text for a language model's prompt.
+        personalized_pagerank : Personalized PageRank on its own.
+        cmty_leiden_hierarchical : The communities that `"community"` reads.
+
+        Examples
+        --------
+        The people of *A Christmas Carol* and how they're related:
+
+        ```{python}
+        import edgecase as ec
+
+        carol = ec.Graph(directed=True).add_edges(
+            [
+                ("Bob Cratchit", "Scrooge", {"rel": "WORKS_FOR"}),
+                ("Tiny Tim", "Bob Cratchit", {"rel": "SON_OF"}),
+                ("Mrs. Cratchit", "Bob Cratchit", {"rel": "MARRIED_TO"}),
+                ("Fred", "Scrooge", {"rel": "NEPHEW_OF"}),
+                ("Marley", "Scrooge", {"rel": "PARTNER_OF"}),
+                ("Belle", "Scrooge", {"rel": "ENGAGED_TO"}),
+                ("Scrooge", "Fezziwig", {"rel": "APPRENTICED_TO"}),
+                ("Ghost of Christmas Past", "Scrooge", {"rel": "VISITS"}),
+                ("Ghost of Christmas Present", "Scrooge", {"rel": "VISITS"}),
+                ("Ghost of Christmas Present", "Tiny Tim", {"rel": "FORESEES"}),
+                ("Marley", "Ghost of Christmas Past", {"rel": "SENDS"}),
+            ],
+            auto_create_nodes=True,
+        )
+        found = carol.retrieve("Bob Cratchit", max_nodes=6)
+        found
+        ```
+
+        The six nodes nearest Bob Cratchit, ranked, and the reason each is there:
+
+        ```{python}
+        found.nodes
+        ```
+
+        The retrieval's `to_context()` writes them for the prompt:
+
+        ```{python}
+        print(found.to_context("triples"))
+        ```
+
+        Two hops took in all ten nodes, and the budget left out four of the five two hops away,
+        the ones with the fewest relationships (and, on a tie, the highest IDs):
+
+        ```{python}
+        [carol.get_label_from_id(n) for n in found.dropped_nodes]
+        ```
+
+        ### Other ways to gather
+
+        A question about Marley and Tiny Tim. Personalized PageRank from both ranks the whole
+        graph by how near it is to them, with Scrooge, whom many edges lead to, in between:
+
+        ```{python}
+        carol.retrieve(["Marley", "Tiny Tim"], method="ppr", max_nodes=5).nodes
+        ```
+
+        The shortest path between them says how they're connected:
+
+        ```{python}
+        print(carol.retrieve(["Marley", "Tiny Tim"], method="paths").to_context("triples"))
+        ```
+
+        A prize-collecting Steiner tree weighs the seeds' scores, such as those from
+        `vector_search()`, against the edges it takes to join them. Fezziwig, with a low score,
+        isn't worth the edge from Scrooge, so the tree joins Marley and Bob Cratchit only:
+
+        ```{python}
+        found = carol.retrieve(
+            {"Marley": 0.9, "Bob Cratchit": 0.8, "Fezziwig": 0.2}, method="pcst"
+        )
+        found.nodes
+        ```
+
+        `rels=` keeps the walk to some relationships, here the family's:
+
+        ```{python}
+        carol.retrieve("Tiny Tim", rels=["SON_OF", "MARRIED_TO"]).nodes
+        ```
+
+        ### From search to context
+
+        GraphRAG's local search finds the nodes a question is about, gathers the graph around
+        them and hands that to the model. `find_nodes()` and `vector_search()` return tables
+        that `retrieve()` takes as its seeds, scores and all:
+
+        ```{python}
+        seeds = carol.find_nodes("ghost")
+        seeds
+        ```
+
+        A budget of 100 tokens keeps the five nodes ranked first of the eight retrieved:
+
+        ```{python}
+        context = carol.retrieve(seeds, method="ppr", max_nodes=8).to_context(max_tokens=100)
+        print(context)
+        ```
+        """
+        methods = ("khop", "ppr", "pcst", "paths", "community")
+        if not isinstance(method, str) or method not in methods:
+            raise ValueError(
+                f"method= must be 'khop', 'ppr', 'pcst', 'paths' or 'community'; got {method!r}"
+            )
+        given = {"hops": hops, "damping": damping, "cost": cost, "level": level}
+        owners = {"hops": "khop", "damping": "ppr", "cost": "pcst", "level": "community"}
+        for name, value in given.items():
+            if value is not None and method != owners[name]:
+                raise ValueError(f"{name}= applies to method={owners[name]!r} only")
+
+        def is_count(value: Any, least: int) -> bool:
+            return isinstance(value, int) and not isinstance(value, bool) and value >= least
+
+        if max_nodes is not None and not is_count(max_nodes, 1):
+            raise ValueError(f"max_nodes= must be a positive integer or None; got {max_nodes!r}")
+        if max_edges is not None and not is_count(max_edges, 0):
+            raise ValueError(
+                f"max_edges= must be a non-negative integer or None; got {max_edges!r}"
+            )
+        if hops is not None and not is_count(hops, 0):
+            raise ValueError(f"hops= must be a non-negative integer; got {hops!r}")
+        if damping is not None and not (_is_number(damping) and 0 <= damping < 1):
+            raise ValueError(f"damping= must be at least 0 and less than 1; got {damping!r}")
+        if cost is not None and not (_is_number(cost) and 0 <= cost < math.inf):
+            raise ValueError(f"cost= must be a non-negative number; got {cost!r}")
+        if level is not None and not is_count(level, 0):
+            raise ValueError(f"level= must be a non-negative integer or None; got {level!r}")
+        if mode not in ("all", "out", "in"):
+            raise ValueError(f"mode= must be 'all', 'out' or 'in'; got {mode!r}")
+        rel_list = None
+        if rels is not None:
+            rel_list = [rels] if isinstance(rels, str) else rels
+            if not isinstance(rel_list, (list, tuple)) or not all(
+                isinstance(rel, str) for rel in rel_list
+            ):
+                raise TypeError(f"rels= must be relationship types (strings); got {rels!r}")
+            rel_list = list(rel_list)
+        if weight is not None and not isinstance(weight, str):
+            raise TypeError(f"weight= must be an attribute name; got {type(weight).__name__}")
+
+        seeded = self._seed_scores(seeds)
+        seed_ids = [node_id for node_id, _ in seeded]
+        seed_place = {node_id: i for i, node_id in enumerate(seed_ids)}
+        budget = self.count_nodes() if max_nodes is None else max_nodes
+        graph = self._graph
+
+        def reason(node_id: int, otherwise: str) -> str:
+            return "seed" if node_id in seed_place else otherwise
+
+        dropped: list[int] = []
+        if method in ("khop", "ppr", "community"):
+            if method == "khop":
+                hops = 2 if hops is None else hops
+                scored = {
+                    node_id: (1 / (1 + d), reason(node_id, f"{d} hop{'' if d == 1 else 's'}"))
+                    for node_id, d in rust.retrieval_hops(graph, seed_ids, hops, mode, rel_list)
+                }
+            elif method == "ppr":
+                if seeded[0][1] <= 0:
+                    raise ValueError("method='ppr' needs a seed with a score above 0")
+                damping = 0.85 if damping is None else float(damping)
+                scored = dict.fromkeys(seed_ids, (0.0, "seed"))
+                for node_id, score in rust.retrieval_pagerank(
+                    graph, seeded, damping, mode, rel_list, weight
+                ):
+                    scored[node_id] = (score, reason(node_id, "pagerank"))
+            else:
+                scored = self._community_scores(seeded, level)
+            degrees = dict(zip(scored, rust.retrieval_degrees(graph, list(scored))))
+            ranked = sorted(
+                scored,
+                key=lambda n: (-scored[n][0], seed_place.get(n, len(seeded)), -degrees[n], n),
+            )
+            kept, dropped = ranked[:budget], ranked[budget:]
+            found_edges = rust.retrieval_edges(graph, kept, None, rel_list, weight)
+        elif method == "pcst":
+            if seeded[0][1] <= 0:
+                raise ValueError("method='pcst' needs a seed with a score above 0")
+            cost = 0.25 if cost is None else float(cost)
+            prizes = [(node_id, score / seeded[0][1]) for node_id, score in seeded]
+            prize = dict(prizes)
+            kept, path_edges = [], []
+            in_tree: set[int] = set()
+            for attach, added, edges in rust.retrieval_steiner(graph, prizes, cost, mode, rel_list):
+                # A path goes in whole, and only from a node that's in
+                if (attach is None or attach in in_tree) and len(kept) + len(added) <= budget:
+                    kept.extend(added)
+                    in_tree.update(added)
+                    path_edges.extend(edges)
+                else:
+                    dropped.extend(added)
+            scored = {n: (prize.get(n, 0.0), reason(n, "connects")) for n in kept + dropped}
+            found_edges = rust.retrieval_edges(graph, kept, path_edges, None, weight)
+        else:
+            kept = seed_ids[:budget]
+            dropped = seed_ids[budget:]
+            in_paths: set[int] = set(kept)
+            # How many of the paths kept go through each node, of how many
+            through: dict[int, int] = {}
+            n_paths = 0
+            path_edges, left_out = [], []
+            paths = rust.retrieval_paths(graph, kept, mode, rel_list)
+            paths.sort(key=lambda path: (len(path[2]), path[0], path[1]))
+            for _, _, nodes, edges in paths:
+                added = [n for n in nodes if n not in in_paths]
+                if len(kept) + len(added) > budget:
+                    left_out.extend(added)
+                    continue
+                kept.extend(added)
+                in_paths.update(added)
+                path_edges.extend(edges)
+                n_paths += 1
+                for node_id in nodes:
+                    through[node_id] = through.get(node_id, 0) + 1
+            dropped.extend(dict.fromkeys(n for n in left_out if n not in in_paths))
+            scored = {
+                n: (through.get(n, 0) / max(n_paths, 1), reason(n, "on a path"))
+                for n in kept + dropped
+            }
+            found_edges = rust.retrieval_edges(
+                graph, kept, list(dict.fromkeys(path_edges)), None, weight
+            )
+
+        edge_rows = found_edges if max_edges is None else found_edges[:max_edges]
+        dropped_edges = [] if max_edges is None else [row[0] for row in found_edges[max_edges:]]
+        result = Graph._from_rust(rust.retrieval_graph(graph, kept, [row[0] for row in edge_rows]))
+        nodes_table = pl.DataFrame(
+            [
+                pl.Series("id", kept, dtype=pl.Int64),
+                pl.Series("label", [self.get_label_from_id(n) for n in kept], dtype=pl.String),
+                pl.Series("score", [scored[n][0] for n in kept], dtype=pl.Float64),
+                pl.Series("reason", [scored[n][1] for n in kept], dtype=pl.String),
+            ]
+        )
+        edges_table = pl.DataFrame(
+            [
+                pl.Series(name, [row[i] for row in edge_rows], dtype=dtype)
+                for i, (name, dtype) in enumerate(
+                    [
+                        ("id", pl.Int64),
+                        ("source", pl.Int64),
+                        ("target", pl.Int64),
+                        ("score", pl.Float64),
+                    ]
+                )
+            ]
+        )
+
+        if self._recording_depth == 0:
+            if isinstance(seeds, (str, int)) and not isinstance(seeds, bool):
+                args = [repr(seeds)]
+            else:
+                args = [f"<{len(seeded)} seed{'' if len(seeded) == 1 else 's'}>"]
+            if method != "khop":
+                args.append(f"method={method!r}")
+            if max_nodes != 50:
+                args.append(f"max_nodes={max_nodes!r}")
+            if max_edges is not None:
+                args.append(f"max_edges={max_edges!r}")
+            args.extend(f"{name}={value!r}" for name, value in given.items() if value is not None)
+            if rels is not None:
+                args.append(f"rels={rels!r}")
+            if mode != "all":
+                args.append(f"mode={mode!r}")
+            if weight is not None:
+                args.append(f"weight={weight!r}")
+            around = (
+                self._node_label(seed_ids[0]) if len(seed_ids) == 1 else f"{len(seed_ids)} seeds"
+            )
+            how = {
+                "khop": f"within {hops} hop{'' if hops == 1 else 's'} of {around}",
+                "ppr": f"by personalized PageRank from {around}",
+                "pcst": f"in a prize-collecting Steiner tree on {around}",
+                "paths": f"on the shortest paths between {around}",
+                "community": f"in the communities of {around}",
+            }[method]
+            n, m = len(kept), len(edge_rows)
+            narration = (
+                f"retrieve() gathered {n} node{'' if n == 1 else 's'} and {m} "
+                f"edge{'' if m == 1 else 's'} {how}"
+            )
+            left = [
+                f"{len(ids)} {what}{'' if len(ids) == 1 else 's'}"
+                for ids, what in ((dropped, "node"), (dropped_edges, "edge"))
+                if ids
+            ]
+            narration += f", leaving out {' and '.join(left)}." if left else "."
+            shown = [self._node_label(n) for n in kept]
+            self._record_step(
+                KIND_QUERY,
+                "retrieve",
+                f"G.retrieve({', '.join(args)})",
+                delta=StepDelta(
+                    nodes_selected=shown,
+                    metric_values={label: scored[n][0] for label, n in zip(shown, kept)},
+                ),
+                narration=narration,
+            )
+        return Retrieval(result, nodes_table, edges_table, method, seed_ids, dropped, dropped_edges)
 
     # ========================================
     # Graph Traversal System
