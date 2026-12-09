@@ -1,7 +1,9 @@
 import bisect
+import json
 import math
 import unicodedata
-from collections.abc import Mapping
+import uuid
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from typing import Any, Callable, Iterator, Optional, Union
 
@@ -581,6 +583,161 @@ def _combine_arg(combine: Any) -> str:
         inner = ", ".join(f"{key!r}: {show(policy)}" for key, policy in combine.items())
         return f", combine={{{inner}}}"
     return f", combine={show(combine)}"
+
+
+# The columns of GraphRAG's community_reports table, in its order, with their types, as
+# `summarize_communities()` writes them
+_REPORT_COLUMNS = {
+    "id": pl.String,
+    "human_readable_id": pl.Int64,
+    "community": pl.Int64,
+    "level": pl.Int64,
+    "parent": pl.Int64,
+    "children": pl.List(pl.Int64),
+    "title": pl.String,
+    "summary": pl.String,
+    "full_content": pl.String,
+    "rank": pl.Float64,
+    "rating_explanation": pl.String,
+    "findings": pl.List(pl.Struct({"summary": pl.String, "explanation": pl.String})),
+    "full_content_json": pl.String,
+    "period": pl.String,
+    "size": pl.Int64,
+}
+
+
+def _is_count(value: Any) -> bool:
+    """Whether `value` is an integer and not a bool."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _report_texts(reports: Any) -> dict[int, "_context.Report"]:
+    """`reports=` as the report on each community: a table with `community` and `full_content`
+    columns, and optionally `title`, as `summarize_communities()` and GraphRAG write them, or a
+    dict from community to text."""
+    if reports is None:
+        return {}
+    if isinstance(reports, Mapping):
+        rows: Any = [(community, None, content) for community, content in reports.items()]
+    else:
+        if not isinstance(reports, pl.DataFrame):
+            if type(reports).__module__.split(".")[0] != "pandas" or not hasattr(
+                reports, "columns"
+            ):
+                raise TypeError(
+                    "reports= must be a table with 'community' and 'full_content' columns, or "
+                    f"a dict from community to text; got {type(reports).__name__}"
+                )
+            reports = pl.from_pandas(reports)
+        for column in ("community", "full_content"):
+            if column not in reports.columns:
+                raise ValueError(
+                    f"reports= needs a 'community' and a 'full_content' column; it has no "
+                    f"{column!r}"
+                )
+        titles = (
+            reports["title"].to_list() if "title" in reports.columns else [None] * reports.height
+        )
+        rows = zip(reports["community"].to_list(), titles, reports["full_content"].to_list())
+    found: dict[int, _context.Report] = {}
+    for community, title, content in rows:
+        if not _is_count(community):
+            raise TypeError(f"reports=: a community must be an integer; got {community!r}")
+        if not isinstance(content, str):
+            raise TypeError(
+                f"reports=: the report on community {community} must be text; got "
+                f"{type(content).__name__}"
+            )
+        if community in found:
+            raise ValueError(f"reports= has two reports on community {community}")
+        title = f"Community {community}" if title is None else str(title)
+        found[community] = _context.Report(community, title, content)
+    return found
+
+
+def _community_report(
+    community: int, level: int, parent: Optional[int], children: list[int], size: int, reply: Any
+) -> dict:
+    """A row of the report table from what `summarize` returned for a community: its text, or
+    a dict of the fields GraphRAG's community report prompt asks a model for."""
+
+    def check(value: Any, what: str) -> Optional[str]:
+        if value is not None and not isinstance(value, str):
+            raise TypeError(
+                f"summarize returned a report on community {community} whose {what} isn't "
+                f"text: {value!r}"
+            )
+        return value
+
+    title = f"Community {community}"
+    if isinstance(reply, str):
+        summary, full_content = reply, reply
+        rating, explanation, findings = None, None, []
+        extra: dict = {}
+    elif isinstance(reply, Mapping):
+        title = check(reply.get("title"), "title") or title
+        summary = check(reply.get("summary"), "summary") or ""
+        explanation = check(reply.get("rating_explanation"), "rating_explanation")
+        rating = reply.get("rating")
+        if rating is not None and not _is_number(rating):
+            raise TypeError(
+                f"summarize returned a report on community {community} whose rating isn't a "
+                f"number: {rating!r}"
+            )
+        given = reply.get("findings") or []
+        if not isinstance(given, (list, tuple)):
+            raise TypeError(
+                f"summarize returned a report on community {community} whose findings aren't a "
+                f"list: {given!r}"
+            )
+        findings = []
+        for finding in given:
+            if not isinstance(finding, Mapping):
+                raise TypeError(
+                    f"summarize returned a report on community {community} with a finding "
+                    f"that isn't a dict of 'summary' and 'explanation': {finding!r}"
+                )
+            findings.append(
+                {
+                    "summary": check(finding.get("summary"), "finding's summary") or "",
+                    "explanation": check(finding.get("explanation"), "finding's explanation") or "",
+                }
+            )
+        # As GraphRAG writes a report out of its fields
+        sections = "\n\n".join(f"## {f['summary']}\n\n{f['explanation']}" for f in findings)
+        full_content = f"# {title}\n\n{summary}\n\n{sections}"
+        own = ("title", "summary", "findings", "rating", "rating_explanation")
+        extra = {key: value for key, value in reply.items() if key not in own}
+    else:
+        raise TypeError(
+            f"summarize must return a str or a dict of report fields; for community "
+            f"{community} it returned {type(reply).__name__}"
+        )
+    report = {
+        "title": title,
+        "summary": summary,
+        "findings": findings,
+        "rating": rating,
+        "rating_explanation": explanation,
+        **extra,
+    }
+    return {
+        "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"edgecase:community_report:{community}")),
+        "human_readable_id": community,
+        "community": community,
+        "level": level,
+        "parent": parent,
+        "children": children,
+        "title": title,
+        "summary": summary,
+        "full_content": full_content,
+        "rank": None if rating is None else float(rating),
+        "rating_explanation": explanation,
+        "findings": findings,
+        "full_content_json": json.dumps(report, indent=4, ensure_ascii=False, default=str),
+        "period": None,
+        "size": size,
+    }
 
 
 def _with_alpha(color: str, alpha: float) -> str:
@@ -35942,9 +36099,39 @@ class Graph:
         rank_by: str,
         count_tokens: Optional[Callable[[str], int]],
         order: Optional[tuple[list[int], list[int]]] = None,
+        reports: Sequence[_context.Report] = (),
     ) -> Context:
         """`to_context()`, or with `order=` (every node ID and every edge ID, in the order to
-        write them) in that order instead of by rank, as `Retrieval.to_context()` writes it."""
+        write them) in that order instead of by rank, and with `reports=` before the entities,
+        as `Retrieval.to_context()` writes it."""
+        count_tokens = self._context_checks(format, max_tokens, count_tokens, rank_by)
+        rows = self._context_rows(format, node_attrs, edge_attrs, rank_by)
+        entities, relationships = rows.entities, rows.relationships
+        if order is not None:
+            by_id = {e.id: e for e in entities}
+            entities = [by_id[node_id] for node_id in order[0]]
+            place = {edge_id: i for i, edge_id in enumerate(order[1])}
+            relationships = sorted(relationships, key=lambda r: place[r.id])
+        return _context.build(
+            entities,
+            relationships,
+            format=format,
+            rank_column=rows.rank_column,
+            node_attrs=rows.node_attrs,
+            edge_attrs=rows.edge_attrs,
+            max_tokens=max_tokens,
+            count_tokens=count_tokens,
+            reports=reports,
+        )
+
+    @staticmethod
+    def _context_checks(
+        format: str,
+        max_tokens: Optional[int],
+        count_tokens: Optional[Callable[[str], int]],
+        rank_by: str,
+    ) -> Callable[[str], int]:
+        """Check `to_context()`'s arguments, and return the function that counts tokens."""
         if not isinstance(format, str) or format not in _context.FORMATS:
             raise ValueError(
                 f"format= must be one of {', '.join(map(repr, _context.FORMATS))}; got {format!r}"
@@ -35965,20 +36152,58 @@ class Graph:
             raise TypeError(
                 f"rank_by= must be 'degree' or an attribute name; got {type(rank_by).__name__}"
             )
+        return count_tokens
 
-        node_ids = sorted(self.get_node_ids(limit=None))
+    def _context_rows(
+        self,
+        format: str,
+        node_attrs: Union[str, list[str], None],
+        edge_attrs: Union[str, list[str], None],
+        rank_by: str,
+        among: Optional[list[int]] = None,
+    ) -> _context.Rows:
+        """Every node and edge as `to_context()` writes them: the nodes by rank, highest first
+        and ties by ID, and the edges by the sum of their ends' ranks, then by ID. With
+        `among=`, only those nodes and the edges among them, ranked as in the whole graph."""
+        if among is None:
+            node_ids = sorted(self.get_node_ids(limit=None))
+            edge_ids = sorted(self.get_edge_ids(limit=None))
+        else:
+            node_ids = sorted(among)
+            keep = set(node_ids)
+            incident = {n: self._graph._incident_edges(n, "both") for n in node_ids}
+            edge_ids = sorted(
+                {e for pairs in incident.values() for e, other in pairs if other in keep}
+            )
         nodes = {node_id: self.get_node(node_id) for node_id in node_ids}
         node_props = {node_id: dict(node.attributes or {}) for node_id, node in nodes.items()}
-        edges = [self.get_edge(edge_id) for edge_id in sorted(self.get_edge_ids(limit=None))]
+        edges = [self.get_edge(edge_id) for edge_id in edge_ids]
         edge_props = [dict(edge.attributes or {}) for edge in edges]
+
+        def anywhere(name: str, what: str) -> bool:
+            # Whether any node or edge of the whole graph has the attribute, as without among=
+            if what == "node":
+                return any(
+                    name in (self.get_node(n).attributes or {})
+                    for n in self.get_node_ids(limit=None)
+                )
+            return any(
+                name in (self.get_edge(e).attributes or {}) for e in self.get_edge_ids(limit=None)
+            )
 
         # The rank of each node, and the name of its column
         if rank_by == "degree":
             rank_column = _context.DEGREE_COLUMN
             rank: dict[int, Any] = dict.fromkeys(node_ids, 0)
-            for a, b in dict.fromkeys(tuple(sorted((e.source, e.target))) for e in edges):
-                rank[a] += 1
-                rank[b] += 1
+            if among is None:
+                for a, b in dict.fromkeys(tuple(sorted((e.source, e.target))) for e in edges):
+                    rank[a] += 1
+                    rank[b] += 1
+            else:
+                # Each other end once, and a self-loop twice, as the pairs above count them
+                for n, pairs in incident.items():
+                    others = {other for _, other in pairs}
+                    rank[n] = len(others - {n}) + 2 * (n in others)
         else:
             rank_column = rank_by
             rank = {}
@@ -35991,7 +36216,7 @@ class Graph:
                     )
                 if value is not None and not math.isnan(value):
                     rank[node_id] = value
-            if not rank:
+            if not rank and (among is None or not anywhere(rank_by, "node")):
                 raise ValueError(
                     f"rank_by= must be 'degree' or a node attribute; no node has {rank_by!r}"
                 )
@@ -36012,7 +36237,8 @@ class Graph:
                 if not isinstance(name, str):
                     raise TypeError(f"{what}_attrs= must be attribute names; got {name!r}")
                 usable = what == "edge" and name == "weight"
-                if not usable and not any(name in p for p in props):
+                found = usable or any(name in p for p in props)
+                if not found and (among is None or not anywhere(name, what)):
                     raise ValueError(f"{what}_attrs=: no {what} has an attribute {name!r}")
                 if name not in own and name not in names:
                     names.append(name)
@@ -36025,13 +36251,10 @@ class Graph:
             found = nodes[node_id].label
             return str(found) if found else str(node_id)
 
-        if order is None:
-            ranked = sorted(
-                node_ids,
-                key=lambda n: (n not in rank, -rank[n] if n in rank else 0, n),
-            )
-        else:
-            ranked = list(order[0])
+        ranked = sorted(
+            node_ids,
+            key=lambda n: (n not in rank, -rank[n] if n in rank else 0, n),
+        )
         entities = [
             _context.Entity(
                 node_id,
@@ -36058,24 +36281,9 @@ class Graph:
                     props,
                 )
             )
-        if order is None:
-            # By the sum of the ends' ranks (a missing rank counting as 0), then by ID
-            relationships.sort(
-                key=lambda r: (-(rank.get(r.source, 0) + rank.get(r.target, 0)), r.id)
-            )
-        else:
-            place = {edge_id: i for i, edge_id in enumerate(order[1])}
-            relationships.sort(key=lambda r: place[r.id])
-        return _context.build(
-            entities,
-            relationships,
-            format=format,
-            rank_column=rank_column,
-            node_attrs=node_names,
-            edge_attrs=edge_names,
-            max_tokens=max_tokens,
-            count_tokens=count_tokens,
-        )
+        # By the sum of the ends' ranks (a missing rank counting as 0), then by ID
+        relationships.sort(key=lambda r: (-(rank.get(r.source, 0) + rank.get(r.target, 0)), r.id))
+        return _context.Rows(entities, relationships, rank_column, node_names, edge_names)
 
     # ========================================
     # Vectors
@@ -36996,9 +37204,10 @@ class Graph:
 
     def _community_scores(
         self, seeded: list[tuple[int, float]], level: Optional[int]
-    ) -> dict[int, tuple[float, str]]:
+    ) -> tuple[dict[int, tuple[float, str]], dict[Any, float]]:
         """For `retrieve(method="community")`: the seeds and the other members of their
-        communities, each with its community's share of the seed scores, and its reason."""
+        communities, each with its community's share of the seed scores, and its reason; and
+        each of the seeds' communities with its share."""
         name = "community" if level is None else "communities"
         community: dict[int, Any] = {}
         for node_id in self.get_node_ids(limit=None):
@@ -37032,7 +37241,7 @@ class Graph:
         for node_id in sorted(community):
             if node_id not in scored and community[node_id] in share:
                 scored[node_id] = (share[community[node_id]], f"community {community[node_id]}")
-        return scored
+        return scored, share
 
     def retrieve(
         self,
@@ -37044,6 +37253,7 @@ class Graph:
         damping: Optional[float] = None,
         cost: Optional[float] = None,
         level: Optional[int] = None,
+        reports: Any = None,
         rels: Union[str, list[str], None] = None,
         mode: str = "all",
         weight: Optional[str] = None,
@@ -37078,7 +37288,8 @@ class Graph:
         - `"community"`: the members of the seeds' communities, from
           `cmty_leiden_hierarchical()`, at `level=` (its finest communities by default), as
           GraphRAG's local search takes in the communities of the entities it found. The score
-          is the community's share of the seed scores.
+          is the community's share of the seed scores. With `reports=`, the reports on those
+          communities come too, as GraphRAG's local search puts them in its context.
 
         The seeds can be a node, a list of nodes (each scoring 1), a dict of nodes to scores,
         or a table with an `id` column and, optionally, a `score` column, such as the ones
@@ -37121,6 +37332,11 @@ class Graph:
         level
             With `"community"`, the level of the communities, 0 being the coarsest. A node
             whose communities stop above it is in its finest. Default is `None`, for the finest.
+        reports
+            With `"community"`, the reports on the communities: the table that
+            `summarize_communities()` returns, or `from_graphrag()`'s `community_reports` (any
+            table with `community` and `full_content` columns, and optionally `title`), or a
+            dict from community to text. Default is `None`, for no reports.
         rels
             Only follow the edges whose `rel` attribute is one of these (or, for an edge with a
             list, includes one), and only keep those edges. Default is `None`, for every edge.
@@ -37137,17 +37353,21 @@ class Graph:
         Retrieval
             The nodes and edges gathered, as a `graph`, and as `nodes` and `edges` tables,
             ranked, with what the budget left out in `dropped_nodes` and `dropped_edges`. Its
-            `to_context()` writes it as text for the prompt, in that order.
+            `to_context()` writes it as text for the prompt, in that order. With `reports=`,
+            its `reports` are the reports on the seeds' communities, best first, which
+            `to_context()` writes before the nodes.
 
         Raises
         ------
         ValueError
             If `method=` or `mode=` isn't one of its choices, a parameter is given for another
             method or is out of range, a seed's score is negative, no seed scores above 0 with
-            `"ppr"` or `"pcst"`, no node has communities with `"community"`, or an edge has no
-            number in `weight=`.
+            `"ppr"` or `"pcst"`, no node has communities with `"community"`, an edge has no
+            number in `weight=`, or `reports=` has no `community` or `full_content` column or
+            two reports on a community.
         TypeError
-            If the seeds aren't nodes, or `rels=` or `weight=` aren't strings.
+            If the seeds aren't nodes, `rels=` or `weight=` aren't strings, or `reports=` isn't
+            a table or a dict of community numbers to text.
         NodeNotFoundError
             If a seed isn't in the graph.
 
@@ -37158,6 +37378,7 @@ class Graph:
         to_context : Write a graph as text for a language model's prompt.
         personalized_pagerank : Personalized PageRank on its own.
         cmty_leiden_hierarchical : The communities that `"community"` reads.
+        summarize_communities : The reports that `reports=` takes.
 
         Examples
         --------
@@ -37265,6 +37486,9 @@ class Graph:
         for name, value in given.items():
             if value is not None and method != owners[name]:
                 raise ValueError(f"{name}= applies to method={owners[name]!r} only")
+        if reports is not None and method != "community":
+            raise ValueError("reports= applies to method='community' only")
+        texts = _report_texts(reports)
 
         def is_count(value: Any, least: int) -> bool:
             return isinstance(value, int) and not isinstance(value, bool) and value >= least
@@ -37323,7 +37547,7 @@ class Graph:
                 ):
                     scored[node_id] = (score, reason(node_id, "pagerank"))
             else:
-                scored = self._community_scores(seeded, level)
+                scored, share = self._community_scores(seeded, level)
             degrees = dict(zip(scored, rust.retrieval_degrees(graph, list(scored))))
             ranked = sorted(
                 scored,
@@ -37404,6 +37628,19 @@ class Graph:
             ]
         )
 
+        reports_table = None
+        if reports is not None:
+            # The reports on the seeds' communities, the largest share first
+            ordered = sorted((c for c in share if c in texts), key=lambda c: (-share[c], c))
+            reports_table = pl.DataFrame(
+                [
+                    pl.Series("community", ordered, dtype=pl.Int64),
+                    pl.Series("title", [texts[c].title for c in ordered], dtype=pl.String),
+                    pl.Series("full_content", [texts[c].content for c in ordered], dtype=pl.String),
+                    pl.Series("score", [share[c] for c in ordered], dtype=pl.Float64),
+                ]
+            )
+
         if self._recording_depth == 0:
             if isinstance(seeds, (str, int)) and not isinstance(seeds, bool):
                 args = [repr(seeds)]
@@ -37416,6 +37653,8 @@ class Graph:
             if max_edges is not None:
                 args.append(f"max_edges={max_edges!r}")
             args.extend(f"{name}={value!r}" for name, value in given.items() if value is not None)
+            if reports is not None:
+                args.append(f"reports=<{len(texts)} report{'' if len(texts) == 1 else 's'}>")
             if rels is not None:
                 args.append(f"rels={rels!r}")
             if mode != "all":
@@ -37454,7 +37693,596 @@ class Graph:
                 ),
                 narration=narration,
             )
-        return Retrieval(result, nodes_table, edges_table, method, seed_ids, dropped, dropped_edges)
+        return Retrieval(
+            result,
+            nodes_table,
+            edges_table,
+            method,
+            seed_ids,
+            dropped,
+            dropped_edges,
+            reports_table,
+        )
+
+    # ========================================
+    # Community Reports
+    # ========================================
+
+    def _community_tree(self) -> dict[int, tuple[int, Optional[int], list[int], list[int]]]:
+        """Each community in the nodes' `communities` attribute (as `cmty_leiden_hierarchical()`
+        and `from_graphrag()` store it), by number: its level, its parent (`None` at level 0),
+        its members' IDs and its children, all in order."""
+        level_of: dict[int, int] = {}
+        parent_of: dict[int, Optional[int]] = {}
+        members: dict[int, list[int]] = {}
+        for node_id in sorted(self.get_node_ids(limit=None)):
+            path = (self.get_node(node_id).attributes or {}).get("communities")
+            if not isinstance(path, (list, tuple)):
+                continue
+            parent = None
+            for level, community in enumerate(path):
+                if not _is_count(community):
+                    raise TypeError(
+                        f"the communities of node {self._node_label(node_id)!r} must be "
+                        f"integers; got {community!r}"
+                    )
+                if level_of.setdefault(community, level) != level:
+                    raise ValueError(
+                        f"community {community} is at level {level_of[community]} and at "
+                        f"level {level}"
+                    )
+                if parent_of.setdefault(community, parent) != parent:
+                    raise ValueError(
+                        f"community {community} is in community {parent_of[community]} and in "
+                        f"community {parent}"
+                    )
+                members.setdefault(community, []).append(node_id)
+                parent = community
+        if not members:
+            raise ValueError(
+                "no node has communities; cmty_leiden_hierarchical() and from_graphrag() store "
+                "them in the nodes' 'communities' attribute"
+            )
+        children: dict[int, list[int]] = {}
+        for community in sorted(members):
+            if parent_of[community] is not None:
+                children.setdefault(parent_of[community], []).append(community)
+        return {
+            community: (
+                level_of[community],
+                parent_of[community],
+                members[community],
+                children.get(community, []),
+            )
+            for community in sorted(members)
+        }
+
+    @staticmethod
+    def _community_context(
+        tree: dict[int, tuple[int, Optional[int], list[int], list[int]]],
+        community: int,
+        rows: _context.Rows,
+        reports: dict[int, _context.Report],
+        format: str,
+        max_tokens: Optional[int],
+        count_tokens: Callable[[str], int],
+    ) -> Context:
+        """`community_context()`, with the communities, rows and reports at hand, so that
+        `summarize_communities()` reads the graph once."""
+        _, _, members, children = tree[community]
+
+        def write(
+            node_ids: list[int],
+            written: Sequence[_context.Report] = (),
+            budget: Optional[int] = None,
+        ) -> Context:
+            entities, relationships = rows.among(node_ids)
+            return _context.build(
+                entities,
+                relationships,
+                format=format,
+                rank_column=rows.rank_column,
+                node_attrs=rows.node_attrs,
+                edge_attrs=rows.edge_attrs,
+                max_tokens=budget,
+                count_tokens=count_tokens,
+                reports=written,
+            )
+
+        whole = write(members, budget=max_tokens)
+        if max_tokens is None or not whole.truncated:
+            return whole
+        if not any(child in reports for child in children):
+            return whole
+        # As GraphRAG does: the reports on the largest children stand in for their members, one
+        # more each time, until the text fits. A child without a report keeps its members
+        ordered = sorted(children, key=lambda child: (-len(tree[child][2]), child))
+        in_child = {node_id for child in children for node_id in tree[child][2]}
+        loose = [node_id for node_id in members if node_id not in in_child]
+        stood_in: list[int] = []
+        kept: list[int] = []
+        for i, child in enumerate(ordered):
+            if child not in reports:
+                kept.append(child)
+                continue
+            stood_in.append(child)
+            rest = [node_id for other in kept + ordered[i + 1 :] for node_id in tree[other][2]]
+            found = write(loose + rest, [reports[c] for c in stood_in])
+            if found.tokens <= max_tokens:
+                return found
+        # Too long even so: as many of the reports as fit, the largest children's first, or
+        # else the top members
+        found = write([], [reports[c] for c in stood_in], max_tokens)
+        if not found.report_ids:
+            return whole
+        return Context(found, found.node_ids, found.edge_ids, found.tokens, True, found.report_ids)
+
+    def community_context(
+        self,
+        community: int,
+        max_tokens: Optional[int] = 8000,
+        reports: Any = None,
+        format: str = "tables",
+        node_attrs: Union[str, list[str], None] = None,
+        edge_attrs: Union[str, list[str], None] = None,
+        rank_by: str = "degree",
+        count_tokens: Optional[Callable[[str], int]] = None,
+    ) -> Context:
+        """
+        Write a community as text for a language model's report on it.
+
+        ![Write a community for its report](../assets/graphs/community-context.light.svg){.lightbox fig-alt="Six people from A Christmas Carol: the Cratchits, Bob, Tim and Martha, in community 1 on the left, and Fred's party, Fred, Topper and Belle, in community 2 on the right, joined by an edge from Fred to Bob; together they're community 0. community_context() writes community 0 as triples with a budget of 40 tokens, which the whole community takes more than, so a report on the Cratchits stands in for them. Its line, Community 1: The Cratchits, comes first, and the Cratchits' region is in the same second color. Then come the triples among Fred's party, Topper FRIEND_OF Fred, Belle GUEST_OF Fred and Topper DANCES_WITH Belle, which with Fred, Topper and Belle are in the accent color. The edge from Fred to Bob, between the two, is left out." width="100%"}
+
+        Microsoft GraphRAG's global search answers questions about a whole corpus (what its
+        main themes are, say) from reports on the graph's communities, which a language model
+        writes one community at a time from the community's entities and relationships.
+        `community_context()` writes a community from `cmty_leiden_hierarchical()` (or
+        `from_graphrag()`) as GraphRAG writes it for that model: its members and the edges
+        among them, in the layout of `to_context()`, the most connected first.
+
+        A large community can take more than `max_tokens=`. GraphRAG then lets the reports on
+        its sub-communities stand in for their members: the report on the largest first, then
+        one more at a time, until the text fits. `reports=` does the same. The reports come
+        first, as a `-----Reports-----` table of `id` (the community), `title` and `content`,
+        and then the members not in a sub-community that has one. A sub-community without a
+        report keeps its members. If the text is too long even with every report, it holds as
+        many of the reports as fit, the largest sub-communities' first, and if not even one
+        fits, as many members as fit. `summarize_communities()` writes the reports level by
+        level from the finest, so that the sub-communities have theirs when it gets to a
+        community.
+
+        In the other formats the reports come first too: under `## Reports` in `"markdown"`,
+        in a list under `"reports"` in `"json"`, and as a line `Community 2, title: content`
+        each in `"triples"` (without the title when it's only `Community 2`). The members are
+        ranked as `to_context()` ranks nodes, by their relationships in the whole graph, as
+        GraphRAG ranks them, and the edges are those with both ends in the community. The graph
+        is not modified.
+
+        Parameters
+        ----------
+        community
+            The community's number, as in the nodes' `communities` attribute and in the table
+            that `cmty_leiden_hierarchical()` returns.
+        max_tokens
+            The most tokens the text can take. Default is `8000`, GraphRAG's own budget for a
+            community; `None` writes the whole community.
+        reports
+            The reports on the community's sub-communities that can stand in for them: the
+            table that `summarize_communities()` returns, or `from_graphrag()`'s
+            `community_reports` (any table with `community` and `full_content` columns, and
+            optionally `title`), or a dict from community to text, titled `Community 2` and so
+            on. Reports on other communities are ignored. Default is `None`, for no reports.
+        format
+            The layout: `"tables"` (the default), `"markdown"`, `"json"` or `"triples"`.
+        node_attrs
+            Node attributes to add as columns, as a name or a list of names, as in
+            `to_context()`. Default is `None`, which adds none.
+        edge_attrs
+            Edge attributes to add as columns, as a name or a list of names, as in
+            `to_context()`. Default is `None`, which adds none.
+        rank_by
+            What ranks the members: `"degree"` (the default), or the name of a node attribute
+            with numbers.
+        count_tokens
+            A function that gives the number of tokens in a string. Default is `None`, which
+            estimates them as one for every four characters.
+
+        Returns
+        -------
+        Context
+            The text, as a `str`. Its `.report_ids` are the communities whose reports it holds,
+            in the order they're written, `.node_ids` and `.edge_ids` are the members and edges
+            it holds, `.tokens` is its length in tokens, and `.truncated` says whether anything
+            was left out altogether, rather than summed up by a report.
+
+        Raises
+        ------
+        ValueError
+            If no node has communities, no node is in `community`, a community is at two levels
+            or in two larger ones, `reports=` has no `community` or `full_content` column or two
+            reports on a community, or a parameter is one that `to_context()` rejects.
+        TypeError
+            If `community` isn't an integer, the nodes' communities aren't integers, `reports=`
+            isn't a table or a dict of community numbers to text, or `count_tokens=` isn't
+            callable or doesn't return an integer.
+
+        See Also
+        --------
+        summarize_communities : Write a report on every community with a language model.
+        cmty_leiden_hierarchical : Find the hierarchy of communities that this reads.
+        to_context : Write the whole graph as text for a prompt.
+        retrieve : Gather the part of the graph a question is about, with its reports.
+
+        Examples
+        --------
+        Some of the people of *A Christmas Carol*, with a description of each. Those of
+        Scrooge's past all know each other, and the Cratchits and Fred's household, each close,
+        know each other a little:
+
+        ```{python}
+        import itertools
+
+        import edgecase as ec
+
+        carol = ec.Graph().add_nodes(
+            [
+                ("Scrooge", {"description": "A miser who scorns Christmas"}),
+                ("Marley", {"description": "Scrooge's late partner, in chains"}),
+                ("Fezziwig", {"description": "Scrooge's kind old master"}),
+                ("Belle", {"description": "The woman Scrooge was to marry"}),
+                ("Dick Wilkins", {"description": "Scrooge's fellow apprentice"}),
+                ("Bob", {"description": "Scrooge's poorly paid clerk"}),
+                ("Mrs. Cratchit", {"description": "Bob's wife"}),
+                ("Tiny Tim", {"description": "Bob's youngest son"}),
+                ("Fred", {"description": "Scrooge's cheerful nephew"}),
+                ("Fred's wife", {"description": "Fred's wife, who laughs at Scrooge"}),
+                ("Topper", {"description": "A guest at Fred's party"}),
+            ]
+        )
+        past = ["Scrooge", "Marley", "Fezziwig", "Belle", "Dick Wilkins"]
+        carol.add_edges(list(itertools.combinations(past, 2)))
+        carol.add_edges(
+            [
+                ("Bob", "Mrs. Cratchit"),
+                ("Bob", "Tiny Tim"),
+                ("Mrs. Cratchit", "Tiny Tim"),
+                ("Fred", "Fred's wife"),
+                ("Fred", "Topper"),
+                ("Fred's wife", "Topper"),
+                ("Bob", "Fred"),
+                ("Mrs. Cratchit", "Fred's wife"),
+                ("Fred", "Scrooge"),
+            ]
+        )
+        carol.cmty_leiden_hierarchical(max_cluster_size=5, seed=1).drop("edge_ids")
+        ```
+
+        Community 1, of six, is too large for `max_cluster_size=5`, so level 1 splits it into
+        the Cratchits (community 2) and Fred's household (community 3). Its context holds its
+        members and the edges among them, ranked by their relationships in the whole graph, so
+        Fred, who is also Scrooge's nephew, comes first:
+
+        ```{python}
+        print(carol.community_context(1))
+        ```
+
+        ### When a community is too long
+
+        Its context takes 137 tokens. With a budget of 120, the report on a
+        sub-community stands in for its members. Here the reports are a dict, as a model might
+        have written them:
+
+        ```{python}
+        reports = {
+            2: "The Cratchits: Bob, Scrooge's clerk, his wife and Tiny Tim, poor but loving.",
+            3: "Fred's household: Fred, his wife and Topper, who keep Christmas merrily.",
+        }
+        context = carol.community_context(1, max_tokens=120, reports=reports)
+        print(context)
+        ```
+
+        The two sub-communities are the same size, so the report on the first, the Cratchits,
+        went in first, and with it the text fit. The context says which reports it holds:
+
+        ```{python}
+        context.report_ids, context.tokens, context.truncated
+        ```
+
+        With a budget of 80, both reports stand in, and none of the members are left:
+
+        ```{python}
+        print(carol.community_context(1, max_tokens=80, reports=reports))
+        ```
+        """
+        count_tokens = self._context_checks(format, max_tokens, count_tokens, rank_by)
+        if not _is_count(community):
+            raise TypeError(f"community must be an integer; got {community!r}")
+        tree = self._community_tree()
+        if community not in tree:
+            raise ValueError(
+                f"no node is in community {community}; the nodes' communities are numbered "
+                f"from {min(tree)} to {max(tree)}"
+            )
+        texts = _report_texts(reports)
+        rows = self._context_rows(format, node_attrs, edge_attrs, rank_by, tree[community][2])
+        return self._community_context(
+            tree, community, rows, texts, format, max_tokens, count_tokens
+        )
+
+    def summarize_communities(
+        self,
+        summarize: Callable[[Context], Any],
+        levels: Union[int, list[int], None] = None,
+        max_tokens: Optional[int] = 8000,
+        format: str = "tables",
+        node_attrs: Union[str, list[str], None] = None,
+        edge_attrs: Union[str, list[str], None] = None,
+        rank_by: str = "degree",
+        count_tokens: Optional[Callable[[str], int]] = None,
+        max_workers: int = 1,
+    ) -> pl.DataFrame:
+        """
+        Write a report on each community with a language model, as GraphRAG does.
+
+        ![Write a report on each community](../assets/graphs/summarize-communities.light.svg){.lightbox fig-alt="The same six people from A Christmas Carol: the Cratchits, Bob, Tim and Martha, in community 1 (a teal region), and Fred's party, Fred, Topper and Belle, in community 2 (a violet region), joined by an edge from Fred to Bob, and together community 0 (a wide accent region). summarize_communities() has a language model write a report on each community, the finest level first. The card lists them in the order they were written: at level 1, community 1, The Cratchits, and community 2, Fred's party, then at level 0, community 0, Two households." width="100%"}
+
+        Microsoft GraphRAG's global search answers questions about a whole corpus, such as what
+        its main themes are, from reports on the graph's communities, and its local search puts
+        the reports on the communities of the entities it finds into its context.
+        `summarize_communities()` writes those reports. For each community in the nodes'
+        `communities` (from `cmty_leiden_hierarchical()` or `from_graphrag()`), it hands the
+        text of `community_context()` to `summarize`, a function in which a language model
+        writes the report, and it gathers the reports into a table with the columns of
+        GraphRAG's `community_reports`.
+
+        It goes level by level from the finest, as GraphRAG does, so that each community's
+        sub-communities have their reports before it. When a community takes more than
+        `max_tokens=`, those reports stand in for the members of its largest sub-communities
+        until the text fits (see `community_context()`).
+
+        `summarize` takes the context (a `str` that says what it holds in `.node_ids`,
+        `.edge_ids` and `.report_ids`) and returns the report, as either of:
+
+        - a `str`: the whole report, as its `summary` and `full_content`, titled
+          `Community 2` and so on.
+        - a `dict` with the fields that GraphRAG's community report prompt asks the model
+          for, as JSON: `title`, `summary`, `rating` (how important the community is, from 0
+          to 10), `rating_explanation` and `findings`, a list of dicts with a `summary` and an
+          `explanation`. Any can be left out. The `full_content` is then written from them as
+          GraphRAG writes it: the title as a `#` heading, the summary, and each finding's
+          summary as a `##` heading over its explanation. Other keys are kept in
+          `full_content_json`, with the fields.
+
+        Asking a model for a report takes seconds, and most models' APIs take many requests
+        at once. With `max_workers=` above 1, the communities at a level go to `summarize`
+        from that many threads at once, so it must then be safe to call from several threads.
+        An exception in `summarize` stops the work and is raised. The graph is not modified.
+
+        Parameters
+        ----------
+        summarize
+            A function that takes a community's context and returns its report: a `str`, or a
+            `dict` of GraphRAG's report fields.
+        levels
+            The levels to report on, as a level or a list of levels, 0 being the coarsest.
+            Default is `None`, for every level. A community whose sub-communities have no
+            report is written whole, as far as `max_tokens=` allows.
+        max_tokens
+            The most tokens a community's context can take. Default is `8000`, GraphRAG's own
+            budget; `None` writes every community whole.
+        format
+            The layout of the contexts: `"tables"` (the default, which GraphRAG's prompt is
+            written for), `"markdown"`, `"json"` or `"triples"`.
+        node_attrs
+            Node attributes to add to the contexts as columns, as in `to_context()`. Default is
+            `None`, which adds none.
+        edge_attrs
+            Edge attributes to add to the contexts as columns, as in `to_context()`. Default is
+            `None`, which adds none.
+        rank_by
+            What ranks the members: `"degree"` (the default), or the name of a node attribute
+            with numbers.
+        count_tokens
+            A function that gives the number of tokens in a string, best the model's own
+            tokenizer. Default is `None`, which estimates them as one for every four
+            characters.
+        max_workers
+            How many threads call `summarize` at once. Default is `1`, which calls it for one
+            community at a time.
+
+        Returns
+        -------
+        pl.DataFrame
+            A row per community, by level and then by number, with GraphRAG's
+            `community_reports` columns: `id` (a UUID made from the community's number, the
+            same each time), `human_readable_id` and `community` (its number), `level`,
+            `parent` (null at level 0, where GraphRAG writes -1), `children`, `title`,
+            `summary`, `full_content`, `rank` (the rating), `rating_explanation`, `findings`,
+            `full_content_json` (the report's fields as JSON), `period` (null) and `size` (its
+            number of members).
+
+        Raises
+        ------
+        ValueError
+            If no node has communities, `levels=` names a level that has none, `max_workers=`
+            isn't a positive integer, a community is at two levels or in two larger ones, or a
+            parameter is one that `to_context()` rejects.
+        TypeError
+            If `summarize` isn't callable or returns something other than a `str` or a `dict`
+            of report fields (with text for text and a number for `rating`), `levels=` isn't a
+            level or a list of them, or `count_tokens=` isn't callable or doesn't return an
+            integer.
+
+        See Also
+        --------
+        community_context : Write one community as text, as `summarize` gets it.
+        cmty_leiden_hierarchical : Find the hierarchy of communities that this reports on.
+        retrieve : Gather the part of the graph a question is about, with its reports.
+        to_graphrag : Write the graph and the reports as GraphRAG's tables.
+
+        Examples
+        --------
+        Some of the people of *A Christmas Carol*, with a description of each, in three
+        communities, the second of which level 1 splits in two (as in the examples of
+        `community_context()`):
+
+        ```{python}
+        import itertools
+
+        import edgecase as ec
+
+        carol = ec.Graph().add_nodes(
+            [
+                ("Scrooge", {"description": "A miser who scorns Christmas"}),
+                ("Marley", {"description": "Scrooge's late partner, in chains"}),
+                ("Fezziwig", {"description": "Scrooge's kind old master"}),
+                ("Belle", {"description": "The woman Scrooge was to marry"}),
+                ("Dick Wilkins", {"description": "Scrooge's fellow apprentice"}),
+                ("Bob", {"description": "Scrooge's poorly paid clerk"}),
+                ("Mrs. Cratchit", {"description": "Bob's wife"}),
+                ("Tiny Tim", {"description": "Bob's youngest son"}),
+                ("Fred", {"description": "Scrooge's cheerful nephew"}),
+                ("Fred's wife", {"description": "Fred's wife, who laughs at Scrooge"}),
+                ("Topper", {"description": "A guest at Fred's party"}),
+            ]
+        )
+        past = ["Scrooge", "Marley", "Fezziwig", "Belle", "Dick Wilkins"]
+        carol.add_edges(list(itertools.combinations(past, 2)))
+        carol.add_edges(
+            [
+                ("Bob", "Mrs. Cratchit"),
+                ("Bob", "Tiny Tim"),
+                ("Mrs. Cratchit", "Tiny Tim"),
+                ("Fred", "Fred's wife"),
+                ("Fred", "Topper"),
+                ("Fred's wife", "Topper"),
+                ("Bob", "Fred"),
+                ("Mrs. Cratchit", "Fred's wife"),
+                ("Fred", "Scrooge"),
+            ]
+        )
+        carol.cmty_leiden_hierarchical(max_cluster_size=5, seed=1).drop("edge_ids")
+        ```
+
+        In practice `summarize` puts the context into GraphRAG's community report prompt, asks
+        a model for the report as JSON, and returns the parsed dict. Here a stand-in, so the
+        example runs without a model, writes the names of the people in the context, and the
+        communities whose reports it holds:
+
+        ```{python}
+        def summarize(context):
+            names = [carol.get_label_from_id(n) for n in context.node_ids]
+            reports = [f"community {c}" for c in context.report_ids]
+            return "About " + ", ".join(reports + names)
+
+
+        reports = carol.summarize_communities(summarize, max_tokens=120)
+        for community, level, text in reports.select("community", "level", "full_content").rows():
+            print(community, level, text)
+        ```
+
+        The Cratchits (community 2) and Fred's household (community 3), at level 1, were
+        written first. Community 1, the two of them, was too long for the budget of 120 tokens,
+        so the report on the Cratchits stood in for them, and the budget left Dick Wilkins out
+        of community 0. The table has GraphRAG's columns:
+
+        ```{python}
+        reports.columns
+        ```
+
+        ### Reports as GraphRAG's fields
+
+        A `dict` gives the report GraphRAG's fields, and the `full_content` is written from
+        them. This stand-in titles each community after its most connected member:
+
+        ```{python}
+        def summarize(context):
+            top = carol.get_label_from_id(context.node_ids[0])
+            return {
+                "title": f"{top} and company",
+                "summary": f"{len(context.node_ids)} people around {top}.",
+                "rating": 5.0,
+                "rating_explanation": "Central to the story.",
+                "findings": [
+                    {"summary": f"{top} leads", "explanation": f"{top} knows the most people."}
+                ],
+            }
+
+
+        reports = carol.summarize_communities(summarize, levels=1)
+        print(reports["full_content"][0])
+        ```
+
+        ### Using the reports
+
+        `retrieve(method="community")` with `reports=` brings the reports on the communities
+        of the nodes it finds, which its `to_context()` writes first, as GraphRAG's local
+        search does:
+
+        ```{python}
+        found = carol.retrieve("Tiny Tim", method="community", reports=reports)
+        print(found.to_context())
+        ```
+
+        `to_graphrag()` writes the reports as GraphRAG's `community_reports` table, beside the
+        entities and relationships, for GraphRAG's own searches:
+
+        ```{python}
+        tables = ec.to_graphrag(carol, tables={"community_reports": reports})
+        list(tables)
+        ```
+        """
+        if not callable(summarize):
+            raise TypeError(
+                f"summarize must be a function of a context; got {type(summarize).__name__}"
+            )
+        if not _is_count(max_workers) or max_workers < 1:
+            raise ValueError(f"max_workers= must be a positive integer; got {max_workers!r}")
+        count_tokens = self._context_checks(format, max_tokens, count_tokens, rank_by)
+        tree = self._community_tree()
+        present = sorted({level for level, _, _, _ in tree.values()})
+        if levels is None:
+            chosen = present
+        else:
+            given = [levels] if _is_count(levels) else levels
+            if not isinstance(given, (list, tuple)) or not all(_is_count(n) for n in given):
+                raise TypeError(
+                    f"levels= must be a level or a list of levels (integers); got {levels!r}"
+                )
+            for level in given:
+                if level not in present:
+                    raise ValueError(
+                        f"levels=: there are no communities at level {level}; the levels are "
+                        f"0 to {present[-1]}"
+                    )
+            chosen = sorted(set(given))
+        rows = self._context_rows(format, node_attrs, edge_attrs, rank_by)
+
+        texts: dict[int, _context.Report] = {}
+        written: list[dict] = []
+        # The deepest level first, so that a community's children have their reports before it
+        for level in reversed(chosen):
+            communities = [c for c, (at, _, _, _) in tree.items() if at == level]
+            contexts = [
+                self._community_context(tree, c, rows, texts, format, max_tokens, count_tokens)
+                for c in communities
+            ]
+            if max_workers == 1 or len(contexts) < 2:
+                replies = [summarize(context) for context in contexts]
+            else:
+                from concurrent.futures import ThreadPoolExecutor
+
+                with ThreadPoolExecutor(max_workers=min(max_workers, len(contexts))) as pool:
+                    replies = list(pool.map(summarize, contexts))
+            for community, reply in zip(communities, replies):
+                _, parent, members, children = tree[community]
+                row = _community_report(
+                    community, level, parent, list(children), len(members), reply
+                )
+                texts[community] = _context.Report(community, row["title"], row["full_content"])
+                written.append(row)
+        written.sort(key=lambda row: (row["level"], row["community"]))
+        return pl.DataFrame(written, schema=_REPORT_COLUMNS)
 
     # ========================================
     # Graph Traversal System
