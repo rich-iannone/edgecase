@@ -132,6 +132,7 @@ from edgecase.io import (
     to_tsv_edge_list,
 )
 from edgecase.multiplex import MultiplexGraph
+from edgecase.retrieval import Retrieval
 from edgecase.svg_renderer import StepPlayer, runtime_tags, set_runtime, write_runtime
 
 # Python-layer functionality
@@ -175,6 +176,7 @@ __all__ = [
     "Node",
     "Edge",
     "Context",
+    "Retrieval",
     "Vector",
     # I/O
     "to_networkx",
