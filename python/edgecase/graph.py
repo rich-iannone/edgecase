@@ -1,3 +1,4 @@
+import bisect
 import math
 import unicodedata
 from collections.abc import Mapping
@@ -8,6 +9,7 @@ import polars as pl
 
 from edgecase import _core as rust
 from edgecase import context as _context
+from edgecase import vectors as _vectors
 from edgecase.context import Context
 from edgecase.cypher import Matcher, Projection, cypher_error, labels_of, parse_query
 from edgecase.errors import EdgeNotFoundError, NodeNotFoundError
@@ -337,6 +339,11 @@ def _attr_column(name: str, values: list) -> pl.Series:
     """
     original = values
     types = set(map(type, values)) - {type(None)}
+    if rust.Vector in types:
+        # vectors, as `set_node_vectors()` stores them, make an `Array(Float32)` column
+        if len(types) == 1:
+            return _vectors.vector_series(name, values)
+        return pl.Series(name, original, dtype=pl.Object)
     if len(types) <= 1 and not types & {list, tuple}:
         # the common case: one scalar type, which Polars builds directly
         kinds = set()
@@ -792,8 +799,10 @@ class Graph:
         attr_cols = [col for col in nodes_df.columns if col != "id"]
         id_to_label = {}
 
-        # Add each node
-        for row in nodes_df.iter_rows(named=True):
+        # Add each node, with columns of 32-bit float arrays as vectors
+        vector_columns = _vectors.frame_vectors(nodes_df)
+        for i, row in enumerate(nodes_df.iter_rows(named=True)):
+            row.update({name: values[i] for name, values in vector_columns.items()})
             node_id_value = row["id"]
 
             # Extract label (use 'label' column if present, otherwise use id)
@@ -2967,7 +2976,9 @@ class Graph:
             if "label" not in nodes.columns:
                 raise ValueError("a DataFrame of nodes needs a 'label' column")
             items = []
-            for row in nodes.iter_rows(named=True):
+            vector_columns = _vectors.frame_vectors(nodes)
+            for i, row in enumerate(nodes.iter_rows(named=True)):
+                row.update({name: values[i] for name, values in vector_columns.items()})
                 label = row.pop("label")
                 row.pop("id", None)
                 items.append((label, row))
@@ -3754,6 +3765,12 @@ class Graph:
         of the longer, and pairs score at least `threshold=`. The comparison runs in parallel in
         Rust, and skips the pairs whose lengths are too far apart to reach the threshold.
 
+        Names that look nothing alike can name one thing too: "Scrooge" and "the old miser".
+        With `method="vector"`, `by=` names an attribute of vectors, such as embeddings of the
+        nodes' descriptions (see `set_node_vectors()`), and two nodes are a pair when their
+        vectors' cosine similarity, the score, is at least `threshold=`. Every pair is compared,
+        in parallel in Rust.
+
         By default only nodes of the same `type` attribute are compared, so a city called Paris
         isn't paired with a person called Paris. Nodes without a `type` are compared with each
         other. Nodes without the label or attribute are left out.
@@ -3766,15 +3783,18 @@ class Graph:
         Parameters
         ----------
         method
-            How to compare: `"normalized"` (default) for normalized labels that are the same, or
-            `"fuzzy"` for normalized labels within an edit distance.
+            How to compare: `"normalized"` (default) for normalized labels that are the same,
+            `"fuzzy"` for normalized labels within an edit distance, or `"vector"` for vectors
+            that are alike.
         by
             What to compare: `"label"` (default), or the name of a node attribute with string
-            values.
+            values, or with `"vector"`, the attribute holding the vectors.
         threshold
-            With `method="fuzzy"`, the lowest score a pair can have, greater than 0 and at most
-            1. Default is `None`, which uses `0.85`: one edit in a label of 7 to 13 characters,
-            two in 14 to 19, and none (an exact match) below 7. Not used with `"normalized"`.
+            With `method="fuzzy"` or `"vector"`, the lowest score a pair can have, greater than
+            0 and at most 1. Default is `None`, which uses `0.85` with `"fuzzy"`: one edit in a
+            label of 7 to 13 characters, two in 14 to 19, and none (an exact match) below 7.
+            With `"vector"` it uses `0.9`, though what's alike enough depends on the model that
+            made the vectors. Not used with `"normalized"`.
         same_type
             If `True` (default), only compare nodes with the same `type` attribute.
         groups
@@ -3785,22 +3805,25 @@ class Graph:
         pl.DataFrame | list[list]
             A table of the pairs, with the columns `id_1`, `id_2` (the smaller ID first),
             `label_1`, `label_2` and `score`, highest score first and then by IDs. With `by=`
-            an attribute, its values are in two more columns, named after it with `_1` and `_2`.
+            an attribute of strings, its values are in two more columns, named after it with
+            `_1` and `_2`.
             With `groups=True`, a list of groups, each a list of nodes (labels, or IDs for nodes
             without a label) in ID order, the groups in the order of their first node.
 
         Raises
         ------
         ValueError
-            If `method=` isn't `"normalized"` or `"fuzzy"`, or `threshold=` is out of range or
-            given with `"normalized"`.
+            If `method=` isn't `"normalized"`, `"fuzzy"` or `"vector"`, `threshold=` is out of
+            range or given with `"normalized"`, `"vector"` is given without `by=`, or the
+            vectors differ in length.
         TypeError
-            If a node's value of `by=` isn't a string.
+            If a node's value of `by=` isn't a string, or with `"vector"`, isn't a `Vector`.
 
         See Also
         --------
         merge_nodes : Merge nodes in place, combining their attributes and edges.
         upsert_nodes : Add nodes, or merge them into existing ones.
+        set_node_vectors : Give nodes vectors, to compare with `method="vector"`.
 
         Examples
         --------
@@ -3829,6 +3852,19 @@ class Graph:
         places.add_nodes(["paris"], type="PERSON")
 
         places.find_duplicate_nodes(), places.find_duplicate_nodes(same_type=False)
+        ```
+
+        Names that look nothing alike need vectors, here made up, with three values: how much
+        each name is about money, about ghosts and about family. "The old miser" is nearly
+        Scrooge's vector:
+
+        ```{python}
+        cast = ec.Graph().add_nodes(["Scrooge", "the old miser", "Marley", "Fred"])
+        cast.set_node_vectors(
+            "embedding",
+            [[0.9, 0.3, 0.1], [0.85, 0.2, 0.15], [0.6, 0.9, 0.0], [0.2, 0.1, 0.8]],
+        )
+        cast.find_duplicate_nodes("vector", by="embedding")
         ```
 
         ### Tidying a language model's names
@@ -3864,15 +3900,21 @@ class Graph:
         [Transforming graphs](../user-guide/transforming.qmd#merging-nodes) shows the other
         methods that merge nodes.
         """
-        if method not in ("normalized", "fuzzy"):
-            raise ValueError(f"method= must be 'normalized' or 'fuzzy'; got {method!r}")
+        if method not in ("normalized", "fuzzy", "vector"):
+            raise ValueError(f"method= must be 'normalized', 'fuzzy' or 'vector'; got {method!r}")
         if not isinstance(by, str):
             raise TypeError(f"by= must be 'label' or an attribute name; got {by!r}")
+        if method == "vector" and by == "label":
+            raise ValueError(
+                "method='vector' compares vectors; pass by= the attribute that holds them, "
+                "such as by='embedding'"
+            )
         if method == "normalized" and threshold is not None:
-            raise ValueError("threshold= applies to method='fuzzy' only")
-        if method == "fuzzy":
+            raise ValueError("threshold= applies to method='fuzzy' or 'vector' only")
+        default_threshold = 0.9 if method == "vector" else 0.85
+        if method != "normalized":
             if threshold is None:
-                threshold = 0.85
+                threshold = default_threshold
             elif not _is_number(threshold) or not 0 < threshold <= 1:
                 raise ValueError(
                     f"threshold= must be greater than 0 and at most 1; got {threshold!r}"
@@ -3883,6 +3925,7 @@ class Graph:
         labels: list = []
         values: list[str] = []
         texts: list[str] = []
+        vectors: list = []
         blocks: list[int] = []
         block_of: dict[str, int] = {}
         for node_id in sorted(self.get_node_ids(limit=None)):
@@ -3891,14 +3934,23 @@ class Graph:
             value = node.label if by == "label" else attrs.get(by)
             if value is None:
                 continue
-            if not isinstance(value, str):
+            if method == "vector":
+                if not isinstance(value, rust.Vector):
+                    raise TypeError(
+                        f"method='vector' compares vectors; node "
+                        f"{self._node_label(node_id)!r} has {by}={value!r}"
+                    )
+                vectors.append(value)
+                text = ""
+            elif not isinstance(value, str):
                 raise TypeError(
                     f"find_duplicate_nodes() compares strings; node {self._node_label(node_id)!r} "
                     f"has {by}={value!r}"
                 )
-            text = _normalize_text(value)
-            if not text:
-                continue
+            else:
+                text = _normalize_text(value)
+                if not text:
+                    continue
             kind = repr(attrs.get("type")) if same_type else ""
             ids.append(node_id)
             labels.append(node.label)
@@ -3909,6 +3961,8 @@ class Graph:
         # Pairs as (index, index, score) into those lists
         if method == "fuzzy":
             found = rust.similar_string_pairs(texts, blocks, float(threshold))
+        elif method == "vector":
+            found = rust.similar_vector_pairs(vectors, blocks, float(threshold))
         else:
             alike: dict[tuple, list[int]] = {}
             for i, text in enumerate(texts):
@@ -3944,7 +3998,7 @@ class Graph:
             args = [] if method == "normalized" else [f"{method!r}"]
             if by != "label":
                 args.append(f"by={by!r}")
-            if method == "fuzzy" and threshold != 0.85:
+            if method != "normalized" and threshold != default_threshold:
                 args.append(f"threshold={threshold!r}")
             if not same_type:
                 args.append("same_type=False")
@@ -3978,7 +4032,7 @@ class Graph:
             "label_1": pl.Series([labels[i] for i, _, _ in found], dtype=pl.String),
             "label_2": pl.Series([labels[j] for _, j, _ in found], dtype=pl.String),
         }
-        if by != "label":
+        if by != "label" and method != "vector":
             columns[f"{by}_1"] = pl.Series([values[i] for i, _, _ in found], dtype=pl.String)
             columns[f"{by}_2"] = pl.Series([values[j] for _, j, _ in found], dtype=pl.String)
         columns["score"] = pl.Series([score for _, _, score in found], dtype=pl.Float64)
@@ -35996,6 +36050,658 @@ class Graph:
             max_tokens=max_tokens,
             count_tokens=count_tokens,
         )
+
+    # ========================================
+    # Vectors
+    # ========================================
+
+    def set_node_vectors(
+        self,
+        name: str,
+        vectors: Any,
+        nodes: Optional[list[Union[int, str]]] = None,
+    ) -> "Graph":
+        """
+        Give nodes vectors, such as embeddings of their descriptions.
+
+        ![Give nodes vectors](../assets/graphs/set-node-vectors.light.svg){.lightbox fig-alt="Before: a matrix of four rows of two numbers each, 1 0.2, 0.8 0.6, 0.5 0.9 and 0.1 1, with the first row in the accent color. After set_node_vectors(), four people from A Christmas Carol in a row, Scrooge, Marley, Bob and Tim, each with one row of the matrix as its vector, in a pill below it. The rows go to the nodes in the order of their IDs, so the first row is Scrooge's, and Scrooge is in the accent color." width="100%"}
+
+        A vector is a row of numbers that places a node in a space where nearness means
+        likeness, such as an embedding model's reading of a node's description. With vectors,
+        `vector_search()` finds the nodes most like a query, `add_knn_edges()` joins each node
+        to the nodes most like it, and `find_duplicate_nodes(method="vector")` finds the nodes
+        that may name the same thing. `set_node_vectors()` stores them, one per node, in the
+        attribute `name`, modifying the graph in place.
+
+        `vectors` is a matrix with a row per node: a NumPy array (the shape an embedding model's
+        `encode()` returns), a list of rows, or a Polars column of arrays or lists. The rows pair
+        with `nodes=` in order, or else with every node in ID order, which is the order of
+        `get_node_df()`, so a column of that table can go to the model and its rows come back
+        to the right nodes. A dict of node (label or ID) to vector sets just those nodes. A row
+        of `None` leaves its node as it is.
+
+        Each vector is stored as a `Vector`, an immutable row of 32-bit floats (the precision
+        embeddings come in), and is an attribute value like any other: it's kept by every
+        method that copies or changes the graph, it's a column of `Array(Float32)` in
+        `get_node_df()`, and `to_parquet()` writes it as one. The vectors given in one call
+        must all have the same length, and so must the vectors in an attribute for the
+        searches to compare them.
+
+        Parameters
+        ----------
+        name
+            The attribute to store the vectors in, such as `"embedding"`.
+        vectors
+            The vectors: a matrix with a row per node (a 2-D NumPy array, a list of rows, or a
+            Polars Series of arrays or lists), or a dict mapping nodes (labels or IDs) to
+            vectors. A vector can be a `Vector`, a list of numbers or a 1-D array.
+        nodes
+            The nodes the rows are for, as IDs or labels, in the order of the rows. Default is
+            `None`, which is every node in ID order. Not used with a dict.
+
+        Returns
+        -------
+        Graph
+            Self for method chaining.
+
+        Raises
+        ------
+        ValueError
+            If the number of rows isn't the number of nodes, the vectors differ in length, a
+            vector is empty or has a value that isn't finite, or `nodes=` is given with a dict.
+        TypeError
+            If `name` isn't a string or a vector isn't a row of numbers.
+        NodeNotFoundError
+            If a node in `nodes=`, or a key of the dict, isn't in the graph.
+
+        See Also
+        --------
+        get_node_vectors : Get the vectors back as a table, or as a matrix.
+        vector_search : Find the nodes whose vectors are nearest a query.
+        Vector : The class the vectors are stored as.
+
+        Examples
+        --------
+        Real embeddings have hundreds of values and come from a model. These have three, made
+        up for the example: how much each character of *A Christmas Carol* is about money, about
+        ghosts and about family. The rows go to the nodes in ID order, which is the order they
+        were added:
+
+        ```{python}
+        import edgecase as ec
+
+        carol = ec.Graph().add_nodes(
+            ["Scrooge", "Marley", "Ghost of Christmas Past", "Bob Cratchit", "Tiny Tim", "Fred"]
+        )
+        carol.set_node_vectors(
+            "embedding",
+            [
+                [0.9, 0.3, 0.1],
+                [0.6, 0.9, 0.0],
+                [0.1, 1.0, 0.2],
+                [0.3, 0.0, 0.9],
+                [0.0, 0.1, 1.0],
+                [0.2, 0.1, 0.8],
+            ],
+        )
+        carol.get_node_df()
+        ```
+
+        Each value is a `Vector`:
+
+        ```{python}
+        carol.get_node("Scrooge").attributes["embedding"]
+        ```
+
+        A dict sets the vectors of the nodes it names, and leaves the rest. Here Scrooge, after
+        the visits of the ghosts, cares less for money and more for family:
+
+        ```{python}
+        carol.set_node_vectors("embedding", {"Scrooge": [0.3, 0.6, 0.8]})
+        carol.get_node_vectors("embedding")
+        ```
+
+        ### From an embedding model
+
+        A model's `encode()` (sentence-transformers', or any other) takes a list of texts and
+        gives back a matrix with a row per text. Taking the texts from `get_node_df()` keeps
+        them in ID order, so the rows go back to the nodes they came from. Here a stand-in model
+        counts a few words in each description:
+
+        ```{python}
+        import numpy as np
+
+        def encode(texts):
+            words = ["money", "ghost", "family"]
+            return np.array([[text.count(w) + 0.1 for w in words] for text in texts])
+
+        cast = ec.Graph().add_nodes(
+            [
+                ("Scrooge", {"description": "A miser: money, money, money"}),
+                ("Marley", {"description": "A ghost in chains, who loved money"}),
+                ("Bob Cratchit", {"description": "A clerk with no money and a big family"}),
+            ]
+        )
+        descriptions = cast.get_node_df()["description"].to_list()
+        cast.set_node_vectors("embedding", encode(descriptions))
+
+        cast.get_node_vectors("embedding")
+        ```
+        """
+        if not isinstance(name, str):
+            raise TypeError(f"name= must be an attribute name; got {name!r}")
+        if isinstance(vectors, Mapping):
+            if nodes is not None:
+                raise ValueError("nodes= pairs with rows of vectors; a dict names its own nodes")
+            pairs = [
+                (self._resolve_node_id(node), None if row is None else _vectors.as_vector(row))
+                for node, row in vectors.items()
+            ]
+        else:
+            if nodes is None:
+                node_ids = sorted(self.get_node_ids(limit=None))
+            else:
+                node_ids = [self._resolve_node_id(node) for node in nodes]
+            rows = _vectors.as_vectors(vectors)
+            if len(rows) != len(node_ids):
+                raise ValueError(
+                    f"set_node_vectors() needs a vector for each of the {len(node_ids)} "
+                    f"node{'' if len(node_ids) == 1 else 's'}"
+                    f"{'' if nodes is None else ' in nodes='}; got {len(rows)}"
+                )
+            pairs = list(zip(node_ids, rows))
+        pairs = [(node_id, row) for node_id, row in pairs if row is not None]
+        dims = sorted({len(row) for _, row in pairs})
+        if len(dims) > 1:
+            raise ValueError(
+                f"the vectors must all have the same length; got lengths "
+                f"{', '.join(map(str, dims))}"
+            )
+
+        for node_id, row in pairs:
+            self._graph.set_node_attr(node_id, name, row)
+
+        if self._recording_depth == 0:
+            n = len(pairs)
+            size = f", {dims[0]} values each" if dims else ""
+            self._record_step(
+                KIND_MUTATE,
+                "set_node_vectors",
+                f"G.set_node_vectors({name!r}, ...)  # {n} node(s){size}",
+                delta=StepDelta(
+                    attrs_changed={name: n},
+                    nodes_mutated=[self._node_label(node_id) for node_id, _ in pairs],
+                ),
+                narration=f"set_node_vectors() gave {n} node{'' if n == 1 else 's'} a vector "
+                f"in {name!r}.",
+            )
+        return self
+
+    def get_node_vectors(self, name: str) -> pl.DataFrame:
+        """
+        Get the nodes' vectors as a table, ready to be a matrix.
+
+        ![Get node vectors](../assets/graphs/get-node-vectors.light.svg){.lightbox fig-alt="Four people from A Christmas Carol in a row, Scrooge, Marley, Bob and Tim, each with a two-number vector in a pill below it, except Marley, who has none and is faded. get_node_vectors() returns a table with the columns id, label and embedding, one row for each node with a vector, in ID order: 1 Scrooge [1, 0.2], 3 Bob [0.5, 0.9] and 4 Tim [0.1, 1]. Marley is left out." width="100%"}
+
+        The table has a row for each node with a vector in the attribute `name`, in ID order:
+        its `id`, its `label`, and the vector in a column named `name`, of the Polars type
+        `Array(Float32)`. Nodes without a vector are left out (`get_node_df()` has every node,
+        with `null` for those). The column's `to_numpy()` is the matrix of vectors, a row per
+        node, to hand to another library. The graph is not modified.
+
+        Parameters
+        ----------
+        name
+            The attribute holding the vectors, as `set_node_vectors()` stores them.
+
+        Returns
+        -------
+        pl.DataFrame
+            The `id`, `label` and `name` of each node with a vector, in ID order.
+
+        Raises
+        ------
+        ValueError
+            If no node has a vector in `name`, or the vectors differ in length.
+        TypeError
+            If a node's value of `name` isn't a `Vector`.
+
+        See Also
+        --------
+        set_node_vectors : Give nodes vectors.
+        get_node_df : Get every attribute of every node as a table.
+
+        Examples
+        --------
+        Three of the four characters have vectors, so the table has three rows:
+
+        ```{python}
+        import edgecase as ec
+
+        carol = ec.Graph().add_nodes(["Scrooge", "Marley", "Bob Cratchit", "Fred"])
+        carol.set_node_vectors(
+            "embedding",
+            [[0.9, 0.3, 0.1], [0.6, 0.9, 0.0], [0.3, 0.0, 0.9]],
+            nodes=["Scrooge", "Marley", "Bob Cratchit"],
+        )
+        carol.get_node_vectors("embedding")
+        ```
+
+        The column's `to_numpy()` is the matrix, with a row per node in the table's order, ready
+        for other code, such as a clustering from scikit-learn or a vector database, whose
+        results the `id` column pairs back with the nodes:
+
+        ```{python}
+        carol.get_node_vectors("embedding")["embedding"].to_numpy()
+        ```
+        """
+        ids, vectors = self._node_vectors(name)
+        return pl.DataFrame(
+            [
+                pl.Series("id", ids, dtype=pl.Int64),
+                pl.Series("label", [self.get_label_from_id(i) for i in ids], dtype=pl.String),
+                _vectors.vector_series(name, vectors),
+            ]
+        )
+
+    def _node_vectors(self, name: str, ids: Optional[list[int]] = None) -> tuple[list, list]:
+        """The IDs and vectors of the nodes with a vector in `name` (among `ids`, in ID order),
+        which must exist."""
+        if not isinstance(name, str):
+            raise TypeError(f"name= must be the attribute holding the vectors; got {name!r}")
+        found = rust.node_vectors(self._graph, name, ids)
+        if not found[0] and ids is None:
+            raise ValueError(
+                f"no node has a vector in {name!r}; set_node_vectors() gives nodes vectors"
+            )
+        return found
+
+    def vector_search(
+        self,
+        query: Any,
+        name: str,
+        k: Optional[int] = 10,
+        metric: str = "cosine",
+        threshold: Optional[float] = None,
+        types: Union[str, list[str], None] = None,
+        nodes: Optional[list[Union[int, str]]] = None,
+    ) -> pl.DataFrame:
+        """
+        Find the nodes whose vectors are nearest a query.
+
+        ![Search by vector](../assets/graphs/vector-search.light.svg){.lightbox fig-alt="Four people from A Christmas Carol in a row, Scrooge, Marley, Bob and Tim, in the order of their two-number vectors' directions, each vector in a pill below its node. vector_search() from Tim, the query, drawn in a light accent stroke, with k equal to 2 returns a table of the two nodes whose vectors are nearest Tim's by cosine similarity, best first: Bob at 0.918 and Marley at 0.677, both in the accent color. Tim himself is left out." width="100%"}
+
+        With embeddings of the nodes' descriptions in the attribute `name` (see
+        `set_node_vectors()`), the query is an embedding of a question, made by the same model,
+        and the nearest nodes are the ones the question is most likely about. That's how
+        Microsoft GraphRAG's local search begins: it finds the entities nearest the question,
+        then gathers what the graph says about them (with `to_context()`, say, on the
+        `ego_graph()` of those nodes).
+
+        The query is a vector (a `Vector`, a list of numbers or a NumPy array) or a node, by
+        label or ID, to find the nodes most like it, without itself. Every node with a vector
+        is compared, exactly, in parallel in Rust; `types=` and `nodes=` narrow the search.
+
+        The `metric=` measures nearness:
+
+        - `"cosine"` (the default): the cosine of the angle between the vectors, from -1 to 1,
+          where 1 is the same direction. A vector of zeros scores 0.
+        - `"dot"`: the dot product, the same ranking as cosine for the normalized vectors many
+          embedding models give, and a little faster.
+        - `"euclidean"`: the straight-line distance, where 0 is the same vector; the nearest
+          come first, in a column named `distance`.
+
+        Ties go by node ID. The graph is not modified.
+
+        Parameters
+        ----------
+        query
+            A vector, the same length as the nodes' vectors, or a node (a label or an ID) with a
+            vector.
+        name
+            The attribute holding the nodes' vectors.
+        k
+            How many nodes to return. Default is `10`; `None` ranks every node.
+        metric
+            `"cosine"` (the default), `"dot"` or `"euclidean"`.
+        threshold
+            The lowest score a node can have (or with `"euclidean"`, the greatest distance).
+            Default is `None`, for no limit.
+        types
+            Only search the nodes whose `type` attribute is one of these (or, for a node with a
+            list of types, includes one). Default is `None`, for every type.
+        nodes
+            Only search these nodes, as IDs or labels. Default is `None`, for every node.
+
+        Returns
+        -------
+        pl.DataFrame
+            The nearest nodes, nearest first, with their `id`, `label` and `score` (`distance`
+            with `"euclidean"`).
+
+        Raises
+        ------
+        ValueError
+            If no node has a vector in `name`, the vectors and the query differ in length,
+            `k=` isn't a positive integer or `None`, or `metric=` isn't one of the three.
+        TypeError
+            If the query isn't a vector or a node, or a node's value of `name` isn't a `Vector`.
+        NodeNotFoundError
+            If the query is a node that isn't in the graph.
+
+        See Also
+        --------
+        set_node_vectors : Give nodes vectors.
+        add_knn_edges : Join each node to the nodes nearest it.
+        to_context : Write the part of the graph that was found for a language model's prompt.
+
+        Examples
+        --------
+        Made-up embeddings, with three values: how much each character is about money, about
+        ghosts and about family. A query about the dead partner and his chains, embedded the
+        same way, is mostly about ghosts and a little about money:
+
+        ```{python}
+        import edgecase as ec
+
+        carol = ec.Graph().add_nodes(
+            ["Scrooge", "Marley", "Ghost of Christmas Past", "Bob Cratchit", "Tiny Tim", "Fred"]
+        )
+        carol.set_node_vectors(
+            "embedding",
+            [
+                [0.9, 0.3, 0.1],
+                [0.6, 0.9, 0.0],
+                [0.1, 1.0, 0.2],
+                [0.3, 0.0, 0.9],
+                [0.0, 0.1, 1.0],
+                [0.2, 0.1, 0.8],
+            ],
+        )
+        carol.vector_search([0.4, 0.9, 0.0], "embedding", k=3)
+        ```
+
+        A node as the query finds the nodes most like it, leaving itself out. Tiny Tim is most
+        like the other characters about family:
+
+        ```{python}
+        carol.vector_search("Tiny Tim", "embedding", k=2)
+        ```
+
+        ### From search to context
+
+        Local search hands the model what the graph says about the nodes the question is about.
+        Here a question about Christmas with the family finds Bob Cratchit and Fred, and they
+        and their neighbors become the context for the prompt:
+
+        ```{python}
+        carol.add_edges(
+            [
+                ("Bob Cratchit", "Scrooge", {"rel": "WORKS_FOR"}),
+                ("Tiny Tim", "Bob Cratchit", {"rel": "SON_OF"}),
+                ("Marley", "Scrooge", {"rel": "PARTNER_OF"}),
+                ("Fred", "Scrooge", {"rel": "NEPHEW_OF"}),
+                ("Ghost of Christmas Past", "Scrooge", {"rel": "VISITS"}),
+            ]
+        )
+        found = carol.vector_search([0.2, 0.0, 1.0], "embedding", k=2)
+        around = set(found["id"])
+        for node in found["id"]:
+            around.update(carol.get_neighbors(node))
+        print(carol.subgraph(sorted(around)).to_context("triples"))
+        ```
+        """
+        if k is not None and (isinstance(k, bool) or not isinstance(k, int) or k < 1):
+            raise ValueError(f"k= must be a positive integer or None; got {k!r}")
+        if threshold is not None and not _is_number(threshold):
+            raise TypeError(f"threshold= must be a number; got {threshold!r}")
+
+        # The nodes to search, if not all of them
+        candidates = None
+        if nodes is not None:
+            candidates = sorted({self._resolve_node_id(node) for node in nodes})
+            given = len(candidates)
+        if types is not None:
+            wanted = {types} if isinstance(types, str) else set(types)
+            of_type = []
+            if candidates is None:
+                candidates = sorted(self.get_node_ids(limit=None))
+            for node_id in candidates:
+                kind = (self.get_node(node_id).attributes or {}).get("type")
+                kinds = set(kind) if isinstance(kind, (list, tuple)) else {kind}
+                if kinds & wanted:
+                    of_type.append(node_id)
+            candidates = of_type
+        if candidates is None:
+            ids, vectors = self._node_vectors(name)
+        else:
+            ids, vectors = self._node_vectors(name, candidates)
+            if not ids:
+                self._node_vectors(name)  # says so if no node at all has a vector
+
+        # The query, as a vector, and the query node, which is left out
+        query_id = None
+        if isinstance(query, (str, int)) and not isinstance(query, bool):
+            try:
+                query_id = self._resolve_node_id(query)
+            except NodeNotFoundError:
+                if not isinstance(query, str):
+                    raise
+                raise NodeNotFoundError(
+                    f"vector_search() found no node {query!r}; to search with text, embed it "
+                    f"with the model that made the nodes' vectors and pass the vector"
+                ) from None
+            vector = (self.get_node(query_id).attributes or {}).get(name)
+            if not isinstance(vector, rust.Vector):
+                raise ValueError(
+                    f"node {self._node_label(query_id)!r} has no vector in {name!r} to search with"
+                )
+        else:
+            try:
+                vector = _vectors.as_vector(query)
+            except TypeError:
+                raise TypeError(
+                    f"the query must be a vector or a node (a label or an ID); got "
+                    f"{type(query).__name__}"
+                ) from None
+        # The query node's place among the nodes searched (`ids` is in ID order), if it's there
+        skip = None
+        if query_id is not None:
+            at = bisect.bisect_left(ids, query_id)
+            if at < len(ids) and ids[at] == query_id:
+                skip = at
+        found = rust.vector_top_k(
+            vectors, vector, k, metric, None if threshold is None else float(threshold), skip
+        )
+
+        found_ids = [ids[i] for i, _ in found]
+        labels = [self.get_label_from_id(i) for i in found_ids]
+        if self._recording_depth == 0:
+            args = [repr(query) if query_id is not None else "<vector>", repr(name)]
+            if k != 10:
+                args.append(f"k={k!r}")
+            if metric != "cosine":
+                args.append(f"metric={metric!r}")
+            if threshold is not None:
+                args.append(f"threshold={threshold!r}")
+            if types is not None:
+                args.append(f"types={types!r}")
+            if nodes is not None:
+                args.append(f"nodes=<{given} node{'' if given == 1 else 's'}>")
+            shown = [self._node_label(i) for i in found_ids]
+            about = "" if query_id is None else f" to {self._node_label(query_id)}"
+            self._record_step(
+                KIND_QUERY,
+                "vector_search",
+                f"G.vector_search({', '.join(args)})",
+                delta=StepDelta(
+                    nodes_selected=shown,
+                    metric_values={label: score for label, (_, score) in zip(shown, found)},
+                ),
+                narration=f"vector_search() found the {len(shown)} "
+                f"node{'' if len(shown) == 1 else 's'} nearest{about}.",
+            )
+        return pl.DataFrame(
+            [
+                pl.Series("id", found_ids, dtype=pl.Int64),
+                pl.Series("label", labels, dtype=pl.String),
+                pl.Series(
+                    "distance" if metric == "euclidean" else "score",
+                    [score for _, score in found],
+                    dtype=pl.Float64,
+                ),
+            ]
+        )
+
+    def add_knn_edges(
+        self,
+        name: str,
+        k: int = 5,
+        threshold: Optional[float] = None,
+        rel: Optional[str] = "SIMILAR_TO",
+        metric: str = "cosine",
+    ) -> "Graph":
+        """
+        Join each node to the nodes whose vectors are nearest its own.
+
+        ![Join the nearest nodes](../assets/graphs/add-knn-edges.light.svg){.lightbox fig-alt="Before: four people from A Christmas Carol in a row, Scrooge, Marley, Bob and Tim, each with a two-number vector in a pill below it, and one edge, joining Bob and Tim. After add_knn_edges() with k equal to 1, each person is joined to the one whose vector is nearest by cosine similarity, and each new edge, in the accent color, has that similarity as its weight: Scrooge and Marley 0.90, and Marley and Bob 0.91. Bob and Tim are each other's nearest, but they're already joined, so they get no second edge." width="100%"}
+
+        A graph of entities extracted from text joins two of them when the text relates them,
+        so two names for one thing, or two things alike, may not be joined at all.
+        HippoRAG adds the missing links from the entities' embeddings: an edge between each
+        entity and the ones most like it, so a walk through the graph (such as
+        `personalized_pagerank()`) can cross from one to the other. `add_knn_edges()` adds
+        those edges, modifying the graph in place.
+
+        Two nodes are joined when either is among the `k` nearest of the other (by the
+        `metric=`, as in `vector_search()`), and with `threshold=`, when they're also at least
+        that alike. Each pair gets one edge, from the smaller node ID to the larger, with the
+        relationship type `rel=` and the score as its weight, and a pair that already has an
+        edge, either way, gets none. Only nodes with a vector in `name` take part. The k-nearest
+        of every node are found exactly, comparing each pair once per node in parallel in Rust,
+        so the time grows with the square of the number of nodes: about a second and a half
+        for 10,000 nodes with vectors of 384 values, and two or three minutes for 100,000.
+
+        Parameters
+        ----------
+        name
+            The attribute holding the nodes' vectors.
+        k
+            How many of its nearest nodes each node is joined to, at least. Default is `5`.
+        threshold
+            The lowest score a pair can have to be joined (or with `"euclidean"`, the greatest
+            distance). Default is `None`, for no limit.
+        rel
+            The `rel` attribute of the new edges. Default is `"SIMILAR_TO"`; `None` leaves it
+            out.
+        metric
+            `"cosine"` (the default), `"dot"` or `"euclidean"`. With `"euclidean"`, an edge's
+            weight is the distance, so nearer nodes have lighter edges.
+
+        Returns
+        -------
+        Graph
+            Self for method chaining.
+
+        Raises
+        ------
+        ValueError
+            If no node has a vector in `name`, the vectors differ in length, `k=` isn't a
+            positive integer, or `metric=` isn't one of the three.
+        TypeError
+            If a node's value of `name` isn't a `Vector`.
+
+        See Also
+        --------
+        vector_search : Find the nodes nearest a query.
+        find_duplicate_nodes : Find the nodes that may name the same thing, by their vectors.
+        personalized_pagerank : Rank the nodes by a walk from some of them, as HippoRAG does.
+
+        Examples
+        --------
+        Made-up embeddings, with three values: how much each character is about money, about
+        ghosts and about family. With `k=1`, each is joined to its nearest:
+
+        ```{python}
+        import edgecase as ec
+
+        carol = ec.Graph().add_nodes(
+            ["Scrooge", "Marley", "Ghost of Christmas Past", "Bob Cratchit", "Tiny Tim", "Fred"]
+        )
+        carol.set_node_vectors(
+            "embedding",
+            [
+                [0.9, 0.3, 0.1],
+                [0.6, 0.9, 0.0],
+                [0.1, 1.0, 0.2],
+                [0.3, 0.0, 0.9],
+                [0.0, 0.1, 1.0],
+                [0.2, 0.1, 0.8],
+            ],
+        )
+        carol.add_knn_edges("embedding", k=1)
+        carol.get_edge_df(labels=True)
+        ```
+
+        Six nodes make four edges: Bob Cratchit and Fred are each other's nearest, and so are
+        Marley and the ghost, so each of those pairs has one edge. Again with `k=2`, but only
+        for pairs at least 0.9 alike, Bob Cratchit and Tiny Tim are joined too, and the pairs
+        joined already get no second edge:
+
+        ```{python}
+        carol.add_knn_edges("embedding", k=2, threshold=0.9)
+        carol.plot(label_by="label", edge_label_by="weight", seed=3)
+        ```
+        """
+        if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+            raise ValueError(f"k= must be a positive integer; got {k!r}")
+        if threshold is not None and not _is_number(threshold):
+            raise TypeError(f"threshold= must be a number; got {threshold!r}")
+        if rel is not None and not isinstance(rel, str):
+            raise TypeError(f"rel= must be a string or None; got {rel!r}")
+        ids, vectors = self._node_vectors(name)
+        pairs = rust.vector_knn_pairs(
+            vectors, k, metric, None if threshold is None else float(threshold)
+        )
+        joined = {(min(s, t), max(s, t)) for _, s, t in self._graph.edges()}
+        added = []
+        for i, j, score in pairs:
+            source, target = ids[i], ids[j]
+            if (source, target) in joined:
+                continue
+            self._graph.add_edge(
+                rust.Edge(
+                    id=0,
+                    source=source,
+                    target=target,
+                    weight=float(score),
+                    attributes=None if rel is None else {"rel": rel},
+                )
+            )
+            added.append((source, target))
+
+        if self._recording_depth == 0:
+            args = [repr(name)]
+            if k != 5:
+                args.append(f"k={k!r}")
+            if threshold is not None:
+                args.append(f"threshold={threshold!r}")
+            if rel != "SIMILAR_TO":
+                args.append(f"rel={rel!r}")
+            if metric != "cosine":
+                args.append(f"metric={metric!r}")
+            n = len(added)
+            self._record_step(
+                KIND_BUILD_EDGES,
+                "add_knn_edges",
+                f"G.add_knn_edges({', '.join(args)})",
+                delta=StepDelta(
+                    edges_added=[(self._node_label(s), self._node_label(t)) for s, t in added]
+                ),
+                narration=f"add_knn_edges() joined {n} pair{'' if n == 1 else 's'} of similar "
+                f"nodes.",
+            )
+        return self
 
     # ========================================
     # Graph Traversal System
