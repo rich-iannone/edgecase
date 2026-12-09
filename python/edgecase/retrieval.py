@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Callable, Optional, Union
 
 import polars as pl
 
+from edgecase import context as _context
 from edgecase.context import Context
 
 if TYPE_CHECKING:
@@ -33,9 +34,13 @@ class Retrieval:
     - `method`: the method that gathered them, and `seeds`, the IDs of the seeds.
     - `dropped_nodes` and `dropped_edges`: the IDs of the nodes and edges the budget left out,
       best first, and `truncated`, whether it left out any.
+    - `reports`: with `method="community"` and `reports=`, a table of the reports on the seeds'
+      communities, with their `community`, `title`, `full_content` and `score` (the
+      community's share of the seed scores), best first. Otherwise `None`.
 
     `to_context()` writes the retrieval as text for a language model's prompt, in the order of
-    its ranking, so a token budget leaves out the nodes ranked last.
+    its ranking, so a token budget leaves out the nodes ranked last. The reports, if any, come
+    first, as GraphRAG's local search writes them.
 
     Examples
     --------
@@ -79,6 +84,7 @@ class Retrieval:
     seeds: list[int]
     dropped_nodes: list[int]
     dropped_edges: list[int]
+    reports: Optional[pl.DataFrame]
 
     def __init__(
         self,
@@ -89,6 +95,7 @@ class Retrieval:
         seeds: list[int],
         dropped_nodes: list[int],
         dropped_edges: list[int],
+        reports: Optional[pl.DataFrame] = None,
     ) -> None:
         self.graph = graph
         self.nodes = nodes
@@ -97,6 +104,7 @@ class Retrieval:
         self.seeds = list(seeds)
         self.dropped_nodes = list(dropped_nodes)
         self.dropped_edges = list(dropped_edges)
+        self.reports = reports
 
     @property
     def truncated(self) -> bool:
@@ -118,7 +126,21 @@ class Retrieval:
         retrieval's order (best first) instead of by degree, so `max_tokens=` leaves out the
         nodes ranked last. The rank column is still each node's number of relationships in the
         retrieval's graph. The parameters are `to_context()`'s.
+
+        The `reports`, if any, come first, best first, as a `-----Reports-----` table of `id`
+        (the community), `title` and `content`, as GraphRAG's local search writes them (and in
+        the other formats as `Graph.community_context()` writes them). Within `max_tokens=`,
+        they go in before any node, so a budget too small for them all keeps the best and no
+        nodes.
         """
+        reports = []
+        if self.reports is not None:
+            reports = [
+                _context.Report(community, title, content)
+                for community, title, content in self.reports.select(
+                    "community", "title", "full_content"
+                ).iter_rows()
+            ]
         return self.graph._write_context(
             format,
             max_tokens,
@@ -127,6 +149,7 @@ class Retrieval:
             "degree",
             count_tokens,
             order=(self.nodes["id"].to_list(), self.edges["id"].to_list()),
+            reports=reports,
         )
 
     def __repr__(self) -> str:
@@ -139,6 +162,8 @@ class Retrieval:
             count(self.nodes.height, "node"),
             count(self.edges.height, "edge"),
         ]
+        if self.reports is not None:
+            parts.append(count(self.reports.height, "report"))
         dropped = []
         if self.dropped_nodes:
             dropped.append(count(len(self.dropped_nodes), "node"))
