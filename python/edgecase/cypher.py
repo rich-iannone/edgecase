@@ -14,6 +14,7 @@ This module imports nothing from the rest of EdgeCase, so that both `io` and `gr
 
 from __future__ import annotations
 
+import decimal
 import difflib
 import itertools
 import math
@@ -52,7 +53,10 @@ _RESERVED = frozenset({
 _COMPARISONS = ("=", "<>", "<", "<=", ">", ">=", "=~")
 
 # the aggregating functions, which only RETURN, WITH and ORDER BY can use
-_AGGREGATES = frozenset({"avg", "collect", "count", "max", "min", "sum"})
+_AGGREGATES = frozenset({"avg", "collect", "count", "max", "min", "sum", "stdev", "stdevp",
+                         "percentilecont", "percentiledisc"})
+# the ones that take a percentile as a second argument
+_PERCENTILES = frozenset({"percentilecont", "percentiledisc"})
 
 # the shortest-path functions of a pattern, lower-cased -> as documented
 _SHORTEST = {"shortestpath": "shortestPath", "allshortestpaths": "allShortestPaths"}
@@ -139,12 +143,14 @@ class Call:
 @dataclass
 class Aggregate:
     """An aggregating function, `name([DISTINCT] arg)`, with the name lower-cased; `arg` is
-    `None` for `count(*)`."""
+    `None` for `count(*)`. `percentileCont()` and `percentileDisc()` have a `percentile` too,
+    which reads no variables."""
 
     name: str
     arg: Optional[Expr]
     distinct: bool = False
     pos: int = field(default=0, compare=False)
+    percentile: Optional[Expr] = None
 
 
 @dataclass
@@ -346,7 +352,7 @@ def _children(expr: Expr) -> list[Expr]:
     if isinstance(expr, Call):
         return expr.args
     if isinstance(expr, Aggregate):
-        return [] if expr.arg is None else [expr.arg]
+        return [e for e in (expr.arg, expr.percentile) if e is not None]
     if isinstance(expr, ListExpr):
         return expr.items
     if isinstance(expr, BoolOp):
@@ -390,6 +396,7 @@ def substitute(expr: Expr, names: dict[str, Expr]) -> Expr:
     if isinstance(expr, Call):
         return replace(expr, args=[substitute(e, names) for e in expr.args])
     if isinstance(expr, Aggregate) and expr.arg is not None:
+        # the percentile reads no variables, so it stays as it is
         return replace(expr, arg=substitute(expr.arg, names))
     if isinstance(expr, ListExpr):
         return replace(expr, items=[substitute(e, names) for e in expr.items])
@@ -1166,16 +1173,28 @@ class _CypherParser(_TokenParser):
                            "counts the different values of x", pos)
             self._expect(")", "')' to close count(*)")
             return Aggregate(name, None, False, pos)
+        arguments = ("two arguments, the values and a percentile from 0.0 to 1.0"
+                     if name in _PERCENTILES else "one argument")
         if self._peek() == ")":
-            self._fail(f"{written}() takes one argument" +
+            self._fail(f"{written}() takes {arguments}" +
                        (", or * to count the rows" if name == "count" else ""), pos)
         self._aggregating = written
         arg = self._expr()
+        percentile = None
+        if name in _PERCENTILES:
+            if not self._accept(","):
+                self._fail(f"{written}() takes {arguments}")
+            percentile = self._expr()
+            for sub in walk(percentile):
+                if isinstance(sub, Var):
+                    self._fail(f"the percentile of {written}() is the same for every row, so "
+                               f"it can't read the variable `{sub.name}`; give a number or a "
+                               "parameter", sub.pos)
         self._aggregating = None
         if self._peek() == ",":
-            self._fail(f"{written}() takes one argument")
+            self._fail(f"{written}() takes {arguments}")
         self._expect(")", f"')' to close {written}()")
-        return Aggregate(name, arg, distinct, pos)
+        return Aggregate(name, arg, distinct, pos, percentile)
 
 
 def _number(text: str) -> Union[int, float]:
@@ -1283,6 +1302,33 @@ class GraphView:
             return weight
         return attrs.get(key)
 
+    def node_properties(self, node_id: int) -> dict:
+        """The properties of a node as `n.key` reads them, for `properties(n)`: the label as
+        `label_key` when there's no such attribute, then the attributes, without the `type` that
+        holds the labels or any null ones."""
+        label, attrs = self.node(node_id)
+        found = {}
+        if self.label_key is not None and self.label_key not in attrs and label is not None:
+            found[self.label_key] = label
+        labels_in_type = labels_of(attrs.get("type")) is not None
+        for key, value in attrs.items():
+            if value is not None and not (key == "type" and labels_in_type):
+                found[key] = value
+        return found
+
+    def edge_properties(self, edge_id: int) -> dict:
+        """The properties of an edge as `r.key` reads them, for `properties(r)`: the weight
+        when the edge has one, then the attributes, without the `rel` that holds the type or any
+        null ones."""
+        _, _, weight, attrs = self.edge(edge_id)
+        found = {} if weight is None else {"weight": weight}
+        for key, value in attrs.items():
+            if value is None or key == "rel" and isinstance(value, str):
+                continue
+            if not (key == "weight" and weight is not None):
+                found[key] = value
+        return found
+
     def node_labels(self, node_id: int) -> list[str]:
         return labels_of(self.node(node_id)[1].get("type")) or []
 
@@ -1328,6 +1374,8 @@ def _describe(value: Any) -> str:
         return f"a {kind}"
     if kind == "list" and value and all(isinstance(v, RelRef) for v in value):
         return "a list of relationships"
+    if isinstance(value, bool):
+        return "true" if value else "false"
     text = repr(value)
     return text if len(text) <= 40 else text[:37] + "..."
 
@@ -1531,11 +1579,10 @@ class Evaluator:
     def _call(self, expr: Call):
         name = expr.name.lower()
         if name not in _FUNCTIONS:
-            known = ", ".join(f"{f}()" for f in _FUNCTION_NAMES.values())
-            self._fail(expr.pos, f"the function {expr.name}() isn't supported (the supported "
-                                 f"ones are {known})")
-        if len(expr.args) != 1:
-            self._fail(expr.pos, f"{_FUNCTION_NAMES[name]}() takes one argument, not "
+            self._fail(expr.pos, _unknown_function(expr.name))
+        least, most, apply = _FUNCTIONS[name]
+        if not least <= len(expr.args) <= most:
+            self._fail(expr.pos, f"{_FUNCTION_NAMES[name]}() takes {_arity(least, most)}, not "
                                  f"{len(expr.args)}")
         if name == "exists":
             if not isinstance(expr.args[0], Prop):
@@ -1543,16 +1590,36 @@ class Evaluator:
                                              "exists(n.age)")
             prop = self.compile(expr.args[0])
             return lambda binding: prop(binding) is not None
-        arg, apply, view = self.compile(expr.args[0]), _FUNCTIONS[name], self.view
+        args, view = [self.compile(arg) for arg in expr.args], self.view
+        if name == "coalesce":
+            def run(binding):
+                for arg in args:
+                    value = arg(binding)
+                    if value is not None:
+                        return value
+                return None
+            return run
+        if len(args) == 1:
+            [arg] = args
+
+            def run(binding):
+                value = arg(binding)
+                if value is None:
+                    return None
+                try:
+                    return apply(view, value)
+                except _ArgumentError as e:
+                    self._fail(expr.pos, f"{expr.name}() {e}")
+            return run
 
         def run(binding):
-            value = arg(binding)
-            if value is None:
+            values = [arg(binding) for arg in args]
+            if any(value is None for value in values):
                 return None
-            result = apply(value, view)
-            if result is _WRONG_TYPE:
-                self._fail(expr.pos, f"{expr.name}() can't take {_describe(value)}")
-            return result
+            try:
+                return apply(view, *values)
+            except _ArgumentError as e:
+                self._fail(expr.pos, f"{expr.name}() {e}")
         return run
 
     # --- operators ------------------------------------------------------------
@@ -1691,54 +1758,345 @@ class Evaluator:
             self._fail(pos, f"the regular expression {source!r} is invalid: {e}")
 
 
-_WRONG_TYPE = object()
+class _ArgumentError(Exception):
+    """A function argument of the wrong type or value. The message follows the function's name,
+    as in "can't take 1964"."""
 
 
-def _fn_id(value, view):
-    return value.id if isinstance(value, (NodeRef, RelRef)) else _WRONG_TYPE
+def _cant_take(value: Any) -> _ArgumentError:
+    return _ArgumentError(f"can't take {_describe(value)}")
 
 
-def _fn_type(value, view):
-    return view.edge_type(value.id) if isinstance(value, RelRef) else _WRONG_TYPE
+def _is_integer(value: Any) -> bool:
+    return isinstance(value, numbers.Integral) and not isinstance(value, bool)
 
 
-def _fn_labels(value, view):
-    return view.node_labels(value.id) if isinstance(value, NodeRef) else _WRONG_TYPE
+def _number_arg(value: Any) -> Union[int, float]:
+    """`value` as a Python number, for the first argument of a number function."""
+    if _kind(value) != "number":
+        raise _cant_take(value)
+    return int(value) if _is_integer(value) else float(value)
 
 
-def _fn_size(value, view):
-    return len(value) if isinstance(value, (str, list, tuple)) else _WRONG_TYPE
+def _count_arg(value: Any, what: str) -> int:
+    """`value` as an `int` 0 or more, for a start or length."""
+    if not _is_integer(value) or value < 0:
+        raise _ArgumentError(f"needs {what} to be a whole number 0 or more, not "
+                             f"{_describe(value)}")
+    return int(value)
 
 
-def _fn_lower(value, view):
-    return value.lower() if isinstance(value, str) else _WRONG_TYPE
+def _fn_id(view, value):
+    if isinstance(value, (NodeRef, RelRef)):
+        return value.id
+    raise _cant_take(value)
 
 
-def _fn_upper(value, view):
-    return value.upper() if isinstance(value, str) else _WRONG_TYPE
+def _fn_type(view, value):
+    if isinstance(value, RelRef):
+        return view.edge_type(value.id)
+    raise _cant_take(value)
 
 
-def _fn_length(value, view):
-    return len(value.rels) if isinstance(value, PathRef) else _WRONG_TYPE
+def _fn_labels(view, value):
+    if isinstance(value, NodeRef):
+        return view.node_labels(value.id)
+    raise _cant_take(value)
 
 
-def _fn_nodes(value, view):
-    return [NodeRef(n) for n in value.nodes] if isinstance(value, PathRef) else _WRONG_TYPE
+def _fn_properties(view, value):
+    if isinstance(value, NodeRef):
+        return view.node_properties(value.id)
+    if isinstance(value, RelRef):
+        return view.edge_properties(value.id)
+    if isinstance(value, dict):
+        return value
+    raise _cant_take(value)
 
 
-def _fn_relationships(value, view):
-    return [RelRef(r) for r in value.rels] if isinstance(value, PathRef) else _WRONG_TYPE
+def _fn_keys(view, value):
+    return list(_fn_properties(view, value))
 
 
-# lower-cased name -> implementation; `exists()` is handled by the evaluator itself
+def _fn_startnode(view, value):
+    if isinstance(value, RelRef):
+        return NodeRef(view.edge(value.id)[0])
+    raise _cant_take(value)
+
+
+def _fn_endnode(view, value):
+    if isinstance(value, RelRef):
+        return NodeRef(view.edge(value.id)[1])
+    raise _cant_take(value)
+
+
+def _fn_size(view, value):
+    if isinstance(value, (str, list, tuple)):
+        return len(value)
+    raise _cant_take(value)
+
+
+def _fn_length(view, value):
+    if isinstance(value, PathRef):
+        return len(value.rels)
+    raise _cant_take(value)
+
+
+def _fn_nodes(view, value):
+    if isinstance(value, PathRef):
+        return [NodeRef(n) for n in value.nodes]
+    raise _cant_take(value)
+
+
+def _fn_relationships(view, value):
+    if isinstance(value, PathRef):
+        return [RelRef(r) for r in value.rels]
+    raise _cant_take(value)
+
+
+def _fn_head(view, value):
+    if _kind(value) != "list":
+        raise _cant_take(value)
+    return value[0] if value else None
+
+
+def _fn_last(view, value):
+    if _kind(value) != "list":
+        raise _cant_take(value)
+    return value[-1] if value else None
+
+
+def _fn_range(view, start, end, step=1):
+    for value in (start, end, step):
+        if not _is_integer(value):
+            raise _ArgumentError(f"needs whole numbers, not {_describe(value)}")
+    if step == 0:
+        raise _ArgumentError("needs a step other than 0")
+    return list(range(int(start), int(end) + (1 if step > 0 else -1), int(step)))
+
+
+# the numbers toFloat() and toInteger() read from strings, as Java writes them
+_FLOAT_TEXT = re.compile(
+    r"[+-]?(?:NaN|Infinity|(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)")
+_INTEGER_TEXT = re.compile(r"[+-]?[0-9]+")
+
+
+def _parse_float(text: str) -> Optional[float]:
+    text = text.strip()
+    return float(text) if _FLOAT_TEXT.fullmatch(text) else None
+
+
+def _int64(value: int) -> Optional[int]:
+    """`value`, or `None` when it doesn't fit in a 64-bit integer."""
+    return value if -2**63 <= value < 2**63 else None
+
+
+def _fn_tofloat(view, value):
+    if isinstance(value, str):
+        return _parse_float(value)
+    number = _number_arg(value)
+    try:
+        return float(number)
+    except OverflowError:
+        raise _ArgumentError(f"can't take {_describe(value)}, which is too large for a float")
+
+
+def _fn_tointeger(view, value):
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if _INTEGER_TEXT.fullmatch(text):
+            return _int64(int(text))
+        number = _parse_float(text)
+        if number is None:
+            return None
+    else:
+        number = _number_arg(value)
+        if isinstance(number, int):
+            return number
+    # a float rounds toward zero, as in Java
+    return _int64(int(number)) if math.isfinite(number) else None
+
+
+def _fn_tostring(view, value):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    number = _number_arg(value)
+    return str(number) if isinstance(number, int) else _float_text(number)
+
+
+def _float_text(x: float) -> str:
+    """`x` as Java (and so Cypher's toString()) writes a double: like `repr()` from 0.001 up to
+    10 million, and as in "1.0E7" or "1.5E-4" outside that, with "NaN" and "Infinity"."""
+    if x != x:
+        return "NaN"
+    if math.isinf(x):
+        return "Infinity" if x > 0 else "-Infinity"
+    if x == 0 or 1e-3 <= abs(x) < 1e7:
+        return repr(x)
+    sign, digits, exponent = decimal.Decimal(repr(x)).as_tuple()
+    exponent += len(digits) - 1
+    digits = "".join(map(str, digits)).rstrip("0") or "0"
+    return f"{'-' if sign else ''}{digits[0]}.{digits[1:] or '0'}E{exponent}"
+
+
+def _fn_lower(view, value):
+    if isinstance(value, str):
+        return value.lower()
+    raise _cant_take(value)
+
+
+def _fn_upper(view, value):
+    if isinstance(value, str):
+        return value.upper()
+    raise _cant_take(value)
+
+
+def _fn_split(view, value, delimiter):
+    if not isinstance(value, str):
+        raise _cant_take(value)
+    if isinstance(delimiter, str):
+        delimiters = [delimiter]
+    elif _kind(delimiter) == "list" and all(isinstance(d, str) for d in delimiter):
+        delimiters = list(delimiter)
+    else:
+        raise _ArgumentError(f"needs the delimiter to be a string or a list of strings, not "
+                             f"{_describe(delimiter)}")
+    found = [d for d in delimiters if d]
+    if not found:
+        # an empty delimiter splits the string into its characters
+        return list(value) if delimiters else [value]
+    if len(found) == 1:
+        return value.split(found[0])
+    return re.split("|".join(map(re.escape, sorted(found, key=len, reverse=True))), value)
+
+
+def _fn_substring(view, value, start, length=None):
+    if not isinstance(value, str):
+        raise _cant_take(value)
+    start = _count_arg(start, "the start")
+    if length is None:
+        return value[start:]
+    return value[start:start + _count_arg(length, "the length")]
+
+
+def _fn_left(view, value, length):
+    if not isinstance(value, str):
+        raise _cant_take(value)
+    return value[:_count_arg(length, "the length")]
+
+
+def _fn_right(view, value, length):
+    if not isinstance(value, str):
+        raise _cant_take(value)
+    return value[max(len(value) - _count_arg(length, "the length"), 0):]
+
+
+def _fn_abs(view, value):
+    return abs(_number_arg(value))
+
+
+def _fn_floor(view, value):
+    x = float(_number_arg(value))
+    return float(math.floor(x)) if math.isfinite(x) else x
+
+
+def _fn_ceil(view, value):
+    x = float(_number_arg(value))
+    return float(math.ceil(x)) if math.isfinite(x) else x
+
+
+def _fn_sqrt(view, value):
+    x = float(_number_arg(value))
+    return math.sqrt(x) if x >= 0 else math.nan
+
+
+# the rounding modes of round(x, precision, mode), as Java names them
+_ROUNDING_MODES = {mode: getattr(decimal, f"ROUND_{mode}") for mode in (
+    "UP", "DOWN", "CEILING", "FLOOR", "HALF_UP", "HALF_DOWN", "HALF_EVEN")}
+
+
+def _fn_round(view, value, precision=None, mode=None):
+    x = float(_number_arg(value))
+    if precision is None:
+        # to the nearest whole number, with halves toward positive infinity
+        if not math.isfinite(x):
+            return x
+        whole = math.floor(x)
+        return float(whole + 1 if x - whole >= 0.5 else whole)
+    if not _is_integer(precision):
+        raise _ArgumentError(f"needs the precision to be a whole number, not "
+                             f"{_describe(precision)}")
+    rounding = decimal.ROUND_HALF_UP
+    if mode is not None:
+        rounding = _ROUNDING_MODES.get(mode.upper()) if isinstance(mode, str) else None
+        if rounding is None:
+            modes = [f"'{m}'" for m in _ROUNDING_MODES]
+            modes = ", ".join(modes[:-1]) + " or " + modes[-1]
+            raise _ArgumentError(f"needs the rounding mode to be one of {modes}, not "
+                                 f"{_describe(mode)}")
+    if not math.isfinite(x):
+        return x
+    # a double has no digits beyond 400 places either side of the point
+    places = min(max(int(precision), -400), 400)
+    exact = decimal.Decimal(repr(x))
+    return float(exact.quantize(decimal.Decimal(1).scaleb(-places), rounding=rounding,
+                                context=decimal.Context(prec=1000)))
+
+
+# lower-cased name -> (fewest arguments, most arguments, implementation); an implementation
+# takes the view and the argument values, which aren't null, and raises an _ArgumentError for a
+# value it can't take. `exists()` and `coalesce()` are handled by the evaluator itself.
 _FUNCTIONS = {
-    "id": _fn_id, "type": _fn_type, "labels": _fn_labels, "size": _fn_size,
-    "tolower": _fn_lower, "toupper": _fn_upper, "length": _fn_length, "nodes": _fn_nodes,
-    "relationships": _fn_relationships, "exists": None,
+    "id": (1, 1, _fn_id), "type": (1, 1, _fn_type), "labels": (1, 1, _fn_labels),
+    "properties": (1, 1, _fn_properties), "keys": (1, 1, _fn_keys),
+    "startnode": (1, 1, _fn_startnode), "endnode": (1, 1, _fn_endnode),
+    "size": (1, 1, _fn_size), "length": (1, 1, _fn_length), "nodes": (1, 1, _fn_nodes),
+    "relationships": (1, 1, _fn_relationships), "head": (1, 1, _fn_head),
+    "last": (1, 1, _fn_last), "range": (2, 3, _fn_range),
+    "tofloat": (1, 1, _fn_tofloat), "tointeger": (1, 1, _fn_tointeger),
+    "tostring": (1, 1, _fn_tostring), "tolower": (1, 1, _fn_lower),
+    "toupper": (1, 1, _fn_upper), "split": (2, 2, _fn_split),
+    "substring": (2, 3, _fn_substring), "left": (2, 2, _fn_left), "right": (2, 2, _fn_right),
+    "abs": (1, 1, _fn_abs), "floor": (1, 1, _fn_floor), "ceil": (1, 1, _fn_ceil),
+    "round": (1, 3, _fn_round), "sqrt": (1, 1, _fn_sqrt),
+    "coalesce": (1, math.inf, None), "exists": (1, 1, None),
 }
 # lower-cased name -> the name as documented
-_FUNCTION_NAMES = {f.lower(): f for f in ("id", "type", "labels", "size", "toLower", "toUpper",
-                                          "length", "nodes", "relationships", "exists")}
+_FUNCTION_NAMES = {f.lower(): f for f in (
+    "id", "type", "labels", "properties", "keys", "startNode", "endNode", "size", "length",
+    "nodes", "relationships", "head", "last", "range", "toFloat", "toInteger", "toString",
+    "toLower", "toUpper", "split", "substring", "left", "right", "abs", "floor", "ceil", "round",
+    "sqrt", "coalesce", "exists")}
+_AGGREGATE_NAMES = ("avg", "collect", "count", "max", "min", "percentileCont", "percentileDisc",
+                    "stDev", "stDevP", "sum")
+_AGGREGATE_WRITTEN = {name.lower(): name for name in _AGGREGATE_NAMES}
+
+
+def _arity(least: int, most: float) -> str:
+    """How many arguments a function takes, as in "two or three arguments"."""
+    words = ["no", "one", "two", "three"]
+    if most == math.inf:
+        return f"at least {words[least]} argument{'s' if least > 1 else ''}"
+    if least == most:
+        return f"{words[least]} argument{'s' if least > 1 else ''}"
+    joiner = " or " if most == least + 1 else " to "
+    return f"{words[least]}{joiner}{words[int(most)]} arguments"
+
+
+def _unknown_function(written: str) -> str:
+    close = _close_names(written, [*_FUNCTION_NAMES.values(), *_AGGREGATE_NAMES])
+    if close:
+        close = [f"{name}()" for name in close]
+        options = close[0] if len(close) == 1 else ", ".join(close[:-1]) + " or " + close[-1]
+        return f"the function {written}() isn't supported; did you mean {options}?"
+    known = ", ".join(f"{name}()" for name in _FUNCTION_NAMES.values())
+    aggregates = ", ".join(f"{name}()" for name in _AGGREGATE_NAMES)
+    return (f"the function {written}() isn't supported (the supported ones are {known}, and the "
+            f"aggregating {aggregates})")
 
 
 def conjuncts(expr: Optional[Expr]) -> list[Expr]:
@@ -2683,8 +3041,13 @@ class Matcher:
 _CALL_KINDS = {
     "id": "integer", "size": "integer", "length": "integer", "type": "string",
     "tolower": "string", "toupper": "string", "labels": "strings", "exists": "boolean",
-    "nodes": "nodes", "relationships": "relationships",
+    "nodes": "nodes", "relationships": "relationships", "tofloat": "float",
+    "tointeger": "integer", "tostring": "string", "split": "strings", "substring": "string",
+    "left": "string", "right": "string", "floor": "float", "ceil": "float", "round": "float",
+    "sqrt": "float", "keys": "strings", "startnode": "node", "endnode": "node",
 }
+# the kind of an item of a list of each kind, for head() and last()
+_ITEM_KINDS = {"nodes": "node", "relationships": "relationship", "strings": "string"}
 
 
 def _column_kind(expr: Expr, variables: dict[str, str]) -> str:
@@ -2700,11 +3063,16 @@ def _column_kind(expr: Expr, variables: dict[str, str]) -> str:
     if isinstance(expr, (Compare, BoolOp, Not, IsNull, HasLabels)):
         return "boolean"
     if isinstance(expr, Call):
-        return _CALL_KINDS.get(expr.name.lower(), "value")
+        name = expr.name.lower()
+        if name in ("head", "last") and len(expr.args) == 1:
+            return _ITEM_KINDS.get(_column_kind(expr.args[0], variables), "value")
+        return _CALL_KINDS.get(name, "value")
     if isinstance(expr, Aggregate):
-        if expr.name in ("count", "avg"):
+        if expr.name in ("count", "avg", "stdev", "stdevp", "percentilecont"):
             return "integer" if expr.name == "count" else "float"
         inner = _column_kind(expr.arg, variables)
+        if expr.name == "percentiledisc":
+            return inner if inner in ("integer", "float") else "value"
         if expr.name == "collect":
             return {"node": "nodes", "relationship": "relationships",
                     "string": "strings"}.get(inner, "value")
@@ -2909,6 +3277,7 @@ class Projection:
         if self.grouping:
             matcher.evaluator.aggregates = self.aggregates
             self._args = [None if a.arg is None else self._spec(a.arg) for a in self.aggregates]
+            self._percentiles = [self._percentile(a) for a in self.aggregates]
             self._specs = [self._group_spec(item.expr) if aggregates_in(item.expr)
                            else self._spec(item.expr) for item in items]
             self._order = [(self._group_spec(key.expr), key.descending) for key in order]
@@ -2936,6 +3305,17 @@ class Projection:
         """`("group", run, names)`: an expression evaluated once per group, from a binding of
         the variables `names` it reads outside its aggregations and of the aggregations."""
         return ("group", self.matcher.evaluator.compile(expr), sorted(_outside(expr)))
+
+    def _percentile(self, aggregate: Aggregate) -> Optional[float]:
+        """The percentile of `percentileCont()` or `percentileDisc()`, checked."""
+        if aggregate.percentile is None:
+            return None
+        value = self.matcher.evaluator.compile(aggregate.percentile)({})
+        if _kind(value) != "number" or not 0 <= value <= 1:
+            self.matcher.evaluator._fail(
+                aggregate.percentile.pos, f"{_AGGREGATE_WRITTEN[aggregate.name]}() needs a "
+                                          f"percentile from 0.0 to 1.0, not {_describe(value)}")
+        return float(value)
 
     def _count(self, what: str, expr: Optional[Expr]) -> Optional[int]:
         if expr is None:
@@ -3141,12 +3521,12 @@ class Projection:
             return (n if self.limit is None else min(n, self.limit)), None, first
 
         folded = []
-        for aggregate, spec in zip(self.aggregates, self._args):
+        for aggregate, spec, p in zip(self.aggregates, self._args, self._percentiles):
             # count() only tells values apart, so it can count the cells of the table (IDs for
             # nodes and relationships), where the other aggregations need the values
             args = None if spec is None else read(spec, range(n), aggregate.name != "count")
             folded.append([self._fold(aggregate, group if args is None else
-                                      [args[r] for r in group]) for group in rows])
+                                      [args[r] for r in group], p) for group in rows])
         names = sorted({name for spec in groups for name in spec[2]})
         bindings = []
         for g, group in enumerate(rows):
@@ -3168,17 +3548,24 @@ class Projection:
                 values.append([key_values[i][rows[g][0]] for g in places])
         return len(places), values, first
 
-    def _fold(self, aggregate: Aggregate, values: Any) -> Any:
+    def _fold(self, aggregate: Aggregate, values: Any,
+              percentile: Optional[float] = None) -> Any:
         """The value of `aggregate` over a group: `values` holds the group's rows for `count(*)`
         and the values of the argument for any other (its cells of `Matcher.table()` for
-        `count()`).
+        `count()`), and `percentile` the percentile of `percentileCont()` and
+        `percentileDisc()`.
 
         `null`s are skipped, and `DISTINCT` keeps the first of each set of equal values (as
         `RETURN DISTINCT` compares them). `count()` counts the values, `collect()` lists them
         in row order, `sum()` adds numbers (giving 0 for none, and an integer for integers),
         `avg()` is their mean as a float, and `min()` and `max()` take the first of the
-        smallest or largest values in `ORDER BY`'s order (see `sort_key()`). Without values,
-        `avg()`, `min()` and `max()` are `null`."""
+        smallest or largest values in `ORDER BY`'s order (see `sort_key()`). `stDev()` and
+        `stDevP()` are the standard deviation of a sample (dividing by n - 1) and of a whole
+        population (dividing by n), as floats, and 0.0 for fewer than two values or one.
+        `percentileCont()` interpolates between the two values nearest the percentile, as a
+        float, and `percentileDisc()` takes the value at the nearest rank, as it is (both as
+        Neo4j computes them). Without values, `avg()`, `min()`, `max()` and the percentiles are
+        `null`."""
         name = aggregate.name
         if aggregate.arg is None:
             return len(values)
@@ -3199,13 +3586,34 @@ class Projection:
             return values[best]
         for value in values:
             if _kind(value) != "number":
-                self.matcher.evaluator._fail(aggregate.pos, f"{name}() needs numbers, not "
-                                                            f"{_describe(value)}")
+                self.matcher.evaluator._fail(
+                    aggregate.pos, f"{_AGGREGATE_WRITTEN[name]}() needs numbers, not "
+                                   f"{_describe(value)}")
         # as Python numbers, so that numpy integers neither wrap around nor overflow
         values = [int(v) if isinstance(v, numbers.Integral) else float(v) for v in values]
         if name == "sum":
             return sum(values)
-        return sum(values) / len(values) if values else None
+        if name == "avg":
+            return sum(values) / len(values) if values else None
+        if name in ("stdev", "stdevp"):
+            if len(values) < 2:
+                return 0.0
+            mean = math.fsum(values) / len(values)
+            spread = math.fsum((v - mean) ** 2 for v in values)
+            return math.sqrt(spread / (len(values) - (name == "stdev")))
+        if not values:
+            return None
+        values.sort(key=sort_key)
+        if name == "percentiledisc":
+            if percentile == 1.0 or len(values) == 1:
+                return values[-1]
+            at = percentile * len(values)
+            return values[max(math.ceil(at) - 1, 0)]
+        at = percentile * (len(values) - 1)
+        below, above = math.floor(at), math.ceil(at)
+        if below == above:
+            return float(values[below])
+        return values[below] * (above - at) + values[above] * (at - below)
 
 
 # =============================================================================
