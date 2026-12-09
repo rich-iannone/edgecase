@@ -5,13 +5,16 @@ query planner and matcher.
 `MATCH` queries. Parsing checks the syntax and how variables are used. The `Evaluator` gives the
 expressions their meaning (which functions exist, how values compare, Cypher's `null` logic),
 reading the graph through a `GraphView`. A `Plan` orders the search for a query's matches, the
-`Matcher` carries it out, and a `Projection` makes the table of `RETURN` from them.
+`Matcher` carries it out, and a `Projection` makes the table of `RETURN` from them. Before a
+query runs, `schema_problems()` finds the labels, types and properties it names that the graph
+doesn't have.
 
 This module imports nothing from the rest of EdgeCase, so that both `io` and `graph` can use it.
 """
 
 from __future__ import annotations
 
+import difflib
 import itertools
 import math
 import numbers
@@ -55,10 +58,14 @@ _AGGREGATES = frozenset({"avg", "collect", "count", "max", "min", "sum"})
 _SHORTEST = {"shortestpath": "shortestPath", "allshortestpaths": "allShortestPaths"}
 
 
+def line_column(text: str, pos: int) -> tuple[int, int]:
+    """The line and column of `pos` in `text`, both counted from 1."""
+    return text.count("\n", 0, pos) + 1, pos - (text.rfind("\n", 0, pos) + 1) + 1
+
+
 def position_error(fmt: str, text: str, pos: int, message: str) -> ValueError:
     """A `ValueError` for a problem at `pos` in `text`, giving its line and column."""
-    line = text.count("\n", 0, pos) + 1
-    column = pos - (text.rfind("\n", 0, pos) + 1) + 1
+    line, column = line_column(text, pos)
     return ValueError(f"{fmt}: {message} (line {line}, column {column})")
 
 
@@ -106,6 +113,7 @@ class Prop:
     subject: Expr
     key: str
     pos: int = field(default=0, compare=False)
+    key_pos: int = field(default=0, compare=False, repr=False)
 
 
 @dataclass
@@ -115,6 +123,8 @@ class HasLabels:
     subject: Expr
     labels: list[tuple[str, ...]]
     pos: int = field(default=0, compare=False)
+    # the position of each label, in the order written
+    label_pos: list[int] = field(default_factory=list, compare=False, repr=False)
 
 
 @dataclass
@@ -204,6 +214,9 @@ class NodePattern:
     labels: list[tuple[str, ...]] = field(default_factory=list)
     props: dict[str, Expr] = field(default_factory=dict)
     pos: int = field(default=0, compare=False)
+    # the position of each label, in the order written, and of each property name
+    label_pos: list[int] = field(default_factory=list, compare=False, repr=False)
+    prop_pos: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
 
 
 @dataclass
@@ -222,6 +235,9 @@ class RelPattern:
     direction: str = "out"
     length: Optional[tuple[int, Optional[int]]] = None
     pos: int = field(default=0, compare=False)
+    # the position of each type and of each property name
+    type_pos: list[int] = field(default_factory=list, compare=False, repr=False)
+    prop_pos: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
 
 
 @dataclass
@@ -847,23 +863,26 @@ class _CypherParser(_TokenParser):
         start = self._pos()
         self._expect("(", "'(' to start a node")
         variable = self._name("a variable") if self._at_name() else None
-        labels = self._labels(create)
-        props = self._map(create) if self._peek() == "{" else {}
+        labels, label_pos = self._labels(create)
+        props, prop_pos = self._map(create) if self._peek() == "{" else ({}, {})
         self._expect(")", "')' to end the node")
-        return NodePattern(variable, labels, props, start)
+        return NodePattern(variable, labels, props, start, label_pos, prop_pos)
 
-    def _labels(self, create: bool) -> list[tuple[str, ...]]:
-        labels = []
+    def _labels(self, create: bool) -> tuple[list[tuple[str, ...]], list[int]]:
+        """The label groups, and the position of each label."""
+        labels, positions = [], []
         while self._accept(":"):
+            positions.append(self._pos())
             group = [self._name("a node label")]
             while self._peek() == "|":
                 if create:
                     self._fail("a node in CREATE needs plain labels (:A:B), not alternatives "
                                "(:A|B)")
                 self.i += 1
+                positions.append(self._pos())
                 group.append(self._name("a node label"))
             labels.append(tuple(group))
-        return labels
+        return labels, positions
 
     def _rel(self, create: bool) -> RelPattern:
         start = self._pos()
@@ -874,19 +893,21 @@ class _CypherParser(_TokenParser):
             if self._at_name():
                 rel.variable = self._name("a relationship variable")
             if self._accept(":"):
+                rel.type_pos.append(self._pos())
                 rel.types.append(self._name("a relationship type"))
                 while self._peek() == "|":
                     if create:
                         self._fail("a relationship in CREATE needs exactly one type")
                     self.i += 1
                     self._accept(":")  # the older `:A|:B` spelling
+                    rel.type_pos.append(self._pos())
                     rel.types.append(self._name("a relationship type"))
                 if self._peek() == ":":
                     self._fail("a relationship has a single type; write :A|B to match either")
             if self._peek() == "*" and not create:
                 rel.length = self._length()
             if self._peek() == "{":
-                rel.props = self._map(create)
+                rel.props, rel.prop_pos = self._map(create)
             self._expect("]")
         self._expect("-", "'-' in a relationship")
         forward = self._accept(">")
@@ -921,17 +942,20 @@ class _CypherParser(_TokenParser):
             self._fail(f"a number of hops is a whole number, not {value!r}", pos)
         return int(value)
 
-    def _map(self, create: bool) -> dict[str, Expr]:
+    def _map(self, create: bool) -> tuple[dict[str, Expr], dict[str, int]]:
+        """The properties, and the position of each property name."""
         self._expect("{")
         out: dict[str, Expr] = {}
+        positions: dict[str, int] = {}
         if self._accept("}"):
-            return out
+            return out, positions
         while True:
             pos = self._pos()
             key = self._name("a property name")
             self._expect(":", "':' after the property name")
             if key in out:
                 self._fail(f"the property {key!r} is given twice", pos)
+            positions[key] = pos
             pos = self._pos()
             if self.i < len(self.tokens) and self.tokens[self.i][0] == "param":
                 if create:
@@ -943,7 +967,7 @@ class _CypherParser(_TokenParser):
             if self._accept(","):
                 continue
             self._expect("}", "',' or '}' in the properties")
-            return out
+            return out, positions
 
     def _value(self) -> Any:
         kind, value, pos = self._next("a value")
@@ -1072,9 +1096,11 @@ class _CypherParser(_TokenParser):
         while True:
             pos = self._pos()
             if self._accept("."):
-                expr = Prop(expr, self._name("a property name"), expr.pos)
+                key_pos = self._pos()
+                expr = Prop(expr, self._name("a property name"), expr.pos, key_pos)
             elif self._peek() == ":":
-                expr = HasLabels(expr, self._labels(create=False), pos)
+                labels, label_pos = self._labels(create=False)
+                expr = HasLabels(expr, labels, pos, label_pos)
             else:
                 return expr
 
@@ -3180,3 +3206,228 @@ class Projection:
         if name == "sum":
             return sum(values)
         return sum(values) / len(values) if values else None
+
+
+# =============================================================================
+# The schema check
+# =============================================================================
+
+
+def _schema_uses(query: Query) -> tuple[dict, dict, dict, dict]:
+    """The node labels, relationship types, node properties and relationship properties that
+    `query` names, each at the position where it first appears.
+
+    A property is keyed by `(labels, key)`, where `labels` are the labels (or types) its
+    variable must have one of, sorted, or `None` when the variable can be any node (or
+    relationship). That is every label a pattern gives the variable, as a superset of the
+    labels a match can have: a node in `(m:Movie)` and `(m:Film)` is both, and one in
+    `(m:Movie|Film)` either. A label that an `OPTIONAL MATCH` gives a variable bound before it
+    doesn't count, since the row stays when the node doesn't have it, and a label test in
+    `WHERE` doesn't count either. A variable that `WITH` carries keeps its labels, and a column
+    computed from others (`max(m)`) can be any node.
+    """
+    labels: dict[str, int] = {}
+    types: dict[str, int] = {}
+    node_keys: dict[tuple[Optional[tuple[str, ...]], str], int] = {}
+    rel_keys: dict[tuple[Optional[tuple[str, ...]], str], int] = {}
+
+    def note(table: dict, name: Any, pos: int) -> None:
+        if name not in table or pos < table[name]:
+            table[name] = pos
+
+    def group(names) -> Optional[tuple[str, ...]]:
+        return tuple(sorted(names)) if names else None
+
+    def visit(expr: Optional[Expr], kinds: dict[str, str], context: dict) -> None:
+        for sub in walk(expr) if expr is not None else ():
+            if not isinstance(sub, (Prop, HasLabels)) or not isinstance(sub.subject, Var):
+                continue
+            kind = kinds.get(sub.subject.name)
+            if kind not in ("node", "relationship"):
+                continue
+            if isinstance(sub, Prop):
+                keys = node_keys if kind == "node" else rel_keys
+                note(keys, (group(context.get(sub.subject.name)), sub.key), sub.key_pos)
+            else:
+                names = [name for alternatives in sub.labels for name in alternatives]
+                for name, pos in zip(names, sub.label_pos):
+                    note(labels if kind == "node" else types, name, pos)
+
+    parts = []
+    part: Optional[Query] = query
+    while part is not None:
+        parts.append(part)
+        part = part.previous
+    carried: dict[str, frozenset] = {}
+    for i, part in enumerate(reversed(parts)):
+        inherited = {name: carried[name] for name in part.inputs if name in carried}
+        context = dict(inherited)
+        bound = set(part.inputs)
+        for clause in part.clauses:
+            mentions: dict[str, set[str]] = {}
+            named = set()
+            for pattern in clause.patterns:
+                for node in pattern.nodes:
+                    names = [name for alternatives in node.labels for name in alternatives]
+                    for name, pos in zip(names, node.label_pos):
+                        note(labels, name, pos)
+                    if node.variable is not None:
+                        named.add(node.variable)
+                        mentions.setdefault(node.variable, set()).update(names)
+                for rel in pattern.rels:
+                    for name, pos in zip(rel.types, rel.type_pos):
+                        note(types, name, pos)
+                    if rel.variable is not None:
+                        named.add(rel.variable)
+                        mentions.setdefault(rel.variable, set()).update(rel.types)
+            for name, names in mentions.items():
+                if names and not (clause.optional and name in bound):
+                    context[name] = frozenset(names | context.get(name, frozenset()))
+            bound |= named
+        for pattern in part.patterns:
+            for node in pattern.nodes:
+                own = [name for alternatives in node.labels for name in alternatives]
+                labelled = own if node.variable is None else context.get(node.variable)
+                for key, pos in node.prop_pos.items():
+                    note(node_keys, (group(labelled), key), pos)
+            for rel in pattern.rels:
+                typed = rel.types if rel.variable is None else context.get(rel.variable)
+                for key, pos in rel.prop_pos.items():
+                    note(rel_keys, (group(typed), key), pos)
+        if i > 0:
+            # the WHERE of the WITH before this part, which sees the columns it carries
+            visit(part.previous.returns.where, part.inputs, inherited)
+        for clause in part.clauses:
+            visit(clause.where, part.variables, context)
+        if part.returns is not None:
+            for item in part.returns.items:
+                visit(item.expr, part.variables, context)
+            for item in part.returns.order:
+                visit(item.expr, part.variables, context)
+            carried = {item.name: context[item.expr.name] for item in part.returns.items
+                       if isinstance(item.expr, Var) and item.expr.name in context}
+    return labels, types, node_keys, rel_keys
+
+
+def _fold(name: str) -> str:
+    """`name` without case, spaces, underscores or hyphens, to compare spellings."""
+    return re.sub(r"[\s_-]", "", name).casefold()
+
+
+def _close_names(name: str, known) -> list[str]:
+    """The names in `known` that `name` may be a misspelling of: those that differ from it
+    only in case or separators, or else up to three close ones, closest first."""
+    known = sorted(known)
+    same = [other for other in known if _fold(other) == _fold(name)]
+    if same:
+        return same[:3]
+    by_fold: dict[str, str] = {}
+    for other in known:
+        by_fold.setdefault(_fold(other), other)
+    close = difflib.get_close_matches(_fold(name), list(by_fold), n=3, cutoff=0.6)
+    return [by_fold[folded] for folded in close]
+
+
+def _listing(names, word: str = "and") -> str:
+    """The names in backticks, as in "`a`, `b` and `c`"."""
+    quoted = [f"`{name}`" for name in names]
+    return quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + f" {word} " + quoted[-1]
+
+
+def _schema_messages(nodes: bool, names: dict[str, int], keys: dict, vocabulary: list
+                     ) -> list[tuple[int, str]]:
+    """The problems with the labels (or types) and properties a query names, from the
+    vocabulary of the graph's nodes (or edges) that `_cypher_schema_names()` gives."""
+    vocab = {label: set(keys_of) for label, keys_of in vocabulary}
+    known = sorted(label for label in vocab if label is not None)
+    if nodes:
+        element, plural, word = "node", "nodes", "node label"
+        unlabelled = ("no node has a label (EdgeCase reads a node's labels from its `type` "
+                      "attribute)")
+    else:
+        element, plural, word = "relationship", "relationships", "relationship type"
+        unlabelled = ("no edge has a type (EdgeCase reads a relationship's type from the edge's "
+                      "`rel` attribute)")
+    empty = f"the graph has no {'nodes' if nodes else 'edges'}"
+    out = []
+    for name, pos in names.items():
+        if name in vocab:
+            continue
+        message = f"the graph has no {word} `{name}`"
+        close = _close_names(name, known)
+        if close:
+            message += f"; did you mean {_listing(close, 'or')}?"
+        elif not vocab:
+            message += f"; {empty}"
+        elif not known:
+            message += f"; {unlabelled}"
+        elif len(known) == 1:
+            message += f"; its only {word} is `{known[0]}`"
+        elif len(known) <= 10:
+            message += f"; its {word}s are {_listing(known)}"
+        else:
+            message += f"; get_schema() lists its {len(known)} {word}s"
+        out.append((pos, message))
+    for (labels, key), pos in keys.items():
+        if labels is None:
+            have = set().union(*vocab.values())
+            message = f"no {element} has the property `{key}`"
+            whose = plural
+        else:
+            # a label the graph doesn't have is a problem of its own
+            labels = [label for label in labels if label in vocab]
+            if not labels:
+                continue
+            have = set().union(*(vocab[label] for label in labels))
+            message = f"no {_listing(labels, 'or')} {element} has the property `{key}`"
+            whose = f"{_listing(labels)} {plural}"
+            elsewhere = [label for label in known if label not in labels and key in vocab[label]]
+            if len(elsewhere) > 3:
+                message += f", though the {plural} of {len(elsewhere)} other {word}s do"
+            elif elsewhere:
+                message += f", though {_listing(elsewhere)} {plural} do"
+        if key in have:
+            continue
+        close = _close_names(key, have)
+        if close:
+            message += f"; did you mean {_listing(close, 'or')}?"
+        elif not vocab:
+            message += f"; {empty}"
+        elif not have:
+            message += f"; {whose} have no properties"
+        elif len(have) <= 10:
+            message += f"; {whose} have {_listing(sorted(have))}"
+        else:
+            message += f"; get_schema() lists the {len(have)} properties of {whose}"
+        out.append((pos, message))
+    return out
+
+
+def schema_problems(query: Query, graph: Any, label_key: Optional[str]) -> list[tuple[int, str]]:
+    """The node labels, relationship types and properties that `query` names and no node or
+    edge of `graph` (a Rust graph) has, each as its position in the text and a message, in the
+    order they appear.
+
+    A property counts when some node with one of the labels its variable may have (see
+    `_schema_uses()`) has it with a value other than `None`, as get_schema() counts them, and
+    `label_key` and `weight` count as the query reads them. A first scan of the graph only
+    looks for the names the query uses, and stops once it has found them all; only when
+    something is missing does a second one read everything the graph has, for the messages.
+    """
+    labels, types, node_keys, rel_keys = _schema_uses(query)
+    problems = []
+    for nodes, names, keys in ((True, labels, node_keys), (False, types, rel_keys)):
+        if not names and not keys:
+            continue
+        groups: dict[Optional[tuple[str, ...]], list[str]] = {}
+        for group, key in keys:
+            groups.setdefault(group, []).append(key)
+        found_names, found_keys = graph._cypher_schema_found(
+            nodes, label_key, list(names),
+            [(None if group is None else list(group), wanted) for group, wanted in groups.items()],
+        )
+        if all(found_names) and all(map(all, found_keys)):
+            continue
+        vocabulary = graph._cypher_schema_names(nodes, label_key)
+        problems += _schema_messages(nodes, names, keys, vocabulary)
+    return sorted(problems)
