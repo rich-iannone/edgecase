@@ -102,7 +102,6 @@ FEATURES = {
     "arithmetic": "arithmetic and `+` concatenation (`+ - * / % ^`)",
     "case": "`CASE` expressions",
     "unwind": "`UNWIND`",
-    "union": "`UNION`",
     "list_comprehension": "list comprehensions (`[x IN list WHERE ... | ...]`)",
     "pattern_comprehension": "pattern comprehensions (`[(a)-->(b) | b.name]`)",
     "call_subquery": "`CALL { }` subqueries",
@@ -464,7 +463,6 @@ class Scanner:
                 raise _Stuck()
             self.name()
         elif word == "UNION":
-            self.found("union", pos)
             self.i += 1
             self.accept_word("ALL") or self.accept_word("DISTINCT")
         elif word == "CALL":
