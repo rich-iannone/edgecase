@@ -448,6 +448,14 @@ reference:
         - name: Vector
           members: false
 
+    - title: Retrieval
+      desc: Methods for finding the nodes a question names and gathering the part of the graph around them for a language model's prompt, with the Retrieval they're gathered in
+      contents:
+        - Graph.find_nodes
+        - Graph.retrieve
+        - name: Retrieval
+          members: false
+
     - title: Graph Traversal
       desc: Methods for traversing the graph
       contents:
