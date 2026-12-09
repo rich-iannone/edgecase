@@ -1,5 +1,5 @@
 """Querying: the matches of a Cypher MATCH pattern, as a table, a selection, or a count,
-and the schema for writing one.
+the schema for writing one, and the graph as prompt text.
 
 Template: `compute` for match() (graph → table) and count_matches() (graph →
 card), `transform` for select_match() (no selection → selection), as in the
@@ -20,6 +20,12 @@ label, joined by PAYS edges with their amounts. The three payments to a shop
 are in `accent`, as is the pattern they make: a row of get_schema()'s pattern
 table, beneath its table of labels and types, and a line of schema_text()'s
 card.
+
+to_context() (`compute`) draws six people from *A Christmas Carol*, each
+with its degree (the rank) in its circle and its `rel` on each edge, and the
+card holds the triples that fit the budget. The four top-ranked people and
+the edges among them, which the text holds, are in `accent`; the two ranked
+last are left out and stay plain.
 """
 
 from core import SIZE_NOTE, Scene, compute, figure, place, transform
@@ -195,3 +201,49 @@ def schema_text(s: Scene) -> None:
     _draw_shops(s, left)
     s.card_centered(right, [(ln, "accent") if ln == "(:Person)-[:PAYS]->(:Shop)" else ln
                             for ln in lines])
+
+
+# to_context: six people, the four top-ranked of which fit the budget
+CONTEXT = {"Marley": (0, 0), "Scrooge": (1.6, 0), "Belle": (3.2, 0),
+           "Fred": (0.6, 1.3), "Bob": (2.6, 1.3), "Tim": (4.2, 1.3)}
+CONTEXT_NAMES = {"Marley": "n", "Scrooge": "n", "Belle": "e", "Fred": "w", "Bob": "s",
+                 "Tim": "e"}
+CONTEXT_EDGES = [("Bob", "Scrooge", "WORKS_FOR"), ("Fred", "Scrooge", "NEPHEW_OF"),
+                 ("Fred", "Bob", "HELPS"), ("Marley", "Scrooge", "HAUNTS"),
+                 ("Tim", "Bob", "SON_OF"), ("Belle", "Scrooge", "LOVED")]
+BUDGET = 25
+
+
+@figure("to_context", "querying", "Write the graph as prompt text",
+        "A directed graph of six people from A Christmas Carol, each with its number of "
+        "relationships in its circle and each edge labeled with its relationship type: "
+        "Scrooge 4, Bob 3, Fred 2, and Marley, Tim and Belle 1. to_context with a budget of "
+        "25 tokens writes the top-ranked people and the edges among them, as lines of "
+        "triples: Bob WORKS_FOR Scrooge, Fred NEPHEW_OF Scrooge, Fred HELPS Bob and Marley "
+        "HAUNTS Scrooge. Those four people and four edges are in the accent color; Tim and "
+        "Belle, ranked last, are left out.")
+def to_context(s: Scene) -> None:
+    import edgecase as ec
+
+    g = ec.Graph(directed=True).add_nodes(list(CONTEXT))
+    g.add_edges([(a, b, {"rel": rel}) for a, b, rel in CONTEXT_EDGES])
+    context = g.to_context("triples", max_tokens=BUDGET)
+    kept = [g.get_label_from_id(n) for n in context.node_ids]
+    assert kept == ["Scrooge", "Bob", "Fred", "Marley"] and context.truncated
+    assert context.splitlines() == ["(Bob, WORKS_FOR, Scrooge)", "(Fred, NEPHEW_OF, Scrooge)",
+                                    "(Fred, HELPS, Bob)", "(Marley, HAUNTS, Scrooge)"]
+    assert context.tokens <= BUDGET
+    degree = {k: sum(k in (a, b) for a, b, _ in CONTEXT_EDGES) for k in CONTEXT}
+
+    left, right = compute(s, "g", f'g.to_context("triples", max_tokens={BUDGET})')
+    edges = []
+    for a, b, rel in CONTEXT_EDGES:
+        kw = {"weight": rel}
+        if a in kept and b in kept:
+            kw["style"] = "accent"
+        edges.append((a, b, kw))
+    s.graph(place(CONTEXT, left, unit=UNIT), edges, directed=True,
+            styles=dict.fromkeys(kept, "accent"), labels={k: str(d) for k, d in degree.items()})
+    for k, where in CONTEXT_NAMES.items():
+        _name(s, k, k, where, "accent" if k in kept else "ink")
+    s.card_centered(right, context.splitlines(), title="context")
