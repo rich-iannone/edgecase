@@ -625,6 +625,56 @@ A few rules apply:
   has already bound, such as `WHERE (a)-[:KNOWS*]-(b)`, is searched as a shortest path, so it
   needs no upper bound.
 
+### `UNION`
+
+`UNION` joins whole queries into one table, the rows of each in turn. Each query has its own
+clauses and variables, and they must return the same columns. The columns line up by name, in the
+order of the first query, so each `RETURN` can list them in any order. Here, everyone Keanu Reeves
+worked with, as a costar or as a director:
+
+```{python}
+movies.match(
+    "MATCH (:Person {name: 'Keanu Reeves'})-[:ACTED_IN]->()<-[:ACTED_IN]-(p) "
+    "RETURN p.name AS name, 'costar' AS role "
+    "UNION "
+    "MATCH (:Person {name: 'Keanu Reeves'})-[:ACTED_IN]->()<-[:DIRECTED]-(p) "
+    "RETURN 'director' AS role, p.name AS name"
+)
+```
+
+`UNION` drops repeated rows, keeping the first of each, so the people who worked with him on
+several films are listed once. `UNION ALL` keeps every row, one for each film, which makes 14
+rather than 7:
+
+```{python}
+movies.count_matches(
+    "MATCH (:Person {name: 'Keanu Reeves'})-[:ACTED_IN]->()<-[:ACTED_IN]-(p) "
+    "RETURN p.name AS name "
+    "UNION ALL "
+    "MATCH (:Person {name: 'Keanu Reeves'})-[:ACTED_IN]->()<-[:DIRECTED]-(p) "
+    "RETURN p.name AS name"
+)
+```
+
+`ORDER BY`, `SKIP`, and `LIMIT` belong to the query whose `RETURN` they follow, as in Neo4j. After
+the last `RETURN`, they sort and cut that query's rows, not the whole table, which Polars can sort
+instead. A query can't mix `UNION` and `UNION ALL`.
+
+A `UNION` can also go inside `EXISTS { }`, `COUNT { }`, and `COLLECT { }`, where it runs for each
+row. Here, the number of films each person worked on, in either role:
+
+```{python}
+movies.match(
+    "MATCH (p:Person) RETURN p.name AS name, "
+    "COUNT { MATCH (p)-[:ACTED_IN]->(m) RETURN m "
+    "UNION MATCH (p)-[:DIRECTED]->(m) RETURN m } AS films "
+    "ORDER BY films DESC, name"
+)
+```
+
+Queries without `RETURN` can be joined too, if they name the same variables, and that's how
+`select_match()` takes a `UNION`: it selects the matches of every query.
+
 ## Working with the table
 
 The result of `match()` is an ordinary Polars DataFrame, so anything that Cypher can't express is
@@ -783,7 +833,6 @@ The common cases, and what to use instead:
 | `CREATE`, `MERGE`, `SET`, `DELETE`, `REMOVE` | `from_cypher()` to build a graph, and `select_match()` followed by the `_ws` methods to change one |
 | arithmetic, such as `m.released - p.born` | compute in Polars on the `match()` table |
 | `CASE`, list comprehensions, and functions not listed [above](#functions) | compute in Polars |
-| `UNION` | run two queries and use `pl.concat()` |
 | `UNWIND`, `CALL`, and procedures | Python code around the query, or EdgeCase's own methods |
 
 A Cypher pattern is one way to describe a shape. The other is to build the shape as a small
