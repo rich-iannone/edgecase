@@ -105,8 +105,6 @@ FEATURES = {
     "union": "`UNION`",
     "list_comprehension": "list comprehensions (`[x IN list WHERE ... | ...]`)",
     "pattern_comprehension": "pattern comprehensions (`[(a)-->(b) | b.name]`)",
-    "pattern_predicate": "patterns in expressions (`WHERE (a)-->(b)`, `exists((a)-->())`)",
-    "subquery_expression": "`COUNT { }`, `EXISTS { }` and `COLLECT { }` subqueries",
     "call_subquery": "`CALL { }` subqueries",
     "map_literal": "map literals (`{key: value}`) in expressions",
     "map_projection": "map projections (`n {.name, .born}`)",
@@ -906,7 +904,6 @@ class Scanner:
                     raise _Stuck()
                 return
             if word in _SUBQUERY_WORDS and self.at("{", 1):
-                self.found("subquery_expression", pos)
                 self.i += 2
                 self.query(sub=True)
                 self.expect("}")
@@ -938,7 +935,6 @@ class Scanner:
             return
         if self.at("("):
             if self.looks_like_pattern():
-                self.found("pattern_predicate", pos)
                 self.chain()
                 return
             self.i += 1
