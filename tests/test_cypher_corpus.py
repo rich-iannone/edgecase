@@ -20,7 +20,6 @@ EXAMPLES = [
     ("MATCH (n) RETURN CASE WHEN n.x > 1 THEN 'a' ELSE 'b' END AS c", {"case"}),
     ("MATCH (n) RETURN CASE n.x WHEN 1 THEN 'a' END AS c", {"case"}),
     ("MATCH (m) UNWIND m.langs AS l RETURN l", {"unwind"}),
-    ("MATCH (a:A) RETURN a.name AS n UNION ALL MATCH (b:B) RETURN b.name AS n", {"union"}),
     ("MATCH (n) RETURN [x IN n.xs WHERE x > 1 | x] AS ys", {"list_comprehension"}),
     ("MATCH (m) RETURN [(m)-[:IN]->(g) | g.name] AS genres", {"pattern_comprehension"}),
     ("MATCH (m) RETURN [p = (m)-->() | p] AS paths", {"pattern_comprehension"}),
@@ -105,6 +104,9 @@ SUPPORTED = [
     "MATCH (s) RETURN count { (s)-[:MOD]->() } AS mods, "
     "COLLECT { MATCH (s)-->(t) RETURN t.x } AS xs",
     "MATCH (s) WHERE EXISTS { MATCH (s)-->(t) WHERE t.x = 1 } RETURN s",
+    "MATCH (a:A) RETURN a.name AS n UNION ALL MATCH (b:B) RETURN b.name AS n",
+    "MATCH (a:A) RETURN a.x AS x, a.y AS y UNION MATCH (b:B) RETURN b.y AS y, b.x AS x",
+    "MATCH (s) RETURN COUNT { MATCH (s)-->(t) RETURN t UNION MATCH (s)<--(t) RETURN t } AS n",
 ]
 
 
@@ -224,14 +226,14 @@ class TestFunctionsAndKinds:
     def test_describe(self):
         assert corpus.describe("fn:toBoolean") == "`toBoolean()`"
         assert corpus.describe("proc:db.labels") == "`CALL db.labels()`"
-        assert corpus.describe("union") == "`UNION`"
+        assert corpus.describe("unwind") == "`UNWIND`"
         assert corpus.describe("writes").startswith("writing")
         assert corpus.describe("invalid:not_equal").startswith("`!=`")
 
     def test_kind(self):
         assert corpus.kind("fn:toBoolean") == "feature"
         assert corpus.kind("proc:db.labels") == "feature"
-        assert corpus.kind("union") == "feature"
+        assert corpus.kind("unwind") == "feature"
         assert corpus.kind("plugin:apoc") == "out of scope"
         assert corpus.kind("invalid:escape") == "not Cypher"
 
