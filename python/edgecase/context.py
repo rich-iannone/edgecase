@@ -1,12 +1,12 @@
 """A graph as text for a language model's prompt: the `Context` that `Graph.to_context()` returns,
-and the layouts it writes."""
+the layouts it writes, and the reports on communities that can go before them."""
 
 from __future__ import annotations
 
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 __all__ = ["Context"]
 
@@ -18,6 +18,7 @@ DEGREE_COLUMN = "number of relationships"
 # Each layout's own columns, which an attribute of the same name doesn't repeat
 NODE_COLUMNS = ("id", "entity", "description")
 EDGE_COLUMNS = ("id", "source", "target", "description", "weight")
+REPORT_COLUMNS = ("id", "title", "content")
 
 
 class Context(str):
@@ -31,6 +32,8 @@ class Context(str):
 
     - `node_ids`: the IDs of the nodes it holds, highest-ranked first;
     - `edge_ids`: the IDs of the edges it holds, in the order they're written;
+    - `report_ids`: the communities whose reports it holds, as `Graph.community_context()`
+      and `Retrieval.to_context()` write them (empty otherwise);
     - `tokens`: its length in tokens, as `to_context()` counted them;
     - `truncated`: whether nodes were left out to keep within `max_tokens=`.
 
@@ -58,6 +61,7 @@ class Context(str):
     edge_ids: list[int]
     tokens: int
     truncated: bool
+    report_ids: list[int]
 
     def __new__(
         cls,
@@ -66,19 +70,28 @@ class Context(str):
         edge_ids: Optional[list[int]] = None,
         tokens: int = 0,
         truncated: bool = False,
+        report_ids: Optional[list[int]] = None,
     ) -> "Context":
         context = super().__new__(cls, text)
         context.node_ids = list(node_ids or [])
         context.edge_ids = list(edge_ids or [])
         context.tokens = tokens
         context.truncated = truncated
+        context.report_ids = list(report_ids or [])
         return context
 
     def __reduce__(self):
         # `str` pickles only its text, which would lose what the context holds
         return (
             Context,
-            (str(self), self.node_ids, self.edge_ids, self.tokens, self.truncated),
+            (
+                str(self),
+                self.node_ids,
+                self.edge_ids,
+                self.tokens,
+                self.truncated,
+                self.report_ids,
+            ),
         )
 
 
@@ -113,6 +126,56 @@ class Relationship:
     attrs: dict = field(default_factory=dict)
 
 
+@dataclass
+class Report:
+    """A report on a community, as a context writes it before the entities."""
+
+    id: int
+    title: str
+    content: str
+
+
+class Rows:
+    """Every node and edge of a graph as `to_context()` writes them, ranked, from which the
+    rows of any part of the graph can be taken in that order."""
+
+    def __init__(
+        self,
+        entities: list[Entity],
+        relationships: list[Relationship],
+        rank_column: str,
+        node_attrs: list[str],
+        edge_attrs: list[str],
+    ) -> None:
+        self.entities = entities
+        self.relationships = relationships
+        self.rank_column = rank_column
+        self.node_attrs = node_attrs
+        self.edge_attrs = edge_attrs
+        self._place = {e.id: i for i, e in enumerate(entities)}
+        self._at: dict[int, list[int]] = {}
+        for i, r in enumerate(relationships):
+            self._at.setdefault(r.source, []).append(i)
+            if r.target != r.source:
+                self._at.setdefault(r.target, []).append(i)
+
+    def among(self, node_ids) -> tuple[list[Entity], list[Relationship]]:
+        """The entities of `node_ids`, in rank order, and the relationships among them, in
+        their order."""
+        keep = set(node_ids)
+        entities = [self.entities[i] for i in sorted(self._place[n] for n in keep)]
+        found = {
+            i
+            for n in keep
+            for i in self._at.get(n, ())
+            if self.relationships[i].source in keep and self.relationships[i].target in keep
+        }
+        return entities, [self.relationships[i] for i in sorted(found)]
+
+
+_BREAKS = re.compile(r"\s*[\r\n]+\s*")
+
+
 def text(value: Any) -> str:
     """A value as text for one line: nothing for `None`, a list's items joined by `"; "`, and
     line breaks as spaces."""
@@ -120,7 +183,11 @@ def text(value: Any) -> str:
         return ""
     if isinstance(value, (list, tuple, set, frozenset)):
         return "; ".join(text(v) for v in value if v is not None)
-    return re.sub(r"\s*[\r\n]+\s*", " ", str(value))
+    value = str(value)
+    # Most values have no line breaks, and checking for one is much quicker than the pattern
+    if "\n" not in value and "\r" not in value:
+        return value
+    return _BREAKS.sub(" ", value)
 
 
 def _cells(entity: Entity, node_attrs: list[str]) -> list[str]:
@@ -144,15 +211,29 @@ def _edge_cells(rel: Relationship, edge_attrs: list[str]) -> list[str]:
     ]
 
 
-def _tables(entities, relationships, rank_column, node_attrs, edge_attrs) -> str:
+def _report_cells(report: Report) -> list[str]:
+    return [str(report.id), text(report.title), text(report.content).strip()]
+
+
+def _tables(reports, entities, relationships, rank_column, node_attrs, edge_attrs) -> str:
     # GraphRAG's local search layout: a "-----Name-----" line, then rows of "|"-delimited cells
-    sections = [
-        [
-            "-----Entities-----",
-            "|".join([*NODE_COLUMNS, rank_column, *node_attrs]),
-            *("|".join(_cells(e, node_attrs)) for e in entities),
-        ]
-    ]
+    sections = []
+    if reports:
+        sections.append(
+            [
+                "-----Reports-----",
+                "|".join(REPORT_COLUMNS),
+                *("|".join(_report_cells(r)) for r in reports),
+            ]
+        )
+    if entities:
+        sections.append(
+            [
+                "-----Entities-----",
+                "|".join([*NODE_COLUMNS, rank_column, *node_attrs]),
+                *("|".join(_cells(e, node_attrs)) for e in entities),
+            ]
+        )
     if relationships:
         sections.append(
             [
@@ -164,7 +245,7 @@ def _tables(entities, relationships, rank_column, node_attrs, edge_attrs) -> str
     return "\n\n".join("\n".join(lines) for lines in sections)
 
 
-def _markdown(entities, relationships, rank_column, node_attrs, edge_attrs) -> str:
+def _markdown(reports, entities, relationships, rank_column, node_attrs, edge_attrs) -> str:
     def table(title: str, header: list[str], rows: list[list[str]]) -> str:
         def row(cells: list[str]) -> str:
             return "| " + " | ".join(c.replace("|", "\\|") for c in cells) + " |"
@@ -172,13 +253,17 @@ def _markdown(entities, relationships, rank_column, node_attrs, edge_attrs) -> s
         lines = [f"## {title}", "", row(header), "|" + "---|" * len(header)]
         return "\n".join(lines + [row(cells) for cells in rows])
 
-    sections = [
-        table(
-            "Entities",
-            [*NODE_COLUMNS, rank_column, *node_attrs],
-            [_cells(e, node_attrs) for e in entities],
+    sections = []
+    if reports:
+        sections.append(table("Reports", list(REPORT_COLUMNS), [_report_cells(r) for r in reports]))
+    if entities:
+        sections.append(
+            table(
+                "Entities",
+                [*NODE_COLUMNS, rank_column, *node_attrs],
+                [_cells(e, node_attrs) for e in entities],
+            )
         )
-    ]
     if relationships:
         sections.append(
             table(
@@ -190,8 +275,9 @@ def _markdown(entities, relationships, rank_column, node_attrs, edge_attrs) -> s
     return "\n\n".join(sections)
 
 
-def _triples(entities, relationships, rank_column, node_attrs, edge_attrs) -> str:
-    # A node's attributes are triples of their own, and an edge's follow its triple in braces
+def _triples(reports, entities, relationships, rank_column, node_attrs, edge_attrs) -> str:
+    # A report is a line of its own, before the triples. A node's attributes are triples of
+    # their own, and an edge's follow its triple in braces
     lines = []
     for e in entities:
         for name in node_attrs:
@@ -207,11 +293,21 @@ def _triples(entities, relationships, rank_column, node_attrs, edge_attrs) -> st
             if value is not None:
                 shown.append(f"{name}: {text(value)}")
         lines.append(f"{line} {{{', '.join(shown)}}}" if shown else line)
-    return "\n".join(lines)
+    written = []
+    for r in reports:
+        # A report titled after its community, as untitled ones are, isn't titled twice
+        head = f"Community {r.id}"
+        if text(r.title) not in ("", head):
+            head += f", {text(r.title)}"
+        written.append(f"{head}: {text(r.content).strip()}")
+    return "\n\n".join(part for part in ("\n".join(written), "\n".join(lines)) if part)
 
 
-def _json(entities, relationships, rank_column, node_attrs, edge_attrs) -> str:
-    out = {
+def _json(reports, entities, relationships, rank_column, node_attrs, edge_attrs) -> str:
+    out: dict[str, Any] = {}
+    if reports:
+        out["reports"] = [{"id": r.id, "title": r.title, "content": r.content} for r in reports]
+    out |= {
         "entities": [
             {
                 "id": e.id,
@@ -250,29 +346,40 @@ def build(
     edge_attrs: list[str],
     max_tokens: Optional[int],
     count_tokens: Callable[[str], int],
+    reports: Sequence[Report] = (),
 ) -> Context:
-    """The context for the top `k` of `entities` (which are in rank order) and the
-    `relationships` among them (in the order to write them), with `k` as large as keeps the text
-    within `max_tokens`."""
+    """The context for the first `k` of the `reports` and then `entities` (which are in rank
+    order), and the `relationships` among the entities kept (in the order to write them), with
+    `k` as large as keeps the text within `max_tokens`."""
     write = _WRITERS[format]
+    reports = list(reports)
+    n_reports = len(reports)
     position = {e.id: i for i, e in enumerate(entities)}
-    # The number of top nodes an edge needs before it's in: one more than its lower end's place
-    needs = [max(position[r.source], position[r.target]) + 1 for r in relationships]
+    # The number of items an edge needs before it's in: the reports, and one more than its
+    # lower end's place
+    needs = [n_reports + max(position[r.source], position[r.target]) + 1 for r in relationships]
 
     def attempt(k: int) -> tuple[str, list[Relationship], int]:
         if k == 0:
             return "", [], 0
         kept = [r for r, n in zip(relationships, needs) if n <= k]
-        written = write(entities[:k], kept, rank_column, node_attrs, edge_attrs)
+        written = write(
+            reports[:k],
+            entities[: max(k - n_reports, 0)],
+            kept,
+            rank_column,
+            node_attrs,
+            edge_attrs,
+        )
         tokens = count_tokens(written)
         if isinstance(tokens, bool) or not isinstance(tokens, int):
             raise TypeError(f"count_tokens= must return an int; got {type(tokens).__name__}")
         return written, kept, tokens
 
-    k = len(entities)
+    k = n_reports + len(entities)
     written, kept, tokens = attempt(k)
     if max_tokens is not None and tokens > max_tokens:
-        # Each node added only adds lines, so the text grows with k, and the largest k that
+        # Each item added only adds lines, so the text grows with k, and the largest k that
         # fits is found by halving
         low, high = 0, k - 1
         best = attempt(0)
@@ -287,8 +394,9 @@ def build(
         written, kept, tokens = best
     return Context(
         written,
-        [e.id for e in entities[:k]],
+        [e.id for e in entities[: max(k - n_reports, 0)]],
         [r.id for r in kept],
         tokens,
-        k < len(entities),
+        k < n_reports + len(entities),
+        [r.id for r in reports[:k]],
     )
