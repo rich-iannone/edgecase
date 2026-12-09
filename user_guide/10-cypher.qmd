@@ -190,6 +190,43 @@ names `from_cypher()` gave them). `samples=True` adds example values and ranges 
 and [`get_schema()`](../reference/Graph.get_schema.qmd) returns the same information as a dict,
 with counts and sample values, for code to read.
 
+### Names the graph doesn't have
+
+In Cypher, a label, relationship type or property that no node or edge has isn't an error: the
+pattern matches nothing, or the property reads `null`. So a misspelled name gives an empty or
+half-empty table rather than a message. Before a query runs, EdgeCase checks each name it uses
+against the graph, and warns once for each one the graph doesn't have, with its line and column
+and the names that are close to it. The warning is a
+[`CypherSchemaWarning`](../reference/CypherSchemaWarning.qmd):
+
+```{python}
+import warnings
+
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    movies.match("MATCH (p:Person)-[:ACTED_IN]->(m:Film) WHERE p.bron > 1965 RETURN p.name")
+
+for warning in caught:
+    print(warning.message)
+```
+
+A property is checked against the nodes with the labels its variable has in the patterns, so
+`m.name` on `(m:Movie)` would warn if no movie had a `name`, even though the people do. A variable
+without labels is checked against every node. With `strict=True`, the names the graph doesn't have
+raise a [`CypherSchemaError`](../reference/CypherSchemaError.qmd) instead, before the search
+starts, which suits code that builds queries (or takes them from a language model) and would
+rather stop than go on with an empty result:
+
+```{python}
+try:
+    movies.match("MATCH (p:Person)-[:DIRECTS]->(m) RETURN m.title", strict=True)
+except ec.CypherSchemaError as error:
+    print(error)
+```
+
+The warnings follow Python's warning filters, so
+`warnings.simplefilter("ignore", ec.CypherSchemaWarning)` silences them.
+
 ## Patterns
 
 A pattern is a chain of nodes and relationships, and can be as long as needed. Variables are
