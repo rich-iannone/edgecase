@@ -216,7 +216,8 @@ class Subquery:
       column.
     - **The query inside:** `query` is its last part, as `parse_query()` gives it. A pattern,
       or a body of patterns with a `WHERE`, is a query of one `MATCH` clause, and a body that
-      starts with `MATCH` may have `WITH` parts and a `RETURN`, or end with `WITH`.
+      starts with `MATCH` may have `WITH` parts and a `RETURN`, or end with `WITH`. It may
+      also be a `UnionQuery` of such bodies.
     - **Variables:** `names` holds every variable the query inside names, in its own
       subqueries too. Those that the query around it defines where it's used are `imports`, as
       `Var`s, in the order the query around it defines them; they are the inputs of the first
@@ -225,7 +226,7 @@ class Subquery:
     """
 
     form: str
-    query: "Query"
+    query: Union["Query", "UnionQuery"]
     names: set[str] = field(default_factory=set, compare=False, repr=False)
     imports: list[Var] = field(default_factory=list)
     pos: int = field(default=0, compare=False)
@@ -378,11 +379,39 @@ class Query:
             part = part.previous
         return parts[::-1]
 
+    @property
+    def columns(self) -> list[str]:
+        """The names of the columns of `RETURN`, or without one, of every named variable."""
+        if self.returns is None:
+            return list(self.variables)
+        return [item.name for item in self.returns.items]
 
-def _query_names(query: Query) -> set[str]:
+
+@dataclass
+class UnionQuery:
+    """`query UNION query ...`, or with `all`, `UNION ALL` (which keeps repeated rows). Each of
+    `queries` is the last part of its query, as `parse_query()` gives it, and they all return
+    the same columns, in any order; the table has them in the order of the first.
+    `positions` holds where each `UNION` is."""
+
+    queries: list[Query]
+    all: bool = False
+    positions: list[int] = field(default_factory=list, compare=False)
+
+    @property
+    def columns(self) -> list[str]:
+        return self.queries[0].columns
+
+
+def branches(query: Union[Query, UnionQuery]) -> list[Query]:
+    """The queries of a `UNION`, or `[query]` for a query without one."""
+    return query.queries if isinstance(query, UnionQuery) else [query]
+
+
+def _query_names(query: Union[Query, UnionQuery]) -> set[str]:
     """Every variable that the parts of `query` name, in their subqueries too."""
     names: set[str] = set()
-    for part in query.parts:
+    for part in (part for branch in branches(query) for part in branch.parts):
         exprs = [clause.where for clause in part.clauses]
         for pattern in part.patterns:
             names.update(p.variable for p in [*pattern.nodes, *pattern.rels, pattern]
@@ -514,7 +543,7 @@ def _unsupported(word: str) -> Optional[str]:
     """Why a clause can't follow the pattern of a query, if `word` starts one."""
     if word in ("CREATE", "MERGE", "SET", "DELETE", "DETACH", "REMOVE"):
         return f"{word} isn't supported: a query only reads the graph"
-    if word in ("UNWIND", "UNION", "CALL"):
+    if word in ("UNWIND", "CALL"):
         return f"{word} isn't supported"
     return None
 
@@ -600,13 +629,57 @@ class _CypherParser(_TokenParser):
                 patterns.append(self._pattern(create=True))
         return patterns
 
-    def parse_query(self) -> Query:
-        return self._query()
+    def parse_query(self) -> Union[Query, UnionQuery]:
+        return self._union()
+
+    def _union(self, nested: bool = False) -> Union[Query, UnionQuery]:
+        """A query, or queries joined by `UNION` (see `_query()`). The columns of a nested
+        `UNION` are checked with its parts (see `_resolve()`)."""
+        queries, positions, keep = [self._query(nested)], [], None
+        while self._at_keyword("UNION"):
+            pos = self._pos()
+            self.i += 1
+            all_rows = self._accept_keyword("ALL")
+            if not all_rows:
+                self._accept_keyword("DISTINCT")
+            if keep is not None and all_rows != keep:
+                self._fail("a query can't mix UNION and UNION ALL: UNION drops repeated rows "
+                           "and UNION ALL keeps them, so use the same one throughout", pos)
+            keep = all_rows
+            if not (self._at_keyword("MATCH") or self._at_keyword("OPTIONAL")):
+                found = ("but the text ended" if self.i >= len(self.tokens)
+                         else f"found {self._peek()!r}")
+                self._fail(f"expected a query that starts with MATCH after UNION, {found}")
+            queries.append(self._query(nested))
+            positions.append(pos)
+        if not positions:
+            return queries[0]
+        union = UnionQuery(queries, keep, positions)
+        if not nested:
+            self._check_columns(union)
+        return union
+
+    def _check_columns(self, union: UnionQuery) -> None:
+        """Check that the queries of `union` have the same columns, in any order."""
+
+        def columns(query: Query) -> str:
+            if not query.columns:
+                return "names no variables"
+            names = _listing(query.columns)
+            return f"returns {names}" if query.returns is not None else f"names {names}"
+
+        first = union.queries[0]
+        for query, pos in zip(union.queries[1:], union.positions):
+            if set(query.columns) != set(first.columns):
+                self._fail(f"the queries of a UNION must return the same columns, in any order: "
+                           f"the first {columns(first)}, but this one {columns(query)}",
+                           pos if query.returns is None else query.returns.pos)
 
     def _query(self, nested: bool = False) -> Query:
         """A query, or with `nested`, the query in a subquery's braces, up to its `}` (which
-        may end with `WITH`). The parts of a nested query are checked later, with the variables
-        of the query around it (see `_resolve()`)."""
+        may end with `WITH`). Either ends at a `UNION`, which joins it to the next. The parts
+        of a nested query are checked later, with the variables of the query around it (see
+        `_resolve()`)."""
         if not (self._at_keyword("MATCH") or self._at_keyword("OPTIONAL")):
             if self.i >= len(self.tokens):
                 self._fail("a query starts with MATCH, but the text is empty")
@@ -638,12 +711,14 @@ class _CypherParser(_TokenParser):
             previous = part
         if self._accept_keyword("RETURN"):
             returns = self._return(pos)
+        union = self._at_keyword("UNION")
         if nested:
-            ended = self._peek() == "}" and self.tokens[self.i][0] == "punct"
+            ended = union or self._peek() == "}" and self.tokens[self.i][0] == "punct"
             end = "'}' to close the subquery"
         else:
-            self._accept(";")
-            ended = self.i >= len(self.tokens)
+            if not union:
+                self._accept(";")
+            ended = union or self.i >= len(self.tokens)
             end = "the end of the query"
         after_with = previous is not None and not clauses and returns is None
         if ended and after_with and not nested:
@@ -655,6 +730,9 @@ class _CypherParser(_TokenParser):
                              else ("end", None, None))
             upper = word.upper() if kind == "name" else None
             reason = None if upper is None else _unsupported(upper)
+            if upper == "UNION":
+                # (any other UNION ends the query)
+                reason = "UNION joins two queries, so it can't follow the ';' that ends one"
             if upper in ("ORDER", "SKIP", "LIMIT"):
                 what = "ORDER BY" if upper == "ORDER" else upper
                 if after_with:
@@ -781,14 +859,18 @@ class _CypherParser(_TokenParser):
             for sub in _children(expr):
                 self._resolve(sub, kinds)
             return
-        parts = expr.query.parts
-        parts[0].inputs = {name: kind for name, kind in kinds.items() if name in expr.names}
-        expr.imports = [Var(name, expr.pos) for name in parts[0].inputs]
-        for part in parts:
-            self._check_variables(part)
-        self._inner.update(name for part in parts for name in part.variables
-                           if name not in kinds)
-        returns = expr.query.returns
+        expr.imports = [Var(name, expr.pos) for name in kinds if name in expr.names]
+        for query in branches(expr.query):
+            # each query of a UNION imports the names it uses
+            parts, names = query.parts, _query_names(query)
+            parts[0].inputs = {name: kind for name, kind in kinds.items() if name in names}
+            for part in parts:
+                self._check_variables(part)
+            self._inner.update(name for part in parts for name in part.variables
+                               if name not in kinds)
+        if isinstance(expr.query, UnionQuery):
+            self._check_columns(expr.query)
+        returns = branches(expr.query)[0].returns
         if expr.form == "collect" and len(returns.items) != 1:
             self._fail(f"COLLECT {{ }} gives a list of the values of one column, but its RETURN "
                        f"has {len(returns.items)}", returns.pos)
@@ -1341,7 +1423,7 @@ class _CypherParser(_TokenParser):
         outside = self._projecting, self._aggregating
         self._projecting, self._aggregating = False, None
         if self._at_keyword("MATCH") or self._at_keyword("OPTIONAL"):
-            query = self._query(nested=True)
+            query = self._union(nested=True)
         else:
             word = self._peek() if self._at_name() else None
             follows = self.tokens[self.i + 1][1] if self.i + 1 < len(self.tokens) else None
@@ -1368,9 +1450,10 @@ class _CypherParser(_TokenParser):
                            "a subquery with more than patterns and a WHERE starts with MATCH")
         self._expect("}", "'}' to close the subquery")
         self._projecting, self._aggregating = outside
-        if form == "collect" and query.returns is None:
-            self._fail("COLLECT { } gives a list of the values of one column, so it needs a "
-                       "RETURN, as in COLLECT { MATCH (a)-->(b) RETURN b.name }", pos)
+        if form == "collect" and any(q.returns is None for q in branches(query)):
+            what = "each query of its UNION" if isinstance(query, UnionQuery) else "it"
+            self._fail(f"COLLECT {{ }} gives a list of the values of one column, so {what} needs "
+                       "a RETURN, as in COLLECT { MATCH (a)-->(b) RETURN b.name }", pos)
         return Subquery(form, query, _query_names(query), pos=pos, end=self._end())
 
     def _aggregate(self, written: str, pos: int) -> Aggregate:
@@ -1425,11 +1508,11 @@ def parse_create(text: str) -> list[Pattern]:
     return _CypherParser(text).parse_create()
 
 
-def parse_query(text: str) -> Query:
+def parse_query(text: str) -> Union[Query, UnionQuery]:
     """Parse a query: `[OPTIONAL] MATCH ... [WHERE ...]` clauses, then `[RETURN ... [ORDER BY
     ...] [SKIP ...] [LIMIT ...]]`, with any number of `WITH ... [ORDER BY ...] [SKIP ...]
     [LIMIT ...] [WHERE ...]` between them that split it into parts (see `Query`). This gives
-    the last part."""
+    the last part, or for queries joined by `UNION` or `UNION ALL`, a `UnionQuery` of them."""
     return _CypherParser(text).parse_query()
 
 
@@ -2795,7 +2878,8 @@ class Matcher:
     - **Subqueries:** a pattern or subquery in an expression has a matcher of its own (and a
       `Projection`, when it has a `RETURN`), which shares the graph's `view` and settings, and
       runs once for each different set of values it imports (`Subquery.imports`), as the
-      input of its first part. A pattern, or `EXISTS`, stops at the first row, and one that is
+      input of its first part (a `UNION` has a matcher for each of its queries, and gives each
+      the values it imports). A pattern, or `EXISTS`, stops at the first row, and one that is
       a single variable-length relationship between two imported nodes, as in `EXISTS
       ((a)-[*]-(b))`, is searched as a shortest path, which has the same matches when it
       only needs one.
@@ -2934,15 +3018,21 @@ class Matcher:
     def _subquery(self, expr: Subquery):
         """A function of a binding that gives the value of the subquery `expr` (see
         `Subquery`), from a matcher of its own that runs once for each different set of values
-        it imports."""
-        query = expr.query
-        names = [var.name for var in expr.imports]
-        kinds = [query.parts[0].inputs[name] for name in names]
-        form = expr.form
-        if form in ("pattern", "exists") and query.returns is None:
-            query = _as_shortest(query)
-        matcher = Matcher(query, *self._settings, view=self.view)
-        projection = None if query.returns is None else Projection(query, matcher)
+        it imports. Each query of a `UNION` imports the values it uses."""
+        form, names = expr.form, [var.name for var in expr.imports]
+        queries = branches(expr.query)
+        kinds_of = {name: kind for query in queries for name, kind in query.parts[0].inputs.items()}
+        kinds = [kinds_of[name] for name in names]
+        matchers, places = [], []
+        for query in queries:
+            places.append([names.index(name) for name in query.parts[0].inputs])
+            if form in ("pattern", "exists") and query.returns is None:
+                query = _as_shortest(query)
+            matchers.append(Matcher(query, *self._settings, view=self.view))
+        if isinstance(expr.query, UnionQuery):
+            result: Any = UnionProjection(expr.query, UnionMatcher(matchers))
+        else:
+            result = matchers[0] if query.returns is None else Projection(query, matchers[0])
         cache: dict[tuple, Any] = {}
 
         def run(binding):
@@ -2951,15 +3041,18 @@ class Matcher:
             if key is not None and key in cache:
                 found = cache[key]
                 return list(found) if form == "collect" else found
-            matcher._restart([values])
+            for matcher, at in zip(matchers, places):
+                matcher._restart([tuple([values[i] for i in at])])
             if form == "collect":
-                found = projection.values()
+                found = result.values()
             elif form == "count":
-                found = (matcher if projection is None else projection).count()[0]
-            elif projection is None:
-                found = bool(matcher.rows(1))
+                found = result.count()[0]
+            elif isinstance(result, Matcher):
+                found = bool(result.rows(1))
+            elif isinstance(result, Projection):
+                found = result.count()[0] > 0
             else:
-                found = projection.count()[0] > 0
+                found = result.exists()
             if key is not None:
                 cache[key] = found
             return list(found) if form == "collect" else found
@@ -3378,8 +3471,8 @@ def _column_kind(expr: Expr, variables: dict[str, str]) -> str:
     if isinstance(expr, Subquery):
         if expr.form != "collect":
             return "integer" if expr.form == "count" else "boolean"
-        [item] = expr.query.returns.items
-        inner = _column_kind(item.expr, expr.query.variables)
+        inner = _merge_kinds([_column_kind(query.returns.items[0].expr, query.variables)
+                              for query in branches(expr.query)])
         return {"node": "nodes", "relationship": "relationships",
                 "string": "strings"}.get(inner, "value")
     if isinstance(expr, Call):
@@ -3401,6 +3494,14 @@ def _column_kind(expr: Expr, variables: dict[str, str]) -> str:
         return inner if inner in ("node", "relationship", "integer", "string", "boolean") else (
             "value")
     return "value"
+
+
+def _merge_kinds(kinds: list[str]) -> str:
+    """The kind of a column of a `UNION` whose queries give it `kinds` (see `_column_kind()`):
+    their kind when they agree, `"float"` for integers and floats, and else `"value"`."""
+    if len(set(kinds)) == 1:
+        return kinds[0]
+    return "float" if set(kinds) == {"integer", "float"} else "value"
 
 
 def _bound(kind: str, cell: Any) -> Any:
@@ -3662,10 +3763,14 @@ class Projection:
             return cells, first
         _, values, first = (self._groups(limit, True) if self.grouping
                             else self._rows(limit, True))
-        view = matcher.view
+        return self._cells(values, use_labels), first
+
+    def _cells(self, values: list[list], use_labels: bool) -> list[list]:
+        """The cells of the table, from the `values` of `_rows()` or `_groups()`."""
+        view = self.matcher.view
         label = (lambda n: view.node(n)[0]) if use_labels else None
         cells = []
-        for (_, kind), spec, column in zip(self.columns, specs, values):
+        for (_, kind), spec, column in zip(self.columns, self._specs, values):
             if spec[0] in ("expr", "group"):
                 cells.append([plain(v, label) for v in column])
             elif use_labels and kind == "node":
@@ -3676,7 +3781,7 @@ class Projection:
                                "relationships": v["relationships"]} for v in column])
             else:
                 cells.append(column)
-        return cells, first
+        return cells
 
     def carry(self, kinds: list[str]) -> list[tuple]:
         """The rows of the table as the inputs of the next part (see `Matcher`): a tuple per
@@ -3946,12 +4051,178 @@ class Projection:
         return values[below] * (above - at) + values[above] * (at - below)
 
 
+class UnionMatcher:
+    """The matchers of the queries of a `UNION` (see `Matcher`), one each, which share the
+    graph's `view`. A match is `(i, row)`, a row of the matcher of the `i`th query."""
+
+    def __init__(self, matchers: list[Matcher]):
+        self.matchers = matchers
+        self.view = matchers[0].view
+
+    def rows(self, limit: Optional[int] = None) -> list[tuple]:
+        """The matches of each query in turn, or the first `limit` of them."""
+        found: list[tuple] = []
+        for i, matcher in enumerate(self.matchers):
+            if limit is not None and len(found) >= limit:
+                break
+            left = None if limit is None else limit - len(found)
+            found += [(i, row) for row in matcher.rows(left)]
+        return found
+
+    def nodes_of(self, match: tuple) -> list[int]:
+        i, row = match
+        return self.matchers[i].nodes_of(row)
+
+    def edges_of(self, match: tuple) -> list[int]:
+        i, row = match
+        return self.matchers[i].edges_of(row)
+
+
+def make_matcher(query: Union[Query, UnionQuery], text: str, graph: Any,
+                 params: Optional[dict] = None, label_key: Optional[str] = "name",
+                 distinct_nodes: bool = False, engine: str = "rust") -> Any:
+    """The matcher of a parsed query: a `Matcher`, or for a `UNION`, a `UnionMatcher`."""
+    settings = (text, graph, params, label_key, distinct_nodes, engine)
+    if not isinstance(query, UnionQuery):
+        return Matcher(query, *settings)
+    first = Matcher(query.queries[0], *settings)
+    return UnionMatcher([first] + [Matcher(q, *settings, view=first.view)
+                                   for q in query.queries[1:]])
+
+
+def make_projection(query: Union[Query, UnionQuery], matcher: Any) -> Any:
+    """The table of a parsed query, from the matcher of `make_matcher()`: a `Projection`, or
+    for a `UNION`, a `UnionProjection`."""
+    if isinstance(query, UnionQuery):
+        return UnionProjection(query, matcher)
+    return Projection(query, matcher)
+
+
+class UnionProjection:
+    """The table of a `UNION`: the tables of its queries (see `Projection`), one after the
+    other, with the columns in the order of the first query's.
+
+    - **Rows:** `UNION ALL` keeps every row, and `UNION` the first of each set of equal rows.
+      They compare as `DISTINCT` compares them, but where the queries give a column different
+      kinds (see `_merge_kinds()`), or it can hold any value, a node or relationship doesn't
+      equal its ID. The `ORDER BY`, `SKIP` and `LIMIT` of each query sort and cut its own
+      rows.
+    - **Columns:** `columns` lists each column's `(name, kind)`, with the kinds merged by
+      `_merge_kinds()`.
+    - **Matches:** the first match is `(i, row)`, as `UnionMatcher` gives them.
+    """
+
+    def __init__(self, union: UnionQuery, matcher: UnionMatcher):
+        self.matcher = matcher
+        self.all = union.all
+        self.queries = union.queries
+        self.projections = [Projection(query, m) for query, m in zip(union.queries,
+                                                                     matcher.matchers)]
+        names = union.columns
+        # where each column is in the table of each query, and the kind each gives it
+        self._places = [[[name for name, _ in p.columns].index(name) for name in names]
+                        for p in self.projections]
+        self._kinds = [[p.columns[places[c]][1] for p, places in zip(self.projections,
+                                                                     self._places)]
+                       for c in range(len(names))]
+        self.columns = [(name, _merge_kinds(kinds)) for name, kinds in zip(names, self._kinds)]
+
+    def _agree(self, c: int) -> bool:
+        """Whether the queries give column `c` the same kind, other than `"value"`."""
+        kinds = self._kinds[c]
+        return len(set(kinds)) == 1 and kinds[0] != "value"
+
+    @staticmethod
+    def _values(projection: Projection) -> tuple[int, list[list], Any]:
+        return (projection._groups(None, True) if projection.grouping
+                else projection._rows(None, True))
+
+    def _keys(self, i: int, n: int, values: list[list]) -> list[tuple]:
+        """Hashable stand-ins for the `n` rows of the `values` of the `i`th query's table, in
+        the order of the columns of the union."""
+        projection = self.projections[i]
+        slots = projection.matcher.plan.slots
+        columns = []
+        for c, place in enumerate(self._places[i]):
+            column, spec = values[place], projection._specs[place]
+            if self._agree(c):
+                columns.append(_distinct_column(column))
+                continue
+            if spec[0] == "slot":
+                column = [_cypher_value(slots[spec[1]], v) for v in column]
+            columns.append([hashable(v) for v in column])
+        return list(zip(*columns)) or [()] * n
+
+    def table(self, limit: Optional[int] = None,
+              use_labels: bool = False) -> tuple[list[list], Optional[tuple]]:
+        """The cells, as one list per column, and the first match (or `None`), as
+        `Projection.table()` gives them. `limit` stops at that many rows of the union."""
+        cells: list[list] = [[] for _ in self.columns]
+        first, n, seen = None, 0, set()
+        for i, (projection, places) in enumerate(zip(self.projections, self._places)):
+            if limit is not None and n >= limit:
+                break
+            left = None if limit is None else limit - n
+            if self.all:
+                part, row = projection.table(left, use_labels)
+                rows: Any = range(len(part[0]) if part else 0)
+            else:
+                k, values, row = self._values(projection)
+                part = projection._cells(values, use_labels)
+                rows = [r for r, key in enumerate(self._keys(i, k, values))
+                        if not (key in seen or seen.add(key))]
+            rows = rows[:left]
+            if first is None and row is not None:
+                first = (i, row)
+            for c, place in enumerate(places):
+                column = part[place]
+                cells[c].extend(column[:len(rows)] if self.all else [column[r] for r in rows])
+            n += len(rows)
+        return cells, first
+
+    def count(self) -> tuple[int, Optional[tuple]]:
+        """The number of rows of the table, and the first match (or `None`)."""
+        first, n, seen = None, 0, set()
+        for i, projection in enumerate(self.projections):
+            if self.all:
+                k, row = projection.count()
+                n += k
+            else:
+                k, values, row = self._values(projection)
+                seen.update(self._keys(i, k, values))
+            if first is None and row is not None:
+                first = (i, row)
+        return (n if self.all else len(seen)), first
+
+    def values(self) -> list:
+        """The values of the table's one column, as an expression's values, in order (for
+        `COLLECT { }`)."""
+        found, seen, agree = [], set(), self._agree(0)
+        for projection in self.projections:
+            for value in projection.values():
+                if not self.all:
+                    key = hashable(plain(value)) if agree else hashable(value)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                found.append(value)
+        return found
+
+    def exists(self) -> bool:
+        """Whether the table has a row, from the first match of a query without `RETURN`."""
+        for query, matcher, projection in zip(self.queries, self.matcher.matchers,
+                                              self.projections):
+            if matcher.rows(1) if query.returns is None else projection.count()[0] > 0:
+                return True
+        return False
+
+
 # =============================================================================
 # The schema check
 # =============================================================================
 
 
-def _schema_uses(query: Query) -> tuple[dict, dict, dict, dict]:
+def _schema_uses(query: Union[Query, UnionQuery]) -> tuple[dict, dict, dict, dict]:
     """The node labels, relationship types, node properties and relationship properties that
     `query` names, each at the position where it first appears.
 
@@ -3997,9 +4268,13 @@ def _schema_uses(query: Query) -> tuple[dict, dict, dict, dict]:
                 for name, pos in zip(names, sub.label_pos):
                     note(labels if kind == "node" else types, name, pos)
 
-    def uses(query: Query, carried: dict[str, frozenset]) -> None:
-        # the parts of `query`, whose first part has inputs with the labels in `carried` (when
-        # it's a subquery)
+    def uses(query: Union[Query, UnionQuery], carried: dict[str, frozenset]) -> None:
+        # the parts of `query` (of each query of a UNION), whose first part has inputs with the
+        # labels in `carried` (when it's a subquery)
+        if isinstance(query, UnionQuery):
+            for branch in query.queries:
+                uses(branch, carried)
+            return
         for i, part in enumerate(query.parts):
             inherited = {name: carried[name] for name in part.inputs if name in carried}
             context = dict(inherited)
@@ -4146,7 +4421,8 @@ def _schema_messages(nodes: bool, names: dict[str, int], keys: dict, vocabulary:
     return out
 
 
-def schema_problems(query: Query, graph: Any, label_key: Optional[str]) -> list[tuple[int, str]]:
+def schema_problems(query: Union[Query, UnionQuery], graph: Any,
+                    label_key: Optional[str]) -> list[tuple[int, str]]:
     """The node labels, relationship types and properties that `query` names and no node or
     edge of `graph` (a Rust graph) has, each as its position in the text and a message, in the
     order they appear.
