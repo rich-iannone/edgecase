@@ -24,12 +24,6 @@ EXAMPLES = [
     ("MATCH (n) RETURN [x IN n.xs WHERE x > 1 | x] AS ys", {"list_comprehension"}),
     ("MATCH (m) RETURN [(m)-[:IN]->(g) | g.name] AS genres", {"pattern_comprehension"}),
     ("MATCH (m) RETURN [p = (m)-->() | p] AS paths", {"pattern_comprehension"}),
-    ("MATCH (a), (b) WHERE NOT (a)-[:KNOWS]->(b) RETURN a", {"pattern_predicate"}),
-    ("MATCH (a) WHERE exists((a)<--(:Person)) RETURN a", {"pattern_predicate"}),
-    ("MATCH (a) WHERE (a)--() RETURN a", {"pattern_predicate"}),
-    ("MATCH (s) RETURN count { (s)-[:MOD]->() } AS mods", {"subquery_expression"}),
-    ("MATCH (s) WHERE EXISTS { MATCH (s)-->(t) WHERE t.x = 1 } RETURN s",
-     {"subquery_expression"}),
     ("CALL { MATCH (n) RETURN n } RETURN n", {"call_subquery"}),
     ("MATCH (n) RETURN {name: n.name} AS m", {"map_literal"}),
     ("MATCH (n) RETURN n {.name, .born, x: 1} AS m", {"map_projection"}),
@@ -106,6 +100,11 @@ SUPPORTED = [
     "MATCH (n)-[r]->(m) RETURN type(r), -n.x AS neg, [n.a, m.b] AS pair, toUpper(m.name)",
     "MATCH (n:`Odd label`) WHERE n.`odd key` ENDS WITH 'x' OR n.s CONTAINS 'y' RETURN n;",
     "MATCH (n) WITH * MATCH (n)<-[:R]-(m) RETURN sum(m.x), avg(m.x), min(m.x), max(m.x)",
+    "MATCH (a), (b) WHERE NOT (a)-[:KNOWS]->(b) RETURN a",
+    "MATCH (a) WHERE exists((a)<--(:Person)) AND (a)--() RETURN a",
+    "MATCH (s) RETURN count { (s)-[:MOD]->() } AS mods, "
+    "COLLECT { MATCH (s)-->(t) RETURN t.x } AS xs",
+    "MATCH (s) WHERE EXISTS { MATCH (s)-->(t) WHERE t.x = 1 } RETURN s",
 ]
 
 
@@ -169,7 +168,7 @@ class TestScanner:
 
     def test_features_inside_subqueries(self):
         text = "MATCH (s) WHERE EXISTS { MATCH (s)-->(t) WHERE toBoolean(t.x) > 1 } RETURN s"
-        assert found(text) == {"subquery_expression", "fn:toBoolean"}
+        assert corpus.features(text)[0] == {"fn:toBoolean": text.index("toBoolean")}
 
     def test_features_inside_patterns(self):
         assert found("MATCH (n {x: toBoolean('1')}) RETURN n") == {
