@@ -13,8 +13,21 @@ from edgecase import _core as rust
 from edgecase import context as _context
 from edgecase import vectors as _vectors
 from edgecase.context import Context
-from edgecase.cypher import Matcher, Projection, cypher_error, labels_of, parse_query
-from edgecase.errors import EdgeNotFoundError, NodeNotFoundError
+from edgecase.cypher import (
+    Matcher,
+    Projection,
+    cypher_error,
+    labels_of,
+    line_column,
+    parse_query,
+    schema_problems,
+)
+from edgecase.errors import (
+    CypherSchemaError,
+    CypherSchemaWarning,
+    EdgeNotFoundError,
+    NodeNotFoundError,
+)
 from edgecase.retrieval import Retrieval
 from edgecase.steps import (
     KIND_ANNOTATE,
@@ -34596,9 +34609,13 @@ class Graph:
     # Cypher Queries
     # ==============================================================================
 
-    def _matcher(self, query: Any, params: Any, label_key: Any, distinct_nodes: bool):
+    def _matcher(
+        self, query: Any, params: Any, label_key: Any, distinct_nodes: bool, strict: bool
+    ):
         """Parse `query` and make its `Matcher`, after checking the arguments the query methods
-        share."""
+        share. Then check the labels, types and properties it names against the graph: each one
+        the graph doesn't have is a `CypherSchemaWarning`, or with `strict`, all of them make
+        one `CypherSchemaError`."""
         if not isinstance(query, str):
             raise TypeError(f"query= must be a string of Cypher; got {type(query).__name__}")
         if params is not None and not isinstance(params, Mapping):
@@ -34618,6 +34635,17 @@ class Graph:
             label_key,
             bool(distinct_nodes),
         )
+        problems = []
+        for pos, message in schema_problems(parsed, self._graph, label_key):
+            line, column = line_column(query, pos)
+            problems.append((line, column, f"Cypher: {message} (line {line}, column {column})"))
+        if problems and strict:
+            raise CypherSchemaError(problems)
+        import warnings
+
+        for line, column, message in problems:
+            # stacklevel 3 points at the caller of the query method
+            warnings.warn(CypherSchemaWarning(message, line, column), stacklevel=3)
         return parsed, matcher
 
     @staticmethod
@@ -34660,6 +34688,7 @@ class Graph:
         use_labels: bool = False,
         distinct_nodes: bool = False,
         label_key: Optional[str] = "name",
+        strict: bool = False,
     ) -> "pl.DataFrame":
         """
         Find the matches of a Cypher `MATCH` pattern, as a table.
@@ -34837,6 +34866,10 @@ class Graph:
             The property that reads the node label when a node has no attribute of that name.
             The default, `"name"`, matches `from_cypher()`, which turns `name` into the label.
             Use `None` to read only attributes.
+        strict
+            If `True`, a label, relationship type or property that the graph doesn't have raises
+            a `CypherSchemaError` before the search starts, instead of a `CypherSchemaWarning`
+            for each one.
 
         Returns
         -------
@@ -34870,9 +34903,25 @@ class Graph:
             `WITH` that holds a value (and not a node or relationship), if the query ends with
             `WITH`, if `SKIP` or `LIMIT` isn't a non-negative integer, or if `limit=` isn't
             one.
+        CypherSchemaError
+            With `strict=True`, if the query names a label, relationship type or property that
+            the graph doesn't have (see the Warns section). It's a `ValueError` too.
         TypeError
             If `query=` isn't a string, `params=` isn't a dict, or `label_key=` isn't a string or
             `None`.
+
+        Warns
+        -----
+        CypherSchemaWarning
+            Once for each node label, relationship type or property in the query that no node or
+            edge of the graph has, before the search starts, giving its line and column and the
+            names the graph has that are close to it. Such a name isn't an error in Cypher (it
+            matches nothing, or reads `null`), but it's most often a misspelling. A property is
+            checked against the nodes with the labels its variable has in the patterns, so
+            `(m:Movie) WHERE m.name = 'x'` warns when no `Movie` node has `name`, even if other
+            nodes do, and against every node when the variable has no labels. `None` values
+            don't count, `n.name` counts for nodes with a label (see `label_key=`), and
+            `r.weight` for edges with a weight.
 
         See Also
         --------
@@ -35044,6 +35093,20 @@ class Graph:
         )
         ```
 
+        A label, relationship type or property that the graph doesn't have isn't an error in
+        Cypher, so a misspelled one quietly matches nothing. The query warns about each one
+        with a `CypherSchemaWarning`, and `strict=True` makes them an error instead, which
+        lists them all with the names the graph has that are close to each:
+
+        ```{python}
+        try:
+            graph.match(
+                "MATCH (p:Persn)-[:ACTED_IN]->(m) RETURN m.titel", strict=True
+            )
+        except ec.CypherSchemaError as e:
+            print(e)
+        ```
+
         ### Money that comes back around
 
         `payments()` is a month of payments between 18 accounts at a made-up bank, each directed
@@ -35090,7 +35153,7 @@ class Graph:
             isinstance(limit, bool) or not isinstance(limit, int) or limit < 0
         ):
             raise ValueError(f"limit= must be a non-negative integer or None; got {limit!r}")
-        parsed, matcher = self._matcher(query, params, label_key, distinct_nodes)
+        parsed, matcher = self._matcher(query, params, label_key, distinct_nodes, strict)
         if parsed.returns is None and not parsed.variables:
             raise ValueError(
                 "the query names no variables, so match() would have no columns; name the "
@@ -35125,7 +35188,7 @@ class Graph:
             n = df.height
             extras = self._match_args(
                 params=params, limit=limit, use_labels=use_labels,
-                distinct_nodes=distinct_nodes, label_key=label_key,
+                distinct_nodes=distinct_nodes, label_key=label_key, strict=strict,
             )
             self._record_step(
                 KIND_QUERY,
@@ -35145,6 +35208,7 @@ class Graph:
         set_op: str = "union",
         distinct_nodes: bool = False,
         label_key: Optional[str] = "name",
+        strict: bool = False,
     ) -> "Graph":
         """
         Select the nodes or edges that match a Cypher `MATCH` pattern.
@@ -35206,6 +35270,10 @@ class Graph:
         label_key
             The property that reads the node label when a node has no attribute of that name
             (`"name"` by default, matching `from_cypher()`), or `None` to read only attributes.
+        strict
+            If `True`, a label, relationship type or property that the graph doesn't have raises
+            a `CypherSchemaError` instead of a `CypherSchemaWarning` for each one, and the
+            selection is left unchanged.
 
         Returns
         -------
@@ -35219,9 +35287,18 @@ class Graph:
             names a variable that the query doesn't bind or that holds a value, or mixes node
             and relationship variables; or if `set_op=` is not `"union"`, `"replace"`, `"intersect"`, or
             `"difference"`. The selection is left unchanged.
+        CypherSchemaError
+            With `strict=True`, if the query names a label, relationship type or property that
+            the graph doesn't have, as for `match()`.
         TypeError
             If `query=` isn't a string, `select=` isn't a name or a list of names, `params=`
             isn't a dict, or `label_key=` isn't a string or `None`.
+
+        Warns
+        -----
+        CypherSchemaWarning
+            Once for each label, relationship type or property in the query that the graph
+            doesn't have, as for `match()`.
 
         See Also
         --------
@@ -35338,7 +35415,7 @@ class Graph:
             raise TypeError(
                 f"select= must be None, a variable name or a list of names; got {select!r}"
             )
-        parsed, matcher = self._matcher(query, params, label_key, distinct_nodes)
+        parsed, matcher = self._matcher(query, params, label_key, distinct_nodes, strict)
         if parsed.returns is not None:
             raise cypher_error(
                 query,
@@ -35394,7 +35471,8 @@ class Graph:
         if self._recording_depth == 0:
             n = self.count_selected_nodes() if kind == "node" else self.count_selected_edges()
             extras = self._match_args(
-                select=select, params=params, distinct_nodes=distinct_nodes, label_key=label_key
+                select=select, params=params, distinct_nodes=distinct_nodes,
+                label_key=label_key, strict=strict,
             )
             code = (
                 f"G.select_match({_query_arg(query)}{extras}{_set_op_arg(set_op)})"
@@ -35409,6 +35487,7 @@ class Graph:
         params: Optional[dict] = None,
         distinct_nodes: bool = False,
         label_key: Optional[str] = "name",
+        strict: bool = False,
     ) -> int:
         """
         Count the matches of a Cypher `MATCH` pattern.
@@ -35444,6 +35523,9 @@ class Graph:
         label_key
             The property that reads the node label when a node has no attribute of that name
             (`"name"` by default, matching `from_cypher()`), or `None` to read only attributes.
+        strict
+            If `True`, a label, relationship type or property that the graph doesn't have raises
+            a `CypherSchemaError` instead of a `CypherSchemaWarning` for each one.
 
         Returns
         -------
@@ -35454,9 +35536,18 @@ class Graph:
         ------
         ValueError
             If the query is invalid, as for `match()`.
+        CypherSchemaError
+            With `strict=True`, if the query names a label, relationship type or property that
+            the graph doesn't have, as for `match()`.
         TypeError
             If `query=` isn't a string, `params=` isn't a dict, or `label_key=` isn't a string or
             `None`.
+
+        Warns
+        -----
+        CypherSchemaWarning
+            Once for each label, relationship type or property in the query that the graph
+            doesn't have, as for `match()`.
 
         See Also
         --------
@@ -35522,12 +35613,13 @@ class Graph:
         [Cypher queries](../user-guide/cypher.qmd#counting-matches) explains how Cypher's matching
         rules affect the counts of symmetric patterns.
         """
-        parsed, matcher = self._matcher(query, params, label_key, distinct_nodes)
+        parsed, matcher = self._matcher(query, params, label_key, distinct_nodes, strict)
         n, first = Projection(parsed, matcher).count()
 
         if self._recording_depth == 0:
             extras = self._match_args(
-                params=params, distinct_nodes=distinct_nodes, label_key=label_key
+                params=params, distinct_nodes=distinct_nodes, label_key=label_key,
+                strict=strict,
             )
             self._record_step(
                 KIND_QUERY,
