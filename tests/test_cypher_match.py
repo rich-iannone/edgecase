@@ -1051,7 +1051,8 @@ def _projection_items(draw, variables):
             pool += [v, f"{v}.k", f"id({v})", f"labels({v})", f"{v}.name", f"{v}:P",
                      f"toUpper({v}.name)", f"{v}.k IS NULL", f"[{v}, {v}.k]", f"toLower({v}.k)",
                      f"properties({v})", f"keys({v})", f"toString({v}.k)",
-                     f"coalesce({v}.k, {v}.name)"]
+                     f"coalesce({v}.k, {v}.name)", f"({v})-->(:P)", f"COUNT {{ ({v})--() }}",
+                     f"COLLECT {{ MATCH ({v})-->(x) RETURN x.k }}"]
         elif kind == "relationship":
             pool += [v, f"type({v})", f"{v}.weight", f"id({v})", f"{v}.weight > 1",
                      f"startNode({v})", f"endNode({v}).name", f"properties({v})"]
@@ -1164,6 +1165,50 @@ def test_engines_agree_on_aggregations(g, text, data, limit, use_labels):
             assert n == len(cells[0]), full
         if not keys and skip is None and cap is None:
             assert len(cells[0]) == 1, full
+
+
+@given(g=graphs(), text=st.one_of(BROAD_QUERIES, queries()), data=st.data(),
+       distinct_nodes=st.booleans())
+@settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+def test_subqueries_against_the_oracle(g, text, data, distinct_nodes):
+    # for each match of the query, COUNT { } of a pattern is the number of matches of the
+    # pattern alone with the nodes it shares fixed (none, if one of them is null), EXISTS { }
+    # whether there are any, and COLLECT { } has one value for each; the rows are compared as
+    # a Counter, since a table without ORDER BY is sorted by its variables
+    query = parse_query(text)
+    nodes = [v for v, kind in query.variables.items() if kind == "node"]
+    assume(nodes)
+    v, w = data.draw(st.sampled_from(nodes)), data.draw(st.sampled_from(nodes))
+    # (`x`, `y` and `s` are new: the queries don't use them)
+    pattern, where = data.draw(st.sampled_from([
+        (f"({v})-[:A]->()", ""), (f"({v})--(x:P)", ""), (f"()-->({v})", ""),
+        (f"({v})-[*1..2]-(x)", ""), (f"({v})-->(x)-->({v})", ""), (f"({v})-->({w})", ""),
+        (f"({v})-[*]-({w})", ""), (f"({v})<-[:A|B*0..]-({w})", ""), (f"({v})-[*..2]->({w})", ""),
+        (f"({v})-[s]-(x)", "s.weight > 1 OR x.k = 1"), (f"({v} {{k: 1}})--(x), (x)--(y)", ""),
+        (f"({v})-[:B*1..]->(x)", f"x <> {v}"),
+    ]))
+    shared = [u for u in dict.fromkeys([v, w]) if f"({u}" in pattern]
+    where = f" WHERE {where}" if where else ""
+    params = {"k": 1}
+    expected = Counter()
+    for b in matches(g, text, params, distinct_nodes):
+        ids = (b[v], b[w])
+        if any(b[u] is None for u in shared):
+            expected[ids, 0] += 1
+            continue
+        fixed = " AND ".join(f"id({u}) = {b[u]}" for u in shared)
+        alone = f"MATCH {pattern} WHERE {fixed}" + (f" AND ({where[7:]})" if where else "")
+        expected[ids, sum(oracle(g, alone, params, distinct_nodes).values())] += 1
+    full = (f"{text} RETURN id({v}) AS v, id({w}) AS w, COUNT {{ {pattern}{where} }} AS n, "
+            f"EXISTS {{ {pattern}{where} }} AS e, "
+            f"size(COLLECT {{ MATCH {pattern}{where} RETURN 1 }}) AS c")
+    parsed = parse_query(full)
+    for engine in ("rust", "python"):
+        matcher = Matcher(parsed, full, g._graph, params, distinct_nodes=distinct_nodes,
+                          engine=engine)
+        ids_v, ids_w, n, e, c = Projection(parsed, matcher).table(None, False)[0]
+        assert n == c and e == [k > 0 for k in n], (full, engine)
+        assert Counter(zip(zip(ids_v, ids_w), n)) == expected, (full, engine)
 
 
 def _fold(name, values, distinct):
