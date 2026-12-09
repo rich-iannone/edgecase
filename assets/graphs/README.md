@@ -850,6 +850,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 
 ## querying
 
+### `community_context()` — Write a community for its report
+
+<img src="community-context.light.svg" alt="Six people from A Christmas Carol: the Cratchits, Bob, Tim and Martha, in community 1 on the left, and Fred&#x27;s party, Fred, Topper and Belle, in community 2 on the right, joined by an edge from Fred to Bob; together they&#x27;re community 0. community_context() writes community 0 as triples with a budget of 40 tokens, which the whole community takes more than, so a report on the Cratchits stands in for them. Its line, Community 1: The Cratchits, comes first, and the Cratchits&#x27; region is in the same second color. Then come the triples among Fred&#x27;s party, Topper FRIEND_OF Fred, Belle GUEST_OF Fred and Topper DANCES_WITH Belle, which with Fred, Topper and Belle are in the accent color. The edge from Fred to Bob, between the two, is left out." width="570">
+
+```markdown
+![Write a community for its report](../assets/graphs/community-context.light.svg){.lightbox fig-alt="Six people from A Christmas Carol: the Cratchits, Bob, Tim and Martha, in community 1 on the left, and Fred's party, Fred, Topper and Belle, in community 2 on the right, joined by an edge from Fred to Bob; together they're community 0. community_context() writes community 0 as triples with a budget of 40 tokens, which the whole community takes more than, so a report on the Cratchits stands in for them. Its line, Community 1: The Cratchits, comes first, and the Cratchits' region is in the same second color. Then come the triples among Fred's party, Topper FRIEND_OF Fred, Belle GUEST_OF Fred and Topper DANCES_WITH Belle, which with Fred, Topper and Belle are in the accent color. The edge from Fred to Bob, between the two, is left out." width="100%"}
+```
+
 ### `count_matches()` — Count the matches of a pattern
 
 <img src="count-matches.light.svg" alt="A directed six-node grid A to F, where B and C point at each other and so do D and E; those four edges are in the accent color. The query MATCH (a)--&gt;(b)--&gt;(a) matches each 2-cycle once from each end, so the card lists B→C→B, C→B→C, D→E→D, and E→D→E, and the count is 4." width="570">
@@ -904,6 +912,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 
 ```markdown
 ![Select the matches of a pattern](../assets/graphs/select-match.light.svg){.lightbox fig-alt="A directed six-node grid A to F with no selection, where B and C point at each other and so do D and E. After select_match with MATCH (a)-->(b)-->(a), every node in a 2-cycle is selected: B, C, D, and E, in the accent color. A and F are in no cycle and stay plain." width="100%"}
+```
+
+### `summarize_communities()` — Write a report on each community
+
+<img src="summarize-communities.light.svg" alt="The same six people from A Christmas Carol: the Cratchits, Bob, Tim and Martha, in community 1 (a teal region), and Fred&#x27;s party, Fred, Topper and Belle, in community 2 (a violet region), joined by an edge from Fred to Bob, and together community 0 (a wide accent region). summarize_communities() has a language model write a report on each community, the finest level first. The card lists them in the order they were written: at level 1, community 1, The Cratchits, and community 2, Fred&#x27;s party, then at level 0, community 0, Two households." width="570">
+
+```markdown
+![Write a report on each community](../assets/graphs/summarize-communities.light.svg){.lightbox fig-alt="The same six people from A Christmas Carol: the Cratchits, Bob, Tim and Martha, in community 1 (a teal region), and Fred's party, Fred, Topper and Belle, in community 2 (a violet region), joined by an edge from Fred to Bob, and together community 0 (a wide accent region). summarize_communities() has a language model write a report on each community, the finest level first. The card lists them in the order they were written: at level 1, community 1, The Cratchits, and community 2, Fred's party, then at level 0, community 0, Two households." width="100%"}
 ```
 
 ### `to_context()` — Write the graph as prompt text
