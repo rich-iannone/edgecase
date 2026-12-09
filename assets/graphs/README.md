@@ -858,6 +858,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 ![Count the matches of a pattern](../assets/graphs/count-matches.light.svg){.lightbox fig-alt="A directed six-node grid A to F, where B and C point at each other and so do D and E; those four edges are in the accent color. The query MATCH (a)-->(b)-->(a) matches each 2-cycle once from each end, so the card lists B→C→B, C→B→C, D→E→D, and E→D→E, and the count is 4." width="100%"}
 ```
 
+### `find_nodes()` — Find nodes by name
+
+<img src="find-nodes.light.svg" alt="Four nodes from A Christmas Carol: Ebenezer Scrooge, the firm of Scrooge &amp; Marley, and Jacob Marley in a row, joined to the firm in the middle, and Bob Cratchit below the firm, also joined to it. find_nodes() with the text marley returns a table of the two nodes whose labels contain it, best first, both in the accent color: Jacob Marley at 0.500 and Scrooge &amp; Marley at 0.375. The score is the share of the label that the text covers." width="570">
+
+```markdown
+![Find nodes by name](../assets/graphs/find-nodes.light.svg){.lightbox fig-alt="Four nodes from A Christmas Carol: Ebenezer Scrooge, the firm of Scrooge & Marley, and Jacob Marley in a row, joined to the firm in the middle, and Bob Cratchit below the firm, also joined to it. find_nodes() with the text marley returns a table of the two nodes whose labels contain it, best first, both in the accent color: Jacob Marley at 0.500 and Scrooge & Marley at 0.375. The score is the share of the label that the text covers." width="100%"}
+```
+
 ### `get_schema()` — Get the schema of a graph
 
 <img src="get-schema.light.svg" alt="A directed graph of two people, Ana and Ben, labeled Person, and two shops, Cafe and Grocer, labeled Shop, joined by PAYS edges with an amount: Ana pays Cafe 4, Ben pays Cafe 3 and Grocer 20, and Grocer pays Ben 90. get_schema returns a table of each label and relationship type with its count and properties: Person 2 with names Ana and Ben, Shop 2 with names Cafe and Grocer, and PAYS 4 with amounts from 3 to 90. Below it, the patterns: Person PAYS Shop 3 times, in the accent color with its three edges, and Shop PAYS Person once." width="570">
@@ -872,6 +880,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 
 ```markdown
 ![Match a pattern](../assets/graphs/match.light.svg){.lightbox fig-alt="A directed six-node grid A to F, each node tagged with its integer id 1 to 6, where B and C point at each other and so do D and E. The query MATCH (a)-->(b)-->(a) finds the 2-cycles, and the result is a table with columns a and b holding node ids, one row per match: 2 3, 3 2, 4 5, and 5 4. Each cycle matches twice, once from each end. The first row and its match, B and C with both edges, are in the accent color." width="100%"}
+```
+
+### `retrieve()` — Gather the graph around some nodes
+
+<img src="retrieve.light.svg" alt="Six people from A Christmas Carol: Tim, Bob and Scrooge in a row, then Marley and Fred, both joined to Scrooge, and Belle, joined to Marley. retrieve() from Bob, the seed, drawn in a light accent stroke, with a budget of four nodes, gathers the nodes within two hops of him and keeps the best four: Bob, then Scrooge and Tim, one hop away, then Marley, two hops away. They and the edges among them are in the accent color, and the table ranks them with their scores and reasons: Bob 1 seed, Scrooge 0.5 1 hop, Tim 0.5 1 hop, Marley 0.33 2 hops. Fred, also two hops away but with fewer relationships than Marley, is left out, and Belle is three hops away." width="570">
+
+```markdown
+![Gather the graph around some nodes](../assets/graphs/retrieve.light.svg){.lightbox fig-alt="Six people from A Christmas Carol: Tim, Bob and Scrooge in a row, then Marley and Fred, both joined to Scrooge, and Belle, joined to Marley. retrieve() from Bob, the seed, drawn in a light accent stroke, with a budget of four nodes, gathers the nodes within two hops of him and keeps the best four: Bob, then Scrooge and Tim, one hop away, then Marley, two hops away. They and the edges among them are in the accent color, and the table ranks them with their scores and reasons: Bob 1 seed, Scrooge 0.5 1 hop, Tim 0.5 1 hop, Marley 0.33 2 hops. Fred, also two hops away but with fewer relationships than Marley, is left out, and Belle is three hops away." width="100%"}
 ```
 
 ### `schema_text()` — Write the schema as text
