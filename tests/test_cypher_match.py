@@ -1049,13 +1049,17 @@ def _projection_items(draw, variables):
     for v, kind in variables.items():
         if kind == "node":
             pool += [v, f"{v}.k", f"id({v})", f"labels({v})", f"{v}.name", f"{v}:P",
-                     f"toUpper({v}.name)", f"{v}.k IS NULL", f"[{v}, {v}.k]", f"toLower({v}.k)"]
+                     f"toUpper({v}.name)", f"{v}.k IS NULL", f"[{v}, {v}.k]", f"toLower({v}.k)",
+                     f"properties({v})", f"keys({v})", f"toString({v}.k)",
+                     f"coalesce({v}.k, {v}.name)"]
         elif kind == "relationship":
-            pool += [v, f"type({v})", f"{v}.weight", f"id({v})", f"{v}.weight > 1"]
+            pool += [v, f"type({v})", f"{v}.weight", f"id({v})", f"{v}.weight > 1",
+                     f"startNode({v})", f"endNode({v}).name", f"properties({v})"]
         elif kind == "relationships":
-            pool += [v, f"size({v})"]
+            pool += [v, f"size({v})", f"head({v})", f"last({v})"]
         elif kind == "path":
-            pool += [v, f"length({v})", f"nodes({v})", f"relationships({v})"]
+            pool += [v, f"length({v})", f"nodes({v})", f"relationships({v})",
+                     f"last(nodes({v}))"]
         else:  # a value that WITH carries over
             pool += [v, f"{v} IS NULL", f"[{v}, 1]", f"{v} = 1"]
     return st.sampled_from(pool)
@@ -1108,14 +1112,17 @@ def _aggregations(draw, variables):
 
     @st.composite
     def aggregation(draw):
-        name = draw(st.sampled_from(["count", "count", "collect", "min", "max", "sum", "avg"]))
+        name = draw(st.sampled_from(["count", "count", "collect", "min", "max", "sum", "avg",
+                                     "stDev", "stDevP", "percentileCont", "percentileDisc"]))
         if name == "count" and draw(st.booleans()):
             return "count(*)"
-        # sum() and avg() mostly of numbers, and sometimes of anything (an error, or not)
-        arg = draw(st.sampled_from(numbers) if name in ("sum", "avg") and draw(
-            st.integers(0, 4)) else pool)
+        # the numeric ones mostly of numbers, and sometimes of anything (an error, or not)
+        arg = draw(st.sampled_from(numbers) if name not in ("count", "collect", "min", "max")
+                   and draw(st.integers(0, 4)) else pool)
         distinct = "DISTINCT " if draw(st.integers(0, 3)) == 0 else ""
-        call = f"{name}({distinct}{arg})"
+        percentile = f", {draw(st.sampled_from(['0', '0.5', '1', '$k']))}" if (
+            name.startswith("percentile")) else ""
+        call = f"{name}({distinct}{arg}{percentile})"
         return draw(st.sampled_from([call, call, call, f"[{call}, 1]", f"size(collect({arg}))",
                                      f"toLower(max({arg}))", f"{call} IS NULL"]))
     return pool, aggregation()
