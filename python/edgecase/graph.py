@@ -7,6 +7,8 @@ from typing import Any, Callable, Iterator, Optional, Union
 import polars as pl
 
 from edgecase import _core as rust
+from edgecase import context as _context
+from edgecase.context import Context
 from edgecase.cypher import Matcher, Projection, cypher_error, labels_of, parse_query
 from edgecase.errors import EdgeNotFoundError, NodeNotFoundError
 from edgecase.steps import (
@@ -35694,6 +35696,305 @@ class Graph:
                 "The relationships:",
                 *patterns,
             ]
+        )
+
+    def to_context(
+        self,
+        format: str = "tables",
+        max_tokens: Optional[int] = None,
+        node_attrs: Union[str, list[str], None] = None,
+        edge_attrs: Union[str, list[str], None] = None,
+        rank_by: str = "degree",
+        count_tokens: Optional[Callable[[str], int]] = None,
+    ) -> Context:
+        """
+        Write the graph as text for a language model's prompt.
+
+        ![Write the graph as prompt text](../assets/graphs/to-context.light.svg){.lightbox fig-alt="A directed graph of six people from A Christmas Carol, each with its number of relationships in its circle and each edge labeled with its relationship type: Scrooge 4, Bob 3, Fred 2, and Marley, Tim and Belle 1. to_context with a budget of 25 tokens writes the top-ranked people and the edges among them, as lines of triples: Bob WORKS_FOR Scrooge, Fred NEPHEW_OF Scrooge, Fred HELPS Bob and Marley HAUNTS Scrooge. Those four people and four edges are in the accent color; Tim and Belle, ranked last, are left out." width="100%"}
+
+        A language model can answer questions about a graph that's in its prompt. Microsoft
+        GraphRAG's local search puts the part of the graph a question is about there as two
+        tables of text, the entities and the relationships among them. `to_context()` writes
+        a graph that way, with the most connected nodes first, and with `max_tokens=` keeps to
+        a budget by leaving out the nodes ranked last.
+
+        Each node is an entity, with its ID, its label, its `description` attribute and its
+        rank, and each edge is a relationship, with its ID, the labels of its ends, its
+        `description` attribute and its weight (1.0 for an edge without one). The formats are:
+
+        - `"tables"` (the default): GraphRAG's layout, which its prompts are written for. A
+          `-----Entities-----` line, then a line of column names and a line for each entity,
+          with the values separated by `|`, then the same for `-----Relationships-----`.
+        - `"markdown"`: the same tables in Markdown, under `## Entities` and
+          `## Relationships`, with a `|` in a value escaped as `\\|`.
+        - `"json"`: the same rows as JSON objects, in lists under `"entities"` and
+          `"relationships"`, with the values as they are.
+        - `"triples"`: a line `(source, rel, target)` for each edge, with its `rel` attribute
+          (or `related to`, for an edge without one), which takes fewer tokens.
+
+        Nodes are ranked by degree, counted as GraphRAG counts it (two edges between the same
+        pair of nodes count once, and a self-loop twice), or by a numeric node attribute with
+        `rank_by=`, such as the one `pagerank()` stores. The highest come first, ties go by ID,
+        and nodes without the attribute come last. Edges come in the order of the sum of their
+        ends' ranks, highest first, as GraphRAG orders its relationships.
+
+        With `max_tokens=`, the text holds the top nodes and every edge among them, with as
+        many of the top nodes as fit: nodes go in by rank, each with its edges to those
+        already in, until the next would take the text over the budget. So an edge is never
+        there without its ends. Tokens are estimated as one for every four characters, which
+        is about right for English text, and `count_tokens=` takes a model's own tokenizer for
+        an exact count.
+
+        Values in the text are on one line: a list's items are joined by `"; "` (merging
+        nodes with `merge_nodes()` makes lists of descriptions), line breaks become spaces, and
+        a missing value is empty. The graph is not modified.
+
+        Parameters
+        ----------
+        format
+            The layout: `"tables"` (the default), `"markdown"`, `"json"` or `"triples"`.
+        max_tokens
+            The most tokens the text can take. Default is `None`, which writes the whole graph.
+        node_attrs
+            Node attributes to add as columns, as a name or a list of names. In `"triples"`
+            each is a triple of its own, such as `(Scrooge, type, Person)`, so pass
+            `"description"` there to have the descriptions. A name that's already a column is
+            left out. Default is `None`, which adds none.
+        edge_attrs
+            Edge attributes to add as columns, as a name or a list of names. In `"triples"`
+            they follow the edge's triple in braces, as in `{wage: 15}`, and `"weight"` is the
+            edge weight. A name that's already a column is left out. Default is `None`, which
+            adds none.
+        rank_by
+            What ranks the nodes: `"degree"` (the default), or the name of a node attribute
+            with numbers. The rank's column is `number of relationships` for degree, as in
+            GraphRAG, and is named after the attribute otherwise.
+        count_tokens
+            A function that gives the number of tokens in a string, such as
+            `lambda s: len(encoding.encode(s))` with an encoding from tiktoken. Default is
+            `None`, which estimates them.
+
+        Returns
+        -------
+        Context
+            The text, as a `str`. Its `.node_ids` and `.edge_ids` are the nodes and edges it
+            holds, in the order they're written, `.tokens` is its length in tokens, and
+            `.truncated` says whether nodes were left out to keep within `max_tokens=`. An
+            empty graph, or a budget too small for one node, gives an empty string.
+
+        Raises
+        ------
+        ValueError
+            If `format=` isn't one of the four, `max_tokens=` isn't a non-negative integer, no
+            node or edge has an attribute named in `node_attrs=` or `edge_attrs=`, or
+            `rank_by=` names an attribute that no node has or that isn't a number.
+        TypeError
+            If `count_tokens=` isn't callable or doesn't return an integer, or `rank_by=` or an
+            attribute name isn't a string.
+
+        See Also
+        --------
+        schema_text : Write the graph's schema as text for a text-to-Cypher prompt.
+        to_graphrag : Write a graph as Microsoft GraphRAG's output tables.
+        merge_nodes : Merge nodes that name the same entity.
+
+        Examples
+        --------
+        A few people from *A Christmas Carol*, with a description of each and the
+        relationship types in `rel`:
+
+        ```{python}
+        import edgecase as ec
+
+        carol = ec.Graph(directed=True).add_nodes(
+            [
+                ("Scrooge", {"description": "A miser who scorns Christmas"}),
+                ("Bob Cratchit", {"description": "Scrooge's poorly paid clerk"}),
+                ("Tiny Tim", {"description": "Bob's youngest son"}),
+                ("Marley", {"description": "Scrooge's late partner"}),
+                ("Fred", {"description": "Scrooge's cheerful nephew"}),
+            ]
+        )
+        carol.add_edges(
+            [
+                ("Bob Cratchit", "Scrooge", {"rel": "WORKS_FOR"}),
+                ("Tiny Tim", "Bob Cratchit", {"rel": "SON_OF"}),
+                ("Marley", "Scrooge", {"rel": "HAUNTS"}),
+                ("Fred", "Scrooge", {"rel": "NEPHEW_OF"}),
+            ]
+        )
+        print(carol.to_context(edge_attrs="rel"))
+        ```
+
+        Scrooge, with three relationships, comes first, and so does his edge with Bob, whose
+        ends have five between them. As triples, without the descriptions, the same graph takes
+        about a quarter of the tokens:
+
+        ```{python}
+        print(carol.to_context("triples"))
+        ```
+
+        ### Keeping to a budget
+
+        `les_miserables()` has 77 characters and 254 edges, which join characters who appear
+        in the same chapters, weighted by how many. Its tables take over 2,000 tokens. With a
+        budget of 200, the context holds the most connected characters and the edges among
+        them:
+
+        ```{python}
+        lesmis = ec.les_miserables()
+        context = lesmis.to_context(max_tokens=200)
+        print(context)
+        ```
+
+        The context is a string that also says what it holds:
+
+        ```{python}
+        context.tokens, context.truncated, len(context.node_ids), len(context.edge_ids)
+        ```
+
+        A context goes into a prompt as any string does. Here the characters are ranked by
+        PageRank instead, the weights follow the triples, and the budget is counted in words,
+        as a stand-in for a tokenizer:
+
+        ```{python}
+        lesmis.pagerank()
+        context = lesmis.to_context(
+            "triples",
+            max_tokens=60,
+            edge_attrs="weight",
+            rank_by="pagerank",
+            count_tokens=lambda s: len(s.split()),
+        )
+        prompt = (
+            "Answer the question using only these relationships.\\n"
+            f"{context}\\n"
+            "Question: Who shares the most chapters with Valjean?"
+        )
+        print(prompt)
+        ```
+        """
+        if not isinstance(format, str) or format not in _context.FORMATS:
+            raise ValueError(
+                f"format= must be one of {', '.join(map(repr, _context.FORMATS))}; got {format!r}"
+            )
+        if max_tokens is not None and (
+            isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 0
+        ):
+            raise ValueError(
+                f"max_tokens= must be a non-negative integer or None; got {max_tokens!r}"
+            )
+        if count_tokens is None:
+            count_tokens = _context.estimate_tokens
+        elif not callable(count_tokens):
+            raise TypeError(
+                f"count_tokens= must be a function of a string; got {type(count_tokens).__name__}"
+            )
+        if not isinstance(rank_by, str):
+            raise TypeError(
+                f"rank_by= must be 'degree' or an attribute name; got {type(rank_by).__name__}"
+            )
+
+        node_ids = sorted(self.get_node_ids(limit=None))
+        nodes = {node_id: self.get_node(node_id) for node_id in node_ids}
+        node_props = {node_id: dict(node.attributes or {}) for node_id, node in nodes.items()}
+        edges = [self.get_edge(edge_id) for edge_id in sorted(self.get_edge_ids(limit=None))]
+        edge_props = [dict(edge.attributes or {}) for edge in edges]
+
+        # The rank of each node, and the name of its column
+        if rank_by == "degree":
+            rank_column = _context.DEGREE_COLUMN
+            rank: dict[int, Any] = dict.fromkeys(node_ids, 0)
+            for a, b in dict.fromkeys(tuple(sorted((e.source, e.target))) for e in edges):
+                rank[a] += 1
+                rank[b] += 1
+        else:
+            rank_column = rank_by
+            rank = {}
+            for node_id in node_ids:
+                value = node_props[node_id].get(rank_by)
+                if value is not None and not _is_number(value):
+                    raise ValueError(
+                        f"rank_by= needs an attribute with numbers; node "
+                        f"{self._node_label(node_id)!r} has {rank_by}={value!r}"
+                    )
+                if value is not None and not math.isnan(value):
+                    rank[node_id] = value
+            if not rank:
+                raise ValueError(
+                    f"rank_by= must be 'degree' or a node attribute; no node has {rank_by!r}"
+                )
+
+        # The attributes to add, without the format's own columns
+        if format == "triples":
+            node_own: tuple = ()
+            edge_own: tuple = ("rel",)
+        else:
+            node_own = (*_context.NODE_COLUMNS, rank_column)
+            edge_own = _context.EDGE_COLUMNS
+
+        def attr_names(given: Any, what: str, props: list[dict], own: tuple) -> list[str]:
+            if given is None:
+                return []
+            names = []
+            for name in [given] if isinstance(given, str) else list(given):
+                if not isinstance(name, str):
+                    raise TypeError(f"{what}_attrs= must be attribute names; got {name!r}")
+                usable = what == "edge" and name == "weight"
+                if not usable and not any(name in p for p in props):
+                    raise ValueError(f"{what}_attrs=: no {what} has an attribute {name!r}")
+                if name not in own and name not in names:
+                    names.append(name)
+            return names
+
+        node_names = attr_names(node_attrs, "node", list(node_props.values()), node_own)
+        edge_names = attr_names(edge_attrs, "edge", edge_props, edge_own)
+
+        def label(node_id: int) -> str:
+            found = nodes[node_id].label
+            return str(found) if found else str(node_id)
+
+        ranked = sorted(
+            node_ids,
+            key=lambda n: (n not in rank, -rank[n] if n in rank else 0, n),
+        )
+        entities = [
+            _context.Entity(
+                node_id,
+                label(node_id),
+                node_props[node_id].get("description"),
+                rank.get(node_id),
+                node_props[node_id],
+            )
+            for node_id in ranked
+        ]
+        relationships = []
+        for edge, props in zip(edges, edge_props):
+            weight = edge.weight if edge.weight is not None else props.get("weight")
+            relationships.append(
+                _context.Relationship(
+                    edge.id,
+                    edge.source,
+                    edge.target,
+                    label(edge.source),
+                    label(edge.target),
+                    props.get("description"),
+                    float(weight) if _is_number(weight) else 1.0,
+                    props.get("rel"),
+                    props,
+                )
+            )
+        # By the sum of the ends' ranks (a missing rank counting as 0), then by ID
+        relationships.sort(key=lambda r: (-(rank.get(r.source, 0) + rank.get(r.target, 0)), r.id))
+        return _context.build(
+            entities,
+            relationships,
+            format=format,
+            rank_column=rank_column,
+            node_attrs=node_names,
+            edge_attrs=edge_names,
+            max_tokens=max_tokens,
+            count_tokens=count_tokens,
         )
 
     # ========================================
