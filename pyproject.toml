@@ -108,6 +108,7 @@ features = ["pyo3/extension-module"]
 include = [
     "python/edgecase/static/*",
     "python/edgecase/data/*.mtx.gz",
+    "python/edgecase/data/*.json.gz",
 ]
 # Keep the docs site, its render cache and the figure scripts out of the sdist
 exclude = [
