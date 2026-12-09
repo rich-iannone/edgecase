@@ -1893,3 +1893,158 @@ pub(crate) fn run(
     }
     Ok(PyList::new(py, search.rows)?.into_any().unbind())
 }
+
+// =============================================================================
+// The schema check
+// =============================================================================
+
+/// The labels of a node (its `type` attribute, read as `labels_of()` reads it: a string, or a
+/// non-empty list or tuple of strings) or the type of an edge (its `rel` attribute, when that's
+/// a string)
+fn element_labels<'py>(
+    attrs: Option<&Bound<'py, PyDict>>,
+    nodes: bool,
+) -> PyResult<Vec<Bound<'py, PyString>>> {
+    let Some(attrs) = attrs else {
+        return Ok(vec![]);
+    };
+    let value = attrs.get_item(if nodes { "type" } else { "rel" })?;
+    Ok(match value {
+        Some(v) if v.is_instance_of::<PyString>() => vec![v.downcast_into::<PyString>()?],
+        Some(v) if nodes && (v.is_instance_of::<PyList>() || v.is_instance_of::<PyTuple>()) => {
+            let items: Vec<Bound<'py, PyAny>> = v.try_iter()?.collect::<PyResult<_>>()?;
+            if items.iter().all(|item| item.is_instance_of::<PyString>()) {
+                items
+                    .into_iter()
+                    .map(|item| Ok(item.downcast_into::<PyString>()?))
+                    .collect::<PyResult<_>>()?
+            } else {
+                vec![]
+            }
+        }
+        _ => vec![],
+    })
+}
+
+/// Whether some node has each of `labels` (with `nodes=false`, whether some edge has each of
+/// these types), and for each `(labels, keys)` group, whether some node with one of the labels
+/// (any node, for `None`) has each of the keys. A key counts when its value isn't `None`, and
+/// `label_key` counts for a node with a label, as `weight` does for an edge with a weight. The
+/// scan stops once everything is found.
+pub(crate) fn schema_found(
+    graph: &Graph,
+    py: Python,
+    nodes: bool,
+    label_key: Option<&str>,
+    labels: &[String],
+    groups: &[(Option<Vec<String>>, Vec<String>)],
+) -> PyResult<(Vec<bool>, Vec<Vec<bool>>)> {
+    let special_key = if nodes { label_key } else { Some("weight") };
+    let mut found_labels = vec![false; labels.len()];
+    let mut found_keys: Vec<Vec<bool>> = groups
+        .iter()
+        .map(|(_, keys)| vec![false; keys.len()])
+        .collect();
+    let py_keys: Vec<Vec<Bound<PyString>>> = groups
+        .iter()
+        .map(|(_, keys)| keys.iter().map(|key| PyString::new(py, key)).collect())
+        .collect();
+    let mut left = labels.len() + groups.iter().map(|(_, keys)| keys.len()).sum::<usize>();
+    for (attrs, special) in graph.element_attributes(nodes) {
+        if left == 0 {
+            break;
+        }
+        let attrs = attrs.map(|attrs| attrs.bind(py));
+        let have = element_labels(attrs, nodes)?;
+        let have: Vec<&str> = have.iter().map(|h| h.to_str()).collect::<PyResult<_>>()?;
+        for (found, label) in found_labels.iter_mut().zip(labels) {
+            if !*found && have.contains(&label.as_str()) {
+                *found = true;
+                left -= 1;
+            }
+        }
+        for (g, (group_labels, keys)) in groups.iter().enumerate() {
+            if let Some(group_labels) = group_labels {
+                if !group_labels
+                    .iter()
+                    .any(|label| have.contains(&label.as_str()))
+                {
+                    continue;
+                }
+            }
+            for (k, key) in keys.iter().enumerate() {
+                if found_keys[g][k] {
+                    continue;
+                }
+                let present = (special && special_key == Some(key.as_str()))
+                    || match attrs {
+                        Some(attrs) => attrs
+                            .get_item(&py_keys[g][k])?
+                            .is_some_and(|value| !value.is_none()),
+                        None => false,
+                    };
+                if present {
+                    found_keys[g][k] = true;
+                    left -= 1;
+                }
+            }
+        }
+    }
+    Ok((found_labels, found_keys))
+}
+
+/// Every label of the nodes (with `nodes=false`, every type of the edges), sorted, each with
+/// the sorted keys that some node with the label has, as `schema_found()` counts them; `None`
+/// stands for the nodes with no label. The `type` attribute that holds a node's labels isn't
+/// listed, nor the `rel` attribute that holds an edge's type, as `get_schema()` leaves them out.
+pub(crate) fn schema_names(
+    graph: &Graph,
+    py: Python,
+    nodes: bool,
+    label_key: Option<&str>,
+) -> PyResult<Vec<(Option<String>, Vec<String>)>> {
+    let special_key = if nodes { label_key } else { Some("weight") };
+    let mut names: FxHashMap<Option<String>, FxHashSet<String>> = FxHashMap::default();
+    for (attrs, special) in graph.element_attributes(nodes) {
+        let attrs = attrs.map(|attrs| attrs.bind(py));
+        let have = element_labels(attrs, nodes)?;
+        let mut keys: Vec<String> = Vec::new();
+        if let Some(attrs) = attrs {
+            for (key, value) in attrs.iter() {
+                if value.is_none() {
+                    continue;
+                }
+                if let Ok(key) = key.downcast::<PyString>() {
+                    let key = key.to_str()?;
+                    if !have.is_empty() && key == if nodes { "type" } else { "rel" } {
+                        continue;
+                    }
+                    keys.push(key.to_string());
+                }
+            }
+        }
+        if let (true, Some(key)) = (special, special_key) {
+            keys.push(key.to_string());
+        }
+        if have.is_empty() {
+            names.entry(None).or_default().extend(keys);
+        } else {
+            for label in &have {
+                names
+                    .entry(Some(label.to_str()?.to_string()))
+                    .or_default()
+                    .extend(keys.iter().cloned());
+            }
+        }
+    }
+    let mut out: Vec<(Option<String>, Vec<String>)> = names
+        .into_iter()
+        .map(|(label, keys)| {
+            let mut keys: Vec<String> = keys.into_iter().collect();
+            keys.sort_unstable();
+            (label, keys)
+        })
+        .collect();
+    out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
