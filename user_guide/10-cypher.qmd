@@ -342,8 +342,7 @@ that use edge weights, or for path computations over a whole graph, see
 - string tests with `STARTS WITH`, `ENDS WITH`, `CONTAINS`, and `=~`, a regular expression that
   must match the whole string,
 - label tests such as `n:Person` or `n:A|B`, and
-- the functions `id()`, `type()`, `labels()`, `size()`, `toLower()`, `toUpper()`, `exists()`,
-  `length()`, `nodes()`, and `relationships()`.
+- functions such as `size()`, `toLower()`, and `exists()` (see [Functions](#functions) below).
 
 Literals can be numbers, strings, `true`, `false`, `null`, or lists. This finds the roles in which
 one actor played more than one character, a feature of *Cloud Atlas*:
@@ -387,10 +386,54 @@ returns every named variable, and `RETURN DISTINCT` drops repeated rows.
 Without `RETURN`, `match()` returns one column per named variable, as in the first examples on this
 page.
 
+### Functions
+
+Functions work wherever an expression does, in `WHERE`, `RETURN`, `WITH`, and `ORDER BY`:
+
+| Kind | Functions |
+|------|-----------|
+| nodes and relationships | `id()`, `labels()`, `type()`, `properties()`, `keys()`, `startNode()`, `endNode()` |
+| paths and lists | `length()`, `nodes()`, `relationships()`, `size()`, `head()`, `last()`, `range()` |
+| conversions | `toFloat()`, `toInteger()`, `toString()` |
+| strings | `toLower()`, `toUpper()`, `split()`, `substring()`, `left()`, `right()` |
+| numbers | `abs()`, `floor()`, `ceil()`, `round()`, `sqrt()` |
+| missing values | `coalesce()`, `exists()` |
+
+They follow Neo4j's rules. A `null` argument gives `null`, a string that can't be read as a number
+gives `null` from `toFloat()` or `toInteger()`, and an argument of the wrong type, such as
+`toLower(1)`, raises an error. This takes the first name and the last two digits of the year of
+birth of the older actors:
+
+```{python}
+movies.match(
+    "MATCH (p:Person) WHERE p.born < 1965 "
+    "RETURN p.name AS name, head(split(p.name, ' ')) AS first, right(toString(p.born), 2) AS year "
+    "ORDER BY name"
+)
+```
+
+`coalesce()` gives its first argument that isn't `null`, which fills in the gaps that `OPTIONAL
+MATCH` leaves:
+
+```{python}
+movies.match(
+    "MATCH (p:Person) OPTIONAL MATCH (p)-[r:ACTED_IN]->(:Movie {title: 'The Matrix'}) "
+    "RETURN p.name AS name, coalesce(head(r.roles), '(not in it)') AS role ORDER BY name"
+)
+```
+
+`properties()` gives a node's or relationship's properties as a map, the same ones that `n.key`
+reads, so a node's label appears as `name`. A map becomes a Polars struct column, and `unnest()`
+spreads it into one column per key:
+
+```{python}
+movies.match("MATCH (m:Movie) RETURN properties(m) AS movie ORDER BY m.released").unnest("movie")
+```
+
 ### Aggregation
 
-The aggregating functions `count()`, `collect()`, `sum()`, `avg()`, `min()`, and `max()` fold many
-rows into one. The columns of `RETURN` that don't aggregate are the grouping keys, so this counts
+The aggregating functions `count()`, `collect()`, `sum()`, `avg()`, `min()`, `max()`, `stDev()`,
+`stDevP()`, `percentileCont()`, and `percentileDisc()` fold many rows into one. The columns of `RETURN` that don't aggregate are the grouping keys, so this counts
 the films of each actor:
 
 ```{python}
@@ -424,6 +467,19 @@ With no grouping keys, the whole result folds into a single row:
 ```{python}
 movies.match(
     "MATCH (m:Movie) RETURN count(*) AS films, min(m.released) AS first, max(m.released) AS last"
+)
+```
+
+`stDev()` is the sample standard deviation and `stDevP()` the population one. The percentile
+functions take a second argument, the percentile from `0.0` to `1.0`: `percentileCont()`
+interpolates between values, while `percentileDisc()` gives a value from the group itself. This
+summarizes the years of birth of each cast:
+
+```{python}
+movies.match(
+    "MATCH (p:Person)-[:ACTED_IN]->(m:Movie) "
+    "RETURN m.title AS movie, stDev(p.born) AS spread, percentileDisc(p.born, 0.5) AS median "
+    "ORDER BY movie"
 )
 ```
 
@@ -659,7 +715,7 @@ The common cases, and what to use instead:
 |---|---|
 | `CREATE`, `MERGE`, `SET`, `DELETE`, `REMOVE` | `from_cypher()` to build a graph, and `select_match()` followed by the `_ws` methods to change one |
 | arithmetic, such as `m.released - p.born` | compute in Polars on the `match()` table |
-| `CASE`, list comprehensions, `coalesce()`, and other functions | compute in Polars |
+| `CASE`, list comprehensions, and functions not listed [above](#functions) | compute in Polars |
 | pattern predicates, such as `WHERE NOT (p)-->()` | `OPTIONAL MATCH` with `WITH ... WHERE count(...) = 0`, as shown above |
 | `UNION` | run two queries and use `pl.concat()` |
 | `UNWIND`, `CALL`, and procedures | Python code around the query, or EdgeCase's own methods |
