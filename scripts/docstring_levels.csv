@@ -235,6 +235,8 @@ vector_search,L1,,
 add_knn_edges,L2,,
 find_nodes,L1,,
 retrieve,L1,,
+community_context,L1,,
+summarize_communities,L1,,
 trav_out,L3,payments,G6
 trav_in,L2,payments,G6
 trav_both,L2,payments,G6
