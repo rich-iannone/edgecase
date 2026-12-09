@@ -237,3 +237,8 @@ docs/_site/
 
 # Generated SVG gallery (make gallery)
 svg_gallery.html
+
+# The text2cypher corpus and the results for each query (scripts/cypher_corpus.py); only the
+# aggregate report is committed
+scripts/cypher_corpus/*
+!scripts/cypher_corpus/report.md
