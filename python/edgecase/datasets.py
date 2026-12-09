@@ -1,6 +1,8 @@
+import gzip
+import json
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import polars as pl
 
@@ -1273,6 +1275,234 @@ def les_miserables() -> Graph:
             u, v, weight = entry.split()
             edges.append((u, v, float(weight)))
     return _labeled_graph([], edges, True, "Les Misérables", "les_miserables()")
+
+
+# The recorded extraction of A Christmas Carol, written by scripts/extract_christmas_carol.py
+CHRISTMAS_CAROL_FILE = DATA_DIR / "christmas_carol.json.gz"
+
+
+def _christmas_carol_data() -> dict:
+    if not CHRISTMAS_CAROL_FILE.exists():
+        raise FileNotFoundError(
+            f"{CHRISTMAS_CAROL_FILE} isn't there; scripts/extract_christmas_carol.py builds it"
+        )
+    with gzip.open(CHRISTMAS_CAROL_FILE, "rt", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _merge_extraction(
+    entities: list[tuple[str, str, Optional[str], str]],
+    relationships: list[tuple[str, str, str, str, float]],
+) -> tuple[dict[str, dict], dict[tuple[str, str], dict]]:
+    """
+    Merge the mentions of each entity and each relationship, as GraphRAG does.
+
+    `entities` holds `(text_unit_id, title, type, description)` and `relationships`
+    `(text_unit_id, source, target, description, weight)`, in the order they were extracted.
+    An entity is merged by its title, with the type most of its mentions give (the first of
+    them on a tie); a relationship by its pair of entities either way round, as the graph is
+    undirected, keeping the first mention's direction and adding the weights up. A relationship
+    whose source or target isn't an extracted entity is dropped, as GraphRAG drops it. The
+    descriptions and text units are kept once each, in order.
+    """
+    merged: dict[str, dict] = {}
+    for unit, title, kind, description in entities:
+        entity = merged.setdefault(
+            title, {"types": {}, "descriptions": [], "text_unit_ids": [], "frequency": 0}
+        )
+        if kind:
+            entity["types"][kind] = entity["types"].get(kind, 0) + 1
+        if description and description not in entity["descriptions"]:
+            entity["descriptions"].append(description)
+        if unit not in entity["text_unit_ids"]:
+            entity["text_unit_ids"].append(unit)
+        entity["frequency"] += 1
+    for entity in merged.values():
+        types = entity.pop("types")
+        entity["type"] = max(types, key=types.get) if types else None
+
+    pairs: dict[tuple[str, str], dict] = {}
+    for unit, source, target, description, weight in relationships:
+        if source not in merged or target not in merged:
+            continue
+        key = (target, source) if (target, source) in pairs else (source, target)
+        pair = pairs.setdefault(key, {"descriptions": [], "text_unit_ids": [], "weight": 0.0})
+        if description and description not in pair["descriptions"]:
+            pair["descriptions"].append(description)
+        if unit not in pair["text_unit_ids"]:
+            pair["text_unit_ids"].append(unit)
+        pair["weight"] += weight
+    return merged, pairs
+
+
+def _summary(descriptions: list[str], summaries: dict, key: Any) -> str:
+    # GraphRAG summarizes only what has more than one description
+    if len(descriptions) <= 1:
+        return descriptions[0] if descriptions else ""
+    return summaries[key]
+
+
+def christmas_carol(text_units: bool = False) -> Graph:
+    """
+    A knowledge graph of Charles Dickens's *A Christmas Carol*, extracted as GraphRAG does.
+
+    Microsoft GraphRAG's own tutorial indexes *A Christmas Carol*, and this graph was made the
+    same way. The book was cut into text units of about 1,200 tokens, and a language model read
+    each one with GraphRAG's extraction prompt, writing out the entities in it (people,
+    organizations, places and events) and the relationships between them. Then each entity's
+    mentions were merged into one node, and each relationship's into one edge, with the model
+    summarizing their descriptions. The model's output was recorded once, so loading the graph
+    calls no model. `scripts/extract_christmas_carol.py` made it, and
+    `scripts/christmas_carol/run.json` names the model.
+
+    The nodes are the entities, labeled with their names in capitals as GraphRAG writes them
+    (`"SCROOGE"`), with these attributes:
+
+    - `type`: `"PERSON"`, `"ORGANIZATION"`, `"GEO"` or `"EVENT"`, as most of its mentions gave
+      it;
+    - `description`: the model's summary of what the text units say about it;
+    - `descriptions`: those descriptions, in the order of the book;
+    - `text_unit_ids`: the text units it was found in;
+    - `frequency`: the number of times it was extracted.
+
+    The edges are the relationships, undirected. An edge's `weight` is the sum of the strengths
+    the model gave it each time it was found (from 1 to 10), and its `description`,
+    `descriptions` and `text_unit_ids` are as for a node.
+
+    `christmas_carol_extraction()` gives the extraction before it was merged.
+
+    Parameters
+    ----------
+    text_units
+        Whether each text unit is a node too, of type `TextUnit`, labeled with its ID (`"c01"`
+        and on) and holding its `text` and `stave`, with a `MENTIONS` edge to each entity found
+        in it, as `from_graphrag(text_units=True)` reads them. Default is `False`.
+
+    Returns
+    -------
+    Graph
+        The knowledge graph of *A Christmas Carol*
+
+    See Also
+    --------
+    christmas_carol_extraction : The extraction, chunk by chunk, before it was merged.
+    from_graphrag : Read a knowledge graph that GraphRAG made.
+    Graph.to_context : Write the graph as text for a language model's prompt.
+    Graph.cmty_leiden_hierarchical : GraphRAG's hierarchy of communities.
+
+    Notes
+    -----
+    Dickens, C. (1843). *A Christmas Carol in Prose; Being a Ghost Story of Christmas*. Chapman &
+    Hall. The text is Project Gutenberg's eBook #46.
+
+    Edge, D., Trinh, H., Cheng, N., Bradley, J., Chao, A., Mody, A., Truitt, S., Metropolitansky,
+    D., Ness, R. O., and Larson, J. (2024). From local to global: A graph RAG approach to
+    query-focused summarization. *arXiv:2404.16130*.
+    """
+    data = _christmas_carol_data()
+    merged, pairs = _merge_extraction(
+        [tuple(row) for row in data["entities"]],
+        [tuple(row) for row in data["relationships"]],
+    )
+    entity_summaries = dict(data["summaries"]["entities"])
+    pair_summaries = {(a, b): text for a, b, text in data["summaries"]["relationships"]}
+
+    nodes = []
+    for title, entity in merged.items():
+        attrs = {
+            "type": entity["type"],
+            "description": _summary(entity["descriptions"], entity_summaries, title),
+            "descriptions": entity["descriptions"],
+            "text_unit_ids": entity["text_unit_ids"],
+            "frequency": entity["frequency"],
+        }
+        nodes.append((title, title, attrs))
+    edges = []
+    for (source, target), pair in pairs.items():
+        attrs = {
+            "description": _summary(pair["descriptions"], pair_summaries, (source, target)),
+            "descriptions": pair["descriptions"],
+            "text_unit_ids": pair["text_unit_ids"],
+        }
+        edges.append((source, target, pair["weight"], attrs))
+
+    if text_units:
+        for unit in data["text_units"]:
+            attrs = {"type": "TextUnit", "text": unit["text"], "stave": unit["stave"]}
+            nodes.append((unit["id"], unit["id"], attrs))
+        for unit in data["text_units"]:
+            edges.extend(
+                (unit["id"], title, None, {"rel": "MENTIONS"})
+                for title, entity in merged.items()
+                if unit["id"] in entity["text_unit_ids"]
+            )
+    code = "christmas_carol(text_units=True)" if text_units else "christmas_carol()"
+    return _build_graph(nodes, edges, False, True, "A Christmas Carol", code)
+
+
+def christmas_carol_extraction() -> dict[str, pl.DataFrame]:
+    """
+    The extraction that `christmas_carol()` is merged from, text unit by text unit.
+
+    A language model read *A Christmas Carol* a text unit (a chunk of about 1,200 tokens) at a
+    time, with Microsoft GraphRAG's extraction prompt, and wrote out the entities and the
+    relationships it found. These are its records as GraphRAG parses them, before any merging:
+    an entity found in twenty text units has twenty rows here, each with what that text unit
+    says about it. They're the raw material of a knowledge graph, for building one with
+    `from_triples()` or `Graph.upsert_nodes()` and for finding the duplicates the model wrote
+    (`"SCROOGE"` and `"EBENEZER SCROOGE"`) with `Graph.find_duplicate_nodes()`.
+
+    The three tables:
+
+    - `text_units`: `id` (`"c01"` and on), `stave` (the book's five chapters are staves, as of
+      a carol), and `text`;
+    - `entities`: `text_unit_id`, `title` (the name, in capitals), `type` and `description`;
+    - `relationships`: `text_unit_id`, `source`, `target`, `description` and `weight` (the
+      strength the model gave it, from 1 to 10).
+
+    A relationship can name an entity that no text unit extracted; `christmas_carol()` drops
+    those, as GraphRAG does.
+
+    Returns
+    -------
+    dict[str, polars.DataFrame]
+        The `text_units`, `entities` and `relationships` tables, in the order of the book
+
+    See Also
+    --------
+    christmas_carol : The knowledge graph merged from these tables.
+    from_triples : Build a graph from (subject, predicate, object) rows.
+    Graph.upsert_nodes : Add entities, merging those already there.
+    Graph.find_duplicate_nodes : Find entities that are probably the same.
+    """
+    data = _christmas_carol_data()
+    return {
+        "text_units": pl.DataFrame(
+            data["text_units"],
+            schema={"id": pl.String, "stave": pl.Int64, "text": pl.String},
+        ),
+        "entities": pl.DataFrame(
+            data["entities"],
+            schema={
+                "text_unit_id": pl.String,
+                "title": pl.String,
+                "type": pl.String,
+                "description": pl.String,
+            },
+            orient="row",
+        ),
+        "relationships": pl.DataFrame(
+            data["relationships"],
+            schema={
+                "text_unit_id": pl.String,
+                "source": pl.String,
+                "target": pl.String,
+                "description": pl.String,
+                "weight": pl.Float64,
+            },
+            orient="row",
+        ),
+    }
 
 
 def web_google() -> Graph:
