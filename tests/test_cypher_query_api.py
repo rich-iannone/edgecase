@@ -473,7 +473,7 @@ class TestAggregation:
             g.match("MATCH (p:Person) RETURN p.born, sum(p.name)")
         with pytest.raises(ValueError, match=r"avg\(\) needs numbers, not a node"):
             g.match("MATCH (p:Person) RETURN avg(p)")
-        with pytest.raises(ValueError, match=r"avg\(\) needs numbers, not True"):
+        with pytest.raises(ValueError, match=r"avg\(\) needs numbers, not true"):
             g.match("MATCH (p:Person) RETURN avg(p.born > 0)")
 
     def test_query_errors(self, g):
