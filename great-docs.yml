@@ -1158,6 +1158,8 @@ reference:
         - ca_grqc
         - celegans
         - celegans_neural
+        - christmas_carol
+        - christmas_carol_extraction
         - condmat
         - davis_southern_women
         - dolphins
