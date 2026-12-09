@@ -456,6 +456,12 @@ reference:
         - name: Retrieval
           members: false
 
+    - title: Community Reports
+      desc: Methods for writing a community as text for a language model and having it write a report on each community, as Microsoft GraphRAG does
+      contents:
+        - Graph.community_context
+        - Graph.summarize_communities
+
     - title: Graph Traversal
       desc: Methods for traversing the graph
       contents:
