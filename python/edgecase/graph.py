@@ -34819,6 +34819,17 @@ class Graph:
           people, for the rest of the query to go on from. Each expression that isn't a
           variable needs a name (`WITH p.name AS name`), and the next part sees only the
           columns `WITH` lists (`WITH *` lists every named variable).
+        - **Patterns and subqueries in expressions:** a pattern is an expression too, which is
+          true when the pattern has a match, so `WHERE (p)-[:DIRECTED]->()` keeps the people who
+          directed something and `WHERE NOT (p)-->()` those with no outgoing relationships;
+          `exists((p)-->())` means the same. `COUNT { (p)-[:ACTED_IN]->() }` counts the matches,
+          `EXISTS { ... }` tells whether there are any, and
+          `COLLECT { MATCH (p)-->(m) RETURN m.title }` lists the values of a column, one for each
+          row. The braces hold patterns with an optional `WHERE`, as in
+          `COUNT { (p)-->(m) WHERE m.released > 2000 }`, or a query that starts with `MATCH`,
+          which may go on with `OPTIONAL MATCH`, `WITH` and `RETURN`, and end without a
+          `RETURN` (but for `COLLECT`, whose `RETURN` has one column). They can go anywhere an
+          expression can: in `WHERE`, `RETURN`, `WITH`, `ORDER BY`, or inside each other.
 
         The query reads EdgeCase graphs the way `from_cypher()` writes them:
 
@@ -34898,6 +34909,19 @@ class Graph:
           `WITH` comes after its `ORDER BY`, `SKIP` and `LIMIT`, and sees only its columns. A
           variable that `WITH` doesn't list is gone from the next part, which can use its name
           for a new variable.
+        - **Patterns and subqueries:** a pattern or subquery in an expression reads the
+          variables of the query around it (which keep their values there) and matches the
+          rest anew for each row, so `COUNT { (p)-->(m) }` counts the neighbors of each `p`. A
+          new variable in it, such as `m`, is only defined inside it. A pattern that uses a
+          `null` variable matches nothing, so it's `false`, `COUNT` gives 0 and `COLLECT` gives
+          `[]`. The relationships inside may be the same edges as those outside, and
+          `distinct_nodes=True` applies to each clause inside on its own. After a `WITH` inside,
+          the rest sees only the columns it lists. In `ORDER BY`, a subquery reads the variables
+          of the query, not the columns of `RETURN`. A pattern is `true` or `false`, so
+          `size()` of a pattern raises an error, pointing to `COUNT { }`. `EXISTS` and a pattern
+          stop at the first match, and a variable-length relationship between two nodes that
+          the query has bound, as in `WHERE (a)-[*]-(b)`, is searched as a shortest path, so it
+          needs no upper bound. Each one runs once for each different set of values it reads.
 
         Without `ORDER BY`, rows are sorted by the IDs of the named variables, in the order they
         first appear in the query (with `null` last), so the same query on the same graph always
@@ -34960,7 +34984,9 @@ class Graph:
             `toLower()`, `toUpper()`, `substring()`, `left()` and `right()` as `String`,
             `labels()`, `keys()` and `split()` as `List(String)`, conditions as `Boolean`,
             `nodes()` and `relationships()` as lists of IDs (or labels, for nodes with
-            `use_labels=True`), `collect()` as a list, and properties and other expressions
+            `use_labels=True`), `collect()` and `COLLECT { }` as lists, `COUNT { }` as
+            `Int64`, patterns, `exists()` and `EXISTS { }` as `Boolean`, and properties and
+            other expressions
             with the type of their values. Maps, such as those of `properties()`, make a
             struct column with a field for every key of any row (`null` where a row lacks it).
             Variables that `OPTIONAL MATCH` found nothing for are `null`. A query without
@@ -34981,7 +35007,11 @@ class Graph:
             `WITH` that holds a value (and not a node or relationship), if the query ends with
             `WITH`, if `SKIP` or `LIMIT` isn't a non-negative integer, if the percentile of
             `percentileCont()` or `percentileDisc()` isn't a number from 0 to 1 or reads a
-            variable, or if `limit=` isn't a non-negative integer.
+            variable, if `size()` or `length()` is given a pattern, if the query uses a
+            variable that only a pattern or subquery in an expression defines, if `COLLECT { }`
+            doesn't end with a `RETURN` of one column, if a subquery in `ORDER BY` names a
+            column of `RETURN` that isn't the variable of the same name, or if `limit=` isn't a
+            non-negative integer.
         CypherSchemaError
             With `strict=True`, if the query names a label, relationship type or property that
             the graph doesn't have (see the Warns section). It's a `ValueError` too.
@@ -35000,7 +35030,8 @@ class Graph:
             `(m:Movie) WHERE m.name = 'x'` warns when no `Movie` node has `name`, even if other
             nodes do, and against every node when the variable has no labels. `None` values
             don't count, `n.name` counts for nodes with a label (see `label_key=`), and
-            `r.weight` for edges with a weight.
+            `r.weight` for edges with a weight. Patterns and subqueries in expressions are
+            checked too, with the labels of the variables they read from the query around them.
 
         See Also
         --------
@@ -35200,6 +35231,25 @@ class Graph:
         )
         ```
 
+        A pattern in an expression is true when it has a match, and `COUNT { }` and
+        `COLLECT { }` count and list the matches of one for each row. Here, each person's
+        movies as an actor, and whether they directed one:
+
+        ```{python}
+        graph.match(
+            "MATCH (p:Person) RETURN p.name AS name, "
+            "COUNT { (p)-[:ACTED_IN]->() } AS roles, "
+            "COLLECT { MATCH (p)-[:ACTED_IN]->(m) RETURN m.title } AS titles, "
+            "(p)-[:DIRECTED]->() AS directs ORDER BY name"
+        )
+        ```
+
+        `WHERE NOT` with a pattern keeps the rows it doesn't match. The people who never acted:
+
+        ```{python}
+        graph.match("MATCH (p:Person) WHERE NOT (p)-[:ACTED_IN]->() RETURN p.name")
+        ```
+
         A label, relationship type or property that the graph doesn't have isn't an error in
         Cypher, so a misspelled one quietly matches nothing. The query warns about each one
         with a `CypherSchemaWarning`, and `strict=True` makes them an error instead, which
@@ -35347,7 +35397,9 @@ class Graph:
           include the nodes that `WITH` passes on, but not the ones that earlier parts matched
           and `WITH` dropped.
 
-        A variable that an `OPTIONAL MATCH` left `null` selects nothing.
+        A variable that an `OPTIONAL MATCH` left `null` selects nothing. Patterns and subqueries
+        in expressions, as in `WHERE NOT (p)-->()`, only test the matches: the nodes they match
+        aren't selected.
 
         A selection loses the pairing within each match: after selecting `a` and `b` from
         `(a)-[:KNOWS]->(b)`, you can't tell who knows whom. `match()` keeps the pairs.
