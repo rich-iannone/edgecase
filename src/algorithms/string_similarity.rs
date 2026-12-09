@@ -130,6 +130,46 @@ pub fn similar_string_pairs(
     Ok(py.allow_threads(|| similar_pairs(&strings, &blocks, threshold)))
 }
 
+/// The strings whose Levenshtein ratio to `query` is at least `threshold`, as `(i, ratio)` in
+/// the order of `strings`. Empty strings never match.
+pub fn scores_to(query: &str, strings: &[String], threshold: f64) -> Vec<(usize, f64)> {
+    let query: Vec<char> = query.chars().collect();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    strings
+        .par_iter()
+        .enumerate()
+        .filter_map(|(i, s)| {
+            let s: Vec<char> = s.chars().collect();
+            if s.is_empty() {
+                return None;
+            }
+            let n = query.len().max(s.len());
+            let d = bounded_levenshtein(&query, &s, max_edits(n, threshold))?;
+            Some((i, 1.0 - d as f64 / n as f64))
+        })
+        .collect()
+}
+
+/// Python binding for `scores_to()`, which releases the GIL while it compares.
+#[pyfunction]
+#[pyo3(signature = (query, strings, threshold))]
+pub fn string_scores(
+    py: Python,
+    query: String,
+    strings: Vec<String>,
+    threshold: f64,
+) -> PyResult<Vec<(usize, f64)>> {
+    if !(threshold > 0.0 && threshold <= 1.0) {
+        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "threshold must be greater than 0 and at most 1; got {}",
+            threshold
+        )));
+    }
+    Ok(py.allow_threads(|| scores_to(&query, &strings, threshold)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,5 +309,36 @@ mod tests {
                 .collect();
             assert_eq!(found, expected, "threshold {threshold}");
         }
+    }
+
+    #[test]
+    fn scores_to_agree_with_every_string_compared() {
+        let words = [
+            "banana", "bandana", "", "cabana", "ananas", "banan", "bananas", "scrooge", "scroge",
+        ];
+        let strings: Vec<String> = words.iter().map(|s| s.to_string()).collect();
+        for query in ["banana", "scrooge", "x"] {
+            for threshold in [0.5, 0.7, 0.85, 1.0] {
+                let q = chars(query);
+                let mut expected = Vec::new();
+                for (i, word) in words.iter().enumerate() {
+                    let w = chars(word);
+                    if w.is_empty() {
+                        continue;
+                    }
+                    let ratio = 1.0 - levenshtein(&q, &w) as f64 / q.len().max(w.len()) as f64;
+                    if ratio + 1e-9 >= threshold {
+                        expected.push((i, ratio));
+                    }
+                }
+                let found = scores_to(query, &strings, threshold);
+                assert_eq!(found.len(), expected.len(), "{query} {threshold}");
+                for ((i, a), (j, b)) in found.iter().zip(&expected) {
+                    assert_eq!(i, j);
+                    assert!((a - b).abs() < 1e-12);
+                }
+            }
+        }
+        assert!(scores_to("", &strings, 0.5).is_empty());
     }
 }
