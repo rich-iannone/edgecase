@@ -534,6 +534,41 @@ found = graphrag.retrieve(seeds, max_nodes=2)
 print(found.to_context())
 ```
 
+GraphRAG's global search answers questions about a whole corpus from reports a language model
+writes on its communities, each read from the community's entities and relationships, or, for a
+community too large to read whole, from the reports on the smaller communities in it.
+[`cmty_leiden_hierarchical()`](../reference/Graph.cmty_leiden_hierarchical.qmd) finds the levels
+of communities, [`community_context()`](../reference/Graph.community_context.qmd) writes one
+community as the text for its report, within a budget of tokens, and
+[`summarize_communities()`](../reference/Graph.summarize_communities.qmd) has a model write them
+all, the finest level first. It passes each community's text to a function, which would send it
+to the model with GraphRAG's prompt and return the reply, a dict of the report's `title`,
+`summary`, `rating`, and `findings`, or the report as text. The function here stands in for the
+model:
+
+```{python}
+graphrag.cmty_leiden_hierarchical(seed=1)
+
+
+def summarize(context):
+    people = len(context.node_ids)
+    return {"title": "Scrooge and his circle", "summary": f"{people} people around Scrooge."}
+
+
+reports = graphrag.summarize_communities(summarize)
+reports.select("community", "level", "title", "summary", "size")
+```
+
+The reports come back as GraphRAG's `community_reports` table, which `to_graphrag()` writes with
+the rest, and `max_workers=` writes the reports on each level in that many threads at once. They
+can also go into a prompt: `retrieve(method="community")` takes them as `reports=`, and its
+`to_context()` writes the reports on the seeds' communities before their entities:
+
+```{python}
+found = graphrag.retrieve(seeds, method="community", reports=reports)
+print(found.to_context())
+```
+
 ## Summary
 
 | Task | Function |
@@ -557,6 +592,9 @@ print(found.to_context())
 | Join each node to the nodes most like it | `Graph.add_knn_edges()` |
 | Find the nodes a question names | `Graph.find_nodes()` |
 | Gather the part of a graph around some nodes for a prompt | `Graph.retrieve()` |
+| Write a community as text for a report on it | `Graph.community_context()` |
+| Have a language model write a report on each community | `Graph.summarize_communities()` |
+| Put the reports on the seeds' communities in a prompt | `Graph.retrieve(method="community", reports=)` |
 
 Whichever library computes a result, the pattern for bringing it back is the same: pair each value
 with its node label, and store it with `set_node_attrs()`, so the result joins the rest of the
