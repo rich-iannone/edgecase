@@ -343,6 +343,47 @@ def _mixed_items(lists: list) -> bool:
     return len(kinds) > 1
 
 
+def _map_column(name: str, values: list) -> pl.Series:
+    """
+    A `Struct` column for dicts (and `None`s), with a field for every key any of them has (null
+    where a dict lacks it), each built as `_attr_column()` builds a column.
+
+    Polars would take the fields from the first 100 values and drop any key it meets after
+    them. Keys that aren't strings, or a field that needs an `Object` column, give an `Object`
+    column holding the dicts unchanged.
+    """
+    keys = list(dict.fromkeys(key for v in values if v is not None for key in v))
+    if not all(isinstance(key, str) for key in keys):
+        return pl.Series(name, values, dtype=pl.Object)
+    if not keys:
+        return pl.Series(name, [None if v is None else {} for v in values], dtype=pl.Struct({}))
+    fields = [_attr_column(key, [None if v is None else v.get(key) for v in values])
+              for key in keys]
+    if any(field.dtype == pl.Object for field in fields):
+        return pl.Series(name, values, dtype=pl.Object)
+    column = pl.DataFrame(fields).to_struct(name)
+    if any(v is None for v in values):
+        present = pl.Series([v is not None for v in values])
+        column = pl.select(pl.when(present).then(column)).to_series().alias(name)
+    return column
+
+
+def _map_list_column(name: str, values: list) -> pl.Series:
+    """A `List(Struct)` column for lists of dicts (and `None`s), whose struct has a field for
+    every key of every dict, as `_map_column()` builds it."""
+    items = _map_column(name, [x for v in values if v is not None for x in v])
+    if items.dtype == pl.Object:
+        return pl.Series(name, values, dtype=pl.Object)
+    flat, rows, start = items.to_list(), [], 0
+    for v in values:
+        if v is None:
+            rows.append(None)
+        else:
+            rows.append(flat[start:start + len(v)])
+            start += len(v)
+    return pl.Series(name, rows, dtype=pl.List(items.dtype))
+
+
 def _attr_column(name: str, values: list) -> pl.Series:
     """
     A DataFrame column for one node or edge attribute, whose values may differ in type.
@@ -351,7 +392,8 @@ def _attr_column(name: str, values: list) -> pl.Series:
     floats (when that's exact), and single values beside lists become one-item lists (so a
     `type` of `"Person"` beside `["Person", "Actor"]` reads `["Person"]`). Any other mix, such
     as a string beside a number, gives an `Object` column holding the values unchanged, rather
-    than an error or a lossy conversion.
+    than an error or a lossy conversion. Dicts, and lists of dicts, make `Struct` columns with
+    a field for every key (see `_map_column()`).
     """
     original = values
     types = set(map(type, values)) - {type(None)}
@@ -360,11 +402,13 @@ def _attr_column(name: str, values: list) -> pl.Series:
         if len(types) == 1:
             return _vectors.vector_series(name, values)
         return pl.Series(name, original, dtype=pl.Object)
-    if len(types) <= 1 and not types & {list, tuple}:
+    if len(types) <= 1 and not types & {list, tuple, dict}:
         # the common case: one scalar type, which Polars builds directly
         kinds = set()
     else:
         kinds = {_value_kind(v) for v in values if v is not None}
+    if kinds == {"dict"}:
+        return _map_column(name, values)
     if len(kinds) > 1:
         if kinds == {"int", "float"} and _exact_as_floats(values):
             values = [None if v is None else float(v) for v in values]
@@ -373,6 +417,10 @@ def _attr_column(name: str, values: list) -> pl.Series:
             kinds = {"list"}
         else:
             return pl.Series(name, original, dtype=pl.Object)
+    if kinds == {"list"} and {
+        _value_kind(x) for v in values if v is not None for x in v if x is not None
+    } == {"dict"}:
+        return _map_list_column(name, values)
     if kinds == {"list"} and _mixed_items(values):
         # Polars would turn the items into strings
         return pl.Series(name, original, dtype=pl.Object)
@@ -34726,10 +34774,8 @@ class Graph:
         - **`WHERE`:** comparisons (`=`, `<>`, `<`, `<=`, `>`, `>=`), `AND`, `OR`, `XOR`, `NOT`,
           `IS NULL`, `IN [...]`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, `=~` (a regular
           expression that must match the whole string), label tests (`n:Person`), and the
-          functions `id()`, `type()`, `labels()`, `size()`, `toLower()`, `toUpper()`,
-          `exists()`, and, for path variables, `length()` (the number of relationships),
-          `nodes()` and `relationships()`. Each `WHERE` belongs to its clause, and sees that
-          clause's variables and those of the clauses before it.
+          functions below. Each `WHERE` belongs to its clause, and sees that clause's variables
+          and those of the clauses before it.
         - **`RETURN`:** chooses the columns, in order. Each is an expression, such as a
           variable (`RETURN p, m`), a property (`p.name`), a function call (`length(path)`,
           `toLower(p.name)`, `nodes(path)`), a comparison or a list (`[p.name, p.born]`), and
@@ -34738,8 +34784,20 @@ class Graph:
           else after the expression as written. `RETURN *` returns every named variable, and
           can be followed by more columns (`RETURN *, p.name AS name`). `RETURN DISTINCT` drops
           repeated rows.
+        - **Functions:** for nodes and relationships, `id()`, `labels()`, `type()`,
+          `properties()` and `keys()` (all the properties as a map, and their names),
+          `startNode()` and `endNode()`; for paths and lists, `length()` (the number of
+          relationships of a path), `nodes()`, `relationships()`, `size()`, `head()`, `last()`
+          and `range(start, end, step)` (which includes `end`); to convert values, `toFloat()`,
+          `toInteger()` and `toString()`; for strings, `toLower()`, `toUpper()`,
+          `split(s, delimiter)`, `substring(s, start, length)`, `left(s, n)` and `right(s, n)`;
+          for numbers, `abs()`, `floor()`, `ceil()`, `sqrt()` and
+          `round(x, precision, mode)`; and `coalesce()` (the first of its arguments that isn't
+          `null`) and `exists(n.key)`. The last argument of `range()`, `substring()` and
+          `round()` can be left out, and so can the mode of `round()`.
         - **Aggregation:** `count(*)` counts rows, and `count(x)`, `collect(x)`, `sum(x)`,
-          `avg(x)`, `min(x)` and `max(x)` fold the values of `x`, as in
+          `avg(x)`, `min(x)`, `max(x)`, `stDev(x)`, `stDevP(x)`, `percentileCont(x, p)` and
+          `percentileDisc(x, p)` fold the values of `x`, as in
           `RETURN m.title, count(*) AS n`. The columns without an aggregating function are the
           grouping keys: the rows that agree on all of them make one row of the table, and with
           no keys, all the rows make one (even when nothing matches). `DISTINCT` inside the call
@@ -34769,7 +34827,9 @@ class Graph:
         - `n.name` reads the node's label when the node has no `name` attribute (see
           `label_key=`);
         - `r.weight` reads the edge weight;
-        - any other property is the attribute, and a missing attribute is `null`.
+        - any other property is the attribute, and a missing attribute is `null`;
+        - `properties()` and `keys()` give the properties as these read them, so they leave
+          out `null` values, and the `type` and `rel` attributes that hold the labels and type.
 
         Matching follows Cypher's rules:
 
@@ -34806,6 +34866,14 @@ class Graph:
           variable that `OPTIONAL MATCH` left `null` matches nothing. Values of different types
           compare as unequal, and can't be ordered, so `'3' < 4` is `null`. A pattern property
           such as `{age: null}` never matches.
+        - **Functions:** a `null` argument gives `null` (except in `coalesce()` and `exists()`),
+          and an argument of the wrong type raises an error, as `toLower(n.born)` does on a
+          number. A string that isn't a number gives `null` in `toFloat()` and `toInteger()`,
+          `toInteger()` rounds toward zero, and `toString()` writes floats as Neo4j does
+          (`1.0E7`). `round(x)` rounds halves up (toward positive infinity), and with a
+          precision, away from zero, unless the mode says otherwise (`'HALF_EVEN'`, `'UP'`,
+          `'DOWN'`, `'CEILING'`, `'FLOOR'`, `'HALF_UP'` or `'HALF_DOWN'`). `floor()`, `ceil()`,
+          `round()` and `sqrt()` give floats, and `sqrt()` of a negative number is NaN.
         - **`ORDER BY`:** unlike a comparison, `ORDER BY` can sort any values. Values of one
           type sort in their own order (nodes and relationships by ID), and values of different
           types in Cypher's order: maps, nodes, relationships, lists, paths, strings, booleans,
@@ -34814,8 +34882,13 @@ class Graph:
           rows where `x` isn't `null`. `collect()` lists the values in row order, `sum()` adds
           numbers (giving 0 when there are none, and an integer for integers), `avg()` gives a
           float, and `min()` and `max()` take the smallest and largest values in `ORDER BY`'s
-          order, so they work on any values. `avg()`, `min()` and `max()` of no values are
-          `null`. Grouping keys and `DISTINCT` compare values as `RETURN DISTINCT` does, where
+          order, so they work on any values. `stDev()` and `stDevP()` are the standard deviation
+          of a sample and of a whole population. `percentileCont(x, 0.9)` interpolates between
+          the two values nearest the 90th percentile, and `percentileDisc(x, 0.9)` takes the
+          value at that rank, as Neo4j computes them; the percentile is a number from 0 to 1
+          (or a parameter), the same for every row. `avg()`, `min()`, `max()` and the
+          percentiles of no values are `null`, and `stDev()` and `stDevP()` of fewer than two
+          values are 0. Grouping keys and `DISTINCT` compare values as `RETURN DISTINCT` does, where
           `1` and `1.0` are the same value and so are any two NaNs.
         - **`WITH`:** the next part runs once for each row of `WITH`, with its columns bound,
           so `WITH m MATCH (m)<--(q)` extends each movie with its neighbors, and a row that the
@@ -34874,19 +34947,24 @@ class Graph:
         Returns
         -------
         pl.DataFrame
-            One row per match (or per group, with aggregation). Without `RETURN`, there is one column per named variable, holding
-            node or edge IDs (`Int64`), node labels with `use_labels=True`, or lists of edge IDs
-            (`List(Int64)`) for variable-length relationships. A path variable's column is a
-            struct with the fields `nodes` (its node IDs, or labels with `use_labels=True`) and
-            `relationships` (its edge IDs), both lists; `.struct.field()` or `unnest()` takes
-            them apart. With `RETURN`, the columns are the ones it lists: variables as above,
-            `id()`, `size()` and `length()` as `Int64`, `type()`, `toLower()` and `toUpper()` as
-            `String`, `labels()` as `List(String)`, conditions as `Boolean`, `nodes()` and
-            `relationships()` as lists of IDs (or labels, for nodes with `use_labels=True`),
-            `count()` as `Int64`, `avg()` as `Float64`, `collect()` as a list, and properties
-            and other expressions with the type of their values. Variables that
-            `OPTIONAL MATCH` found nothing for are `null`. A query without matches gives an
-            empty table with the same columns.
+            One row per match (or per group, with aggregation). Without `RETURN`, there is one
+            column per named variable, holding node or edge IDs (`Int64`), node labels with
+            `use_labels=True`, or lists of edge IDs (`List(Int64)`) for variable-length
+            relationships. A path variable's column is a struct with the fields `nodes` (its
+            node IDs, or labels with `use_labels=True`) and `relationships` (its edge IDs), both
+            lists; `.struct.field()` or `unnest()` takes them apart. With `RETURN`, the columns
+            are the ones it lists: variables as above (and `startNode()` and `endNode()` as
+            nodes), `id()`, `size()`, `length()`, `toInteger()` and `count()` as `Int64`,
+            `toFloat()`, `floor()`, `ceil()`, `round()`, `sqrt()`, `avg()`, `stDev()`,
+            `stDevP()` and `percentileCont()` as `Float64`, `type()`, `toString()`,
+            `toLower()`, `toUpper()`, `substring()`, `left()` and `right()` as `String`,
+            `labels()`, `keys()` and `split()` as `List(String)`, conditions as `Boolean`,
+            `nodes()` and `relationships()` as lists of IDs (or labels, for nodes with
+            `use_labels=True`), `collect()` as a list, and properties and other expressions
+            with the type of their values. Maps, such as those of `properties()`, make a
+            struct column with a field for every key of any row (`null` where a row lacks it).
+            Variables that `OPTIONAL MATCH` found nothing for are `null`. A query without
+            matches gives an empty table with the same columns.
 
         Raises
         ------
@@ -34901,8 +34979,9 @@ class Graph:
             isn't a grouping key, if `WITH` lists an expression without a name, if a part uses
             a variable that the `WITH` before it doesn't list, if a pattern uses a column of
             `WITH` that holds a value (and not a node or relationship), if the query ends with
-            `WITH`, if `SKIP` or `LIMIT` isn't a non-negative integer, or if `limit=` isn't
-            one.
+            `WITH`, if `SKIP` or `LIMIT` isn't a non-negative integer, if the percentile of
+            `percentileCont()` or `percentileDisc()` isn't a number from 0 to 1 or reads a
+            variable, or if `limit=` isn't a non-negative integer.
         CypherSchemaError
             With `strict=True`, if the query names a label, relationship type or property that
             the graph doesn't have (see the Warns section). It's a `ValueError` too.
@@ -35077,6 +35156,34 @@ class Graph:
         graph.match(
             "MATCH (p:Person) "
             "RETURN count(*) AS people, min(p.born) AS oldest, avg(p.born)"
+        )
+        ```
+
+        Functions convert and take apart values. Here, each person's initial, the parts of
+        their name, and their year of birth as a string:
+
+        ```{python}
+        graph.match(
+            "MATCH (p:Person) RETURN p.name AS name, left(p.name, 1) AS initial, "
+            "split(p.name, ' ') AS parts, toString(p.born) AS born ORDER BY name"
+        )
+        ```
+
+        `properties()` gives all the properties of a node or relationship at once, as a struct
+        column with a field for each property that any of them has, and `unnest()` turns the
+        fields into columns. A movie's `name` is the label that `from_cypher()` gave it:
+
+        ```{python}
+        graph.match("MATCH (m:Movie) RETURN properties(m) AS movie").unnest("movie")
+        ```
+
+        `stDev()` and the percentiles describe how values spread. Here, the spread and the
+        median of the years the people were born:
+
+        ```{python}
+        graph.match(
+            "MATCH (p:Person) RETURN stDev(p.born) AS spread, "
+            "percentileCont(p.born, 0.5) AS median"
         )
         ```
 
