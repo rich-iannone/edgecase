@@ -15,6 +15,7 @@ from typing import Any, Optional, Sequence, Union
 import polars as pl
 
 from edgecase import _core as rust
+from edgecase import vectors as _vectors
 from edgecase.cypher import _TokenParser, cypher_error, labels_of, parse_create
 from edgecase.graph import (
     Graph,
@@ -25,6 +26,7 @@ from edgecase.graph import (
     _value_kind,
 )
 from edgecase.steps import KIND_BUILD_EDGES, KIND_BUILD_NODES, StepDelta
+from edgecase.vectors import Vector
 
 
 def from_matrix_market(
@@ -413,6 +415,14 @@ def _value_type(values: list) -> str:
     return "json"
 
 
+def _json_default(value: Any) -> Any:
+    """How JSON writes a value it has no type for: a `Vector` as its list of numbers, and
+    anything else as its string."""
+    if isinstance(value, Vector):
+        return value.tolist()
+    return str(value)
+
+
 def _encode_value(value: Any, kind: str) -> str:
     if kind == "boolean":
         return "true" if value else "false"
@@ -422,7 +432,7 @@ def _encode_value(value: Any, kind: str) -> str:
         return repr(float(value))
     if kind == "string":
         return value
-    return json.dumps(value, default=str)
+    return json.dumps(value, default=_json_default)
 
 
 def _decode_value(text: str, kind: str, is_json: bool = False) -> Any:
@@ -493,7 +503,7 @@ def _load_json(source: Union[dict, list, str, bytes, Path]) -> Any:
 
 def _write_json(data: dict, filepath: Union[str, Path]) -> None:
     with open(Path(filepath), "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, default=str)
+        json.dump(data, f, indent=2, default=_json_default)
         f.write("\n")
 
 
@@ -2571,8 +2581,22 @@ def to_parquet(
             "written as JSON will read back as strings",
             stacklevel=2,
         )
-    _write_parquet(pl.DataFrame(node_columns), nodes_path, {**settings, "json": node_json})
-    _write_parquet(pl.DataFrame(edge_columns), edges_path, {**settings, "json": edge_json})
+    node_table, edge_table = pl.DataFrame(node_columns), pl.DataFrame(edge_columns)
+    node_settings = {**settings, "json": node_json, "vectors": _vector_names(node_attrs)}
+    edge_attrs = [edge.attributes or {} for edge in edges]
+    edge_settings = {**settings, "json": edge_json, "vectors": _vector_names(edge_attrs)}
+    _write_parquet(node_table, nodes_path, node_settings)
+    _write_parquet(edge_table, edges_path, edge_settings)
+
+
+def _vector_names(rows: list[dict]) -> list[str]:
+    """The attributes in `rows` that hold vectors (and nothing else), sorted."""
+    names = {name for row in rows for name, value in row.items() if isinstance(value, Vector)}
+    return sorted(
+        name
+        for name in names
+        if all(row.get(name) is None or isinstance(row[name], Vector) for row in rows)
+    )
 
 
 def _position(value: Any) -> Optional[tuple[float, ...]]:
@@ -2591,7 +2615,7 @@ def _parquet_columns(rows: list[dict], reserved: set[str]) -> tuple[list[pl.Seri
         values = [row.get(name) for row in rows]
         column = _typed_column(name, values)
         if column is None:
-            encoded = [None if v is None else json.dumps(v, default=str) for v in values]
+            encoded = [None if v is None else json.dumps(v, default=_json_default) for v in values]
             column = pl.Series(name, encoded, dtype=pl.String)
             as_json.append(name)
         columns.append(column)
@@ -2606,6 +2630,11 @@ def _typed_column(name: str, values: list) -> Optional[pl.Series]:
     don't count as sharing a type, since a struct column would add the keys each one is missing.
     """
     present = [v for v in values if v is not None]
+    if any(isinstance(v, Vector) for v in present):
+        # vectors make a column of 32-bit float arrays, unless something else is with them
+        if all(isinstance(v, Vector) for v in present):
+            return _vectors.vector_series(name, values)
+        return None
     kinds = {_value_kind(v) for v in present}
     if (len(kinds) > 1 and kinds != {"int", "float"}) or "dict" in kinds:
         return None
@@ -2791,6 +2820,8 @@ def from_parquet(
         weighted,
         graph_name,
         _code("from_parquet", nodes_path, edges_path),
+        node_vectors=node_settings.get("vectors", []),
+        edge_vectors=edge_settings.get("vectors", []),
     )
 
 
@@ -2807,10 +2838,14 @@ def _from_tables(
     weighted: Optional[bool],
     graph_name: Optional[str],
     code: str,
+    node_vectors: list = (),
+    edge_vectors: list = (),
 ) -> Graph:
     """A graph from a node table and an edge table with the columns `to_parquet()` writes, for
     `from_parquet()` and `from_csv()`. `node_json` and `edge_json` name the columns written as
-    JSON, and `weighted=None` is weighted when the edges have a numeric `weight` column."""
+    JSON, `node_vectors` and `edge_vectors` those written from vectors (besides the columns of
+    32-bit float arrays, which are read as vectors anyway), and `weighted=None` is weighted when
+    the edges have a numeric `weight` column."""
     nodes = []
     # The `id` values, in a `file_id` attribute, if they turn out not to be the IDs
     node_keys = None
@@ -2820,7 +2855,7 @@ def _from_tables(
             raise ValueError("A node table needs an 'id' or a 'label' column")
         key_column = "id" if "id" in table.columns else "label"
         has_layout = "layout_x" in table.columns and "layout_y" in table.columns
-        columns = _table_columns(table, node_json)
+        columns = _table_columns(table, node_json, node_vectors)
         keys = columns.pop("id", None)
         labels = columns.pop("label", None)
         layout = [columns.pop(name, None) for name in _LAYOUT_COLUMNS]
@@ -2844,7 +2879,7 @@ def _from_tables(
         table = edge_table
         if "source" not in table.columns or "target" not in table.columns:
             raise ValueError("An edge table needs 'source' and 'target' columns")
-        columns = _table_columns(table, edge_json)
+        columns = _table_columns(table, edge_json, edge_vectors)
         sources, targets = columns.pop("source"), columns.pop("target")
         ids = columns.pop("id", None)
         weights = None
@@ -3004,9 +3039,13 @@ def from_csv(
     )
 
 
-def _table_columns(table: pl.DataFrame, json_columns: list) -> dict[str, list]:
-    """The columns of a table as lists, with those `to_parquet()` wrote as JSON decoded."""
-    columns = {name: table[name].to_list() for name in table.columns}
+def _table_columns(
+    table: pl.DataFrame, json_columns: list, vector_columns: list = ()
+) -> dict[str, list]:
+    """The columns of a table as lists, with those `to_parquet()` wrote as JSON decoded, and
+    those of vectors (`vector_columns`, and any of 32-bit float arrays) as `Vector`s."""
+    vectors = _vectors.frame_vectors(table, tuple(vector_columns))
+    columns = {name: vectors.get(name) or table[name].to_list() for name in table.columns}
     for name in json_columns:
         if name in columns and table.schema[name] == pl.String:
             columns[name] = [None if v is None else _json_value(v) for v in columns[name]]
@@ -7238,6 +7277,8 @@ def _cypher_value(value: Any, where: str) -> str:
         out = value.replace("\\", "\\\\").replace("'", "\\'")
         out = out.replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
         return f"'{out}'"
+    if isinstance(value, Vector):
+        value = value.tolist()
     if isinstance(value, (list, tuple)):
         if any(v is None for v in value):
             raise ValueError(f"{where} is a list holding None, which Cypher can't store")
@@ -7276,7 +7317,8 @@ def to_cypher(
     - each edge becomes `(nI)-[:REL {...}]->(nJ)`, with its `rel` attribute as the relationship
       type (`default_rel` if it has none) and its weight, if the graph is weighted, in a
       `weight` property
-    - other attributes become properties; `None` values are left out
+    - other attributes become properties; `None` values are left out, and a `Vector` becomes a
+      list of floats (the form Neo4j's vector indexes read)
 
     Cypher relationships always have a direction, so the edges of an undirected graph are
     written from source to target; read them back with `from_cypher(..., directed=False)`.
