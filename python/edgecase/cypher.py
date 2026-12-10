@@ -5767,6 +5767,32 @@ def plain(value: Any, label=None, inner: bool = False) -> Any:
     return value
 
 
+def record_value(view: GraphView, value: Any) -> Any:
+    """An expression's value as the Neo4j driver's `Record.data()` gives it, which LangChain's
+    graph stores return from a query: a node as the dict of its properties (as `properties()`
+    gives them), a relationship as a tuple `(start, type, end)` with the properties of its
+    ends, a path as a list of the properties of its nodes with the types of its relationships
+    between them, a `Vector` as a list of its floats, and lists and maps item by item."""
+    if isinstance(value, NodeRef):
+        return {k: record_value(view, v) for k, v in view.node_properties(value.id).items()}
+    if isinstance(value, RelRef):
+        source, target, _, _ = view.edge(value.id)
+        return (record_value(view, NodeRef(source)), view.edge_type(value.id),
+                record_value(view, NodeRef(target)))
+    if isinstance(value, PathRef):
+        path = [record_value(view, NodeRef(value.nodes[0]))]
+        for rel, node in zip(value.rels, value.nodes[1:]):
+            path += [view.edge_type(rel), record_value(view, NodeRef(node))]
+        return path
+    if isinstance(value, (list, tuple)):
+        return [record_value(view, v) for v in value]
+    if isinstance(value, dict):
+        return {k: record_value(view, v) for k, v in value.items()}
+    if type(value) is Vector:
+        return value.tolist()
+    return value
+
+
 class _Other:
     """A stand-in for an odd attribute value (one of no Cypher type) in `hashable()`, equal to
     another only when they're of the same type and compare equal, as `equals()` has it."""
@@ -6038,15 +6064,19 @@ class Projection:
                 columns.append(column)
         return list(zip(*columns))
 
+    def value_columns(self) -> list[list]:
+        """The table's columns, one list each, with the cells as an expression's values, in
+        order: nodes, relationships and paths as `NodeRef`s, `RelRef`s and `PathRef`s, where
+        `table()` gives IDs (see `record_value()`)."""
+        _, values, _ = self._groups(None, True) if self.grouping else self._rows(None, True)
+        slots = self.matcher.plan.slots
+        return [[_cypher_value(slots[spec[1]], v) for v in column] if spec[0] == "slot"
+                else column for spec, column in zip(self._specs, values)]
+
     def values(self) -> list:
         """The values of the table's first column, as an expression's values, in order (for
         `COLLECT { }`)."""
-        _, values, _ = self._groups(None, True) if self.grouping else self._rows(None, True)
-        spec, column = self._specs[0], values[0]
-        if spec[0] == "slot":
-            kind = self.matcher.plan.slots[spec[1]]
-            return [_cypher_value(kind, v) for v in column]
-        return column
+        return self.value_columns()[0]
 
     def count(self) -> tuple[int, Optional[tuple]]:
         """The number of rows of the table, and the first match in search order (or `None`).
@@ -6449,19 +6479,29 @@ class UnionProjection:
                 first = (i, row)
         return (n if self.all else len(seen)), first
 
-    def values(self) -> list:
-        """The values of the table's one column, as an expression's values, in order (for
-        `COLLECT { }`)."""
-        found, seen, agree = [], set(), self._agree(0)
-        for projection in self.projections:
-            for value in projection.values():
+    def value_columns(self) -> list[list]:
+        """The table's columns as an expression's values, as `Projection.value_columns()` gives
+        them, with the rows of a `UNION` compared as `table()` compares them."""
+        columns: list[list] = [[] for _ in self.columns]
+        seen: set = set()
+        agree = [self._agree(c) for c in range(len(self.columns))]
+        for projection, places in zip(self.projections, self._places):
+            own = projection.value_columns()
+            for row in zip(*(own[place] for place in places)):
                 if not self.all:
-                    key = hashable(plain(value)) if agree else hashable(value)
+                    key = tuple(hashable(plain(v)) if a else hashable(v)
+                                for v, a in zip(row, agree))
                     if key in seen:
                         continue
                     seen.add(key)
-                found.append(value)
-        return found
+                for column, value in zip(columns, row):
+                    column.append(value)
+        return columns
+
+    def values(self) -> list:
+        """The values of the table's one column, as an expression's values, in order (for
+        `COLLECT { }`)."""
+        return self.value_columns()[0]
 
     def exists(self) -> bool:
         """Whether the table has a row, from the first match of a query without `RETURN`."""
