@@ -212,7 +212,7 @@ class TestFromCypherErrors:
             ("CREATE (a), (a {k: 1})", r"`a` is already declared"),
             ("CREATE (a:Person {type: 'x'})", r"both labels and a 'type' property"),
             ("CREATE (a)-[:R {rel: 'x'}]->(b)", r"also has a 'rel' property"),
-            ("CREATE (a) & (b)", r"unexpected character '&'"),
+            ("CREATE (a) & (b)", r"only CREATE clauses can build a graph, found '&'"),
             ("CREATE", r"expected '\(' to start a node, but the text ended"),
         ],
     )
