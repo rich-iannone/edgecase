@@ -55,8 +55,10 @@ test = [
     "edgecase[shiny,solara]",
     "edgecase[streamlit]; python_version >= '3.11'",
     "edgecase[panel]; python_version >= '3.12'",
-    # the graph stores' frameworks, whose tests skip one that isn't installed
+    # the graph stores' frameworks, whose tests skip one that isn't installed; LlamaIndex needs
+    # Python 3.11
     "edgecase[langchain]",
+    "edgecase[llamaindex]; python_version >= '3.11'",
 ]
 dev = [
     "edgecase[test]",
@@ -92,6 +94,9 @@ solara = [
 # tested, since their interfaces change between minor versions; a scheduled job tests the latest
 langchain = [
     "langchain-neo4j>=0.11.0,<0.12",
+]
+llamaindex = [
+    "llama-index-core>=0.14.26,<0.15",
 ]
 # For the parity tests (`tests/test_parity.py`), which draw the viewer in headless Chromium; its
 # browser is installed apart, by `playwright install chromium`
