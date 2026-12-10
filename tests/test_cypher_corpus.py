@@ -38,8 +38,7 @@ EXAMPLES = [
     ("MATCH (n) RETURN TOBOOLEAN(n.x) AS x", {"fn:toBoolean"}),
     ("MATCH (n) RETURN date.truncate('month', n.a) AS d", {"fn:date.truncate"}),
     ("MATCH (n) RETURN extract(x IN n.xs | x.k) AS ks", {"fn:extract"}),
-    ("MATCH (n) RETURN vector.similarity.cosine(n.v, $q) AS s",
-     {"fn:vector.similarity.cosine"}),
+    ("MATCH (n) RETURN vector_dimension_count(n.v) AS d", {"fn:vector_dimension_count"}),
     ("CALL db.labels() YIELD label RETURN label", {"proc:db.labels"}),
     ("MATCH (n) SET n.x = 1 RETURN n", {"writes"}),
     ("CREATE (n:A {x: 1})", {"writes"}),
@@ -116,6 +115,8 @@ SUPPORTED = [
     "MATCH (n) CALL (*) { RETURN n.x AS x } RETURN x",
     "CALL db.schema.visualization()",
     "CALL db.schema.visualization() YIELD nodes RETURN size(nodes) AS n",
+    "MATCH (n) RETURN vector.similarity.cosine(n.v, $q) AS a, "
+    "vector.similarity.euclidean(n.v, $q) AS b",
     "MATCH (n) RETURN n {.name, .born, x: 1} AS m, n {.*} AS all",
     "MATCH (n:A&B), (m:!A), (o:(A|B)&!C), (p:%) WHERE n:A|B RETURN n",
     "MATCH (a)-[r:!KNOWS]->(b), (a)<-[s]->(b) RETURN r, s",
@@ -176,6 +177,12 @@ class TestScanner:
     def test_finds_nothing_edgecase_reads(self, text):
         assert corpus.run(text) == (True, "", -1)
         assert corpus.features(text) == ({}, [])
+
+    def test_finds_nothing_in_a_vector_index_query(self):
+        # which can't run on an empty graph, with a null query vector
+        text = "CALL db.index.vector.queryNodes('v', 5, $q) YIELD node, score RETURN node.x, score"
+        assert corpus.features(text) == ({}, [])
+        assert "the query vector is null" in corpus.run(text)[1]
 
     def test_first_position(self):
         text = "MATCH (m) RETURN CASE m.a WHEN 1, 2 THEN 0 WHEN 3, 4 THEN 1 END AS x"
