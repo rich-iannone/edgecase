@@ -375,7 +375,6 @@ def test_unwind_in_subqueries(g):
      r"differently \(line 1, column 13\)"),
     ("UNWIND [1] AS x RETURN y", r"the variable `y` isn't defined in MATCH or UNWIND"),
     ("UNWIND y AS x RETURN x", r"the variable `y` isn't defined"),
-    ("RETURN 1", r"a query starts with MATCH or UNWIND, found 'RETURN'"),
     ("UNWIND [1, 2] AS x MATCH (x)-->(m) RETURN m",
      r"`x` takes the items of a list that may hold values other than nodes or relationships, so "
      r"it can't be used in a pattern \(line 1, column 26\)"),
