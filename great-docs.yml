@@ -325,6 +325,12 @@ reference:
         - panel.GraphPane
         - solara.GraphView
 
+    - title: Integrations
+      desc: Graph stores for the frameworks that build applications on language models, which answer their Cypher queries from a graph in memory
+      contents:
+        - name: integrations.langchain.EdgeCaseGraph
+          members: true
+
     - title: Step Log
       desc: The record of operations performed on a graph, which play() replays
       contents:
