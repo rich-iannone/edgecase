@@ -301,9 +301,10 @@ class TestErrors:
     @pytest.mark.parametrize("expr, message", [
         ("zzz(a)", r"the function zzz\(\) isn't supported \(the supported ones are id\(\), "
                    r"type\(\), labels\(\), properties\(\), keys\(\), startNode\(\), .*, "
-                   r"coalesce\(\), exists\(\), date\(\), .*, duration\.inSeconds\(\), and the "
-                   r"aggregating avg\(\), collect\(\), .*, "
-                   r"sum\(\)\) \(line 1, column 26\)"),
+                   r"coalesce\(\), exists\(\), date\(\), .*, duration\.inSeconds\(\), the "
+                   r"aggregating avg\(\), collect\(\), .*, sum\(\), and all\(\), any\(\), "
+                   r"none\(\), single\(\) and reduce\(\), which take a variable over a list\) "
+                   r"\(line 1, column 26\)"),
         ("tolowr(a.name)", r"the function tolowr\(\) isn't supported; did you mean "
                            r"toLower\(\) or toFloat\(\)\? \(line 1, column 26\)"),
         ("stdv(a.born)", r"the function stdv\(\) isn't supported; did you mean stDev\(\)"),
