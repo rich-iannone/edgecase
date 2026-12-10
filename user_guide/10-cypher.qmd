@@ -657,6 +657,68 @@ once in each order, as explained in [Matching rules](#matching-rules).
 Without `ORDER BY`, rows are sorted by the IDs of the named variables, in the order they first
 appear in the query, so the same query on the same graph always gives the same table.
 
+### Lists
+
+A subscript takes an item from a list: `xs[0]` is the first and `xs[-1]` the last. A slice takes a
+part, from the first bound up to but not including the second, and either bound can be left out.
+Here, the first role in each *Cloud Atlas* credit, and the rest:
+
+```{python}
+movies.match(
+    "MATCH (p:Person)-[r:ACTED_IN]->(:Movie {title: 'Cloud Atlas'}) "
+    "RETURN p.name, r.roles[0] AS first, r.roles[1..] AS others"
+)
+```
+
+An index past the end of a list gives `null` rather than an error. A subscript also reads a
+property or a map's value by a key that's computed, as in `n['name']` or `row[key]`.
+
+A list comprehension, `[x IN list WHERE condition | expression]`, keeps the items for which the
+condition is true and gives the expression for each; the `WHERE` or the `| expression` can be left
+out. Over a list of nodes, such as one from `collect()`, the variable is a node, so it has
+properties:
+
+```{python}
+movies.match(
+    "MATCH (p:Person)-[:ACTED_IN]->(m:Movie) WITH p, collect(m) AS films "
+    "RETURN p.name AS name, [f IN films WHERE f.released > 2005 | f.title] AS recent "
+    "ORDER BY name"
+)
+```
+
+A pattern comprehension does the same with the matches of a pattern, which starts from the row's
+variables, as a pattern in `WHERE` does. Here, each movie's directors, and the actors who played
+more than one role in it:
+
+```{python}
+movies.match(
+    "MATCH (m:Movie) RETURN m.title AS movie, "
+    "[(d)-[:DIRECTED]->(m) | d.name] AS directors, "
+    "[(a)-[r:ACTED_IN]->(m) WHERE size(r.roles) > 1 | a.name] AS several_roles "
+    "ORDER BY m.released"
+)
+```
+
+`any()`, `all()`, `none()`, and `single()` test a condition on each item, as in
+`any(x IN list WHERE x > 0)`, and are true when it holds for some item, for every item, for none, or
+for exactly one. `reduce()` folds a list into one value: `reduce(total = 0, x IN list | total + x)`
+starts `total` at 0 and computes a new `total` from each item. Here, the number of roles of each
+actor, and whether they ever played two in one film:
+
+```{python}
+movies.match(
+    "MATCH (p:Person)-[r:ACTED_IN]->() WITH p, collect(r) AS credits "
+    "RETURN p.name AS name, reduce(n = 0, c IN credits | n + size(c.roles)) AS roles, "
+    "any(c IN credits WHERE size(c.roles) > 1) AS doubled ORDER BY roles DESC, name"
+)
+```
+
+These follow Cypher's rules for `null`. `any()` is true as soon as the condition is true for an
+item, but when it's never true and is `null` for some item, `any()` is `null` rather than false;
+`all()`, `none()`, and `single()` work the same way. A comprehension's variable is defined only
+inside it, and an aggregating function can't be used inside one, since it works on one item at a
+time; aggregate first, then take the list apart.
+
 ## Multi-part queries
 
 ### Several `MATCH` clauses
@@ -708,7 +770,48 @@ movies.match(
 )
 ```
 
-A pattern in `WHERE`, the subject of the next section, says the same in fewer words.
+A pattern in `WHERE`, the subject of a later section, says the same in fewer words.
+
+### `UNWIND`
+
+`UNWIND` turns a list into rows, one for each item. Like `WITH *`, it ends a part of the query and
+passes on every variable, and the next part runs once for each item. At the start of a query, it
+turns a list from `params=` into rows to match from. Here, a few titles, one of them not in the
+graph:
+
+```{python}
+movies.match(
+    "UNWIND $titles AS title MATCH (m:Movie) WHERE m.title = title "
+    "RETURN title, m.released, COUNT { (m)<-[:ACTED_IN]-() } AS cast",
+    params={"titles": ["John Wick", "The Matrix", "Speed"]},
+)
+```
+
+After a `MATCH`, it repeats each row for each item of a list, here one row per role:
+
+```{python}
+movies.match(
+    "MATCH (p:Person)-[r:ACTED_IN]->(m:Movie) UNWIND r.roles AS role "
+    "RETURN role, p.name AS actor, m.title AS movie ORDER BY role"
+)
+```
+
+`UNWIND` also undoes `collect()`. When a list always holds nodes, as `collect(p)` and `nodes(path)`
+do, the variable of `UNWIND` is a node, which later patterns can start from. Here, the cast of the
+film with the largest cast (the earliest, of those that tie), and whom each of them knows:
+
+```{python}
+movies.match(
+    "MATCH (p:Person)-[:ACTED_IN]->(m:Movie) "
+    "WITH m, collect(p) AS cast ORDER BY size(cast) DESC, m.released LIMIT 1 "
+    "UNWIND cast AS actor OPTIONAL MATCH (actor)-[:KNOWS]-(friend) "
+    "RETURN m.title AS movie, actor.name AS actor, collect(friend.name) AS knows"
+)
+```
+
+An empty or `null` list gives no rows, so it drops the row it came from. `UNWIND` has no `WHERE` of
+its own (`WITH * WHERE ...` filters its rows), it can't reuse the name of a variable that's already
+defined, and a query can't end with it.
 
 ### Patterns and subqueries in expressions
 
@@ -743,7 +846,7 @@ movies.match(
 )
 ```
 
-The braces can also hold a query that starts with `MATCH`, goes on with `OPTIONAL MATCH`, `WITH`,
+The braces can also hold a query that starts with `MATCH` or `UNWIND`, goes on with `OPTIONAL MATCH`, `WITH`,
 and `WHERE` if need be, and may end with a `RETURN`. `COLLECT` needs that `RETURN`, with one
 column, whose values it lists. `COUNT` counts the rows of the `RETURN`, which makes
 `RETURN DISTINCT` the way to count different nodes rather than matches.
@@ -980,8 +1083,8 @@ The common cases, and what to use instead:
 | Cypher | Instead |
 |---|---|
 | `CREATE`, `MERGE`, `SET`, `DELETE`, `REMOVE` | `from_cypher()` to build a graph, and `select_match()` followed by the `_ws` methods to change one |
-| list comprehensions, and functions not listed [above](#functions) | compute in Polars on the `match()` table |
-| `UNWIND`, `CALL`, and procedures | Python code around the query, or EdgeCase's own methods |
+| functions not listed [above](#functions) | compute in Polars on the `match()` table |
+| `CALL` and procedures | Python code around the query, or EdgeCase's own methods |
 
 A Cypher pattern is one way to describe a shape. The other is to build the shape as a small
 EdgeCase graph and search for it with
