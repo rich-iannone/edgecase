@@ -29,6 +29,10 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(vectors::vector_top_k, m)?)?;
     m.add_function(wrap_pyfunction!(vectors::vector_knn_pairs, m)?)?;
     m.add_function(wrap_pyfunction!(vectors::similar_vector_pairs, m)?)?;
+    m.add_class::<vectors::SimilarityValues>()?;
+    m.add_function(wrap_pyfunction!(vectors::read_similarity_values, m)?)?;
+    m.add_function(wrap_pyfunction!(vectors::vector_similarity, m)?)?;
+    m.add_function(wrap_pyfunction!(vectors::vector_index_query, m)?)?;
     m.add_function(wrap_pyfunction!(retrieval::retrieval_hops, m)?)?;
     m.add_function(wrap_pyfunction!(retrieval::retrieval_pagerank, m)?)?;
     m.add_function(wrap_pyfunction!(retrieval::retrieval_steiner, m)?)?;
