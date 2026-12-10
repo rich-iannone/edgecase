@@ -30,6 +30,7 @@ from neo4j_graphrag.schema import format_schema
 
 from edgecase.cypher import labels_of
 from edgecase.graph import Graph
+from edgecase.integrations._common import _sanitized
 from edgecase.io import _field, from_graph_documents
 
 __all__ = ["EdgeCaseGraph"]
@@ -37,10 +38,6 @@ __all__ = ["EdgeCaseGraph"]
 # The label `add_graph_documents(baseEntityLabel=True)` gives every entity, which Neo4j's schema
 # leaves out
 _BASE_ENTITY_LABEL = "__Entity__"
-
-# Lists of this many items or more are left out of query results by `sanitize=True`, and of the
-# enhanced schema, as `Neo4jGraph` leaves them out
-_LIST_LIMIT = 128
 
 
 class EdgeCaseGraph(GraphStore):
@@ -467,21 +464,3 @@ def _list_sizes(graph: Graph, schema: dict) -> dict:
         rel = attrs.get("rel")
         note("rel", [rel if isinstance(rel, str) else None], attrs)
     return sizes
-
-
-def _sanitized(value: Any) -> Any:
-    """`value` without the lists of `_LIST_LIMIT` items or more in it, as `Neo4jGraph`'s
-    `sanitize=True` leaves them out: a key of a map whose value is one is dropped, and so is an
-    item of a list."""
-    if isinstance(value, dict):
-        return {
-            k: _sanitized(v)
-            for k, v in value.items()
-            if not (isinstance(v, list) and len(v) >= _LIST_LIMIT)
-        }
-    if isinstance(value, (list, tuple)):
-        items = [
-            _sanitized(v) for v in value if not (isinstance(v, list) and len(v) >= _LIST_LIMIT)
-        ]
-        return items if isinstance(value, list) else tuple(items)
-    return value
