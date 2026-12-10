@@ -109,15 +109,17 @@ class TestParsing:
               "a query can't mix UNION and UNION ALL")
 
     @pytest.mark.parametrize("tail,found", [
-        ("", "but the text ended"), (" RETURN 1 AS name", "found 'RETURN'"),
+        ("", "but the text ended"), (" ORDER BY name", "found 'ORDER'"),
         (" ALL", "but the text ended"), (" UNION " + BOOKS, "found 'UNION'"),
     ])
     def test_a_query_must_follow(self, g, tail, found):
         fails(g, f"{PEOPLE} UNION{tail}",
-              f"expected a query that starts with MATCH or UNWIND after UNION, {found}")
+              "expected a query that starts with MATCH, UNWIND, WITH, RETURN or CALL after "
+              f"UNION, {found}")
 
     def test_a_union_cant_start_a_query(self, g):
-        fails(g, f"UNION {BOOKS}", "a query starts with MATCH or UNWIND, found 'UNION'")
+        fails(g, f"UNION {BOOKS}",
+              "a query starts with MATCH, UNWIND, WITH, RETURN or CALL, found 'UNION'")
 
     def test_after_a_semicolon(self, g):
         fails(g, f"{PEOPLE}; UNION {BOOKS}", "UNION joins two queries, so it can't follow")
