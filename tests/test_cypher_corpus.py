@@ -15,10 +15,10 @@ import cypher_corpus as corpus  # noqa: E402
 
 # a query using each feature, with the features the scanner should find in it
 EXAMPLES = [
-    ("MATCH (m) RETURN m.revenue - m.budget AS profit", {"arithmetic"}),
-    ("MATCH (m) RETURN m.title + '!' AS t", {"arithmetic"}),
-    ("MATCH (n) RETURN CASE WHEN n.x > 1 THEN 'a' ELSE 'b' END AS c", {"case"}),
-    ("MATCH (n) RETURN CASE n.x WHEN 1 THEN 'a' END AS c", {"case"}),
+    ("MATCH (n) RETURN CASE n.x WHEN 1, 2 THEN 'a' END AS c", {"case_when_list"}),
+    ("MATCH (n) RETURN CASE n.x WHEN > 1 THEN 'a' WHEN IS NULL THEN 'b' END AS c",
+     {"case_when_comparison"}),
+    ("MATCH (n) RETURN CASE n.s WHEN STARTS WITH 'a' THEN 1 END AS c", {"case_when_comparison"}),
     ("MATCH (m) UNWIND m.langs AS l RETURN l", {"unwind"}),
     ("MATCH (n) RETURN [x IN n.xs WHERE x > 1 | x] AS ys", {"list_comprehension"}),
     ("MATCH (m) RETURN [(m)-[:IN]->(g) | g.name] AS genres", {"pattern_comprehension"}),
@@ -46,7 +46,6 @@ EXAMPLES = [
     ("MATCH p = SHORTEST 1 (a)-[:R]->+(b) RETURN p", {"path_selector", "path_pattern"}),
     ("MATCH p = shortestPath((a)-[:R]-(b)) RETURN p", {"shortest_fixed"}),
     ("MATCH (a), (b) RETURN shortestPath((a)-[*]-(b)) AS p", {"shortest_expression"}),
-    ("MATCH (n) RETURN n LIMIT 1 + 2", {"skip_limit_expression", "arithmetic"}),
     ("WITH 1 AS x MATCH (n) RETURN n, x", {"leading_projection"}),
     ("RETURN 1 AS x", {"leading_projection"}),
     ("MATCH (n) RETURN n; MATCH (m) RETURN m", {"several_statements"}),
@@ -55,7 +54,7 @@ EXAMPLES = [
     ("MATCH (n) RETURN TOBOOLEAN(n.x) AS x", {"fn:toBoolean"}),
     ("MATCH (n) RETURN date.truncate('month', n.a) AS d", {"fn:date.truncate"}),
     ("MATCH (n) WHERE any(x IN n.xs WHERE x > 1) RETURN n", {"fn:any"}),
-    ("MATCH (n) RETURN reduce(s = 0, x IN n.xs | s + x) AS t", {"fn:reduce", "arithmetic"}),
+    ("MATCH (n) RETURN reduce(s = 0, x IN n.xs | s + x) AS t", {"fn:reduce"}),
     ("MATCH (n) RETURN vector.similarity.cosine(n.v, $q) AS s",
      {"fn:vector.similarity.cosine"}),
     ("CALL db.labels() YIELD label RETURN label", {"proc:db.labels"}),
@@ -76,6 +75,8 @@ EXAMPLES = [
     (r"MATCH (n) WHERE n.x =~ '.*\d.*' RETURN n", {"invalid:escape"}),
     ("MATCH (a)-[:A:B]->(b) RETURN a", {"invalid:rel_types"}),
     ("MATCH p = shortestPath((a)-[*]-(b)-[*]-(c)) RETURN p", {"invalid:shortest_rels"}),
+    ("MATCH (n) RETURN n SKIP size(n.xs)", {"invalid:skip_limit_variable"}),
+    ("MATCH (n) RETURN n LIMIT n.k + 1", {"invalid:skip_limit_variable"}),
 ]
 
 # queries EdgeCase's Cypher reads, in which the scanner should find nothing
@@ -109,6 +110,11 @@ SUPPORTED = [
     "MATCH (n) RETURN {name: n.name, born: date({year: n.year})} AS m",
     "MATCH (n) WHERE n.at > datetime('2020-01-01T00:00Z') "
     "RETURN duration.between(n.a, n.b).days AS d, duration.inDays(n.a, n.b) AS e",
+    "MATCH (m) RETURN m.revenue - m.budget AS profit, m.title + '!' AS t, -m.x ^ 2 % 3 / +1",
+    "MATCH (n) RETURN CASE WHEN n.x > 1 THEN 'a' ELSE 'b' END AS c, "
+    "CASE n.x WHEN 1 THEN 'a' END AS d",
+    "MATCH (n) RETURN n SKIP 1 + 1 LIMIT size([1, 2]) * 2",
+    "MATCH (n) RETURN n LIMIT toInteger(date().month)",
 ]
 
 
@@ -161,8 +167,8 @@ class TestScanner:
         assert corpus.features(text) == ({}, [])
 
     def test_first_position(self):
-        text = "MATCH (m) RETURN m.a - m.b AS x, m.c - 1 AS y"
-        assert corpus.features(text)[0] == {"arithmetic": text.index("-")}
+        text = "MATCH (m) RETURN CASE m.a WHEN 1, 2 THEN 0 WHEN 3, 4 THEN 1 END AS x"
+        assert corpus.features(text)[0] == {"case_when_list": text.index(",")}
 
     def test_positions_of_several(self):
         text = "MATCH (m) UNWIND m.xs AS x RETURN toBoolean(x) AS f"
@@ -183,9 +189,10 @@ class TestScanner:
         assert found("MATCH (n {xs: [1, 'a', -2, null]}) RETURN n") == set()
         assert found("MATCH (n {xs: [1, x]}) RETURN n") == {"property_expression"}
 
-    def test_unary_minus_and_star_arent_arithmetic(self):
-        assert found("MATCH (n) WHERE n.x > -1 RETURN count(*), n.y") == set()
-        assert found("MATCH (n)-[*2]->(m) RETURN *") == set()
+    def test_generic_case_conditions_are_expressions(self):
+        # a generic CASE's WHEN is a condition; only a simple CASE's can start with a comparison
+        assert found("MATCH (n) RETURN CASE WHEN n.x IS NULL THEN 1 "
+                     "WHEN n.s STARTS WITH 'a' THEN 2 END AS c") == set()
 
     def test_label_test_in_a_comprehension(self):
         text = "MATCH (m) RETURN [(m)-->(b) WHERE b:X | b.name] AS names"
@@ -193,7 +200,7 @@ class TestScanner:
 
     def test_parenthesized_expression_isnt_a_pattern(self):
         assert found("MATCH (n) WHERE (n.x) = 1 AND (n:A) RETURN n") == set()
-        assert found("MATCH (n) RETURN (n.x) - (n.y) AS d") == {"arithmetic"}
+        assert found("MATCH (n) RETURN (n.x) - (n.y) AS d") == set()
 
     def test_supported_escapes(self):
         assert found(r"MATCH (n {s: '\t\b\n\r\f\'\"\\'}) RETURN n") == set()
