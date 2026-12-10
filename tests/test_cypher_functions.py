@@ -370,7 +370,7 @@ class TestAggregates:
         ("percentileCont(n.score, '0.5')", r"percentileCont\(\) needs a percentile from 0.0 to "
                                            r"1.0, not '0.5'"),
         ("percentileCont(n.score, null)", r"percentileCont\(\) needs a percentile from 0.0 to "
-                                          r"1.0, not None"),
+                                          r"1.0, not null"),
         ("percentileCont(n.score)", r"percentileCont\(\) takes two arguments, the values and a "
                                     r"percentile from 0.0 to 1.0"),
         ("percentileCont(n.score, 0.5, 1)", r"percentileCont\(\) takes two arguments"),
