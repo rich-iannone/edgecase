@@ -463,8 +463,9 @@ class TestErrors:
     @pytest.mark.parametrize(
         "text, message",
         [
-            ("", r"starts with MATCH or UNWIND, but the text is empty"),
-            ("RETURN 1", r"starts with MATCH or UNWIND, found 'RETURN' \(line 1, column 1\)"),
+            ("", r"starts with MATCH, UNWIND, WITH, RETURN or CALL, but the text is empty"),
+            ("ORDER BY a", r"starts with MATCH, UNWIND, WITH, RETURN or CALL, found 'ORDER' "
+                           r"\(line 1, column 1\)"),
             ("CREATE (a)", r"CREATE isn't supported: a query only reads the graph"),
             ("OPTIONAL (a)", r"expected MATCH, found '\(' \(line 1, column 10\)"),
             ("MATCH (a) OPTIONAL RETURN a", r"expected MATCH, found 'RETURN'"),
@@ -508,7 +509,9 @@ class TestErrors:
                                              r"RETURN, WITH and ORDER BY can use \(line 1, "
                                              r"column 17\)"),
             ("MATCH (a) RETURN a LIMIT count(*)", r"count\(\) is an aggregating function"),
-            ("MATCH (a {x: count(*)})", r"expected a value, found 'count'"),
+            ("MATCH (a {x: count(*)})", r"count\(\) is an aggregating function, which only "
+                                        r"RETURN, WITH and ORDER BY can use \(line 1, column "
+                                        r"14\)"),
             ("MATCH (a) RETURN count(max(a.x))", r"aggregating functions can't be nested, as max\(\) "
                                                 r"is in count\(\) \(line 1, column 24\)"),
             ("MATCH (a) RETURN collect([Sum(a.x)])", r"as Sum\(\) is in collect\(\)"),
@@ -533,7 +536,8 @@ class TestErrors:
             ("MATCH (a) WITH a", r"a query can't end with WITH; finish it with RETURN \(or "
                                  r"MATCH\) \(line 1, column 11\)"),
             ("MATCH (a) WITH a WHERE a.k = 1", r"a query can't end with WITH"),
-            ("WITH 1 AS x RETURN x", r"a query starts with MATCH or UNWIND, found 'WITH'"),
+            ("WITH 1 AS x", r"a query can't end with WITH; finish it with RETURN \(or MATCH\) "
+                            r"\(line 1, column 1\)"),
             ("MATCH (a) WITH a.x RETURN 1",
              r"WITH needs a name for each expression that isn't a variable, as in "
              r"WITH a.name AS name \(line 1, column 16\)"),
@@ -592,7 +596,6 @@ class TestErrors:
             ("MATCH (a)-[*1.5]->(b)", r"a number of hops is a whole number, not '1.5'"),
             ("MATCH (a)-[*$n]->(b)", r"expected '\]', found '\$n'"),
             ("MATCH (a)-[:A:B]->(b)", r"a single type; write :A\|B"),
-            ("MATCH (a)<-[r]->(b)", r"can't point both ways \(line 1, column 10\)"),
             ("MATCH (a)-[r]->(r)", r"`r` is used for both a node and a relationship"
                                    r" \(line 1, column 16\)"),
             ("MATCH (a)-[r]->(b), (b)-[r]->(c)",
@@ -619,7 +622,10 @@ class TestErrors:
             ("MATCH (a) WHERE a.x = {k: 1, k: 2}", r"the key 'k' is given twice"),
             ("MATCH (a) WHERE a.x = {k 1}", r"expected ':' after the key"),
             ("MATCH (a) WHERE a.x = {k: 1", r"expected ',' or '}' in the map"),
-            ("MATCH (a) WHERE a.x & 1", r"unexpected character '&'"),
+            ("MATCH (a) WHERE a.x & 1",
+             r"expected MATCH, UNWIND, WITH, RETURN or the end of the query, found '&'"),
+            ("MATCH (a) WHERE a.x != 1", r"Cypher writes <> for not equal, not != \(line 1, "
+                                         r"column 21\)"),
             ("MATCH (a) WHERE a.x + ", r"expected an expression, but the text ended"),
             ("MATCH (a) WHERE a.x * * 2", r"expected an expression, found '\*'"),
             ("MATCH (a) WHERE CASE END", r"expected WHEN, found 'END'; a CASE has at least one "
@@ -634,7 +640,9 @@ class TestErrors:
             ("MATCH (a) WHERE a.x = $", r"unexpected character '\$'"),
             ("MATCH (a) RETURN a, a", r"the column 'a' is returned twice \(line 1, column 21\)"),
             ("MATCH (a {x: 1, x: 2})", r"'x' is given twice"),
-            ("MATCH (a {x: [$y]})", r"expected a value, found '\$y'"),
+            ("MATCH (a $p)", r"a parameter can't stand for the properties in a pattern; give "
+                             r"each one, as in \(n \{name: \$p.name\}\) \(line 1, column 10\)"),
+            ("MATCH ()-[r $p]->()", r"a parameter can't stand for the properties"),
             ("MATCH p = (a), p = (b)", r"the path variable `p` is defined twice \(line 1, column "
                                        r"16\)"),
             ("MATCH p = (a) MATCH p = (b)", r"the path variable `p` is defined twice"),
