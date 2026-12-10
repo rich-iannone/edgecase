@@ -18,6 +18,7 @@ from __future__ import annotations
 import datetime
 import decimal
 import difflib
+import functools
 import itertools
 import math
 import numbers
@@ -41,7 +42,7 @@ _TOKEN = re.compile(
     | (?P<string>'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")
     | (?P<number>(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)
     | (?P<param>\$(?:[^\W\d]\w*|\d+|`(?:[^`]|``)*`))
-    | (?P<punct><>|<=|>=|=~|\.\.|[()\[\]{}:,;<>\-.=|*])
+    | (?P<punct><>|<=|>=|=~|\.\.|[()\[\]{}:,;<>\-.=|*+/%^])
     """,
     re.VERBOSE | re.DOTALL,
 )
@@ -49,9 +50,10 @@ _TOKEN = re.compile(
 _ESCAPES = {"t": "\t", "b": "\b", "n": "\n", "r": "\r", "f": "\f", "'": "'", '"': '"', "\\": "\\"}
 
 # words that can't be read as a variable inside an expression
+# (not END, which queries often name a node, as in (start)-->(end))
 _RESERVED = frozenset({
-    "AND", "AS", "CONTAINS", "CREATE", "DISTINCT", "ENDS", "IN", "IS", "MATCH", "NOT", "OR",
-    "RETURN", "STARTS", "WHERE", "WITH", "XOR",
+    "AND", "AS", "CONTAINS", "CREATE", "DISTINCT", "ELSE", "ENDS", "IN", "IS", "MATCH", "NOT",
+    "OR", "RETURN", "STARTS", "THEN", "WHEN", "WHERE", "WITH", "XOR",
 })
 
 _COMPARISONS = ("=", "<>", "<", "<=", ">", ">=", "=~")
@@ -180,10 +182,37 @@ class Not:
 
 
 @dataclass
-class Neg:
-    """Unary minus on anything but a number literal (which is folded into the literal)."""
+class Unary:
+    """Unary minus or plus (`op` is `"-"` or `"+"`) on anything but a number literal (which is
+    folded into the literal)."""
 
+    op: str
     operand: Expr
+    pos: int = field(default=0, compare=False)
+
+
+@dataclass
+class Arith:
+    """An arithmetic operator, `+`, `-`, `*`, `/`, `%` or `^` (which also concatenates strings
+    and lists, and moves dates and times by durations). `pos` is where the operator is."""
+
+    op: str
+    left: Expr
+    right: Expr
+    pos: int = field(default=0, compare=False)
+
+
+@dataclass
+class Case:
+    """`CASE subject WHEN value THEN result ... [ELSE default] END`, which gives the result of
+    the first value that equals the subject, or with no `subject`, `CASE WHEN condition THEN
+    result ... END`, which gives the result of the first condition that is true. Either gives
+    `default` when none does (`null` without an `ELSE`). `whens` holds the `(value or
+    condition, result)` pairs, in order."""
+
+    subject: Optional[Expr]
+    whens: list[tuple[Expr, Expr]]
+    default: Optional[Expr] = None
     pos: int = field(default=0, compare=False)
 
 
@@ -246,8 +275,8 @@ class Subquery:
     end: int = field(default=0, compare=False, repr=False)
 
 
-Expr = Union[Literal, Param, Var, Prop, HasLabels, Call, Aggregate, ListExpr, MapExpr, Not, Neg,
-             BoolOp, Compare, IsNull, Subquery]
+Expr = Union[Literal, Param, Var, Prop, HasLabels, Call, Aggregate, ListExpr, MapExpr, Not,
+             Unary, Arith, Case, BoolOp, Compare, IsNull, Subquery]
 
 
 @dataclass
@@ -447,10 +476,14 @@ def _children(expr: Expr) -> list[Expr]:
     variables it reads from the query around it."""
     if isinstance(expr, (Prop, HasLabels)):
         return [expr.subject]
-    if isinstance(expr, (Not, Neg, IsNull)):
+    if isinstance(expr, (Not, Unary, IsNull)):
         return [expr.operand]
-    if isinstance(expr, Compare):
+    if isinstance(expr, (Compare, Arith)):
         return [expr.left, expr.right]
+    if isinstance(expr, Case):
+        found = [] if expr.subject is None else [expr.subject]
+        found += [e for pair in expr.whens for e in pair]
+        return found + ([] if expr.default is None else [expr.default])
     if isinstance(expr, Call):
         return expr.args
     if isinstance(expr, Aggregate):
@@ -495,11 +528,16 @@ def substitute(expr: Expr, names: dict[str, Expr]) -> Expr:
         return names.get(expr.name, expr)
     if isinstance(expr, (Prop, HasLabels)):
         return replace(expr, subject=substitute(expr.subject, names))
-    if isinstance(expr, (Not, Neg, IsNull)):
+    if isinstance(expr, (Not, Unary, IsNull)):
         return replace(expr, operand=substitute(expr.operand, names))
-    if isinstance(expr, Compare):
+    if isinstance(expr, (Compare, Arith)):
         return replace(expr, left=substitute(expr.left, names),
                        right=substitute(expr.right, names))
+    if isinstance(expr, Case):
+        def maybe(e: Optional[Expr]) -> Optional[Expr]:
+            return None if e is None else substitute(e, names)
+        return replace(expr, subject=maybe(expr.subject), default=maybe(expr.default),
+                       whens=[(substitute(w, names), substitute(t, names)) for w, t in expr.whens])
     if isinstance(expr, Call):
         return replace(expr, args=[substitute(e, names) for e in expr.args])
     if isinstance(expr, Aggregate) and expr.arg is not None:
@@ -581,6 +619,9 @@ class _CypherParser(_TokenParser):
         pos = 0
         while pos < len(text):
             m = _TOKEN.match(text, pos)
+            if m is not None and m.lastgroup == "punct" and text.startswith("/*", pos):
+                # `/` alone is division, so an unclosed comment would read as `/` then `*`
+                m = None
             if m is None:
                 if text.startswith("/*", pos):
                     self._fail("a comment that never ends", pos)
@@ -1302,7 +1343,9 @@ class _CypherParser(_TokenParser):
     # --- expressions ----------------------------------------------------------
     #
     # From the loosest binding to the tightest: OR, XOR, AND, NOT, comparisons, the string, list
-    # and null predicates, unary minus, then property lookups and label tests.
+    # and null predicates, `+` and `-`, `*`, `/` and `%`, `^`, unary minus and plus, then
+    # property lookups and label tests. The arithmetic operators group from the left, `^` too
+    # (so `2 ^ 3 ^ 2` is 64.0), and `-2 ^ 2` is 4.0, as in openCypher.
 
     def _expr(self) -> Expr:
         return self._bool_op("OR", self._xor)
@@ -1340,7 +1383,7 @@ class _CypherParser(_TokenParser):
         return parts[0] if len(parts) == 1 else BoolOp("AND", parts, first.pos)
 
     def _predicate(self) -> Expr:
-        operand = self._unary()
+        operand = self._additive()
         while True:
             pos = self._pos()
             if self._accept_keyword("IS"):
@@ -1348,25 +1391,44 @@ class _CypherParser(_TokenParser):
                 self._expect_keyword("NULL")
                 operand = IsNull(operand, negated, pos)
             elif self._accept_keyword("IN"):
-                operand = Compare("IN", operand, self._unary(), pos)
+                operand = Compare("IN", operand, self._additive(), pos)
             elif self._at_keyword("STARTS") or self._at_keyword("ENDS"):
                 word = self.tokens[self.i][1].upper()
                 self.i += 1
                 self._expect_keyword("WITH")
-                operand = Compare(f"{word} WITH", operand, self._unary(), pos)
+                operand = Compare(f"{word} WITH", operand, self._additive(), pos)
             elif self._accept_keyword("CONTAINS"):
-                operand = Compare("CONTAINS", operand, self._unary(), pos)
+                operand = Compare("CONTAINS", operand, self._additive(), pos)
             else:
                 return operand
 
+    def _additive(self) -> Expr:
+        return self._arith(("+", "-"), self._multiplicative)
+
+    def _multiplicative(self) -> Expr:
+        return self._arith(("*", "/", "%"), self._power)
+
+    def _power(self) -> Expr:
+        return self._arith(("^",), self._unary)
+
+    def _arith(self, ops: tuple[str, ...], operand) -> Expr:
+        expr = operand()
+        while self._peek() in ops and self.tokens[self.i][0] == "punct":
+            op, pos = self.tokens[self.i][1], self.tokens[self.i][2]
+            self.i += 1
+            expr = Arith(op, expr, operand(), pos)
+        return expr
+
     def _unary(self) -> Expr:
         pos = self._pos()
-        if self._accept("-"):
+        if self._peek() in ("-", "+") and self.tokens[self.i][0] == "punct":
+            op = self.tokens[self.i][1]
+            self.i += 1
             operand = self._unary()
             if (isinstance(operand, Literal) and isinstance(operand.value, (int, float))
                     and not isinstance(operand.value, bool)):
-                return Literal(-operand.value, pos)
-            return Neg(operand, pos)
+                return Literal(-operand.value if op == "-" else operand.value, pos)
+            return Unary(op, operand, pos)
         return self._postfix()
 
     def _postfix(self) -> Expr:
@@ -1404,6 +1466,8 @@ class _CypherParser(_TokenParser):
                 return Literal({"TRUE": True, "FALSE": False, "NULL": None}[upper], pos)
             if upper in ("COUNT", "EXISTS", "COLLECT") and self._peek() == "{":
                 return self._subquery(value, pos)
+            if upper == "CASE":
+                return self._case(pos)
             value = self._namespace(value)
             if self._accept("("):
                 if value.lower() in _AGGREGATES:
@@ -1454,6 +1518,30 @@ class _CypherParser(_TokenParser):
                     break
             return MapExpr(entries, pos)
         self._fail(f"expected an expression, found {value!r}", pos)
+
+    def _case(self, pos: int) -> Case:
+        """The rest of a `CASE` expression, after `CASE`."""
+        start = self.i
+        subject = None if self._at_keyword("WHEN") else self._expr()
+        whens: list[tuple[Expr, Expr]] = []
+        while self._accept_keyword("WHEN"):
+            when = self._expr()
+            self._expect_keyword("THEN")
+            whens.append((when, self._expr()))
+        if not whens:
+            if isinstance(subject, Var) and subject.name.upper() == "END":
+                # `CASE END`: the `END` was read as a variable named `end`
+                self.i = start
+            found = ("but the text ended" if self.i >= len(self.tokens)
+                     else f"found {self._peek()!r}")
+            self._fail(f"expected WHEN, {found}; a CASE has at least one WHEN ... THEN ...")
+        default = self._expr() if self._accept_keyword("ELSE") else None
+        if not self._accept_keyword("END"):
+            found = ("but the text ended" if self.i >= len(self.tokens)
+                     else f"found {self._peek()!r}")
+            options = "WHEN, ELSE or END" if default is None else "END"
+            self._fail(f"expected {options} to close the CASE, {found}")
+        return Case(subject, whens, default, pos)
 
     def _namespace(self, name: str) -> str:
         """`name`, or for a function in a namespace, as in `duration.between(`, its whole
@@ -2076,16 +2164,60 @@ class Evaluator:
             return None if value is None else not value
         return run
 
-    def _neg(self, expr: Neg):
-        operand = self.compile(expr.operand)
+    def _unary(self, expr: Unary):
+        operand, apply = self.compile(expr.operand), _UNARY[expr.op]
 
         def run(binding):
             value = operand(binding)
             if value is None:
                 return None
-            if _kind(value) != "number":
-                self._fail(expr.pos, f"can't negate {_describe(value)}")
-            return -value
+            try:
+                return apply(value)
+            except _OperandError as e:
+                self._fail(expr.pos, str(e))
+        return _once(run) if _constant(expr) else run
+
+    def _arith(self, expr: Arith):
+        left, right, op = self.compile(expr.left), self.compile(expr.right), expr.op
+        apply = _ARITHMETIC[op]
+
+        def run(binding):
+            a, b = left(binding), right(binding)
+            if a is None or b is None:
+                return None
+            try:
+                return apply(a, b)
+            except _OperandError as e:
+                self._fail(expr.pos, str(e) + _arith_hint(expr, a, b))
+            except temporal.TemporalError as e:
+                self._fail(expr.pos, f"{_describe(a)} {op} {_describe(b)} {e}")
+        return _once(run) if _constant(expr) else run
+
+    def _case(self, expr: Case):
+        whens = [(self.compile(when), self.compile(then), when.pos) for when, then in expr.whens]
+        default = (self.compile(expr.default) if expr.default is not None
+                   else lambda binding: None)
+        if expr.subject is not None:
+            subject = self.compile(expr.subject)
+
+            def run(binding):
+                value = subject(binding)
+                for when, then, _ in whens:
+                    if equals(value, when(binding)) is True:
+                        return then(binding)
+                return default(binding)
+            return run
+
+        def run(binding):
+            for when, then, pos in whens:
+                value = when(binding)
+                if value is True:
+                    return then(binding)
+                if value is not None and value is not False:
+                    self._fail(pos, f"a WHEN of CASE needs true, false or null, not "
+                                    f"{_describe(value)}; to compare a value with each WHEN, "
+                                    "write CASE value WHEN ... THEN ... END")
+            return default(binding)
         return run
 
     def _boolop(self, expr: BoolOp):
@@ -2275,10 +2407,11 @@ def _clash(a: Any, b: Any, left: Expr, right: Expr) -> Optional[str]:
 
 def _constant(expr: Expr) -> bool:
     """Whether `expr` has the same value for every row: a literal, a parameter, or a list or
-    map of them."""
+    map of them, or arithmetic or a `CASE` of them."""
     if isinstance(expr, (Literal, Param)):
         return True
-    return isinstance(expr, (ListExpr, MapExpr)) and all(map(_constant, _children(expr)))
+    return (isinstance(expr, (ListExpr, MapExpr, Unary, Arith, Case))
+            and all(map(_constant, _children(expr))))
 
 
 def _once(run):
@@ -2291,6 +2424,205 @@ def _once(run):
         return found[0]
     return once
 
+
+# --- arithmetic ---------------------------------------------------------------
+#
+# As in Neo4j: integers stay integers (and raise when they leave 64 bits), a float beside an
+# integer makes a float, and integer division rounds toward zero. Strings concatenate, with a
+# number, boolean or temporal value beside one written as toString() writes it, and lists
+# concatenate, or take a value at either end. Dates and times move by durations, and durations
+# add, subtract, and scale by numbers. Anything else raises.
+
+
+class _OperandError(Exception):
+    """An operand that an operator can't take; the message is the whole of it."""
+
+
+def _plain_number(value: Any) -> Union[int, float]:
+    # as a Python number, so that numpy integers neither wrap around nor overflow
+    return int(value) if _is_integer(value) else float(value)
+
+
+def _fits(value: int, written: str) -> int:
+    """`value`, the integer that `written` gives, unless it doesn't fit in 64 bits."""
+    if -2**63 <= value < 2**63:
+        return value
+    raise _OperandError(f"{written} is {value}, which doesn't fit in a 64-bit integer; for a "
+                        "float, make a side of it a float, as in toFloat(x)")
+
+
+def _truncated(a: int, b: int) -> tuple[int, int]:
+    """`a / b` rounded toward zero, as Java divides integers, and its remainder, which has the
+    sign of `a`."""
+    q = abs(a) // abs(b)
+    q = q if (a >= 0) == (b > 0) else -q
+    return q, a - b * q
+
+
+_VERBS = {"+": "add {a} and {b}", "-": "subtract {b} from {a}", "*": "multiply {a} by {b}",
+          "/": "divide {a} by {b}", "%": "take the remainder of {a} divided by {b}",
+          "^": "raise {a} to the power {b}"}
+
+
+def _mismatch(op: str, a: Any, b: Any) -> _OperandError:
+    return _OperandError("can't " + _VERBS[op].format(a=_describe(a), b=_describe(b)))
+
+
+def _numbers(a: Any, b: Any) -> bool:
+    return _kind(a) == "number" and _kind(b) == "number"
+
+
+# the kinds that `+` writes as text beside a string
+_TEXT_KINDS = frozenset({"string", "number", "boolean", *temporal.NAMES})
+
+
+def _plus(a: Any, b: Any) -> Any:
+    if _numbers(a, b):
+        a, b = _plain_number(a), _plain_number(b)
+        total = a + b
+        return _fits(total, f"{a} + {b}") if isinstance(total, int) else total
+    ka, kb = _kind(a), _kind(b)
+    if ka == "list" or kb == "list":
+        return (list(a) if ka == "list" else [a]) + (list(b) if kb == "list" else [b])
+    if ka == "string" or kb == "string":
+        if ka in _TEXT_KINDS and kb in _TEXT_KINDS:
+            return _fn_tostring(None, a) + _fn_tostring(None, b)
+    elif ka == kb == "duration":
+        return temporal.add_durations(temporal.as_duration(a), temporal.as_duration(b))
+    elif kb == "duration" and ka in temporal.NAMES:
+        return temporal.add(a, temporal.as_duration(b))
+    elif ka == "duration" and kb in temporal.NAMES:
+        return temporal.add(b, temporal.as_duration(a))
+    raise _mismatch("+", a, b)
+
+
+def _minus(a: Any, b: Any) -> Any:
+    if _numbers(a, b):
+        a, b = _plain_number(a), _plain_number(b)
+        difference = a - b
+        return _fits(difference, f"{a} - {b}") if isinstance(difference, int) else difference
+    ka, kb = _kind(a), _kind(b)
+    if kb == "duration" and ka in temporal.NAMES:
+        back = temporal.negate(temporal.as_duration(b))
+        if ka == "duration":
+            return temporal.add_durations(temporal.as_duration(a), back)
+        return temporal.add(a, back)
+    raise _mismatch("-", a, b)
+
+
+def _times(a: Any, b: Any) -> Any:
+    if _numbers(a, b):
+        a, b = _plain_number(a), _plain_number(b)
+        product = a * b
+        return _fits(product, f"{a} * {b}") if isinstance(product, int) else product
+    ka, kb = _kind(a), _kind(b)
+    if {ka, kb} == {"duration", "number"}:
+        duration, factor = (a, b) if ka == "duration" else (b, a)
+        factor = _plain_number(factor)
+        if math.isfinite(factor):
+            return temporal.scale(temporal.as_duration(duration), factor)
+    raise _mismatch("*", a, b)
+
+
+def _divide(a: Any, b: Any) -> Any:
+    if _numbers(a, b):
+        a, b = _plain_number(a), _plain_number(b)
+        if isinstance(a, int) and isinstance(b, int):
+            if b == 0:
+                raise _OperandError(f"can't divide the integer {a} by 0; for Infinity or NaN, "
+                                    "divide a float, as in toFloat(x) / 0")
+            return _fits(_truncated(a, b)[0], f"{a} / {b}")
+        try:
+            return a / b
+        except ZeroDivisionError:
+            if a == 0 or a != a:
+                return math.nan
+            return math.copysign(math.inf, a) * math.copysign(1.0, b)
+    if _kind(a) == "duration" and _kind(b) == "number":
+        divisor = _plain_number(b)
+        if math.isfinite(divisor) and divisor != 0:
+            return temporal.divide(temporal.as_duration(a), divisor)
+    raise _mismatch("/", a, b)
+
+
+def _modulo(a: Any, b: Any) -> Any:
+    if not _numbers(a, b):
+        raise _mismatch("%", a, b)
+    a, b = _plain_number(a), _plain_number(b)
+    if isinstance(a, int) and isinstance(b, int):
+        if b == 0:
+            raise _OperandError(f"can't take the remainder of the integer {a} divided by 0; for "
+                                "NaN, divide a float, as in toFloat(x) % 0")
+        return _truncated(a, b)[1]
+    try:
+        return math.fmod(a, b)
+    except ValueError:  # a division by 0, or of an infinity
+        return math.nan
+
+
+def _power(a: Any, b: Any) -> float:
+    if not _numbers(a, b):
+        raise _mismatch("^", a, b)
+    x, y = float(a), float(b)
+    odd = y.is_integer() and y % 2 == 1
+    try:
+        return math.pow(x, y)
+    except OverflowError:
+        return -math.inf if x < 0 and odd else math.inf
+    except ValueError:
+        if x == 0:  # 0 to a negative power
+            return -math.inf if math.copysign(1.0, x) < 0 and odd else math.inf
+        return math.nan  # a negative number to a fraction
+
+
+_ARITHMETIC = {"+": _plus, "-": _minus, "*": _times, "/": _divide, "%": _modulo, "^": _power}
+
+
+def _negate(value: Any) -> Any:
+    kind = _kind(value)
+    if kind == "number":
+        value = _plain_number(value)
+        return _fits(-value, f"-({value})") if isinstance(value, int) else -value
+    if kind == "duration":
+        return temporal.negate(temporal.as_duration(value))
+    raise _OperandError(f"unary - takes a number or a duration, not {_describe(value)}")
+
+
+def _positive(value: Any) -> Any:
+    kind = _kind(value)
+    if kind == "number":
+        return _plain_number(value)
+    if kind == "duration":
+        return temporal.as_duration(value)
+    raise _OperandError(f"unary + takes a number or a duration, not {_describe(value)}")
+
+
+_UNARY = {"-": _negate, "+": _positive}
+
+
+def _arith_hint(expr: Arith, a: Any, b: Any) -> str:
+    """How to write what an arithmetic operator that can't take `a` and `b` may have meant, for
+    the end of its message (or `""`)."""
+    ka, kb = _kind(a), _kind(b)
+    dated = [k in temporal.NAMES and k != "duration" for k in (ka, kb)]
+    timed = [k in temporal.NAMES for k in (ka, kb)]
+    op = expr.op
+    if op == "-" and all(dated):
+        return (f"; for the duration from one to the other, write duration.between("
+                f"{_written(expr.right) or 'earlier'}, {_written(expr.left) or 'later'})")
+    if op == "+" and all(dated):
+        return "; add a duration to a date or time, as in d + duration({days: 1})"
+    if timed[0] and kb == "number" and op in "+-" or timed[1] and ka == "number" and op == "+":
+        number = _plain_number(b if kb == "number" else a)
+        return (f"; a number has no unit, so {'add' if op == '+' else 'subtract'} a duration, "
+                f"as in duration({{days: {number!r}}})")
+    if op != "+":
+        for value, side, other in ((a, expr.left, kb), (b, expr.right, ka)):
+            if isinstance(value, str) and other == "number" and _parse_float(value) is not None:
+                text = _written(side) or "x"
+                return (f"; to read the string as a number, write toInteger({text}) or "
+                        f"toFloat({text})")
+    return ""
 
 class _ArgumentError(Exception):
     """A function argument of the wrong type or value. The message follows the function's name,
@@ -2988,8 +3320,8 @@ def _native(expr: Expr, kinds: dict[str, str], index: dict[str, int],
     `IS NULL` and `exists()` on a property or variable, comparisons of two IDs (`id(a) <
     id(b)`, or `a = b` for two variables of the same kind), `STARTS WITH`, `ENDS WITH` and
     `CONTAINS` on properties, IDs and constants, and `AND` and `OR` of native forms. A constant
-    is a literal or parameter whose value is exactly `None`, a `bool`, an `int`, a `float` or a
-    `str`, so that Rust reads it as Python does.
+    is a literal or parameter, or arithmetic of them, whose value is exactly `None`, a `bool`,
+    an `int`, a `float` or a `str`, so that Rust reads it as Python does.
     """
 
     def single(e: Expr) -> Optional[int]:
@@ -3007,9 +3339,12 @@ def _native(expr: Expr, kinds: dict[str, str], index: dict[str, int],
         return None
 
     def constant(e: Expr) -> tuple[bool, Any]:
-        # `(True, value)` for a literal or parameter scalar
-        if isinstance(e, (Literal, Param)):
-            value = evaluator.compile(e)({})
+        # `(True, value)` for a literal or parameter scalar, or arithmetic of them
+        if isinstance(e, (Literal, Param)) or isinstance(e, (Unary, Arith)) and _constant(e):
+            try:
+                value = evaluator.compile(e)({})
+            except ValueError:  # as 1 / 0, raised by the row that reaches it
+                return False, None
             if value is None or type(value) in _SCALARS:
                 return True, value
         return False, None
@@ -3733,7 +4068,8 @@ def _column_kind(expr: Expr, variables: dict[str, str]) -> str:
     for `v.key`, `"nodes"` for a list of nodes, `"integer"`, `"float"`, `"string"`,
     `"boolean"` or `"strings"` (a list of strings), or a temporal kind (`"date"`, `"duration"`
     and the rest, as `temporal.kind()` names them), when the expression can only give those (or
-    `null`), and `"value"` for anything else. (`"relationships"`, the kind of a
+    `null`), `"average"` for an `avg()` of values of no known kind (a float, unless they are
+    durations), and `"value"` for anything else. (`"relationships"`, the kind of a
     variable-length relationship, is any list of relationships, as from `collect(r)`.)"""
     if isinstance(expr, Var):
         return variables[expr.name]
@@ -3741,6 +4077,10 @@ def _column_kind(expr: Expr, variables: dict[str, str]) -> str:
         return "property"
     if isinstance(expr, (Compare, BoolOp, Not, IsNull, HasLabels)):
         return "boolean"
+    if isinstance(expr, Literal):
+        return next((kind for t, kind in ((bool, "boolean"), (int, "integer"), (float, "float"),
+                                          (str, "string")) if isinstance(expr.value, t)),
+                    "value")
     if isinstance(expr, Subquery):
         if expr.form != "collect":
             return "integer" if expr.form == "count" else "boolean"
@@ -3753,19 +4093,58 @@ def _column_kind(expr: Expr, variables: dict[str, str]) -> str:
         if name in ("head", "last") and len(expr.args) == 1:
             return _ITEM_KINDS.get(_column_kind(expr.args[0], variables), "value")
         return _CALL_KINDS.get(name, "value")
+    if isinstance(expr, Case):
+        results = [then for _, then in expr.whens]
+        results += [] if expr.default is None else [expr.default]
+        return _merge_kinds([_column_kind(e, variables) for e in results])
+    if isinstance(expr, Unary):
+        kind = _column_kind(expr.operand, variables)
+        return kind if kind in ("integer", "float", "duration") else "value"
+    if isinstance(expr, Arith):
+        return _arith_kind(expr.op, _column_kind(expr.left, variables),
+                           _column_kind(expr.right, variables))
     if isinstance(expr, Aggregate):
-        if expr.name in ("count", "avg", "stdev", "stdevp", "percentilecont"):
+        if expr.name in ("count", "stdev", "stdevp", "percentilecont"):
             return "integer" if expr.name == "count" else "float"
         inner = _column_kind(expr.arg, variables)
+        if expr.name == "avg":
+            # (of durations, a duration; of values that may be either, "average", which is a
+            # float column unless the values are durations)
+            return "float" if inner in ("integer", "float") else (
+                "duration" if inner == "duration" else "average")
         if expr.name == "percentiledisc":
             return inner if inner in ("integer", "float") else "value"
         if expr.name == "collect":
             return {"node": "nodes", "relationship": "relationships",
                     "string": "strings"}.get(inner, "value")
         if expr.name == "sum":
-            return "integer" if inner == "integer" else "value"
+            return inner if inner in ("integer", "duration") else "value"
         return inner if inner in ("node", "relationship", "integer", "string", "boolean") else (
             "value")
+    return "value"
+
+
+def _arith_kind(op: str, left: str, right: str) -> str:
+    """The kind of `left op right`, of operands of the kinds `left` and `right` (see
+    `_column_kind()`), when the operator can only give one."""
+    kinds = {left, right}
+    if op == "^":
+        return "float"
+    if kinds <= {"integer", "float"}:
+        return "integer" if kinds == {"integer"} else "float"
+    if op == "+" and "string" in kinds and kinds <= {"string", "integer", "float", "boolean",
+                                                     *temporal.NAMES}:
+        return "string"
+    if op in "+-" and kinds == {"duration"}:
+        return "duration"
+    if right == "duration" and left in temporal.NAMES and op in "+-":
+        return left  # a date or time moved by a duration
+    if left == "duration" and right in temporal.NAMES and op == "+":
+        return right
+    numeric = {"integer", "float"}
+    if (left == "duration" and right in numeric and op in "*/"
+            or right == "duration" and left in numeric and op == "*"):
+        return "duration"
     return "value"
 
 
@@ -4279,8 +4658,9 @@ class Projection:
         `null`s are skipped, and `DISTINCT` keeps the first of each set of equal values (as
         `RETURN DISTINCT` compares them). `count()` counts the values, `collect()` lists them
         in row order, `sum()` adds numbers (giving 0 for none, and an integer for integers),
-        `avg()` is their mean as a float, and `min()` and `max()` take the first of the
-        smallest or largest values in `ORDER BY`'s order (see `sort_key()`). `stDev()` and
+        `avg()` is their mean as a float, both take durations instead (adding and dividing them
+        as `+` and `/` do), and `min()` and `max()` take the first of the smallest or largest
+        values in `ORDER BY`'s order (see `sort_key()`). `stDev()` and
         `stDevP()` are the standard deviation of a sample (dividing by n - 1) and of a whole
         population (dividing by n), as floats, and 0.0 for fewer than two values or one.
         `percentileCont()` interpolates between the two values nearest the percentile, as a
@@ -4305,11 +4685,23 @@ class Projection:
             keys = [sort_key(v) for v in values]
             best = (min if name == "min" else max)(range(len(values)), key=keys.__getitem__)
             return values[best]
+        written = _AGGREGATE_WRITTEN[name]
+        what = "numbers or durations" if name in ("sum", "avg") else "numbers"
+        if name in ("sum", "avg") and any(_kind(v) == "duration" for v in values):
+            for value in values:
+                if _kind(value) == "number":
+                    self.matcher.evaluator._fail(
+                        aggregate.pos, f"{written}() takes numbers or durations, not a mix of "
+                                       f"them, as {_describe(value)} beside a duration")
+                if _kind(value) != "duration":
+                    self.matcher.evaluator._fail(
+                        aggregate.pos, f"{written}() needs {what}, not {_describe(value)}")
+            total = functools.reduce(temporal.add_durations, map(temporal.as_duration, values))
+            return total if name == "sum" else temporal.divide(total, len(values))
         for value in values:
             if _kind(value) != "number":
                 self.matcher.evaluator._fail(
-                    aggregate.pos, f"{_AGGREGATE_WRITTEN[name]}() needs numbers, not "
-                                   f"{_describe(value)}")
+                    aggregate.pos, f"{written}() needs {what}, not {_describe(value)}")
         # as Python numbers, so that numpy integers neither wrap around nor overflow
         values = [int(v) if isinstance(v, numbers.Integral) else float(v) for v in values]
         if name == "sum":
