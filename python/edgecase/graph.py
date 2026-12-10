@@ -29,6 +29,7 @@ from edgecase.cypher import (
 from edgecase.errors import (
     CypherSchemaError,
     CypherSchemaWarning,
+    CypherScopeWarning,
     CypherTypeWarning,
     EdgeNotFoundError,
     NodeNotFoundError,
@@ -34732,7 +34733,8 @@ class Graph:
         """Parse `query` and make its matcher (see `make_matcher()`), after checking the
         arguments the query methods share. Then check the labels, types and properties it
         names against the graph: each one the graph doesn't have is a `CypherSchemaWarning`,
-        or with `strict`, all of them make one `CypherSchemaError`."""
+        or with `strict`, all of them make one `CypherSchemaError`. Each of its notes (see
+        `Query`) is a `CypherScopeWarning`."""
         if not isinstance(query, str):
             raise TypeError(f"query= must be a string of Cypher; got {type(query).__name__}")
         if params is not None and not isinstance(params, Mapping):
@@ -34763,6 +34765,10 @@ class Graph:
         for line, column, message in problems:
             # stacklevel 3 points at the caller of the query method
             warnings.warn(CypherSchemaWarning(message, line, column), stacklevel=3)
+        for pos, message in parsed.notes:
+            line, column = line_column(query, pos)
+            message = f"Cypher: {message} (line {line}, column {column})"
+            warnings.warn(CypherScopeWarning(message, line, column), stacklevel=3)
         return parsed, matcher
 
     @staticmethod
@@ -34834,15 +34840,28 @@ class Graph:
         matches instead, use `select_match()`, and to count them, `count_matches()`.
 
         The query is one or more `MATCH` clauses, each with an optional `WHERE`, and then an
-        optional `RETURN`. `WITH` and `UNWIND` can split it into parts, each of which runs on
-        the rows of the one before, and `UNION` can join several such queries into one table:
+        optional `RETURN`. `WITH`, `UNWIND` and `CALL` can split it into parts, each of which
+        runs on the rows of the one before, and `UNION` can join several such queries into one
+        table:
 
         - **Patterns:** nodes such as `(p:Person {born: 1964})` and relationships such as
-          `-[r:ACTED_IN]->`, `<-[:KNOWS]-` or `--`. Several patterns can be listed with commas,
-          and they share variables.
+          `-[r:ACTED_IN]->`, `<-[:KNOWS]-`, or `--` and `<-->` for either direction. Several
+          patterns can be listed with commas, and they share variables. A property's value can
+          be any expression, which may read other variables, as in `-[s {since: r.since}]->`.
+        - **Label expressions:** `(n:Person|Movie)` matches a node with either label,
+          `(n:Person&Director)` (or `(n:Person:Director)`) one with both, `(n:!Movie)` one
+          without `Movie`, and `(n:%)` one with any label, and parentheses group them, as in
+          `(n:(Person|Movie)&!Director)`. Relationship types take them too
+          (`-[:ACTED_IN|DIRECTED]->`, `-[:!KNOWS]->`), and so do label tests in `WHERE`
+          (`WHERE n:Person|Movie`).
         - **Variable-length relationships:** `-[:KNOWS*1..3]->` follows one to three `KNOWS`
           relationships in a row. `*2` means exactly two, `*` one or more, `*..3` up to three,
           and `*0..` allows zero, which makes both ends the same node.
+        - **Quantified paths:** `(a) (()-[:KNOWS]->()){1,3} (b)` repeats a relationship one to
+          three times, as `-[:KNOWS*1..3]->` does, and so does `-[:KNOWS]->{1,3}`. `+` means
+          one or more, `*` zero or more, `{2}` exactly two, `{2,}` two or more and `{,3}` up
+          to three. A path in parentheses without a quantifier can have a `WHERE` of its own,
+          as in `MATCH ((a)-[r]->(b) WHERE r.since > 2000)`.
         - **Path variables:** `p = (a)-[:KNOWS*]->(b)-->(c)` names the whole path a pattern
           matched, from its first node to its last.
         - **Shortest paths:** `shortestPath((a)-[*]-(b))` matches one shortest path between
@@ -34867,6 +34886,10 @@ class Graph:
           else after the expression as written. `RETURN *` returns every named variable, and
           can be followed by more columns (`RETURN *, p.name AS name`). `RETURN DISTINCT` drops
           repeated rows.
+        - **Map projections:** `p {.name, .born}` is a map of those properties of `p` (a node,
+          a relationship or a map), `p {.*}` a map of all of them, and other keys add any
+          value, as in `p {.name, movies: count(m)}`, or a variable under its own name
+          (`p {.name, age}`).
         - **Functions:** for nodes and relationships, `id()`, `labels()`, `type()`,
           `properties()` and `keys()` (all the properties as a map, and their names),
           `startNode()` and `endNode()`; for paths and lists, `length()` (the number of
@@ -34935,13 +34958,30 @@ class Graph:
           with more than one actor, and `WITH p ORDER BY p.born LIMIT 3` the three oldest
           people, for the rest of the query to go on from. Each expression that isn't a
           variable needs a name (`WITH p.name AS name`), and the next part sees only the
-          columns `WITH` lists (`WITH *` lists every named variable).
+          columns `WITH` lists (`WITH *` lists every named variable). A query can also start
+          with `WITH` or `RETURN`, as in `WITH 1999 AS year MATCH (m {released: year})` or
+          `RETURN 1 + 2 AS three`.
         - **`UNWIND`:** `UNWIND [1, 2, 3] AS x` makes a row for each item of a list, with `x`
           the item, and like `WITH *`, ends a part of the query and passes on every variable.
           It can start a query, as in
           `UNWIND $names AS name MATCH (p:Person) WHERE p.name = name`, or follow a `MATCH` or
           `WITH`, so `MATCH (p:Person) WITH collect(p) AS people UNWIND people AS q` gives the
           people back as rows.
+        - **`CALL { }`:** `CALL (p) { MATCH (p)-[:ACTED_IN]->(m) RETURN m }` runs a query for
+          each row, which reads the variables in parentheses (`(*)` for all of them, `()` for
+          none), and makes a row for each of its rows, with the columns of its `RETURN` as new
+          variables. A `WITH` that starts the braces imports the variables it lists instead,
+          as in `CALL { WITH p MATCH ... }`. `OPTIONAL CALL` keeps a row that the query in the
+          braces has no rows for, with its columns `null`, and that query can be a `UNION`.
+          Like `UNWIND`, `CALL` can start a query or follow a `MATCH` or `WITH`.
+        - **Procedures:** `CALL db.schema.visualization()` describes the graph's schema, as
+          Neo4j does: one row, with `nodes`, a map `{name: label}` for each node label, and
+          `relationships`, a map `{start: label, type: type, end: label}` for each
+          relationship type and the labels of the nodes it joins. On its own, it returns both
+          columns; in a larger query, `YIELD` names the ones it uses (and can rename them with
+          `AS`, and filter with `WHERE`), as in
+          `CALL db.schema.visualization() YIELD nodes RETURN size(nodes)`. No other procedure
+          is supported.
         - **`UNION`:** joins queries, each with its own clauses and variables, into one table,
           so `MATCH (p:Person) RETURN p.name AS name UNION MATCH (m:Movie) RETURN m.title AS
           name` lists people and movies in one column. `UNION` drops repeated rows and
@@ -34955,9 +34995,10 @@ class Graph:
           `EXISTS { ... }` tells whether there are any, and
           `COLLECT { MATCH (p)-->(m) RETURN m.title }` lists the values of a column, one for each
           row. The braces hold patterns with an optional `WHERE`, as in
-          `COUNT { (p)-->(m) WHERE m.released > 2000 }`, or a query that starts with `MATCH`
-          or `UNWIND`, which may go on with `OPTIONAL MATCH`, `WITH` and `RETURN`, and end without a
-          `RETURN` (but for `COLLECT`, whose `RETURN` has one column). They can go anywhere an
+          `COUNT { (p)-->(m) WHERE m.released > 2000 }`, or a query that starts with `MATCH`,
+          `UNWIND`, `WITH`, `RETURN` or `CALL`, which may go on with `OPTIONAL MATCH`, `WITH`
+          and `RETURN`, and end without a `RETURN` (but for `COLLECT`, whose `RETURN` has one
+          column). They can go anywhere an
           expression can: in `WHERE`, `RETURN`, `WITH`, `ORDER BY`, or inside each other, and
           the query in them can be a `UNION`.
 
@@ -34984,6 +35025,12 @@ class Graph:
           pattern runs, and the relationship's types and properties apply to every edge on it.
           In `WHERE`, `size(r)` is the number of edges, but a path has no properties of its
           own. Without an upper bound, the number of paths can grow very fast on dense graphs.
+        - **Quantified paths:** a quantified path pattern is supported for one relationship
+          between two anonymous nodes, as in `(()-[r:KNOWS]->()){1,3}`, without a `WHERE`
+          inside, and it's the same as a variable-length relationship: `r` holds the list of
+          edges, which follow the rules above. With `*` or `{0,}`, it can match a path of no
+          relationships. A path in parentheses without a quantifier is a whole pattern of its
+          own, and its `WHERE` joins that of its clause.
         - **Path variables:** a path lists its nodes and its edges in the order the pattern
           runs, and a node appears again each time the path comes back to it. In `WHERE`, a
           path has no properties; use `length(p)`, `nodes(p)` and `relationships(p)`.
@@ -35002,6 +35049,10 @@ class Graph:
         - **Undirected graphs:** every relationship matches in either direction, so `-->`,
           `<--` and `--` mean the same, and an edge between `a` and `b` matches `(x)--(y)`
           twice: once with `x = a` and once with `x = b`.
+        - **Label expressions:** `:A:B` means `:A&B`. A node without labels matches `:!A` but
+          not `:%`. A relationship has one type, so `-[:A&B]->` matches nothing, `-[:%]->`
+          matches every relationship with a type, and `-[:A:B]->` raises an error that points
+          to `:A|B`. `from_cypher()` takes only plain labels and one type in `CREATE`.
         - **`null`:** a comparison with a missing property or a `null` variable is `null`, and
           `WHERE` keeps a row only when its condition is `true`. A later pattern that uses a
           variable that `OPTIONAL MATCH` left `null` matches nothing. Values of different types
@@ -35070,6 +35121,11 @@ class Graph:
           `stDevP()` of fewer than two values are 0. Grouping keys and `DISTINCT` compare values
           as `RETURN DISTINCT` does, where `1` and `1.0` are the same value and so are any two
           NaNs.
+        - **Map projections:** `.key` reads a property as `p.key` does, so a missing one is
+          `null`, and `.*` gives the properties as `properties()` does. Of two keys of the same
+          name, the later one wins, and a `null` subject gives `null`. Beside an aggregation,
+          as in `m {.title, actors: count(p)}`, the subject (and any variable in the
+          projection outside the aggregation) is a grouping key, as in Neo4j.
         - **`WITH`:** the next part runs once for each row of `WITH`, with its columns bound,
           so `WITH m MATCH (m)<--(q)` extends each movie with its neighbors, and a row that the
           next part can't extend is dropped (but kept by `OPTIONAL MATCH`). A column that holds
@@ -35098,6 +35154,22 @@ class Graph:
           `collect(m)`, `nodes(p)` or a `WITH` column of one of those, the variable of
           `UNWIND` or a comprehension over it is a node or relationship too, and can be used in
           patterns, as in `UNWIND nodes(p) AS n MATCH (n)-->(o)`.
+        - **`CALL { }`:** the query in the braces sees only the variables it imports. Any
+          other name in it is a new variable, even one that the query around it has, as in
+          Neo4j, so `MATCH (p) CALL { MATCH (p)-->(m) RETURN m }` finds every node's neighbors
+          for each `p`; such a subquery warns (see the Warns section). A row that the
+          subquery has no rows for is dropped (but kept by `OPTIONAL CALL`), and an
+          aggregation inside it folds the rows for one row outside. It runs once for each
+          different set of values it imports. A node or relationship it returns can be used
+          in the patterns after it. Its columns can't have the names of variables around it,
+          and it can't end the query, have a `WHERE` (`WITH * WHERE ...` filters its rows) or
+          run `IN TRANSACTIONS`, which only writes do.
+        - **Procedures:** for `db.schema.visualization()`, a node label counts when some node
+          has it, and a relationship type for each pair of labels of the nodes it joins (every
+          pair, for nodes with several labels), so an edge without a type, or one at a node
+          without labels, adds nothing. The maps are sorted by label, and by type and then
+          labels, and in an undirected graph, `start` is the label first in alphabetical
+          order, as in `get_schema()`. Procedure names ignore case.
         - **`UNION`:** the table has the rows of each query in turn, with the columns in the
           order of the first query. `UNION` keeps the first of each set of equal rows,
           comparing values as `RETURN DISTINCT` does, but where the queries give a column
@@ -35128,7 +35200,8 @@ class Graph:
         `RETURN DISTINCT` keeps each row at the place of its first match, and an aggregation
         puts each group at the place of its first row. After `WITH`, the rows follow the
         order of the rows of `WITH`, and for each of those, the IDs of the variables that the
-        part adds; after `UNWIND`, the order of the rows before it, and then of the items.
+        part adds; after `UNWIND`, the order of the rows before it, and then of the items, and
+        after `CALL`, the order of the rows before it, and then of the rows of the call.
         With `UNION`, each query's rows are in this order, one query after another.
 
         Parameters
@@ -35198,10 +35271,14 @@ class Graph:
             `duration.between()`, is a struct with the fields `months`, `days`, `seconds` and
             `nanoseconds`, while a `timedelta` attribute is `Duration`. `timestamp()` is
             `Int64`. Maps, such as those of `properties()` and map literals, make a struct
-            column with a field for every key of any row (`null` where a row lacks it).
-            Slices and comprehensions are lists, `any()`, `all()`, `none()` and `single()`
-            `Boolean`, and subscripts, `reduce()` and the variable of `UNWIND` have the type of
-            their values, with nodes and relationships shown as above. Variables that
+            column with a field for every key of any row (`null` where a row lacks it), and so
+            do map projections. The columns of `db.schema.visualization()` are lists of
+            structs, `nodes` of `List(Struct({'name': String}))` and `relationships` of
+            `List(Struct({'start': String, 'type': String, 'end': String}))`, and those of
+            `CALL { }` have the types they have in its `RETURN`. Slices and comprehensions are
+            lists, `any()`, `all()`, `none()` and `single()` `Boolean`, and subscripts,
+            `reduce()` and the variable of `UNWIND` have the type of their values, with nodes
+            and relationships shown as above. Variables that
             `OPTIONAL MATCH` found nothing for are `null`. A query without matches gives an
             empty table with the same columns.
 
@@ -35231,8 +35308,17 @@ class Graph:
             or relationship, if an aggregating function is inside a comprehension, a list
             predicate or `reduce()`, if `any()`, `all()`, `none()` or `single()` has no
             `WHERE`, if a pattern comprehension has no `|`, if `UNWIND` has a `WHERE`, defines a
-            variable that's already defined or ends the query, or if `limit=` isn't a
-            non-negative integer.
+            variable that's already defined or ends the query, if a `CALL { }` imports a
+            variable that isn't defined (or one twice), has no `RETURN`, returns a column with
+            the name of a variable around it, ends the query, has a `WHERE` or runs
+            `IN TRANSACTIONS`, if `CALL` names a procedure other than
+            `db.schema.visualization()`, gives it arguments or yields a column it doesn't have,
+            or has no `YIELD` (or `YIELD *`) in a larger query, if a quantified path pattern
+            holds more than one relationship, a named node, a `WHERE` or a variable-length
+            relationship, if a quantifier's least count is more than its most, if a parameter
+            stands for all the properties of a pattern (`(n $props)`), if a map projection is
+            of a value that isn't a node, relationship or map, if a relationship has two types
+            (`-[:A:B]->`), or if `limit=` isn't a non-negative integer.
         CypherSchemaError
             With `strict=True`, if the query names a label, relationship type or property that
             the graph doesn't have (see the Warns section). It's a `ValueError` too.
@@ -35260,6 +35346,12 @@ class Graph:
             the line and column of the first one and how to compare the two, such as reading
             the string with `date()`. `strict=True` doesn't make it an error, since it depends
             on the values the query meets.
+        CypherScopeWarning
+            Once for each `CALL { }` that names a variable of the query around it without
+            importing it, as in `MATCH (p) CALL { MATCH (p)-->(m) RETURN m }`, where `p` inside
+            is a new variable. The warning gives the line and column of the `CALL` and the
+            scope that imports them, as in `CALL (p) { ... }`. `strict=True` doesn't make it an
+            error, since the query is valid Cypher.
 
         See Also
         --------
@@ -35540,6 +35632,48 @@ class Graph:
         )
         ```
 
+        `CALL { }` runs a query for each row, with the variables it imports. Here, each actor's
+        latest movie, the first row of their movies sorted newest first:
+
+        ```{python}
+        graph.match(
+            "MATCH (p:Person) CALL (p) { "
+            "MATCH (p)-[:ACTED_IN]->(m) RETURN m ORDER BY m.released DESC LIMIT 1 "
+            "} RETURN p.name AS name, m.title AS latest"
+        )
+        ```
+
+        A map projection picks properties of a node and adds keys of its own, which make a
+        struct column. Here, each movie with its title and its cast:
+
+        ```{python}
+        graph.match(
+            "MATCH (m:Movie) RETURN m {.title, "
+            "cast: COLLECT { MATCH (p)-[:ACTED_IN]->(m) RETURN p.name }} AS movie"
+        ).unnest("movie")
+        ```
+
+        A quantified path repeats a relationship, here two to four times, and a label
+        expression matches either type. Here, the people two to four credits away from
+        Carrie-Anne Moss:
+
+        ```{python}
+        graph.match(
+            "MATCH (:Person {name: 'Carrie-Anne Moss'}) "
+            "(()-[:ACTED_IN|DIRECTED]-()){2,4} (b:Person) RETURN DISTINCT b.name"
+        )
+        ```
+
+        `CALL db.schema.visualization()` describes the schema, as lists of maps that `UNWIND`
+        turns into rows. Here, the relationship types and the labels they join:
+
+        ```{python}
+        graph.match(
+            "CALL db.schema.visualization() YIELD relationships "
+            "UNWIND relationships AS r RETURN r.start, r.type, r.end"
+        )
+        ```
+
         A label, relationship type or property that the graph doesn't have isn't an error in
         Cypher, so a misspelled one quietly matches nothing. The query warns about each one
         with a `CypherSchemaWarning`, and `strict=True` makes them an error instead, which
@@ -35756,6 +35890,9 @@ class Graph:
         CypherTypeWarning
             If the query compared a date or time with a string, or with a date or time of
             another type, which is never true, as for `match()`.
+        CypherScopeWarning
+            Once for each `CALL { }` that names a variable of the query around it without
+            importing it, which makes it a new variable there, as for `match()`.
 
         See Also
         --------
@@ -36022,6 +36159,9 @@ class Graph:
         CypherTypeWarning
             If the query compared a date or time with a string, or with a date or time of
             another type, which is never true, as for `match()`.
+        CypherScopeWarning
+            Once for each `CALL { }` that names a variable of the query around it without
+            importing it, which makes it a new variable there, as for `match()`.
 
         See Also
         --------
