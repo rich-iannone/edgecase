@@ -288,7 +288,8 @@ class TestSchemaVisualization:
 
     @pytest.mark.parametrize("text, message", [
         ("CALL db.labels()", r"the procedure db.labels\(\) isn't supported; CALL only runs "
-                             r"db.schema.visualization\(\); for the same rows, write MATCH"),
+                             r"db.schema.visualization\(\) or db.index.vector.queryNodes\(\); "
+                             r"for the same rows, write MATCH"),
         ("CALL apoc.meta.schema()", r"apoc.meta.schema\(\) is an APOC procedure"),
         ("CALL db.schema.visualization(1)", r"takes no arguments"),
         ("CALL db.schema.visualization() YIELD nope RETURN nope",
