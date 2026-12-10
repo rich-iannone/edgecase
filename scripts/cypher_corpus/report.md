@@ -9,11 +9,11 @@ Written by `python scripts/cypher_corpus.py report`; see the script's docstring.
 
 | | queries | share |
 |---|--:|--:|
-| run | 36,159 | 95.5% |
-| blocked by missing features | 1,215 | 3.2% |
+| run | 37,202 | 98.3% |
+| blocked by missing features | 171 | 0.5% |
 | need a feature left out on purpose | 66 | 0.2% |
 | not Cypher | 401 | 1.1% |
-| fail with no feature found | 6 | 0.0% |
+| fail with no feature found | 7 | 0.0% |
 
 A query that needs a feature left out on purpose, or that isn't Cypher, is counted there even if it lacks other features as well.
 
@@ -21,14 +21,14 @@ By source (a query in several sources counts in each):
 
 | source | queries | run | blocked | left out | other |
 |---|--:|--:|--:|--:|--:|
-| synthetic, by language models | 19,078 | 97.7% | 2.0% | 0.3% | 0.0% |
-| functional, by templates | 14,788 | 91.9% | 5.4% | 0.0% | 2.7% |
-| text2cypher 2023 | 2,672 | 99.6% | 0.4% | 0.0% | 0.0% |
-| crowdsourced | 396 | 97.0% | 3.0% | 0.0% | 0.0% |
+| synthetic, by language models | 19,078 | 98.9% | 0.8% | 0.3% | 0.0% |
+| functional, by templates | 14,788 | 97.3% | 0.0% | 0.0% | 2.7% |
+| text2cypher 2023 | 2,672 | 99.7% | 0.3% | 0.0% | 0.0% |
+| crowdsourced | 396 | 99.7% | 0.3% | 0.0% | 0.0% |
 | Cy-Spider | 376 | 100.0% | 0.0% | 0.0% | 0.0% |
-| other Hugging Face sets | 264 | 98.1% | 1.9% | 0.0% | 0.0% |
-| RAG evaluation | 263 | 99.6% | 0.4% | 0.0% | 0.0% |
-| other | 24 | 0.0% | 29.2% | 70.8% | 0.0% |
+| other Hugging Face sets | 264 | 99.2% | 0.8% | 0.0% | 0.0% |
+| RAG evaluation | 263 | 100.0% | 0.0% | 0.0% | 0.0% |
+| other | 24 | 8.3% | 20.8% | 70.8% | 0.0% |
 
 ## The order
 
@@ -36,42 +36,16 @@ Each feature in turn is the one that lets the most more blocked queries run, giv
 
 | # | feature | unblocks | run | used by |
 |--:|---|--:|--:|--:|
-| 1 | pattern properties that aren't literals or parameters (`(n {born: x})`) | 121 | 95.9% | 126 |
-| 2 | `UNWIND` | 82 | 96.1% | 91 |
-| 3 | list and map subscripts (`list[0]`, `n['key']`) | 51 | 96.2% | 855 |
-| 4 | `any()` | 816 | 98.4% | 817 |
-| 5 | pattern comprehensions (`[(a)-->(b) | b.name]`) | 31 | 98.4% | 31 |
-| 6 | `all()` | 22 | 98.5% | 22 |
-| 7 | relationships with both arrowheads (`<-[r]->`, the same as `-[r]-`) | 21 | 98.6% | 21 |
-| 8 | list slices (`list[1..3]`) | 19 | 98.6% | 21 |
-| 9 | list comprehensions (`[x IN list WHERE ... | ...]`) | 20 | 98.7% | 21 |
-| 10 | `CALL { }` subqueries | 12 | 98.7% | 12 |
-| 11 | `reduce()` | 8 | 98.7% | 9 |
-| 12 | a query that starts with `WITH` or `RETURN` | 6 | 98.7% | 6 |
-| 13 | map projections (`n {.name, .born}`) | 2 | 98.7% | 2 |
-| 14 | label expressions with `&`, `!`, `%` or parentheses | 2 | 98.7% | 2 |
-| 15 | `CALL db.schema.visualization()` | 1 | 98.7% | 1 |
-| 16 | parenthesized and quantified path patterns (`((a)-->(b)){1,3}`) | 1 | 98.8% | 1 |
+| 1 | pattern properties that aren't literals or parameters (`(n {born: x})`) | 126 | 98.6% | 126 |
+| 2 | relationships with both arrowheads (`<-[r]->`, the same as `-[r]-`) | 21 | 98.7% | 21 |
+| 3 | `CALL { }` subqueries | 12 | 98.7% | 12 |
+| 4 | a query that starts with `WITH` or `RETURN` | 6 | 98.7% | 6 |
+| 5 | map projections (`n {.name, .born}`) | 2 | 98.7% | 2 |
+| 6 | label expressions with `&`, `!`, `%` or parentheses | 2 | 98.7% | 2 |
+| 7 | `CALL db.schema.visualization()` | 1 | 98.7% | 1 |
+| 8 | parenthesized and quantified path patterns (`((a)-->(b)){1,3}`) | 1 | 98.7% | 1 |
 
-One feature at a time misses those that are only used together: a query that needs two features is unblocked by neither alone. Of the blocked queries, 822 (67.7%) need more than one feature. The sets they need most often:
-
-| features | queries |
-|---|--:|
-| `any()`; list and map subscripts (`list[0]`, `n['key']`) | 797 |
-| a query that starts with `WITH` or `RETURN`; list and map subscripts (`list[0]`, `n['key']`) | 2 |
-| list comprehensions (`[x IN list WHERE ... | ...]`); list and map subscripts (`list[0]`, `n['key']`) | 2 |
-| list slices (`list[1..3]`); `UNWIND` | 2 |
-| list and map subscripts (`list[0]`, `n['key']`); pattern properties that aren't literals or parameters (`(n {born: x})`) | 2 |
-| list and map subscripts (`list[0]`, `n['key']`); pattern comprehensions (`[(a)-->(b) | b.name]`) | 2 |
-| list and map subscripts (`list[0]`, `n['key']`); `UNWIND` | 2 |
-| list comprehensions (`[x IN list WHERE ... | ...]`); list slices (`list[1..3]`) | 2 |
-| pattern comprehensions (`[(a)-->(b) | b.name]`); `UNWIND` | 1 |
-| list comprehensions (`[x IN list WHERE ... | ...]`); `UNWIND` | 1 |
-| `reduce()`; list comprehensions (`[x IN list WHERE ... | ...]`) | 1 |
-| pattern properties that aren't literals or parameters (`(n {born: x})`); `UNWIND` | 1 |
-| `any()`; pattern comprehensions (`[(a)-->(b) | b.name]`) | 1 |
-| `reduce()`; `UNWIND` | 1 |
-| `all()`; `UNWIND` | 1 |
+One feature at a time misses those that are only used together: a query that needs two features is unblocked by neither alone. Of the blocked queries, 0 (0.0%) need more than one feature.
 
 ## Left out on purpose, and not Cypher
 
@@ -89,8 +63,8 @@ The failing queries that use each:
   - pattern properties that aren't literals or parameters (`(n {born: x})`): 7
 - Error before the features (a failing query whose error comes before the end of the item, in `RETURN`, `WITH` or a call, that the first feature found is in): 0 queries.
 - Queries where the scanner got stuck somewhere: 0.
-- Unclassified (failing with no feature found): 6 queries, by error (with the query's names taken out):
+- Unclassified (failing with no feature found): 7 queries, by error (with the query's names taken out):
   - 2: ValueError: Cypher: can't divide the integer N by N; for Infinity or NaN, divide a float, as in toFloat(x) / N
   - 2: ValueError: Cypher: expected an expression, found '…'
+  - 2: ValueError: Cypher: the WHERE of WITH sees only the columns of WITH, and `…` isn't one; list it in the WITH to use it
   - 1: ValueError: Cypher: …() takes no argument, not N
-  - 1: ValueError: Cypher: the WHERE of WITH sees only the columns of WITH, and `…` isn't one; list it in the WITH to use it
