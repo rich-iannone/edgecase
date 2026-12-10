@@ -476,6 +476,59 @@ Queries only read the graph, since `match()` reads Cypher's read clauses only. T
 types as `Neo4jGraph` writes them (`"works for"` becomes `WORKS_FOR`), and `refresh_schema()` reads
 the schema again afterwards.
 
+## LlamaIndex
+
+LlamaIndex keeps a knowledge graph in a property graph store, which its `PropertyGraphIndex` adds
+to and its retrievers read.
+[`EdgeCaseGraphStore`](../reference/integrations.llamaindex.EdgeCaseGraphStore.qmd) is a property
+graph store over an EdgeCase graph, which stands in for LlamaIndex's `Neo4jPropertyGraphStore`
+without a database; it needs the `llamaindex` extra (`pip install edgecase[llamaindex]`, on Python
+3.11 or later). It reads each node as one of LlamaIndex's entity nodes, labeled with its `type`,
+and each edge as a relation of the type in its `rel` attribute. A retriever starts from some
+entities and gathers the relations around them, as `get_rel_map()` does:
+
+```{python}
+from edgecase.integrations.llamaindex import EdgeCaseGraphStore
+
+store = EdgeCaseGraphStore(carol)
+marley = store.get(ids=["Marley"])
+[f"{s.id} -> {r.label} -> {t.id}" for s, r, t in store.get_rel_map(marley, depth=2)]
+```
+
+LlamaIndex's `VectorContextRetriever` starts from the entities whose embeddings are nearest the
+question's, which the store finds with [`vector_search()`](../reference/Graph.vector_search.qmd)
+among the nodes' `embedding` vectors. Here the embeddings are made up, three numbers for each
+entity and for the question, and LlamaIndex's `MockEmbedding` stands in for the model that would
+embed the question:
+
+```{python}
+from llama_index.core import QueryBundle
+from llama_index.core.embeddings import MockEmbedding
+from llama_index.core.indices.property_graph import VectorContextRetriever
+
+carol.set_node_vectors(
+    "embedding", [[0.9, 0.1, 0.0], [0.6, 0.6, 0.2], [0.1, 0.8, 0.6], [0.1, 0.0, 1.0]]
+)
+retriever = VectorContextRetriever(
+    store, embed_model=MockEmbedding(embed_dim=3), similarity_top_k=1, include_text=False
+)
+found = retriever.retrieve(QueryBundle("Who is the ghost?", embedding=[0.0, 0.0, 1.0]))
+[(n.text, round(n.score, 3)) for n in found]
+```
+
+The store also answers Cypher queries with [`match()`](../reference/Graph.match.qmd), for
+LlamaIndex's `TextToCypherRetriever`, and gives the schema for its prompt as
+`Neo4jPropertyGraphStore` writes it.
+
+A `PropertyGraphIndex` given the store as `property_graph_store=` builds the graph from text: its
+extractors find the entities and relations in each chunk of a document, and the store adds each
+chunk as a node of the type `Chunk`, each entity as a node of its label's type with a `MENTIONS`
+edge from the chunk it was found in, and each relation as an edge, a step of the graph's
+[step log](step-log.qmd) for each batch. `PropertyGraphIndex.from_existing(store)` puts an index
+on a graph that's already built. LlamaIndex's extractors that call a language model run with
+`asyncio.run()`, which fails in a Jupyter notebook, where an event loop is already running;
+calling `nest_asyncio.apply()` first lets them run.
+
 ## Microsoft GraphRAG
 
 GraphRAG's indexer writes its knowledge graph as Parquet tables in an output directory: an
@@ -628,6 +681,7 @@ print(found.to_context())
 | Build a knowledge graph from extracted triples | `from_triples()` |
 | Read LangChain's `GraphDocument` objects | `from_graph_documents()` |
 | Run LangChain's graph chains on a graph | `EdgeCaseGraph` |
+| Run LlamaIndex's property graph retrievers on a graph | `EdgeCaseGraphStore` |
 | Read GraphRAG's output tables | `from_graphrag()` |
 | Write a graph as GraphRAG's tables | `to_graphrag()` |
 | Write a graph as text for a language model's prompt | `Graph.to_context()` |
