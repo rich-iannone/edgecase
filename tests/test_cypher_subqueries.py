@@ -333,10 +333,12 @@ class TestExists:
         assert names(g, text) == ["Ann"]
 
     @pytest.mark.parametrize("text, message", [
-        ("MATCH (a) RETURN COUNT { RETURN 1 }",
-         r"COUNT \{ \} holds a pattern, or a query that starts with MATCH or UNWIND, not 'RETURN'"),
+        ("MATCH (a) RETURN COUNT { ORDER BY a }",
+         r"COUNT \{ \} holds a pattern, or a query that starts with MATCH, UNWIND, WITH, RETURN "
+         r"or CALL, not 'ORDER'"),
         ("MATCH (a) RETURN EXISTS { a.x }",
-         r"EXISTS \{ \} holds a pattern, or a query that starts with MATCH or UNWIND, not 'a'"),
+         r"EXISTS \{ \} holds a pattern, or a query that starts with MATCH, UNWIND, WITH, "
+         r"RETURN or CALL, not 'a'"),
         ("MATCH (a) RETURN COUNT { CREATE (x) }", r"CREATE isn't supported"),
         ("MATCH (a) WHERE EXISTS { (a)-->(b) RETURN b } RETURN a",
          r"expected ',', WHERE or '\}' to close the subquery, found 'RETURN'; a subquery with "
