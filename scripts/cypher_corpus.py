@@ -101,20 +101,15 @@ def tokens(text: str) -> list[tuple[str, str, int]]:
 FEATURES = {
     "case_when_list": "several values in a `WHEN` of a simple `CASE` (`WHEN 1, 2 THEN`)",
     "case_when_comparison": "comparisons in a `WHEN` of a simple `CASE` (`WHEN > 1 THEN`)",
-    "call_subquery": "`CALL { }` subqueries",
-    "map_projection": "map projections (`n {.name, .born}`)",
     "concat_bars": "`||` concatenation",
     "type_predicate": "type predicates (`IS :: INTEGER`)",
-    "label_expression": "label expressions with `&`, `!`, `%` or parentheses",
-    "both_arrows": "relationships with both arrowheads (`<-[r]->`, the same as `-[r]-`)",
+    "label_is": "labels written with `IS` (`(n IS Person)`)",
     "pattern_where": "`WHERE` inside a node or relationship pattern",
-    "property_expression": "pattern properties that aren't literals or parameters "
-    "(`(n {born: x})`)",
-    "path_pattern": "parenthesized and quantified path patterns (`((a)-->(b)){1,3}`)",
+    "path_pattern": "path patterns in parentheses beyond one relationship between bare nodes "
+    "(`((a)-->(b)-->(c)){1,3}`), or beside other parts of the pattern without a quantifier",
     "path_selector": "path selectors (`SHORTEST 1`, `ANY`, `ALL SHORTEST`)",
     "shortest_fixed": "`shortestPath()` over a relationship that isn't variable-length",
     "shortest_expression": "`shortestPath()` in an expression",
-    "leading_projection": "a query that starts with `WITH` or `RETURN`",
     "several_statements": "several statements separated by `;`",
     "offset": "`OFFSET` (for `SKIP`)",
 }
@@ -132,6 +127,8 @@ NOT_CYPHER = {
     "invalid:double_equal": "`==` (Cypher writes `=`)",
     "invalid:escape": "an unknown string escape, such as `\\d` (Cypher writes `\\\\d`)",
     "invalid:rel_types": "a relationship with two types (`[:A:B]`)",
+    "invalid:pattern_parameter": "a parameter for the properties of a pattern that matches "
+    "(`MATCH (n $props)`)",
     "invalid:shortest_rels": "`shortestPath()` over more than one relationship",
     "invalid:skip_limit_variable": "a variable in `SKIP` or `LIMIT` (they take constants and "
     "parameters)",
@@ -198,6 +195,9 @@ SUPPORTED_FUNCTIONS = frozenset(
         "duration.inseconds",
     }
 )
+
+# the procedures EdgeCase's Cypher has, lower-cased
+SUPPORTED_PROCEDURES = frozenset({"db.schema.visualization"})
 
 # Neo4j's built-in functions, lower-cased -> as documented, to name each the same way however
 # it was written
@@ -325,6 +325,8 @@ class Scanner:
         self.i = 0
         self.features: dict[str, int] = {}
         self.stuck: list[int] = []
+        # in the patterns of CREATE or MERGE
+        self.writing = False
 
     # --- helpers --------------------------------------------------------------
 
@@ -455,7 +457,7 @@ class Scanner:
                     # COUNT { (a)-->(b) WHERE ... }
                     self.patterns()
                 else:
-                    self.clause(first, sub)
+                    self.clause()
             except _Stuck:
                 self.stuck.append(self.peek()[2])
                 start = self.i
@@ -464,15 +466,13 @@ class Scanner:
                     self.i += 1
             first = False
 
-    def clause(self, first: bool, sub: bool) -> None:
+    def clause(self) -> None:
         kind, text, pos = self.peek()
         word = self.word()
-        if first and word in ("WITH", "RETURN") and not sub:
-            self.found("leading_projection", pos)
         if word == "OPTIONAL":
             self.i += 1
             word = self.word()
-            if word != "MATCH":
+            if word not in ("MATCH", "CALL"):
                 raise _Stuck()
         if word == "MATCH":
             self.i += 1
@@ -499,7 +499,9 @@ class Scanner:
         elif word in ("CREATE", "MERGE"):
             self.found("writes", pos)
             self.i += 1
+            self.writing = True
             self.patterns()
+            self.writing = False
         elif word == "ON":
             # ON CREATE SET or ON MATCH SET, after MERGE, where the SET is a clause of its own;
             # or ON ERROR, after CALL { } IN TRANSACTIONS
@@ -532,10 +534,11 @@ class Scanner:
             # CALL (a, b) { ... }
             self.balanced()
         if self.accept("{"):
-            self.found("call_subquery", pos)
             self.query(sub=True)
             self.expect("}")
-            if self.accept_word("IN"):
+            if self.word() == "IN":
+                # IN TRANSACTIONS, which writes in batches
+                self.found("writes", self.peek()[2])
                 self.skip_clause()
             return
         parts = [self.name()]
@@ -550,7 +553,8 @@ class Scanner:
             if lower.startswith("gds.")
             else "proc:" + name
         )
-        self.found(key, pos)
+        if lower not in SUPPORTED_PROCEDURES:
+            self.found(key, pos)
         if self.at("("):
             self.args()
         if self.accept_word("YIELD"):
@@ -632,28 +636,42 @@ class Scanner:
         self.chain()
 
     def chain(self) -> list[bool]:
-        """A chain of nodes and relationships; whether each relationship is variable-length."""
+        """A chain of nodes, relationships and path patterns in parentheses; whether each
+        relationship is variable-length."""
         rels = []
-        self.element()
-        while self.at("-") or (self.at("<") and self.at("-", 1)):
-            rels.append(self.rel())
-            self.element()
+        groups = [self.element()]
+        while self.at("-") or (self.at("<") and self.at("-", 1)) or self.at("("):
+            if not self.at("("):
+                rels.append(self.rel())
+            groups.append(self.element())
+        for group in groups:
+            # one without a quantifier has to be the whole pattern
+            if group and (not group[1] or (group[2] and len(groups) > 1)):
+                self.found("path_pattern", group[0])
         return rels
 
-    def element(self) -> None:
+    def element(self) -> "tuple[int, bool, bool] | None":
+        """A node, or a path pattern in parentheses, for which it gives its position, whether
+        EdgeCase reads it, and whether it has to be the whole pattern for that."""
         pos = self.peek()[2]
         self.expect("(")
         if self.at("(") or (self.peek()[0] in ("name", "quoted") and self.at("=", 1)):
-            # a parenthesized path pattern, which can have a quantifier after it
-            self.found("path_pattern", pos)
-            if not self.at("("):
+            # a path pattern in parentheses, which can have a quantifier after it
+            named = not self.at("(")
+            if named:
                 self.i += 2
-            self.chain()
-            if self.accept_word("WHERE"):
+            start = self.i
+            rels = self.chain()
+            inner = [t for _, t, _ in self.toks[start : self.i]]
+            # one relationship between bare nodes, as in (()-[:R]->()){1,3}
+            simple = rels == [False] and inner[:2] == ["(", ")"] and inner[-2:] == ["(", ")"]
+            where = self.accept_word("WHERE")
+            if where:
                 self.expr()
             self.expect(")")
-            self.quantifier()
-            return
+            if self.quantifier():
+                return pos, simple and not where and not named, False
+            return pos, not named, True
         if self.peek()[0] in ("name", "quoted"):
             self.i += 1
         self.labels()
@@ -663,6 +681,7 @@ class Scanner:
             self.i += 1
             self.expr()
         self.expect(")")
+        return None
 
     def labels(self, rel: bool = False) -> None:
         """`:A:B`, `:A|B` or a label expression, as far as it goes."""
@@ -674,8 +693,8 @@ class Scanner:
             or (count == 0 and self.word() == "IS" and not rel)
         ):
             kind, text, pos = self.peek()
-            if text in ("&",) or self.word() == "IS":
-                self.found("label_expression", pos)
+            if self.word() == "IS":
+                self.found("label_is", pos)
             if text == "|" and not (
                 (self.peek(1)[0] in ("name", "quoted") and self.peek(2)[1] not in (".", "(", "["))
                 or self.at(":", 1)
@@ -688,13 +707,10 @@ class Scanner:
             self.i += 1
             self.accept(":")  # `:A|:B`
             while self.at("!"):
-                self.found("label_expression", self.peek()[2])
                 self.i += 1
             if self.at("%"):
-                self.found("label_expression", self.peek()[2])
                 self.i += 1
             elif self.at("("):
-                self.found("label_expression", self.peek()[2])
                 self.balanced()
             else:
                 self.name()
@@ -703,53 +719,17 @@ class Scanner:
     def properties(self) -> None:
         kind, text, pos = self.peek()
         if kind == "param":
-            self.found("property_expression", pos)
+            # CREATE and MERGE take one, but MATCH doesn't
+            if not self.writing:
+                self.found("invalid:pattern_parameter", pos)
             self.i += 1
             return
-        if not self.accept("{"):
-            return
-        if self.accept("}"):
-            return
-        while True:
-            self.name()
-            self.expect(":")
-            start = self.i
-            self.expr()
-            if not self.literal(start, self.i):
-                self.found("property_expression", self.toks[start][2])
-            if not self.accept(","):
-                break
-        self.expect("}")
-
-    def literal(self, start: int, end: int) -> bool:
-        """Whether the tokens from `start` to `end` are a literal, a parameter, or a list of
-        literals."""
-        part = self.toks[start:end]
-        scalar = ("string", "number", "param")
-
-        def one(k):
-            kind, text, _ = part[k]
-            if kind in scalar or (kind == "name" and text.upper() in ("TRUE", "FALSE", "NULL")):
-                return k + 1
-            if text == "-" and k + 1 < len(part) and part[k + 1][0] == "number":
-                return k + 2
-            return None
-
-        if part and part[0][1] == "[" and part[-1][1] == "]":
-            k = 1
-            while k < len(part) - 1:
-                k = one(k)
-                if k is None:
-                    return False
-                if part[k][1] == ",":
-                    k += 1
-            return True
-        return bool(part) and one(0) == len(part)
+        if self.at("{"):
+            self.map()
 
     def rel(self) -> bool:
         """A relationship; whether it's variable-length."""
-        pos = self.peek()[2]
-        back = self.accept("<")
+        self.accept("<")
         self.expect("-")
         variable = False
         if self.accept("["):
@@ -770,19 +750,19 @@ class Scanner:
                 self.expr()
             self.expect("]")
         self.expect("-")
-        if self.accept(">") and back:
-            self.found("both_arrows", pos)
+        self.accept(">")
         self.quantifier()
         return variable
 
-    def quantifier(self) -> None:
-        kind, text, pos = self.peek()
+    def quantifier(self) -> bool:
+        """A quantifier (`+`, `*` or `{1,3}`), if there's one here; whether there was."""
         if self.at("+") or self.at("*"):
-            self.found("path_pattern", pos)
             self.i += 1
-        elif self.at("{") and (self.peek(1)[0] == "number" or self.at(",", 1)):
-            self.found("path_pattern", pos)
+            return True
+        if self.at("{") and (self.peek(1)[0] == "number" or self.at(",", 1)):
             self.balanced()
+            return True
+        return False
 
     def looks_like_pattern(self) -> bool:
         """Whether a pattern of at least one relationship starts here, at `(`."""
@@ -894,8 +874,7 @@ class Scanner:
             elif self.at(":") and self.peek(1)[0] in ("name", "quoted"):
                 self.labels()
             elif self.at("{") and self.peek(-1)[0] in ("name", "quoted"):
-                # n {.name, .born}
-                self.found("map_projection", pos)
+                # a map projection, n {.name, .born}
                 self.map()
             else:
                 return
@@ -1309,36 +1288,40 @@ def report(results: list[dict], rows: int, version: str) -> str:
             f"| {name} | {n:,} | {_pct(ok, n)} | {_pct(blocked, n)} | {_pct(out, n)} "
             f"| {_pct(other, n)} |"
         )
-    lines += [
-        "",
-        "## The order",
-        "",
-        "Each feature in turn is the one that lets the most more blocked queries run, given "
-        'the ones above it. "Unblocks" counts those queries, "run" is the share of all '
-        'queries that would run then, and "used by" counts the blocked queries that use the '
-        "feature at all.",
-        "",
-        "| # | feature | unblocks | run | used by |",
-        "|--:|---|--:|--:|--:|",
-    ]
-    running = s["runs"]
-    for k, (feature, gain, uses) in enumerate(s["order"], 1):
-        running += gain
+    lines += ["", "## The order", ""]
+    if not s["order"]:
         lines.append(
-            f"| {k} | {describe(feature)} | {gain:,} | {_pct(running, total)} | {uses:,} |"
+            "No query is blocked by a missing feature: each one that fails uses a feature left "
+            "out on purpose, isn't Cypher, or uses no feature the scanner knows."
         )
-    multi = sum(s["together"].values())
-    lines += [
-        "",
-        "One feature at a time misses those that are only used together: a query that needs "
-        "two features is unblocked by neither alone. Of the blocked queries, "
-        f"{multi:,} ({_pct(multi, s['blocked'])}) need more than one feature"
-        + (". The sets they need most often:" if multi else "."),
-    ]
-    if multi:
-        lines += ["", "| features | queries |", "|---|--:|"]
-    for features_, n in s["together"].most_common(15):
-        lines.append(f"| {'; '.join(describe(f) for f in features_)} | {n:,} |")
+    else:
+        lines += [
+            "Each feature in turn is the one that lets the most more blocked queries run, given "
+            'the ones above it. "Unblocks" counts those queries, "run" is the share of all '
+            'queries that would run then, and "used by" counts the blocked queries that use the '
+            "feature at all.",
+            "",
+            "| # | feature | unblocks | run | used by |",
+            "|--:|---|--:|--:|--:|",
+        ]
+        running = s["runs"]
+        for k, (feature, gain, uses) in enumerate(s["order"], 1):
+            running += gain
+            lines.append(
+                f"| {k} | {describe(feature)} | {gain:,} | {_pct(running, total)} | {uses:,} |"
+            )
+        multi = sum(s["together"].values())
+        lines += [
+            "",
+            "One feature at a time misses those that are only used together: a query that needs "
+            "two features is unblocked by neither alone. Of the blocked queries, "
+            f"{multi:,} ({_pct(multi, s['blocked'])}) need more than one feature"
+            + (". The sets they need most often:" if multi else "."),
+        ]
+        if multi:
+            lines += ["", "| features | queries |", "|---|--:|"]
+        for features_, n in s["together"].most_common(15):
+            lines.append(f"| {'; '.join(describe(f) for f in features_)} | {n:,} |")
     lines += [
         "",
         "## Left out on purpose, and not Cypher",
