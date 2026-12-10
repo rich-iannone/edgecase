@@ -193,11 +193,13 @@ SUPPORTED_FUNCTIONS = frozenset(
         "duration.inmonths",
         "duration.indays",
         "duration.inseconds",
+        "vector.similarity.cosine",
+        "vector.similarity.euclidean",
     }
 )
 
 # the procedures EdgeCase's Cypher has, lower-cased
-SUPPORTED_PROCEDURES = frozenset({"db.schema.visualization"})
+SUPPORTED_PROCEDURES = frozenset({"db.schema.visualization", "db.index.vector.querynodes"})
 
 # Neo4j's built-in functions, lower-cased -> as documented, to name each the same way however
 # it was written
