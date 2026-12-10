@@ -48,6 +48,7 @@ from edgecase.datasets import (
 from edgecase.errors import (
     CypherSchemaError,
     CypherSchemaWarning,
+    CypherScopeWarning,
     CypherTypeWarning,
     EdgeNotFoundError,
     NodeNotFoundError,
@@ -181,6 +182,7 @@ __all__ = [
     "EdgeNotFoundError",
     "CypherSchemaWarning",
     "CypherTypeWarning",
+    "CypherScopeWarning",
     "CypherSchemaError",
     "Node",
     "Edge",
