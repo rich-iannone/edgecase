@@ -19,17 +19,9 @@ EXAMPLES = [
     ("MATCH (n) RETURN CASE n.x WHEN > 1 THEN 'a' WHEN IS NULL THEN 'b' END AS c",
      {"case_when_comparison"}),
     ("MATCH (n) RETURN CASE n.s WHEN STARTS WITH 'a' THEN 1 END AS c", {"case_when_comparison"}),
-    ("MATCH (m) UNWIND m.langs AS l RETURN l", {"unwind"}),
-    ("MATCH (n) RETURN [x IN n.xs WHERE x > 1 | x] AS ys", {"list_comprehension"}),
-    ("MATCH (m) RETURN [(m)-[:IN]->(g) | g.name] AS genres", {"pattern_comprehension"}),
-    ("MATCH (m) RETURN [p = (m)-->() | p] AS paths", {"pattern_comprehension"}),
     ("CALL { MATCH (n) RETURN n } RETURN n", {"call_subquery"}),
     ("MATCH (n) RETURN n {.name, .born, x: 1} AS m", {"map_projection"}),
     ("MATCH (n) RETURN n {.*} AS m", {"map_projection"}),
-    ("MATCH (n) RETURN n.xs[0] AS x", {"list_index"}),
-    ("MATCH (n) RETURN collect(n)[-1] AS x", {"list_index"}),
-    ("MATCH (n) RETURN n.xs[1..3] AS x", {"list_slice"}),
-    ("MATCH (n) RETURN n.xs[..3] AS x", {"list_slice"}),
     ("MATCH (n) RETURN n.a || n.b AS x", {"concat_bars"}),
     ("MATCH (n) WHERE n.x IS :: INTEGER RETURN n", {"type_predicate"}),
     ("MATCH (n) WHERE n.x IS NOT TYPED STRING RETURN n", {"type_predicate"}),
@@ -53,8 +45,7 @@ EXAMPLES = [
     ("MATCH (n) RETURN toBoolean(n.x) AS x", {"fn:toBoolean"}),
     ("MATCH (n) RETURN TOBOOLEAN(n.x) AS x", {"fn:toBoolean"}),
     ("MATCH (n) RETURN date.truncate('month', n.a) AS d", {"fn:date.truncate"}),
-    ("MATCH (n) WHERE any(x IN n.xs WHERE x > 1) RETURN n", {"fn:any"}),
-    ("MATCH (n) RETURN reduce(s = 0, x IN n.xs | s + x) AS t", {"fn:reduce"}),
+    ("MATCH (n) RETURN extract(x IN n.xs | x.k) AS ks", {"fn:extract"}),
     ("MATCH (n) RETURN vector.similarity.cosine(n.v, $q) AS s",
      {"fn:vector.similarity.cosine"}),
     ("CALL db.labels() YIELD label RETURN label", {"proc:db.labels"}),
@@ -115,6 +106,16 @@ SUPPORTED = [
     "CASE n.x WHEN 1 THEN 'a' END AS d",
     "MATCH (n) RETURN n SKIP 1 + 1 LIMIT size([1, 2]) * 2",
     "MATCH (n) RETURN n LIMIT toInteger(date().month)",
+    "MATCH (m) UNWIND m.langs AS l RETURN l",
+    "UNWIND $rows AS row MATCH (n) WHERE n.id = row.id RETURN n, row['x'] AS x",
+    "MATCH (n) WITH collect(n) AS ns UNWIND ns AS m MATCH (m)-->(o) RETURN o",
+    "MATCH (n) RETURN [x IN n.xs WHERE x > 1 | x] AS ys, [x IN n.xs] AS zs",
+    "MATCH (m) RETURN [(m)-[:IN]->(g) WHERE g:X | g.name] AS genres, "
+    "[p = (m)-->() | p] AS paths",
+    "MATCH (n) RETURN n.xs[0] AS a, collect(n)[-1] AS b, n.xs[1..3] AS c, n.xs[..3] AS d",
+    "MATCH (n) WHERE any(x IN n.xs WHERE x > 1) AND all(x IN n.xs WHERE x < 9) "
+    "AND none(x IN n.xs WHERE x = 5) AND single(x IN n.xs WHERE x = 2) RETURN n",
+    "MATCH (n) RETURN reduce(s = 0, x IN n.xs | s + x) AS t",
 ]
 
 
@@ -171,9 +172,9 @@ class TestScanner:
         assert corpus.features(text)[0] == {"case_when_list": text.index(",")}
 
     def test_positions_of_several(self):
-        text = "MATCH (m) UNWIND m.xs AS x RETURN toBoolean(x) AS f"
+        text = "MATCH (m) CALL { MATCH (x) RETURN x } RETURN toBoolean(x) AS f"
         assert corpus.features(text)[0] == {
-            "unwind": text.index("UNWIND"), "fn:toBoolean": text.index("toBoolean"),
+            "call_subquery": text.index("CALL"), "fn:toBoolean": text.index("toBoolean"),
         }
 
     def test_features_inside_subqueries(self):
@@ -195,8 +196,8 @@ class TestScanner:
                      "WHEN n.s STARTS WITH 'a' THEN 2 END AS c") == set()
 
     def test_label_test_in_a_comprehension(self):
-        text = "MATCH (m) RETURN [(m)-->(b) WHERE b:X | b.name] AS names"
-        assert corpus.features(text) == ({"pattern_comprehension": 17}, [])
+        text = "MATCH (m) RETURN [(m)-->(b) WHERE b:X | toBoolean(b.x)] AS names"
+        assert corpus.features(text) == ({"fn:toBoolean": text.index("toBoolean")}, [])
 
     def test_parenthesized_expression_isnt_a_pattern(self):
         assert found("MATCH (n) WHERE (n.x) = 1 AND (n:A) RETURN n") == set()
@@ -218,8 +219,8 @@ class TestScanner:
         assert features == {} and stuck == [len("MATCH (n) RETURN n AS")]
 
     def test_stuck_goes_on_at_the_next_clause(self):
-        features, stuck = corpus.features("MATCH (n) WHERE ) UNWIND n.xs AS x RETURN x")
-        assert set(features) == {"unwind"} and stuck == [16]
+        features, stuck = corpus.features("MATCH (n) WHERE ) UNWIND n.xs AS x RETURN x OFFSET 1")
+        assert set(features) == {"offset"} and stuck == [16]
 
     def test_unclosed_quote_is_stuck(self):
         assert corpus.features("MATCH (n {a: 'x}) RETURN n")[1] != []
@@ -235,14 +236,14 @@ class TestFunctionsAndKinds:
     def test_describe(self):
         assert corpus.describe("fn:toBoolean") == "`toBoolean()`"
         assert corpus.describe("proc:db.labels") == "`CALL db.labels()`"
-        assert corpus.describe("unwind") == "`UNWIND`"
+        assert corpus.describe("offset") == "`OFFSET` (for `SKIP`)"
         assert corpus.describe("writes").startswith("writing")
         assert corpus.describe("invalid:not_equal").startswith("`!=`")
 
     def test_kind(self):
         assert corpus.kind("fn:toBoolean") == "feature"
         assert corpus.kind("proc:db.labels") == "feature"
-        assert corpus.kind("unwind") == "feature"
+        assert corpus.kind("offset") == "feature"
         assert corpus.kind("plugin:apoc") == "out of scope"
         assert corpus.kind("invalid:escape") == "not Cypher"
 
@@ -254,7 +255,9 @@ class TestFunctionsAndKinds:
     def test_supported_functions_match_edgecase(self):
         from edgecase import cypher
 
-        assert corpus.SUPPORTED_FUNCTIONS == set(cypher._FUNCTIONS) | cypher._AGGREGATES
+        over_lists = {name.lower() for name in cypher._LIST_PREDICATES} | {"reduce"}
+        functions = set(cypher._FUNCTIONS) | cypher._AGGREGATES
+        assert corpus.SUPPORTED_FUNCTIONS == functions | over_lists
 
 
 class TestRun:
@@ -303,7 +306,8 @@ class TestMeasure:
         ("MATCH (n) RETURN n", "neo4jLabs_synthetic_gpt4o"),
         ("MATCH (n) RETURN n", "neo4j_crowdsourced"),
         ("MATCH (n)\\nRETURN n", "neo4j_crowdsourced"),
-        ("MATCH (n) UNWIND n.xs AS x RETURN toBoolean(x) AS f", "neo4jLabs_functional_cypher"),
+        ("MATCH (n) CALL { MATCH (x) RETURN x } RETURN toBoolean(x) AS f",
+         "neo4jLabs_functional_cypher"),
         ("MATCH (n) RETURN toBoolean(n.x) AS f", "neo4jLabs_functional_cypher"),
         ("MATCH (n) SET n.x = 1", "neo4j_crowdsourced"),
         ("MATCH (n) WHERE n.x != 1 RETURN n", "neo4j_crowdsourced"),
@@ -315,14 +319,14 @@ class TestMeasure:
         assert [r["id"] for r in results] == list(range(7))
         assert results[0]["sources"] == ["neo4jLabs_synthetic_gpt4o", "neo4j_crowdsourced"]
         assert results[0]["runs"] and results[0]["explained"]
-        assert results[2]["features"] == {"unwind": 10, "fn:toBoolean": 34}
+        assert results[2]["features"] == {"call_subquery": 10, "fn:toBoolean": 45}
         assert not results[2]["runs"] and results[2]["explained"]
         assert results[6]["features"] == {} and not results[6]["runs"]
 
     def test_explained(self):
-        # the error is at the start of the WITH item, before the subscript, but in the same item
-        [r] = corpus.measure([("MATCH (m) WITH m, collect(m)[0] AS x RETURN x", "s")])
-        assert r["error_pos"] < r["features"]["list_index"] and r["explained"]
+        # the error is at the start of the WITH item, before the function, but in the same item
+        [r] = corpus.measure([("MATCH (m) WITH m, nope + toBoolean(m.x) AS x RETURN x", "s")])
+        assert r["error_pos"] < r["features"]["fn:toBoolean"] and r["explained"]
 
     def test_unexplained(self):
         # an error the scanner doesn't see, well before the feature it finds
@@ -333,8 +337,8 @@ class TestMeasure:
         s = corpus.summarize(corpus.measure(self.ROWS))
         assert (s["total"], s["runs"], s["blocked"], s["out"], s["not_cypher"],
                 s["unclassified"]) == (7, 2, 2, 1, 1, 1)
-        assert s["order"] == [("fn:toBoolean", 1, 2), ("unwind", 1, 1)]
-        assert s["together"] == {("fn:toBoolean", "unwind"): 1}
+        assert s["order"] == [("fn:toBoolean", 1, 2), ("call_subquery", 1, 1)]
+        assert s["together"] == {("call_subquery", "fn:toBoolean"): 1}
         assert s["families"]["crowdsourced"] == [5, 2, 0, 1, 2]
 
     def test_report(self):
@@ -344,12 +348,18 @@ class TestMeasure:
         assert "EdgeCase 9.9" in text
         assert "| run | 2 | 28.6% |" in text
         assert "| 1 | `toBoolean()` | 1 | 42.9% | 2 |" in text
-        assert "| 2 | `UNWIND` | 1 | 57.1% | 1 |" in text
-        assert "| `toBoolean()`; `UNWIND` | 1 |" in text
+        assert "| 2 | `CALL { }` subqueries | 1 | 57.1% | 1 |" in text
+        assert "| `CALL { }` subqueries; `toBoolean()` | 1 |" in text
         assert "| writing (" in text and "| `!=` (Cypher writes `<>`) | not Cypher | 1 |" in text
         assert "False positives (a query that runs, with a feature found): 0" in text
         assert "the variable `…` isn't defined in MATCH" in text
         assert "nope" not in text  # no names from the queries
+
+    def test_report_with_no_sets(self):
+        results = corpus.measure([("MATCH (n) RETURN toBoolean(n.x) AS f", "s")])
+        text = corpus.report(results, 1, "9.9")
+        assert "Of the blocked queries, 0 (0.0%) need more than one feature.\n" in text
+        assert "| features | queries |" not in text
 
 
 class TestGreedy:
