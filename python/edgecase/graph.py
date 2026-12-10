@@ -1,8 +1,10 @@
 import bisect
+import datetime as dt
 import json
 import math
 import unicodedata
 import uuid
+import zoneinfo
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from typing import Any, Callable, Iterator, Optional, Union
@@ -11,6 +13,7 @@ import polars as pl
 
 from edgecase import _core as rust
 from edgecase import context as _context
+from edgecase import cypher_temporal as _temporal
 from edgecase import vectors as _vectors
 from edgecase.context import Context
 from edgecase.cypher import (
@@ -26,6 +29,7 @@ from edgecase.cypher import (
 from edgecase.errors import (
     CypherSchemaError,
     CypherSchemaWarning,
+    CypherTypeWarning,
     EdgeNotFoundError,
     NodeNotFoundError,
 )
@@ -430,6 +434,66 @@ def _attr_column(name: str, values: list) -> pl.Series:
     except (TypeError, ValueError, OverflowError, pl.exceptions.PolarsError):
         # e.g. ints too big for any integer dtype, or dicts whose fields clash
         return pl.Series(name, original, dtype=pl.Object)
+
+
+# the dtypes of the columns of match() that only hold temporal values of one kind (and nulls)
+_TEMPORAL_DTYPES = {
+    "date": pl.Date,
+    "localdatetime": pl.Datetime("us"),
+    "localtime": pl.Time,
+    "time": pl.Time,
+    "duration": pl.Struct(
+        {"months": pl.Int64, "days": pl.Int64, "seconds": pl.Int64, "nanoseconds": pl.Int64}
+    ),
+}
+
+
+def _cypher_cell(value: Any) -> Any:
+    """
+    A value of a Cypher query as a cell of `match()`: a Cypher duration (which keeps months,
+    days and seconds apart) as a dict of its months, days, seconds and nanoseconds, and a time
+    with an offset as the time in UTC, since Polars keeps no offset; lists and maps item by
+    item.
+    """
+    if isinstance(value, (list, tuple)):
+        if _CYPHER_CELL_TYPES.isdisjoint(map(type, value)):
+            return value
+        return [_cypher_cell(v) for v in value]
+    if isinstance(value, dict):
+        if _CYPHER_CELL_TYPES.isdisjoint(map(type, value.values())):
+            return value
+        return {k: _cypher_cell(v) for k, v in value.items()}
+    if isinstance(value, _temporal.Duration):
+        return value.to_dict()
+    if isinstance(value, dt.time) and value.utcoffset() is not None:
+        moment = dt.datetime.combine(dt.date(2000, 1, 1), value)
+        return moment.astimezone(dt.timezone.utc).time()
+    return value
+
+
+def _cypher_column(name: str, kind: str, values: list) -> pl.Series:
+    """
+    A column of `match()` that isn't of a kind with a fixed dtype: temporal values of one kind
+    (see `_TEMPORAL_DTYPES`), with date-times with time zones in their zone when they all have
+    the same named one and else in UTC, or any values, as `_attr_column()` makes a column.
+    """
+    if _CYPHER_CELL_TYPES & set(map(type, values)):
+        values = [_cypher_cell(v) for v in values]
+    if kind == "datetime":
+        zones = {
+            v.tzinfo.key if isinstance(v.tzinfo, zoneinfo.ZoneInfo) else None
+            for v in values
+            if v is not None
+        }
+        zone = (next(iter(zones)) if len(zones) == 1 else None) or "UTC"
+        return pl.Series(name, values, dtype=pl.Datetime("us", zone))
+    if kind in _TEMPORAL_DTYPES:
+        return pl.Series(name, values, dtype=_TEMPORAL_DTYPES[kind])
+    return _attr_column(name, values)
+
+
+# the types of the values that _cypher_cell() changes, or may change inside
+_CYPHER_CELL_TYPES = {_temporal.Duration, dt.time, list, tuple, dict}
 
 
 def _parse_edge_item(item: Any) -> tuple[Any, Any, Optional[float], dict]:
@@ -34698,6 +34762,20 @@ class Graph:
         return parsed, matcher
 
     @staticmethod
+    def _warn_clash(query: str, matcher: Any) -> None:
+        """Warn, with a `CypherTypeWarning`, when the run of `query` compared a date or time
+        with a string or with a date or time of another kind (see `GraphView.clash`)."""
+        if matcher.view.clash is None:
+            return
+        import warnings
+
+        pos, message = matcher.view.clash
+        line, column = line_column(query, pos)
+        message = f"Cypher: {message} (line {line}, column {column})"
+        # stacklevel 3 points at the caller of the query method
+        warnings.warn(CypherTypeWarning(message, line, column), stacklevel=3)
+
+    @staticmethod
     def _match_args(**args) -> str:
         """The optional arguments of a query method that differ from their defaults, as they
         appear in a step's code (in the order given). Parameter values are left out."""
@@ -34779,8 +34857,8 @@ class Graph:
           and those of the clauses before it.
         - **`RETURN`:** chooses the columns, in order. Each is an expression, such as a
           variable (`RETURN p, m`), a property (`p.name`), a function call (`length(path)`,
-          `toLower(p.name)`, `nodes(path)`), a comparison or a list (`[p.name, p.born]`), and
-          `AS` names it (`RETURN length(path) AS hops`). Without `AS`, a variable's column is
+          `toLower(p.name)`, `nodes(path)`), a comparison, a list (`[p.name, p.born]`) or a
+          map (`{name: p.name, born: p.born}`), and `AS` names it (`RETURN length(path) AS hops`). Without `AS`, a variable's column is
           named after it, a property's after the variable and key (`"p.name"`), and anything
           else after the expression as written. `RETURN *` returns every named variable, and
           can be followed by more columns (`RETURN *, p.name AS name`). `RETURN DISTINCT` drops
@@ -34796,6 +34874,19 @@ class Graph:
           `round(x, precision, mode)`; and `coalesce()` (the first of its arguments that isn't
           `null`) and `exists(n.key)`. The last argument of `range()`, `substring()` and
           `round()` can be left out, and so can the mode of `round()`.
+        - **Dates, times and durations:** `date()`, `localdatetime()`, `datetime()`,
+          `localtime()` and `time()` read ISO 8601 text (`date('2015-07-21')`,
+          `datetime('2015-07-21T21:40:32+01:00')`, or with a named time zone,
+          `datetime('2015-07-21T21:40[Europe/Stockholm]')`) or a map of the parts
+          (`date({year: 2015, month: 7, day: 21})`), convert another date or time
+          (`date(n.seen)`), and with no argument give the current one. `duration()` reads text
+          such as `'P1Y2M10DT2H'` or a map such as `{days: 3, hours: 4}`,
+          `duration.between(a, b)` gives the duration from `a` to `b`, and
+          `duration.inMonths()`, `duration.inDays()` and `duration.inSeconds()` give it all in
+          one unit. `timestamp()` is the current time in milliseconds since 1970. Properties
+          take the values apart: `d.year`, `d.dayOfWeek`, `t.hour`, `t.timezone`, `dur.days`
+          and so on. An attribute that holds a Python `date`, `datetime`, `time` or `timedelta`
+          is one of these values already.
         - **Aggregation:** `count(*)` counts rows, and `count(x)`, `collect(x)`, `sum(x)`,
           `avg(x)`, `min(x)`, `max(x)`, `stDev(x)`, `stDevP(x)`, `percentileCont(x, p)` and
           `percentileDisc(x, p)` fold the values of `x`, as in
@@ -34885,6 +34976,18 @@ class Graph:
           variable that `OPTIONAL MATCH` left `null` matches nothing. Values of different types
           compare as unequal, and can't be ordered, so `'3' < 4` is `null`. A pattern property
           such as `{age: null}` never matches.
+        - **Dates and times:** a date, a date-time with a time zone, a local date-time (one
+          without), a time with a time zone and a local time are five different types, so none
+          of them equals another, or a string: `n.born = '1990-05-01'` is false even when
+          `n.born` is that date, and `n.born < '2000-01-01'` is `null`. Such a comparison
+          warns (see the Warns section); `date('1990-05-01')` reads the string as a date. A
+          date-time or time without a time zone, where one is needed, is in UTC, and the
+          current date and time are read once, so they're the same all through the query.
+          Date-times and times keep microseconds, as Python does, and durations keep
+          nanoseconds. A duration keeps its months, days and seconds apart, as a month has no
+          fixed number of days, so `duration('P1D')` doesn't equal `duration('PT24H')`, and
+          durations can't be ordered; `duration.between()` counts whole months, then whole
+          days, then the time left.
         - **Functions:** a `null` argument gives `null` (except in `coalesce()` and `exists()`),
           and an argument of the wrong type raises an error, as `toLower(n.born)` does on a
           number. A string that isn't a number gives `null` in `toFloat()` and `toInteger()`,
@@ -34895,8 +34998,11 @@ class Graph:
           `round()` and `sqrt()` give floats, and `sqrt()` of a negative number is NaN.
         - **`ORDER BY`:** unlike a comparison, `ORDER BY` can sort any values. Values of one
           type sort in their own order (nodes and relationships by ID), and values of different
-          types in Cypher's order: maps, nodes, relationships, lists, paths, strings, booleans,
-          then numbers, with `null` last (and so first with `DESC`).
+          types in Cypher's order: maps, nodes, relationships, lists, paths, dates and times,
+          strings, booleans, then numbers, with `null` last (and so first with `DESC`). Dates
+          and times sort by type (date-times with time zones, local date-times, dates, times
+          with time zones, local times, then durations), and then in time, and durations by
+          their length, with a month of 30.436875 days.
         - **Aggregation:** every aggregating function skips `null`s, so `count(x)` counts the
           rows where `x` isn't `null`. `collect()` lists the values in row order, `sum()` adds
           numbers (giving 0 when there are none, and an integer for integers), `avg()` gives a
@@ -35007,7 +35113,13 @@ class Graph:
             `use_labels=True`), `collect()` and `COLLECT { }` as lists, `COUNT { }` as
             `Int64`, patterns, `exists()` and `EXISTS { }` as `Boolean`, and properties and
             other expressions
-            with the type of their values. Maps, such as those of `properties()`, make a
+            with the type of their values. Dates are `Date`, date-times `Datetime`, in their
+            time zone when all of the column's are in one named zone and in UTC otherwise (and
+            with no time zone for local date-times), and times `Time`, those with time zones
+            in UTC. A duration from the query, such as one of `duration()` or
+            `duration.between()`, is a struct with the fields `months`, `days`, `seconds` and
+            `nanoseconds`, while a `timedelta` attribute is `Duration`. `timestamp()` is
+            `Int64`. Maps, such as those of `properties()` and map literals, make a
             struct column with a field for every key of any row (`null` where a row lacks it).
             Variables that `OPTIONAL MATCH` found nothing for are `null`. A query without
             matches gives an empty table with the same columns.
@@ -35018,7 +35130,8 @@ class Graph:
             If the query has a syntax error, uses something outside the supported subset, refers
             to an unknown variable or function, needs a parameter that `params=` doesn't give, or
             meets a value of the wrong type (such as `WHERE n.name` on a string,
-            `toLower(n.born)` on a number, or `sum()` of strings). Also if there is no `RETURN`
+            `toLower(n.born)` on a number, or `sum()` of strings), or text or a map that a date
+            or time function can't read (as in `date('07/21/2015')`). Also if there is no `RETURN`
             and the query names no variables (so there would be no columns), if `RETURN` gives
             two columns the same name, if an aggregating function is outside `RETURN` and
             `ORDER BY` or inside another, if a column beside an aggregation uses a variable that
@@ -35053,6 +35166,13 @@ class Graph:
             don't count, `n.name` counts for nodes with a label (see `label_key=`), and
             `r.weight` for edges with a weight. Patterns and subqueries in expressions are
             checked too, with the labels of the variables they read from the query around them.
+        CypherTypeWarning
+            Once a query, after the search, if it compared a date or time with a string, or
+            with a date or time of another type, as in `n.born = '1990-05-01'`. Such a
+            comparison is never true, so the query quietly matches nothing; the warning gives
+            the line and column of the first one and how to compare the two, such as reading
+            the string with `date()`. `strict=True` doesn't make it an error, since it depends
+            on the values the query meets.
 
         See Also
         --------
@@ -35284,6 +35404,19 @@ class Graph:
         )
         ```
 
+        Dates are values too. `date()` reads ISO 8601 text or a map of the parts, properties
+        such as `dayOfWeek` (1 for Monday) take a date apart, and `duration.between()` measures
+        the time between two. Here, the first day of each person's birth year, its day of the
+        week, and their age at the end of 1999:
+
+        ```{python}
+        graph.match(
+            "MATCH (p:Person) WITH p, date({year: p.born}) AS jan1 "
+            "RETURN p.name, jan1, jan1.dayOfWeek AS weekday, "
+            "duration.between(jan1, date('1999-12-31')).years AS age"
+        )
+        ```
+
         A label, relationship type or property that the graph doesn't have isn't an error in
         Cypher, so a misspelled one quietly matches nothing. The query warns about each one
         with a `CypherSchemaWarning`, and `strict=True` makes them an error instead, which
@@ -35371,9 +35504,10 @@ class Graph:
             if kind in dtypes:
                 series.append(pl.Series(name, values, dtype=dtypes[kind]))
             else:
-                # a property, or an expression that can give any value
-                series.append(_attr_column(name, values))
+                # a property, a temporal value, or an expression that can give any value
+                series.append(_cypher_column(name, kind, values))
         df = pl.DataFrame(series)
+        self._warn_clash(query, matcher)
 
         if self._recording_depth == 0:
             n = df.height
@@ -35496,6 +35630,9 @@ class Graph:
         CypherSchemaWarning
             Once for each label, relationship type or property in the query that the graph
             doesn't have, as for `match()`.
+        CypherTypeWarning
+            If the query compared a date or time with a string, or with a date or time of
+            another type, which is never true, as for `match()`.
 
         See Also
         --------
@@ -35671,6 +35808,7 @@ class Graph:
                         ids.update(value[0])
                     else:
                         ids.add(value)
+        self._warn_clash(query, matcher)
         if kind == "node":
             self._select("nodes", set_op, lambda: self._graph.select_nodes_by_id(sorted(ids)))
         else:
@@ -35758,6 +35896,9 @@ class Graph:
         CypherSchemaWarning
             Once for each label, relationship type or property in the query that the graph
             doesn't have, as for `match()`.
+        CypherTypeWarning
+            If the query compared a date or time with a string, or with a date or time of
+            another type, which is never true, as for `match()`.
 
         See Also
         --------
@@ -35825,6 +35966,7 @@ class Graph:
         """
         parsed, matcher = self._matcher(query, params, label_key, distinct_nodes, strict)
         n, first = make_projection(parsed, matcher).count()
+        self._warn_clash(query, matcher)
 
         if self._recording_depth == 0:
             extras = self._match_args(
