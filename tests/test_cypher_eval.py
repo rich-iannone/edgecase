@@ -325,7 +325,7 @@ class TestErrors:
         ("toUpper(a.born)", r"toUpper\(\) can't take 1964"),
         ("a.born AND true", r"expected true, false or null, not 1964 \(line 1, column 26\)"),
         ("NOT a.name", r"expected true, false or null, not 'Keanu Reeves'"),
-        ("-a.name", r"can't negate 'Keanu Reeves'"),
+        ("-a.name", r"unary - takes a number or a duration, not 'Keanu Reeves'"),
         ("a.born IN 1964", r"IN needs a list, not 1964"),
         ("a.born.x", r"can't read the property 'x' of 1964"),
         ("a.born:Person", r"only nodes and relationships have labels, not 1964"),
