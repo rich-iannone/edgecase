@@ -24,6 +24,7 @@ from edgecase.cypher import (
     make_matcher,
     make_projection,
     parse_query,
+    record_value,
     schema_problems,
 )
 from edgecase.errors import (
@@ -35834,6 +35835,29 @@ class Graph:
                 narration=f"match(): {n} row{'s' if n != 1 else ''}.",
             )
         return df
+
+    def _records(
+        self, query: str, params: Optional[dict] = None, label_key: Optional[str] = "name"
+    ) -> list[dict]:
+        """The rows of `query`, as the Neo4j driver's `Record.data()` gives them: a dict for
+        each row from the name of each column to its value (see `record_value()`), for the
+        graph stores of `edgecase.integrations`. It reads the query as `match()` does, but
+        records no step."""
+        parsed, matcher = self._matcher(query, params, label_key, False, False)
+        if not parsed.columns:
+            raise ValueError(
+                "the query names no variables, so it would have no columns; name the parts to "
+                "return, as in MATCH (a)-->(b) RETURN a, b"
+            )
+        projection = make_projection(parsed, matcher)
+        names = [name for name, _ in projection.columns]
+        view = matcher.view
+        records = [
+            {name: record_value(view, value) for name, value in zip(names, row)}
+            for row in zip(*projection.value_columns())
+        ]
+        self._warn_clash(query, matcher)
+        return records
 
     def select_match(
         self,
