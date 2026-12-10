@@ -105,7 +105,6 @@ FEATURES = {
     "list_comprehension": "list comprehensions (`[x IN list WHERE ... | ...]`)",
     "pattern_comprehension": "pattern comprehensions (`[(a)-->(b) | b.name]`)",
     "call_subquery": "`CALL { }` subqueries",
-    "map_literal": "map literals (`{key: value}`) in expressions",
     "map_projection": "map projections (`n {.name, .born}`)",
     "list_index": "list and map subscripts (`list[0]`, `n['key']`)",
     "list_slice": "list slices (`list[1..3]`)",
@@ -185,6 +184,17 @@ SUPPORTED_FUNCTIONS = frozenset(
         "stdevp",
         "percentilecont",
         "percentiledisc",
+        "date",
+        "datetime",
+        "localdatetime",
+        "time",
+        "localtime",
+        "timestamp",
+        "duration",
+        "duration.between",
+        "duration.inmonths",
+        "duration.indays",
+        "duration.inseconds",
     }
 )
 
@@ -943,7 +953,6 @@ class Scanner:
             self.list(pos)
             return
         if self.at("{"):
-            self.found("map_literal", pos)
             self.map()
             return
         raise _Stuck()
