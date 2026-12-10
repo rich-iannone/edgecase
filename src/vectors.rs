@@ -10,7 +10,7 @@ use crate::graph::Graph;
 use pyo3::basic::CompareOp;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyList, PySlice, PyString, PyTuple};
+use pyo3::types::{PyBool, PyBytes, PyFloat, PyInt, PyList, PySlice, PyString, PyTuple};
 use rayon::prelude::*;
 use std::cmp::Ordering;
 
@@ -663,6 +663,153 @@ pub fn similar_vector_pairs(
     }))
 }
 
+/// The sum of `term(i)` for `i` below `n`, over `LANES` lanes in the order `dot()` sums, so that
+/// the values of `Vector`s widened to `f64` give `dot()`'s result exactly
+#[inline]
+fn lane_sum(n: usize, term: impl Fn(usize) -> f64) -> f64 {
+    let mut lanes = [0.0f64; LANES];
+    let whole = n - n % LANES;
+    for start in (0..whole).step_by(LANES) {
+        for (k, lane) in lanes.iter_mut().enumerate() {
+            *lane += term(start + k);
+        }
+    }
+    let mut sum = total(lanes);
+    for i in whole..n {
+        sum += term(i);
+    }
+    sum
+}
+
+/// A list of numbers that `read_similarity_values()` has read for `vector_similarity()`, so that
+/// a query vector that every row is compared with is read once, not once a row. Only the
+/// Cypher evaluator makes these; they aren't Cypher values.
+#[pyclass(frozen, module = "edgecase._core")]
+pub struct SimilarityValues {
+    data: Vec<f64>,
+}
+
+/// A list or tuple of numbers read as `vector_similarity()` reads it, or `None` when it isn't
+/// one that `vector_similarity()` takes (the caller then passes the value itself, for the error).
+#[pyfunction]
+pub fn read_similarity_values(value: &Bound<'_, PyAny>) -> Option<SimilarityValues> {
+    if value.is_instance_of::<Vector>() {
+        return None;
+    }
+    similarity_values(value).map(|data| SimilarityValues { data })
+}
+
+/// The values of a `Vector`, or of a list or tuple of ints and floats (not booleans), as `f64`;
+/// `None` when they aren't all finite numbers, or there are none
+fn similarity_values(value: &Bound<'_, PyAny>) -> Option<Vec<f64>> {
+    if let Ok(vector) = value.downcast::<Vector>() {
+        return Some(vector.get().data.iter().map(|&x| x as f64).collect());
+    }
+    if let Ok(read) = value.downcast::<SimilarityValues>() {
+        return Some(read.get().data.clone());
+    }
+    fn number(item: Bound<'_, PyAny>) -> Option<f64> {
+        // floats first, since a query vector is a list of them
+        let x = if let Ok(float) = item.downcast_exact::<PyFloat>() {
+            float.value()
+        } else if item.is_instance_of::<PyBool>()
+            || !(item.is_instance_of::<PyInt>() || item.is_instance_of::<PyFloat>())
+        {
+            return None;
+        } else {
+            item.extract::<f64>().ok()?
+        };
+        Some(x).filter(|x| x.is_finite())
+    }
+    let found: Option<Vec<f64>> = if let Ok(list) = value.downcast::<PyList>() {
+        list.iter().map(number).collect()
+    } else if let Ok(tuple) = value.downcast::<PyTuple>() {
+        tuple.iter().map(number).collect()
+    } else {
+        None
+    };
+    found.filter(|values| !values.is_empty())
+}
+
+/// Cypher's `vector.similarity.cosine(a, b)` (`metric="cosine"`), `(1 + cos) / 2`, or
+/// `vector.similarity.euclidean(a, b)`, `1 / (1 + d²)`, as Neo4j scores them, of two `Vector`s or
+/// lists of numbers, computed in `f64`; `None` for the cosine of a zero vector. Anything else
+/// (values that aren't finite numbers, no values, or two lengths) is a `ValueError`, which the
+/// caller explains.
+#[pyfunction]
+pub fn vector_similarity(
+    a: &Bound<'_, PyAny>,
+    b: &Bound<'_, PyAny>,
+    metric: &str,
+) -> PyResult<Option<f64>> {
+    let (Some(x), Some(y)) = (similarity_values(a), similarity_values(b)) else {
+        return Err(PyValueError::new_err("not two vectors of finite numbers"));
+    };
+    if x.len() != y.len() {
+        return Err(PyValueError::new_err("vectors of different lengths"));
+    }
+    let n = x.len();
+    match metric {
+        "cosine" => {
+            let cosine = |x: &[f64], y: &[f64]| {
+                let denominator =
+                    (lane_sum(n, |i| x[i] * x[i]) * lane_sum(n, |i| y[i] * y[i])).sqrt();
+                lane_sum(n, |i| x[i] * y[i]) / denominator
+            };
+            let mut cos = cosine(&x, &y);
+            if !cos.is_finite() {
+                // a zero vector, or values so large or small that the sums of their squares
+                // overflow or vanish; the vectors scaled to a largest value of 1 have the same
+                // cosine
+                let top = |v: &[f64]| v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+                let (tx, ty) = (top(&x), top(&y));
+                if tx == 0.0 || ty == 0.0 {
+                    return Ok(None);
+                }
+                let scaled = |v: &[f64], t: f64| v.iter().map(|x| x / t).collect::<Vec<f64>>();
+                cos = cosine(&scaled(&x, tx), &scaled(&y, ty));
+            }
+            Ok(Some((1.0 + cos.clamp(-1.0, 1.0)) / 2.0))
+        }
+        "euclidean" => {
+            let d2 = lane_sum(n, |i| (x[i] - y[i]) * (x[i] - y[i]));
+            Ok(Some(1.0 / (1.0 + d2)))
+        }
+        _ => Err(PyValueError::new_err(format!(
+            "metric must be 'cosine' or 'euclidean'; got {metric:?}"
+        ))),
+    }
+}
+
+/// Cypher's `db.index.vector.queryNodes()` over `vectors`: the indices of the `k` with the highest
+/// cosine scores with `query`, as Neo4j scores them, `(1 + cos) / 2`, highest first, with ties in
+/// index order. Zero vectors are left out, as a Neo4j cosine index leaves them out, and a zero
+/// query is a `ValueError`.
+#[pyfunction]
+pub fn vector_index_query(
+    py: Python<'_>,
+    vectors: Vec<Py<Vector>>,
+    query: Py<Vector>,
+    k: usize,
+) -> PyResult<Vec<(usize, f64)>> {
+    let q = query.get();
+    if q.norm2 == 0.0 {
+        return Err(PyValueError::new_err(
+            "the query is a zero vector, which has no cosine similarity",
+        ));
+    }
+    check_dims(&vectors, q.data.len(), "the query has")?;
+    Ok(py.allow_threads(|| {
+        let scored: Vec<(usize, f64)> = vectors
+            .par_iter()
+            .enumerate()
+            .filter(|(_, v)| v.get().norm2 != 0.0)
+            .map(|(i, v)| (i, (1.0 + Metric::Cosine.score(q, v.get())) / 2.0))
+            .collect();
+        closest(scored, Some(k), Metric::Cosine)
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -686,6 +833,21 @@ mod tests {
         assert_eq!(Metric::Cosine.score(&a, &a), 1.0);
         let zero = vector(&[0.0, 0.0]);
         assert_eq!(Metric::Cosine.score(&zero, &zero), 0.0);
+    }
+
+    #[test]
+    fn lane_sums_are_the_sums_of_dot() {
+        let a: Vec<f32> = (0..19).map(|i| (i as f32 * 0.37).sin()).collect();
+        let b: Vec<f32> = (0..19).map(|i| (i as f32 * 0.11).cos()).collect();
+        let (x, y): (Vec<f64>, Vec<f64>) = (
+            a.iter().map(|&v| v as f64).collect(),
+            b.iter().map(|&v| v as f64).collect(),
+        );
+        assert_eq!(lane_sum(19, |i| x[i] * y[i]), dot(&a, &b));
+        assert_eq!(
+            lane_sum(19, |i| (x[i] - y[i]) * (x[i] - y[i])).sqrt(),
+            distance(&a, &b)
+        );
     }
 
     #[test]
