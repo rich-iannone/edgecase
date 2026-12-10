@@ -1,5 +1,5 @@
 """Cypher's temporal values: reading them from ISO 8601 text and from maps, their properties,
-`duration.between()` and its kind, and their text.
+`duration.between()` and its kind, their arithmetic with durations, and their text.
 
 Cypher has six temporal types, and the query evaluator holds each as a Python value:
 
@@ -773,6 +773,75 @@ def _time_part(value: Any) -> dt.time:
 
 def _moment(value: Any) -> dt.datetime:
     return value if isinstance(value, dt.datetime) else dt.datetime.combine(value, dt.time())
+
+
+# =============================================================================
+# Arithmetic
+# =============================================================================
+
+
+def add(value: Any, duration: Duration) -> Any:
+    """A date, date-time or time `value` moved by `duration`, as Cypher's `+` moves it: by the
+    months first (to the last day of the month when it has no such day), then the days, then
+    the seconds. A date moves by whole days only, so the seconds count in whole days, rounded
+    toward zero, and a time moves by the seconds only, around the clock. A date-time in a time
+    zone moves by months and days on its clock and by seconds as a moment, so that `PT1H` is an
+    hour across a change of the clocks, and `P1D` the same time the next day."""
+    k = kind(value)
+    nanos = duration.total_nanos
+    if k in ("localtime", "time"):
+        # (a time holds microseconds, so the nanoseconds left over are dropped)
+        micros = (_micros_of_day(value) * 1000 + nanos) % (_DAY * _NANOS) // 1000
+        hour, rest = divmod(micros, 3600 * 10**6)
+        minute, rest = divmod(rest, 60 * 10**6)
+        second, micro = divmod(rest, 10**6)
+        return value.replace(hour=hour, minute=minute, second=second, microsecond=micro)
+    try:
+        if duration.months:
+            value = _add_months(value, duration.months)
+        days = duration.days + (_tdiv(duration.seconds, _DAY) if k == "date" else 0)
+        if days:
+            value = value + dt.timedelta(days=days)
+        if k == "date" or not nanos:
+            return value
+        step = dt.timedelta(microseconds=nanos // 1000)
+        if k == "datetime":
+            return (value.astimezone(_UTC) + step).astimezone(value.tzinfo)
+        return value + step
+    except OverflowError:
+        raise TemporalError("gives a date out of range")
+
+
+def add_durations(a: Duration, b: Duration) -> Duration:
+    """The sum of two durations, month by month, day by day and second by second."""
+    return Duration.of(a.months + b.months, a.days + b.days, a.total_nanos + b.total_nanos)
+
+
+def negate(duration: Duration) -> Duration:
+    return Duration(-duration.months, -duration.days, -duration.seconds, -duration.nanoseconds)
+
+
+def scale(duration: Duration, factor: numbers.Real) -> Duration:
+    """`duration` times a finite number, as Cypher's `*` scales it: each of its months, days
+    and seconds times the number, with a fraction of a month carried into days (an average
+    month, 30.436875 days), and a fraction of a day into seconds. A float is the decimal it's
+    written as."""
+    if not math.isfinite(factor):
+        raise TemporalError(f"can't scale a duration by {factor!r}")
+    return _scaled(duration, _fraction(factor))
+
+
+def divide(duration: Duration, divisor: numbers.Real) -> Duration:
+    """`duration` divided by a finite number other than 0, as Cypher's `/` divides it (see
+    `scale()`)."""
+    if not math.isfinite(divisor) or divisor == 0:
+        raise TemporalError(f"can't divide a duration by {divisor!r}")
+    return _scaled(duration, 1 / _fraction(divisor))
+
+
+def _scaled(duration: Duration, factor: Fraction) -> Duration:
+    return _duration_of({"months": duration.months * factor, "days": duration.days * factor,
+                         "nanoseconds": duration.total_nanos * factor})
 
 
 # =============================================================================
