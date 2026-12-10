@@ -24,7 +24,6 @@ EXAMPLES = [
     ("MATCH (m) RETURN [(m)-[:IN]->(g) | g.name] AS genres", {"pattern_comprehension"}),
     ("MATCH (m) RETURN [p = (m)-->() | p] AS paths", {"pattern_comprehension"}),
     ("CALL { MATCH (n) RETURN n } RETURN n", {"call_subquery"}),
-    ("MATCH (n) RETURN {name: n.name} AS m", {"map_literal"}),
     ("MATCH (n) RETURN n {.name, .born, x: 1} AS m", {"map_projection"}),
     ("MATCH (n) RETURN n {.*} AS m", {"map_projection"}),
     ("MATCH (n) RETURN n.xs[0] AS x", {"list_index"}),
@@ -54,7 +53,7 @@ EXAMPLES = [
     ("MATCH (n) RETURN n OFFSET 2", {"offset"}),
     ("MATCH (n) RETURN toBoolean(n.x) AS x", {"fn:toBoolean"}),
     ("MATCH (n) RETURN TOBOOLEAN(n.x) AS x", {"fn:toBoolean"}),
-    ("MATCH (n) RETURN duration.between(n.a, n.b) AS d", {"fn:duration.between"}),
+    ("MATCH (n) RETURN date.truncate('month', n.a) AS d", {"fn:date.truncate"}),
     ("MATCH (n) WHERE any(x IN n.xs WHERE x > 1) RETURN n", {"fn:any"}),
     ("MATCH (n) RETURN reduce(s = 0, x IN n.xs | s + x) AS t", {"fn:reduce", "arithmetic"}),
     ("MATCH (n) RETURN vector.similarity.cosine(n.v, $q) AS s",
@@ -107,6 +106,9 @@ SUPPORTED = [
     "MATCH (a:A) RETURN a.name AS n UNION ALL MATCH (b:B) RETURN b.name AS n",
     "MATCH (a:A) RETURN a.x AS x, a.y AS y UNION MATCH (b:B) RETURN b.y AS y, b.x AS x",
     "MATCH (s) RETURN COUNT { MATCH (s)-->(t) RETURN t UNION MATCH (s)<--(t) RETURN t } AS n",
+    "MATCH (n) RETURN {name: n.name, born: date({year: n.year})} AS m",
+    "MATCH (n) WHERE n.at > datetime('2020-01-01T00:00Z') "
+    "RETURN duration.between(n.a, n.b).days AS d, duration.inDays(n.a, n.b) AS e",
 ]
 
 

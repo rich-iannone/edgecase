@@ -380,8 +380,8 @@ ordered, so `'3' < 4` is `null`, and a pattern property such as `{age: null}` ne
 ### `RETURN`
 
 `RETURN` lists the columns of the result, in order. Each column is an expression: a variable, a
-property, a function call such as `toLower(p.name)` or `length(path)`, a comparison, or a list such
-as `[p.name, p.born]`. `AS` names a column, and without it, a property's column is named after the
+property, a function call such as `toLower(p.name)` or `length(path)`, a comparison, a list such as
+`[p.name, p.born]`, or a map such as `{name: p.name, born: p.born}`. `AS` names a column, and without it, a property's column is named after the
 variable and key (`"p.name"`), and anything else after the expression as written. `RETURN *`
 returns every named variable, and `RETURN DISTINCT` drops repeated rows.
 
@@ -400,6 +400,7 @@ Functions work wherever an expression does, in `WHERE`, `RETURN`, `WITH`, and `O
 | strings | `toLower()`, `toUpper()`, `split()`, `substring()`, `left()`, `right()` |
 | numbers | `abs()`, `floor()`, `ceil()`, `round()`, `sqrt()` |
 | missing values | `coalesce()`, `exists()` |
+| dates and times | `date()`, `datetime()`, `localdatetime()`, `time()`, `localtime()`, `duration()`, `duration.between()`, `duration.inMonths()`, `duration.inDays()`, `duration.inSeconds()`, `timestamp()` (see [Dates and times](#dates-and-times)) |
 
 They follow Neo4j's rules. A `null` argument gives `null`, a string that can't be read as a number
 gives `null` from `toFloat()` or `toInteger()`, and an argument of the wrong type, such as
@@ -430,6 +431,81 @@ spreads it into one column per key:
 
 ```{python}
 movies.match("MATCH (m:Movie) RETURN properties(m) AS movie ORDER BY m.released").unnest("movie")
+```
+
+### Dates and times
+
+Cypher has types for dates, times, and durations, and EdgeCase holds them as Python values: a
+`date`, a `datetime` (with a time zone, or without one for a *local* date-time), a `time`, and a
+`timedelta` for a duration. An attribute that holds one of these is a Cypher value already, and
+`from_cypher()` reads them from `date()`, `datetime()`, and the other functions:
+
+```{python}
+launches = ec.from_cypher("""
+CREATE (:Launch {name: 'Alpha', on: date('2024-03-14'), at: datetime('2024-03-14T09:30+01:00')}),
+       (:Launch {name: 'Beta', on: date('2024-11-02'), at: datetime('2024-11-02T16:00Z')}),
+       (:Launch {name: 'Gamma', on: date('2025-06-30'), at: datetime('2025-06-30T07:15-04:00')})
+""")
+launches.get_node("Alpha").attributes
+```
+
+In a query, these functions make the values:
+
+| Function | Gives | Example |
+|---|---|---|
+| `date()` | a date | `date('2015-07-21')`, `date({year: 2015, month: 7, day: 21})` |
+| `localdatetime()` | a date and time without a time zone | `localdatetime('2015-07-21T21:40:32')` |
+| `datetime()` | a date and time in a time zone | `datetime('2015-07-21T21:40:32+01:00')`, `datetime('2015-07-21T21:40[Europe/Stockholm]')` |
+| `localtime()` | a time without a time zone | `localtime('21:40')` |
+| `time()` | a time in a time zone | `time('21:40+01:00')` |
+| `duration()` | a duration | `duration('P1Y2M10DT2H')`, `duration({days: 3, hours: 4})` |
+| `duration.between(a, b)` | the duration from `a` to `b` | `duration.between(p.born, date())` |
+| `duration.inMonths(a, b)`, `duration.inDays(a, b)`, `duration.inSeconds(a, b)` | the same, all in one unit | `duration.inDays(a, b).days` |
+| `timestamp()` | the current time, in milliseconds since 1970 | `timestamp()` |
+
+Each of the first six reads ISO 8601 text or a map of the parts, converts another date or time
+(`date(l.at)` is the date of a date-time), and, but for `duration()`, gives the current date or
+time with no argument. A date-time or time without a time zone, where one is needed, is in UTC.
+Properties take the values apart: `year`, `quarter`, `month`, `week`, `day`, `dayOfWeek` (1 for
+Monday), `ordinalDay`, `hour`, `minute`, `second`, `timezone`, `epochSeconds`, and more, and for a
+duration, `years`, `months`, `days`, `hours`, `minutes`, `seconds`, and the like:
+
+```{python}
+launches.match(
+    "MATCH (l:Launch) WHERE l.on >= date('2024-06-01') "
+    "RETURN l.name AS name, l.on.quarter AS quarter, l.at.hour AS hour, "
+    "duration.between(date('2024-01-01'), l.on) AS since_start ORDER BY l.on"
+)
+```
+
+Dates come back as Polars `Date` columns, date-times as `Datetime` (in their time zone when they
+all have the same named one, and in UTC otherwise), and times as `Time`. A duration that the query
+makes is a struct of `months`, `days`, `seconds`, and `nanoseconds`, since Cypher keeps the three
+apart: a month has no fixed number of days, so `duration.between()` counts whole months, then whole
+days, then the time left, and `duration('P1D')` doesn't equal `duration('PT24H')`. In `ORDER BY`,
+dates and times sort in time, and `min()`, `max()`, `collect()`, and `DISTINCT` work on them as on
+any other value.
+
+A date never equals a string, even one that writes it, and the two have no order, so
+`l.on = '2024-03-14'` is false and `l.on < '2025-01-01'` is `null`, whatever the date. The same goes
+for a date beside a date-time, and for date-times with and without a time zone. Such a query
+matches nothing, without an error, so `match()` warns with a `CypherTypeWarning` that says how to
+compare the two:
+
+```{python}
+import warnings
+
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    launches.match("MATCH (l:Launch) WHERE l.on < '2025-01-01' RETURN l.name")
+
+print(caught[0].message)
+```
+
+Reading the string with `date()` gives the comparison it meant:
+
+```{python}
+launches.match("MATCH (l:Launch) WHERE l.on < date('2025-01-01') RETURN l.name AS name")
 ```
 
 ### Aggregation
@@ -831,7 +907,7 @@ The common cases, and what to use instead:
 | Cypher | Instead |
 |---|---|
 | `CREATE`, `MERGE`, `SET`, `DELETE`, `REMOVE` | `from_cypher()` to build a graph, and `select_match()` followed by the `_ws` methods to change one |
-| arithmetic, such as `m.released - p.born` | compute in Polars on the `match()` table |
+| arithmetic, such as `m.released - p.born` | compute in Polars on the `match()` table, or for dates, `duration.between()` |
 | `CASE`, list comprehensions, and functions not listed [above](#functions) | compute in Polars |
 | `UNWIND`, `CALL`, and procedures | Python code around the query, or EdgeCase's own methods |
 
@@ -858,7 +934,9 @@ print(ec.to_cypher(org))
 Each node gets a variable (`n1`, `n2`, and so on, in ID order), its label as the `name` property,
 and its type as its Cypher labels, and each edge its `rel` as the relationship type. Edges without
 a `rel` get `default_rel=` (`"RELATED_TO"` by default), since Cypher requires a type for every
-relationship. Pass a path as `filepath=` to write the statement to a file as well.
+relationship. Dates, times, and durations are written with `date()`, `datetime()`,
+`duration()`, and the like, so they load as Cypher's own types. Pass a path as `filepath=` to
+write the statement to a file as well.
 [File formats](file-formats.qmd) covers the other formats EdgeCase reads and writes.
 
 ## Performance

@@ -301,7 +301,8 @@ class TestErrors:
     @pytest.mark.parametrize("expr, message", [
         ("zzz(a)", r"the function zzz\(\) isn't supported \(the supported ones are id\(\), "
                    r"type\(\), labels\(\), properties\(\), keys\(\), startNode\(\), .*, "
-                   r"coalesce\(\), exists\(\), and the aggregating avg\(\), collect\(\), .*, "
+                   r"coalesce\(\), exists\(\), date\(\), .*, duration\.inSeconds\(\), and the "
+                   r"aggregating avg\(\), collect\(\), .*, "
                    r"sum\(\)\) \(line 1, column 26\)"),
         ("tolowr(a.name)", r"the function tolowr\(\) isn't supported; did you mean "
                            r"toLower\(\) or toFloat\(\)\? \(line 1, column 26\)"),
