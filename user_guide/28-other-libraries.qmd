@@ -433,6 +433,49 @@ it, a repeated relationship is one edge whose attributes are combined by `combin
 both. Passing `graph=` adds to an existing graph, so a graph can grow a batch of documents at a
 time.
 
+### LangChain's graph chains
+
+LangChain's graph chains, such as `GraphCypherQAChain`, run on a graph store: an object that gives
+the graph's schema for the prompt, runs the Cypher query the model writes, and adds what
+`LLMGraphTransformer` extracts.
+[`EdgeCaseGraph`](../reference/integrations.langchain.EdgeCaseGraph.qmd) is a graph store over an
+EdgeCase graph, which stands in for LangChain's `Neo4jGraph` without a database; it needs the
+`langchain` extra (`pip install edgecase[langchain]`). Its schema is the one `Neo4jGraph` would
+give, which leaves out Tiny Tim, who has no label, and the edge to him:
+
+```{python}
+from edgecase.integrations.langchain import EdgeCaseGraph
+
+store = EdgeCaseGraph(carol)
+print(store.get_schema)
+```
+
+The chain asks a language model for a query, runs it with [`match()`](../reference/Graph.match.qmd)
+and asks the model again for an answer from the rows. Here LangChain's `FakeListLLM` stands in for
+the model, with the two replies a model might give:
+
+```{python}
+from langchain_core.language_models import FakeListLLM
+from langchain_neo4j import GraphCypherQAChain
+
+llm = FakeListLLM(
+    responses=[
+        "MATCH (g:Ghost)-[:HAUNTS]->(p:Person) RETURN g.name AS ghost, p.name AS haunted",
+        "Marley haunts Scrooge.",
+    ]
+)
+chain = GraphCypherQAChain.from_llm(
+    llm, graph=store, allow_dangerous_requests=True, return_intermediate_steps=True
+)
+result = chain.invoke({"query": "Who does Marley haunt?"})
+result["intermediate_steps"][1], result["result"]
+```
+
+Queries only read the graph, since `match()` reads Cypher's read clauses only. The graph store's
+`add_graph_documents()` adds `GraphDocument`s with `from_graph_documents()`, writing relationship
+types as `Neo4jGraph` writes them (`"works for"` becomes `WORKS_FOR`), and `refresh_schema()` reads
+the schema again afterwards.
+
 ## Microsoft GraphRAG
 
 GraphRAG's indexer writes its knowledge graph as Parquet tables in an output directory: an
@@ -584,6 +627,7 @@ print(found.to_context())
 | Get the rows-by-columns table of a bipartite graph | `biadjacency_matrix()` |
 | Build a knowledge graph from extracted triples | `from_triples()` |
 | Read LangChain's `GraphDocument` objects | `from_graph_documents()` |
+| Run LangChain's graph chains on a graph | `EdgeCaseGraph` |
 | Read GraphRAG's output tables | `from_graphrag()` |
 | Write a graph as GraphRAG's tables | `to_graphrag()` |
 | Write a graph as text for a language model's prompt | `Graph.to_context()` |
