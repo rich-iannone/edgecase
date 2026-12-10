@@ -55,6 +55,8 @@ test = [
     "edgecase[shiny,solara]",
     "edgecase[streamlit]; python_version >= '3.11'",
     "edgecase[panel]; python_version >= '3.12'",
+    # the graph stores' frameworks, whose tests skip one that isn't installed
+    "edgecase[langchain]",
 ]
 dev = [
     "edgecase[test]",
@@ -85,6 +87,11 @@ panel = [
 ]
 solara = [
     "solara>=1.66.3",
+]
+# The frameworks of the graph stores in `edgecase.integrations`, pinned to the minor version
+# tested, since their interfaces change between minor versions; a scheduled job tests the latest
+langchain = [
+    "langchain-neo4j>=0.11.0,<0.12",
 ]
 # For the parity tests (`tests/test_parity.py`), which draw the viewer in headless Chromium; its
 # browser is installed apart, by `playwright install chromium`
