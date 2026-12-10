@@ -463,8 +463,8 @@ class TestErrors:
     @pytest.mark.parametrize(
         "text, message",
         [
-            ("", r"starts with MATCH, but the text is empty"),
-            ("RETURN 1", r"starts with MATCH, found 'RETURN' \(line 1, column 1\)"),
+            ("", r"starts with MATCH or UNWIND, but the text is empty"),
+            ("RETURN 1", r"starts with MATCH or UNWIND, found 'RETURN' \(line 1, column 1\)"),
             ("CREATE (a)", r"CREATE isn't supported: a query only reads the graph"),
             ("OPTIONAL (a)", r"expected MATCH, found '\(' \(line 1, column 10\)"),
             ("MATCH (a) OPTIONAL RETURN a", r"expected MATCH, found 'RETURN'"),
@@ -533,7 +533,7 @@ class TestErrors:
             ("MATCH (a) WITH a", r"a query can't end with WITH; finish it with RETURN \(or "
                                  r"MATCH\) \(line 1, column 11\)"),
             ("MATCH (a) WITH a WHERE a.k = 1", r"a query can't end with WITH"),
-            ("WITH 1 AS x RETURN x", r"a query starts with MATCH, found 'WITH'"),
+            ("WITH 1 AS x RETURN x", r"a query starts with MATCH or UNWIND, found 'WITH'"),
             ("MATCH (a) WITH a.x RETURN 1",
              r"WITH needs a name for each expression that isn't a variable, as in "
              r"WITH a.name AS name \(line 1, column 16\)"),
@@ -563,8 +563,8 @@ class TestErrors:
              r"ORDER BY, SKIP and LIMIT come after WITH, in that order, and before its WHERE "
              r"\(line 1, column 32\)"),
             ("MATCH (a) WITH a LIMIT 1 SKIP 1 RETURN a", r"ORDER BY, SKIP and LIMIT come after"),
-            ("MATCH (a) WITH a a", r"expected ORDER BY, SKIP, LIMIT, WHERE, MATCH, WITH or "
-                                   r"RETURN, found 'a' \(line 1, column 18\)"),
+            ("MATCH (a) WITH a a", r"expected ORDER BY, SKIP, LIMIT, WHERE, MATCH, UNWIND, "
+                                   r"WITH or RETURN, found 'a' \(line 1, column 18\)"),
             ("MATCH (a) WITH a, a RETURN a", r"the column 'a' is listed twice \(line 1, column "
                                              r"19\)"),
             ("MATCH () WITH * RETURN 1", r"WITH \* lists every named variable, but the query "
@@ -581,10 +581,10 @@ class TestErrors:
              r"column"),
             ("MATCH (a) WITH DISTINCT a.x AS v ORDER BY a.y RETURN v",
              r"after WITH DISTINCT"),
-            ("MATCH (a) b", r"expected WHERE, MATCH, WITH, RETURN or the end of the query, found "
-                            r"'b'"),
+            ("MATCH (a) b", r"expected WHERE, MATCH, UNWIND, WITH, RETURN or the end of the query, "
+                            r"found 'b'"),
             ("MATCH (a) WHERE a.x = 1 (b)",
-             r"expected MATCH, WITH, RETURN or the end of the query, found '\('"),
+             r"expected MATCH, UNWIND, WITH, RETURN or the end of the query, found '\('"),
             ("MATCH (a) RETURN a a", r"expected ORDER BY, SKIP, LIMIT or the end of the query, "
                                      r"found 'a'"),
             ("MATCH (a)-[*3..1]->(b)", r"can't have more than 1 hops and at least 3; write "
