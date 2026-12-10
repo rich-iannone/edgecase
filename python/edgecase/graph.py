@@ -399,14 +399,19 @@ def _attr_column(name: str, values: list) -> pl.Series:
     `type` of `"Person"` beside `["Person", "Actor"]` reads `["Person"]`). Any other mix, such
     as a string beside a number, gives an `Object` column holding the values unchanged, rather
     than an error or a lossy conversion. Dicts, and lists of dicts, make `Struct` columns with
-    a field for every key (see `_map_column()`).
+    a field for every key (see `_map_column()`). `Vector`s make an `Array(Float32)` column, or
+    beside lists, become lists of their floats.
     """
     original = values
     types = set(map(type, values)) - {type(None)}
     if rust.Vector in types:
-        # vectors, as `set_node_vectors()` stores them, make an `Array(Float32)` column
+        # vectors, as `set_node_vectors()` stores them, make an `Array(Float32)` column, and
+        # beside lists (as a Cypher query may give them), lists of their floats
         if len(types) == 1:
             return _vectors.vector_series(name, values)
+        if not types - {rust.Vector, list, tuple}:
+            return _attr_column(name, [v.tolist() if isinstance(v, rust.Vector) else v
+                                       for v in values])
         return pl.Series(name, original, dtype=pl.Object)
     if len(types) <= 1 and not types & {list, tuple, dict}:
         # the common case: one scalar type, which Polars builds directly
@@ -34942,6 +34947,15 @@ class Graph:
           every item, for none or for exactly one, and
           `reduce(total = 0, x IN xs | total + x)` folds a list into one value, starting from
           `total = 0` and computing the next `total` from each item.
+        - **Vectors:** `vector.similarity.cosine(a, b)` and `vector.similarity.euclidean(a, b)`
+          score two vectors, lists of numbers or the `Vector`s that `set_node_vectors()`
+          stores, as Neo4j does, from 0 to 1: `(1 + cos) / 2`, which is `null` for a zero
+          vector, and `1 / (1 + d²)` for the distance `d`. So
+          `MATCH (c:Chunk) RETURN c.text ORDER BY vector.similarity.cosine(c.embedding, $q)
+          DESC LIMIT 5` finds the five chunks closest to the vector `$q` (a list, a NumPy array
+          or a Polars series). A stored `Vector` is a list of its floats wherever a query uses
+          it, as in `size(n.embedding)`, `n.embedding[0]`, `UNWIND n.embedding AS x` or
+          `n.embedding = [0.5, 0.5]`.
         - **`ORDER BY`, `SKIP` and `LIMIT`:** these follow `RETURN`, in that order.
           `ORDER BY p.born DESC, p.name` sorts the rows by one or more expressions (`ASC`, the
           default, or `DESC`), which may use the names of the `RETURN` columns; after
@@ -34977,11 +34991,17 @@ class Graph:
         - **Procedures:** `CALL db.schema.visualization()` describes the graph's schema, as
           Neo4j does: one row, with `nodes`, a map `{name: label}` for each node label, and
           `relationships`, a map `{start: label, type: type, end: label}` for each
-          relationship type and the labels of the nodes it joins. On its own, it returns both
-          columns; in a larger query, `YIELD` names the ones it uses (and can rename them with
-          `AS`, and filter with `WHERE`), as in
-          `CALL db.schema.visualization() YIELD nodes RETURN size(nodes)`. No other procedure
-          is supported.
+          relationship type and the labels of the nodes it joins.
+          `CALL db.index.vector.queryNodes('embedding', 5, $q)` searches vectors as a Neo4j
+          vector index does: its rows are the five nodes whose `Vector`s in the attribute
+          `embedding` (which the index name stands for) are the most similar to `$q`, as `node`
+          and `score`, highest score first, with the score of `vector.similarity.cosine()`.
+          Nodes without a vector, or with a zero vector, are left out. It's the search of
+          `vector_search()`, whose score is the cosine itself, `2 * score - 1`. On its own, a
+          procedure returns all its columns; in a larger query, `YIELD` names the ones it uses
+          (and can rename them with `AS`, and filter with `WHERE`), as in
+          `CALL db.schema.visualization() YIELD nodes RETURN size(nodes)`, and a procedure's
+          arguments can read the variables before it. No other procedure is supported.
         - **`UNION`:** joins queries, each with its own clauses and variables, into one table,
           so `MATCH (p:Person) RETURN p.name AS name UNION MATCH (m:Movie) RETURN m.title AS
           name` lists people and movies in one column. `UNION` drops repeated rows and
@@ -35169,7 +35189,11 @@ class Graph:
           pair, for nodes with several labels), so an edge without a type, or one at a node
           without labels, adds nothing. The maps are sorted by label, and by type and then
           labels, and in an undirected graph, `start` is the label first in alphabetical
-          order, as in `get_schema()`. Procedure names ignore case.
+          order, as in `get_schema()`. `db.index.vector.queryNodes()` scores by cosine only,
+          whatever the index would use in Neo4j, gives nodes of equal score in ID order and
+          doesn't leave out a node whose vector is the query. Its arguments are found for each
+          row before it, and it searches once for each different set of them. Procedure names
+          ignore case.
         - **`UNION`:** the table has the rows of each query in turn, with the columns in the
           order of the first query. `UNION` keeps the first of each set of equal rows,
           comparing values as `RETURN DISTINCT` does, but where the queries give a column
@@ -35274,11 +35298,15 @@ class Graph:
             column with a field for every key of any row (`null` where a row lacks it), and so
             do map projections. The columns of `db.schema.visualization()` are lists of
             structs, `nodes` of `List(Struct({'name': String}))` and `relationships` of
-            `List(Struct({'start': String, 'type': String, 'end': String}))`, and those of
-            `CALL { }` have the types they have in its `RETURN`. Slices and comprehensions are
-            lists, `any()`, `all()`, `none()` and `single()` `Boolean`, and subscripts,
-            `reduce()` and the variable of `UNWIND` have the type of their values, with nodes
-            and relationships shown as above. Variables that
+            `List(Struct({'start': String, 'type': String, 'end': String}))`, those of
+            `db.index.vector.queryNodes()` are `node` (as above) and `score` (`Float64`), and
+            those of `CALL { }` have the types they have in its `RETURN`. A column of stored
+            vectors is `Array(Float32)`, as in `get_node_df()`, but one that mixes them with
+            lists is a column of lists, and a vector inside a list or map is a list of floats.
+            `vector.similarity.cosine()` and `vector.similarity.euclidean()` are `Float64`.
+            Slices and comprehensions are lists, `any()`, `all()`, `none()` and `single()`
+            `Boolean`, and subscripts, `reduce()` and the variable of `UNWIND` have the type of
+            their values, with nodes and relationships shown as above. Variables that
             `OPTIONAL MATCH` found nothing for are `null`. A query without matches gives an
             empty table with the same columns.
 
@@ -35312,8 +35340,14 @@ class Graph:
             variable that isn't defined (or one twice), has no `RETURN`, returns a column with
             the name of a variable around it, ends the query, has a `WHERE` or runs
             `IN TRANSACTIONS`, if `CALL` names a procedure other than
-            `db.schema.visualization()`, gives it arguments or yields a column it doesn't have,
-            or has no `YIELD` (or `YIELD *`) in a larger query, if a quantified path pattern
+            `db.schema.visualization()` and `db.index.vector.queryNodes()`, gives it the wrong
+            number of arguments or yields a column it doesn't have, or has no `YIELD` (or
+            `YIELD *`) in a larger query, if `db.index.vector.queryNodes()` is given an index
+            name that isn't a string or an attribute that no node has a vector in, a number of
+            nodes that isn't a positive integer, or a query vector that isn't a non-empty list
+            of finite numbers, is all zeros or has a different length from the stored vectors,
+            if `vector.similarity.cosine()` or `vector.similarity.euclidean()` is given values
+            that aren't such lists, or lists of different lengths, if a quantified path pattern
             holds more than one relationship, a named node, a `WHERE` or a variable-length
             relationship, if a quantifier's least count is more than its most, if a parameter
             stands for all the properties of a pattern (`(n $props)`), if a map projection is
@@ -35358,6 +35392,7 @@ class Graph:
         select_match : Select the nodes or edges that a pattern matches.
         count_matches : Count the matches of a pattern.
         subgraph_isomorphisms : Find every copy of a small graph in this one.
+        vector_search : Find the nodes whose vectors are nearest a query.
 
         Examples
         --------
@@ -35671,6 +35706,24 @@ class Graph:
         graph.match(
             "CALL db.schema.visualization() YIELD relationships "
             "UNWIND relationships AS r RETURN r.start, r.type, r.end"
+        )
+        ```
+
+        Vectors that `set_node_vectors()` stores, such as embeddings of the plots, can be
+        searched from Cypher, as in a vector index of Neo4j. `db.index.vector.queryNodes()`
+        takes the attribute as the index name and gives the nodes closest to the query vector
+        with their scores, and the rest of the query goes on from those nodes, here to the
+        cast of the closest movie:
+
+        ```{python}
+        graph.set_node_vectors(
+            "plot", {"matrix": [0.9, 0.2, 0.4], "wick": [0.3, 0.9, 0.2]}
+        )
+        graph.match(
+            "CALL db.index.vector.queryNodes('plot', 1, $q) YIELD node, score "
+            "MATCH (p)-[:ACTED_IN]->(node) "
+            "RETURN node.title AS title, score, collect(p.name) AS cast",
+            params={"q": [0.8, 0.3, 0.5]},
         )
         ```
 
@@ -37347,6 +37400,7 @@ class Graph:
         set_node_vectors : Give nodes vectors.
         add_knn_edges : Join each node to the nodes nearest it.
         to_context : Write the part of the graph that was found for a language model's prompt.
+        match : Find the matches of a Cypher `MATCH` pattern, as a table.
 
         Examples
         --------
