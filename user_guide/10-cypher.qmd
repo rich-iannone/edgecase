@@ -204,7 +204,8 @@ movies.match(
 ```
 
 On its own, `CALL db.schema.visualization()` returns both columns, and in a larger query, `YIELD`
-names the ones it uses. It's the only procedure that EdgeCase runs.
+names the ones it uses. The only other procedure that EdgeCase runs is
+`db.index.vector.queryNodes()`, which searches vectors (see [Vectors](#vectors)).
 
 ### Names the graph doesn't have
 
@@ -484,6 +485,7 @@ Functions work wherever an expression does, in `WHERE`, `RETURN`, `WITH`, and `O
 | numbers | `abs()`, `floor()`, `ceil()`, `round()`, `sqrt()` |
 | missing values | `coalesce()`, `exists()` |
 | dates and times | `date()`, `datetime()`, `localdatetime()`, `time()`, `localtime()`, `duration()`, `duration.between()`, `duration.inMonths()`, `duration.inDays()`, `duration.inSeconds()`, `timestamp()` (see [Dates and times](#dates-and-times)) |
+| vectors | `vector.similarity.cosine()`, `vector.similarity.euclidean()` (see [Vectors](#vectors)) |
 
 They follow Neo4j's rules. A `null` argument gives `null`, a string that can't be read as a number
 gives `null` from `toFloat()` or `toInteger()`, and an argument of the wrong type, such as
@@ -801,6 +803,78 @@ item, but when it's never true and is `null` for some item, `any()` is `null` ra
 `all()`, `none()`, and `single()` work the same way. A comprehension's variable is defined only
 inside it, and an aggregating function can't be used inside one, since it works on one item at a
 time; aggregate first, then take the list apart.
+
+### Vectors
+
+Retrieval for a language model often starts with a vector search: embed the question, find the
+nodes whose embeddings are nearest it, and go on from them through the graph. Neo4j keeps
+embeddings as properties and searches them with a vector index. In EdgeCase,
+[`set_node_vectors()`](../reference/Graph.set_node_vectors.qmd) stores them, each one a `Vector`
+of 32-bit floats. Here, each movie gets three made-up numbers, for how much action, science
+fiction, and drama it has:
+
+```{python}
+movies.set_node_vectors("plot", {
+    "matrix": [0.7, 0.9, 0.3], "reloaded": [0.9, 0.8, 0.2], "atlas": [0.2, 0.6, 0.9],
+    "wick": [1.0, 0.0, 0.3], "wick3": [1.0, 0.1, 0.2],
+})
+```
+
+`vector.similarity.cosine()` and `vector.similarity.euclidean()` compare two vectors, each a stored
+one or a list of numbers, such as a query vector from `params=`. As in Neo4j, both scores run from 0
+to 1, with 1 for the most alike: the cosine score is `(1 + cos) / 2`, where `cos` is the cosine of
+the angle between the vectors, and the Euclidean score is `1 / (1 + d²)`, where `d` is the distance
+between them. Sorting by one and keeping the first rows searches every movie:
+
+```{python}
+movies.match(
+    "MATCH (m:Movie) "
+    "RETURN m.title AS title, vector.similarity.cosine(m.plot, $query) AS score "
+    "ORDER BY score DESC LIMIT 3",
+    params={"query": [0.9, 0.2, 0.4]},
+)
+```
+
+A NumPy array or a Polars Series works as the parameter too, so an embedding model's output can go
+in as it comes. A node without the vector gives `null`, and so does a vector of all zeros, which
+has no direction and so no cosine. `null` sorts first under `DESC`, as in Neo4j, so where some
+nodes might lack a vector, `WITH m, vector.similarity.cosine(m.plot, $query) AS score WHERE score
+IS NOT NULL` keeps them out of the top rows. A stored vector is a list of floats in every other
+way too, so `size(m.plot)`, `m.plot[0]`, and `UNWIND m.plot` work, and a column of them is an
+`Array(Float32)` column.
+
+`CALL db.index.vector.queryNodes()` is the procedure that queries a vector index in Neo4j, and the
+one that LangChain and other libraries write. It takes the index name, the number of nodes, and
+the query vector, and gives the columns `node` and `score`, closest first. EdgeCase has no indexes,
+so the index name is the attribute that holds the vectors. `node` is a node, so the query can go on
+from it, here to the cast of the two films closest to the query:
+
+```{python}
+movies.match(
+    "CALL db.index.vector.queryNodes('plot', 2, $query) YIELD node, score "
+    "MATCH (p:Person)-[:ACTED_IN]->(node) "
+    "RETURN node.title AS title, score, collect(p.name) AS cast",
+    params={"query": [0.9, 0.2, 0.4]},
+)
+```
+
+The scores are those of `vector.similarity.cosine()`, the only one it uses, and nodes without a
+vector, or with one of all zeros, are left out. The arguments can read the variables before the
+`CALL`, so a search can start from a node's own vector. Here, the two films closest to each John
+Wick film, other than itself:
+
+```{python}
+movies.match(
+    "MATCH (m:Movie) WHERE m.title STARTS WITH 'John Wick' "
+    "CALL db.index.vector.queryNodes('plot', 3, m.plot) YIELD node, score "
+    "WHERE node <> m RETURN m.title AS film, node.title AS similar, score"
+)
+```
+
+The film itself is the closest to its own vector, which is why the search asks for three.
+[`vector_search()`](../reference/Graph.vector_search.qmd) does the same search from Python, with
+more options. It gives the cosine itself, from -1 to 1, which is `2 * score - 1` for a score of
+`queryNodes()`.
 
 ## Multi-part queries
 
@@ -1239,7 +1313,9 @@ The common cases, and what to use instead:
 |---|---|
 | `CREATE`, `MERGE`, `SET`, `DELETE`, `REMOVE` | `from_cypher()` to build a graph, and `select_match()` followed by the `_ws` methods to change one |
 | functions not listed [above](#functions) | compute in Polars on the `match()` table |
-| procedures other than `db.schema.visualization()`, such as `db.labels()` or APOC's | `schema_text()`, `get_schema()`, or EdgeCase's own methods; the error suggests a query that gives the same rows where there is one |
+| procedures other than `db.schema.visualization()` and `db.index.vector.queryNodes()`, such as `db.labels()`, `db.index.vector.queryRelationships()`, or APOC's | `schema_text()`, `get_schema()`, or EdgeCase's own methods; the error suggests a query that gives the same rows where there is one |
+| `elementId()` | `id()`, which is the ID in the `match()` table |
+| the vector functions of Cypher 25, such as `vector_distance()` | `vector.similarity.cosine()` and `vector.similarity.euclidean()` |
 | quantified path patterns of more than one relationship, or with a `WHERE` inside | variable-length relationships, or several `MATCH` clauses |
 
 A Cypher pattern is one way to describe a shape. The other is to build the shape as a small
