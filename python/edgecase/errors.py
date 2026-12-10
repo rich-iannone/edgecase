@@ -7,6 +7,7 @@ __all__ = [
     "EdgeNotFoundError",
     "CypherSchemaWarning",
     "CypherTypeWarning",
+    "CypherScopeWarning",
     "CypherSchemaError",
 ]
 
@@ -156,6 +157,59 @@ class CypherTypeWarning(UserWarning):
 
     ```{python}
     graph.match("MATCH (p:Person) WHERE p.born = date('1990-05-01') RETURN p.name")
+    ```
+    """
+
+    def __init__(self, message: str, line: int = 0, column: int = 0):
+        super().__init__(message)
+        self.line = line
+        self.column = column
+
+
+class CypherScopeWarning(UserWarning):
+    """
+    A `CALL { }` subquery names a variable of the query around it without importing it.
+
+    A `CALL { }` subquery sees only the variables it imports: those listed in its scope, as in
+    `CALL (p) { ... }`, or with no scope, those named by a `WITH` that starts it. Any other
+    variable of the query around it that the subquery names is a new variable there, so
+    `MATCH (p:Person) CALL { MATCH (p)-->(f) RETURN f } RETURN p, f` finds the friends of every
+    node for each `p`, not those of `p`. That follows Neo4j, but it's rarely what the query
+    means, so `match()`, `select_match()` and `count_matches()` warn once for each such
+    subquery. The message lists the variables and gives the scope that imports them.
+    `strict=True` doesn't make it an error, since the query is valid Cypher.
+
+    Attributes
+    ----------
+    line
+        The line of the `CALL` in the query, counted from 1.
+    column
+        The column of the `CALL` in its line, counted from 1.
+
+    Examples
+    --------
+    ```{python}
+    import warnings
+
+    import edgecase as ec
+
+    graph = ec.from_cypher(
+        "CREATE (:Person {name: 'Ann'})-[:KNOWS]->(:Person {name: 'Bo'})"
+    )
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        graph.match(
+            "MATCH (p:Person) CALL { MATCH (p)-->(f) RETURN f } RETURN p.name, f.name"
+        )
+
+    print(caught[0].message)
+    ```
+
+    Importing the variable makes the subquery read the `p` of each row:
+
+    ```{python}
+    graph.match("MATCH (p:Person) CALL (p) { MATCH (p)-->(f) RETURN f } RETURN p.name, f.name")
     ```
     """
 
