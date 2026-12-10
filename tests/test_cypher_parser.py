@@ -3,19 +3,21 @@
 import pytest
 from edgecase.cypher import (
     Aggregate,
+    Arith,
     BoolOp,
     Call,
+    Case,
     Compare,
     HasLabels,
     IsNull,
     ListExpr,
     Literal,
-    Neg,
     NodePattern,
     Not,
     Param,
     Prop,
     RelPattern,
+    Unary,
     Var,
     aggregates_in,
     parse_create,
@@ -129,7 +131,7 @@ class TestExpressions:
         # `<-` in an expression is `<` then a minus sign
         assert _where("a.x<-1") == Compare("<", Prop(Var("a"), "x"), Literal(-1))
         assert _where("a.x<>-b.y") == Compare("<>", Prop(Var("a"), "x"),
-                                              Neg(Prop(Var("b"), "y")))
+                                              Unary("-", Prop(Var("b"), "y")))
         assert _where("a.x>=1") == Compare(">=", Prop(Var("a"), "x"), Literal(1))
 
     def test_chained_comparison(self):
@@ -180,6 +182,54 @@ class TestExpressions:
         assert _where("a.x = 2.5e1").right == Literal(25.0)
         assert _where("a.x = -(1)").right == Literal(-1)
         assert _where("a.x IN []").right == ListExpr([])
+
+    def test_arithmetic_precedence(self):
+        x, y, z = (Prop(Var("a"), k) for k in "xyz")
+        assert _where("a.x + a.y * a.z > 1") == Compare(">", Arith("+", x, Arith("*", y, z)),
+                                                        Literal(1))
+        assert _where("a.x - a.y - a.z = 1").left == Arith("-", Arith("-", x, y), z)
+        assert _where("a.x / a.y % a.z = 1").left == Arith("%", Arith("/", x, y), z)
+        assert _where("a.x * a.y ^ a.z = 1").left == Arith("*", x, Arith("^", y, z))
+        # `^` is left-associative, as in Neo4j, and binds tighter than a unary minus
+        assert _where("a.x ^ a.y ^ a.z = 1").left == Arith("^", Arith("^", x, y), z)
+        assert _where("-a.x ^ 2 = 1").left == Arith("^", Unary("-", x), Literal(2))
+        assert _where("(a.x + a.y) * 2 = 1").left == Arith("*", Arith("+", x, y), Literal(2))
+        assert _where("+a.x = 1").left == Unary("+", x)
+        assert _where("a.x = -2").right == Literal(-2) and _where("a.x = +2").right == Literal(2)
+
+    def test_arithmetic_inside_predicates(self):
+        x, y = Prop(Var("a"), "x"), Prop(Var("a"), "y")
+        assert _where("a.x + 1 IN [a.y * 2]") == Compare(
+            "IN", Arith("+", x, Literal(1)), ListExpr([Arith("*", y, Literal(2))]))
+        assert _where("a.x STARTS WITH a.y + 'b'") == Compare(
+            "STARTS WITH", x, Arith("+", y, Literal("b")))
+        assert _where("a.x - 1 IS NULL") == IsNull(Arith("-", x, Literal(1)))
+        # `-1>` is a minus and then a comparison, not an arrow
+        assert _where("a.x-1>a.y") == Compare(">", Arith("-", x, Literal(1)), y)
+
+    def test_case(self):
+        x = Prop(Var("a"), "x")
+        assert _where("CASE a.x WHEN 1 THEN 'one' WHEN 2 THEN 'two' ELSE 'many' END = 'one'"
+                      ).left == Case(x, [(Literal(1), Literal("one")), (Literal(2), Literal("two"))],
+                                     Literal("many"))
+        assert _where("case when a.x > 1 then true end") == Case(
+            None, [(Compare(">", x, Literal(1)), Literal(True))])
+        generic = _where("CASE WHEN a.x > 1 THEN a.x * 2 END = 1").left
+        assert generic == Case(None, [(Compare(">", x, Literal(1)), Arith("*", x, Literal(2)))])
+        # `end` is still a name a query can use
+        q = parse_query("MATCH (start)-->(end) WHERE CASE end.x WHEN 1 THEN true END RETURN end")
+        assert q.variables == {"start": "node", "end": "node"}
+        assert q.clauses[0].where.subject == Prop(Var("end"), "x")
+
+    def test_case_names_and_substitute(self):
+        q = parse_query("MATCH (a) RETURN a.x * 2, CASE a.x WHEN 1 THEN 'y' END")
+        assert [item.name for item in q.returns.items] == [
+            "a.x * 2", "CASE a.x WHEN 1 THEN 'y' END"]
+        expr = q.returns.items[1].expr
+        assert substitute(expr, {"a": Var("b")}) == Case(
+            Prop(Var("b"), "x"), [(Literal(1), Literal("y"))])
+        assert [e.name for e in walk(Arith("+", Var("a"), Unary("-", Var("b"))))
+                if isinstance(e, Var)] == ["a", "b"]
 
     def test_backticked_variable(self):
         q = parse_query("MATCH (`my var`) WHERE `my var`.`a key` = 1 RETURN `my var`")
@@ -570,6 +620,17 @@ class TestErrors:
             ("MATCH (a) WHERE a.x = {k 1}", r"expected ':' after the key"),
             ("MATCH (a) WHERE a.x = {k: 1", r"expected ',' or '}' in the map"),
             ("MATCH (a) WHERE a.x & 1", r"unexpected character '&'"),
+            ("MATCH (a) WHERE a.x + ", r"expected an expression, but the text ended"),
+            ("MATCH (a) WHERE a.x * * 2", r"expected an expression, found '\*'"),
+            ("MATCH (a) WHERE CASE END", r"expected WHEN, found 'END'; a CASE has at least one "
+                                         r"WHEN \.\.\. THEN \.\.\."),
+            ("MATCH (a) WHERE CASE a.x ELSE 1 END", r"expected WHEN, found 'ELSE'"),
+            ("MATCH (a) WHERE CASE WHEN a.x 1 END", r"expected THEN, found '1'"),
+            ("MATCH (a) WHERE CASE WHEN a.x THEN 1", r"expected WHEN, ELSE or END to close the "
+                                                    r"CASE, but the text ended"),
+            ("MATCH (a) WHERE CASE WHEN a.x THEN 1 ELSE 2 3", r"expected END to close the CASE, "
+                                                             r"found '3'"),
+            ("MATCH (a) RETURN a.x + when", r"expected an expression, found 'when'"),
             ("MATCH (a) WHERE a.x = $", r"unexpected character '\$'"),
             ("MATCH (a) RETURN a, a", r"the column 'a' is returned twice \(line 1, column 21\)"),
             ("MATCH (a {x: 1, x: 2})", r"'x' is given twice"),
