@@ -1310,11 +1310,12 @@ reference:
           members: true
 
     - title: Exceptions
-      desc: Errors and warnings for nodes, edges and query names that don't exist
+      desc: Errors and warnings for missing nodes, edges and query names, and mismatched comparisons
       contents:
         - NodeNotFoundError
         - EdgeNotFoundError
         - CypherSchemaWarning
+        - CypherTypeWarning
         - CypherSchemaError
 
     - title: Utilities
