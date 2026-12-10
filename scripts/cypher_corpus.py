@@ -101,13 +101,8 @@ def tokens(text: str) -> list[tuple[str, str, int]]:
 FEATURES = {
     "case_when_list": "several values in a `WHEN` of a simple `CASE` (`WHEN 1, 2 THEN`)",
     "case_when_comparison": "comparisons in a `WHEN` of a simple `CASE` (`WHEN > 1 THEN`)",
-    "unwind": "`UNWIND`",
-    "list_comprehension": "list comprehensions (`[x IN list WHERE ... | ...]`)",
-    "pattern_comprehension": "pattern comprehensions (`[(a)-->(b) | b.name]`)",
     "call_subquery": "`CALL { }` subqueries",
     "map_projection": "map projections (`n {.name, .born}`)",
-    "list_index": "list and map subscripts (`list[0]`, `n['key']`)",
-    "list_slice": "list slices (`list[1..3]`)",
     "concat_bars": "`||` concatenation",
     "type_predicate": "type predicates (`IS :: INTEGER`)",
     "label_expression": "label expressions with `&`, `!`, `%` or parentheses",
@@ -175,6 +170,11 @@ SUPPORTED_FUNCTIONS = frozenset(
         "round",
         "sqrt",
         "coalesce",
+        "any",
+        "all",
+        "none",
+        "single",
+        "reduce",
         "count",
         "collect",
         "sum",
@@ -486,7 +486,6 @@ class Scanner:
         elif word in ("ORDER", "SKIP", "LIMIT", "OFFSET"):
             self.tail()
         elif word == "UNWIND":
-            self.found("unwind", pos)
             self.i += 1
             self.expr()
             if not self.accept_word("AS"):
@@ -887,14 +886,10 @@ class Scanner:
                 self.i += 2
             elif self.at("["):
                 self.i += 1
-                key = "list_slice" if self.at("..") else None
                 if not self.at(".."):
                     self.expr()
-                if self.accept(".."):
-                    key = "list_slice"
-                    if not self.at("]"):
-                        self.expr()
-                self.found(key or "list_index", pos)
+                if self.accept("..") and not self.at("]"):
+                    self.expr()
                 self.expect("]")
             elif self.at(":") and self.peek(1)[0] in ("name", "quoted"):
                 self.labels()
@@ -1013,7 +1008,6 @@ class Scanner:
         if self.accept("]"):
             return
         if self.peek()[0] in ("name", "quoted") and self.word(1) == "IN":
-            self.found("list_comprehension", pos)
             self.i += 2
             self.expr()
             if self.accept_word("WHERE"):
@@ -1024,7 +1018,6 @@ class Scanner:
             return
         path = self.peek()[0] in ("name", "quoted") and self.at("=", 1) and self.at("(", 2)
         if path or (self.at("(") and self.looks_like_pattern()):
-            self.found("pattern_comprehension", pos)
             if path:
                 self.i += 2
             self.chain()
@@ -1339,12 +1332,11 @@ def report(results: list[dict], rows: int, version: str) -> str:
         "",
         "One feature at a time misses those that are only used together: a query that needs "
         "two features is unblocked by neither alone. Of the blocked queries, "
-        f"{multi:,} ({_pct(multi, s['blocked'])}) need more than one feature. The sets they "
-        "need most often:",
-        "",
-        "| features | queries |",
-        "|---|--:|",
+        f"{multi:,} ({_pct(multi, s['blocked'])}) need more than one feature"
+        + (". The sets they need most often:" if multi else "."),
     ]
+    if multi:
+        lines += ["", "| features | queries |", "|---|--:|"]
     for features_, n in s["together"].most_common(15):
         lines.append(f"| {'; '.join(describe(f) for f in features_)} | {n:,} |")
     lines += [
