@@ -99,8 +99,8 @@ def tokens(text: str) -> list[tuple[str, str, int]]:
 
 # key -> what the report calls it; functions are "fn:" and procedures "proc:" with their names
 FEATURES = {
-    "arithmetic": "arithmetic and `+` concatenation (`+ - * / % ^`)",
-    "case": "`CASE` expressions",
+    "case_when_list": "several values in a `WHEN` of a simple `CASE` (`WHEN 1, 2 THEN`)",
+    "case_when_comparison": "comparisons in a `WHEN` of a simple `CASE` (`WHEN > 1 THEN`)",
     "unwind": "`UNWIND`",
     "list_comprehension": "list comprehensions (`[x IN list WHERE ... | ...]`)",
     "pattern_comprehension": "pattern comprehensions (`[(a)-->(b) | b.name]`)",
@@ -119,7 +119,6 @@ FEATURES = {
     "path_selector": "path selectors (`SHORTEST 1`, `ANY`, `ALL SHORTEST`)",
     "shortest_fixed": "`shortestPath()` over a relationship that isn't variable-length",
     "shortest_expression": "`shortestPath()` in an expression",
-    "skip_limit_expression": "`SKIP` and `LIMIT` expressions other than an integer or a parameter",
     "leading_projection": "a query that starts with `WITH` or `RETURN`",
     "several_statements": "several statements separated by `;`",
     "offset": "`OFFSET` (for `SKIP`)",
@@ -139,6 +138,8 @@ NOT_CYPHER = {
     "invalid:escape": "an unknown string escape, such as `\\d` (Cypher writes `\\\\d`)",
     "invalid:rel_types": "a relationship with two types (`[:A:B]`)",
     "invalid:shortest_rels": "`shortestPath()` over more than one relationship",
+    "invalid:skip_limit_variable": "a variable in `SKIP` or `LIMIT` (they take constants and "
+    "parameters)",
 }
 
 # the functions EdgeCase's Cypher has, lower-cased, with the aggregating ones
@@ -330,6 +331,25 @@ class Scanner:
     def found(self, key: str, pos: int) -> None:
         if key not in self.features or pos < self.features[key]:
             self.features[key] = pos
+
+    def uses_variable(self, start: int, end: int) -> bool:
+        """Whether the tokens from `start` to `end` name a variable: a name that isn't a key
+        (after `.`), a function (before `(`, perhaps through a namespace, as in `date.truncate(`)
+        or a literal."""
+        toks = self.toks
+        for k in range(start, end):
+            kind, text, _ = toks[k]
+            if kind not in ("name", "quoted") or text.upper() in ("TRUE", "FALSE", "NULL"):
+                continue
+            if k > start and toks[k - 1][:2] == ("punct", "."):
+                continue
+            j = k
+            while j + 2 < end and toks[j + 1][:2] == ("punct", ".") and toks[j + 2][0] == "name":
+                j += 2
+            if j + 1 < end and toks[j + 1][:2] == ("punct", "("):
+                continue
+            return True
+        return False
 
     def peek(self, ahead: int = 0) -> tuple[str, str, int]:
         k = self.i + ahead
@@ -574,8 +594,8 @@ class Scanner:
                 self.i += 1
                 start = self.i
                 self.expr()
-                if not (self.i == start + 1 and self.toks[start][0] in ("number", "param")):
-                    self.found("skip_limit_expression", pos)
+                if self.uses_variable(start, self.i):
+                    self.found("invalid:skip_limit_variable", pos)
             else:
                 return
 
@@ -803,7 +823,6 @@ class Scanner:
             if kind == "punct" and text in _COMPARISONS:
                 self.i += 1
             elif kind == "punct" and text in _ARITHMETIC:
-                self.found("arithmetic", pos)
                 self.i += 1
             elif kind == "punct" and text == "||":
                 self.found("concat_bars", pos)
@@ -854,10 +873,7 @@ class Scanner:
             kind, text, pos = self.peek()
             if self.word() == "NOT":
                 self.i += 1
-            elif kind == "punct" and text == "-":
-                self.i += 1
-            elif kind == "punct" and text == "+":
-                self.found("arithmetic", pos)
+            elif kind == "punct" and text in "-+":
                 self.i += 1
             else:
                 break
@@ -897,12 +913,27 @@ class Scanner:
         if kind == "name":
             word = text.upper()
             if word == "CASE":
-                self.found("case", pos)
                 self.i += 1
-                if self.word() != "WHEN":
+                simple = self.word() != "WHEN"
+                if simple:
                     self.expr()
                 while self.accept_word("WHEN"):
-                    self.expr()
+                    kind, text, pos = self.peek()
+                    if simple and (kind == "punct" and text in _COMPARISONS
+                                   or self.word() in ("IS", "STARTS", "ENDS", "IN", "CONTAINS")):
+                        # WHEN > 1, WHEN IS NULL: the subject is the left side
+                        self.found("case_when_comparison", pos)
+                        self.i += 1
+                        self.accept_word("NOT")  # IS NOT NULL
+                        self.accept_word("WITH")  # STARTS WITH, ENDS WITH
+                        if not self.accept_word("NULL"):
+                            self.expr()
+                    else:
+                        self.expr()
+                    while simple and self.at(","):
+                        self.found("case_when_list", self.peek()[2])
+                        self.i += 1
+                        self.expr()
                     if not self.accept_word("THEN"):
                         raise _Stuck()
                     self.expr()
