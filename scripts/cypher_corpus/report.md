@@ -9,8 +9,8 @@ Written by `python scripts/cypher_corpus.py report`; see the script's docstring.
 
 | | queries | share |
 |---|--:|--:|
-| run | 37,202 | 98.3% |
-| blocked by missing features | 171 | 0.5% |
+| run | 37,373 | 98.7% |
+| blocked by missing features | 0 | 0.0% |
 | need a feature left out on purpose | 66 | 0.2% |
 | not Cypher | 401 | 1.1% |
 | fail with no feature found | 7 | 0.0% |
@@ -21,31 +21,18 @@ By source (a query in several sources counts in each):
 
 | source | queries | run | blocked | left out | other |
 |---|--:|--:|--:|--:|--:|
-| synthetic, by language models | 19,078 | 98.9% | 0.8% | 0.3% | 0.0% |
+| synthetic, by language models | 19,078 | 99.7% | 0.0% | 0.3% | 0.0% |
 | functional, by templates | 14,788 | 97.3% | 0.0% | 0.0% | 2.7% |
-| text2cypher 2023 | 2,672 | 99.7% | 0.3% | 0.0% | 0.0% |
-| crowdsourced | 396 | 99.7% | 0.3% | 0.0% | 0.0% |
+| text2cypher 2023 | 2,672 | 100.0% | 0.0% | 0.0% | 0.0% |
+| crowdsourced | 396 | 100.0% | 0.0% | 0.0% | 0.0% |
 | Cy-Spider | 376 | 100.0% | 0.0% | 0.0% | 0.0% |
-| other Hugging Face sets | 264 | 99.2% | 0.8% | 0.0% | 0.0% |
+| other Hugging Face sets | 264 | 100.0% | 0.0% | 0.0% | 0.0% |
 | RAG evaluation | 263 | 100.0% | 0.0% | 0.0% | 0.0% |
-| other | 24 | 8.3% | 20.8% | 70.8% | 0.0% |
+| other | 24 | 29.2% | 0.0% | 70.8% | 0.0% |
 
 ## The order
 
-Each feature in turn is the one that lets the most more blocked queries run, given the ones above it. "Unblocks" counts those queries, "run" is the share of all queries that would run then, and "used by" counts the blocked queries that use the feature at all.
-
-| # | feature | unblocks | run | used by |
-|--:|---|--:|--:|--:|
-| 1 | pattern properties that aren't literals or parameters (`(n {born: x})`) | 126 | 98.6% | 126 |
-| 2 | relationships with both arrowheads (`<-[r]->`, the same as `-[r]-`) | 21 | 98.7% | 21 |
-| 3 | `CALL { }` subqueries | 12 | 98.7% | 12 |
-| 4 | a query that starts with `WITH` or `RETURN` | 6 | 98.7% | 6 |
-| 5 | map projections (`n {.name, .born}`) | 2 | 98.7% | 2 |
-| 6 | label expressions with `&`, `!`, `%` or parentheses | 2 | 98.7% | 2 |
-| 7 | `CALL db.schema.visualization()` | 1 | 98.7% | 1 |
-| 8 | parenthesized and quantified path patterns (`((a)-->(b)){1,3}`) | 1 | 98.7% | 1 |
-
-One feature at a time misses those that are only used together: a query that needs two features is unblocked by neither alone. Of the blocked queries, 0 (0.0%) need more than one feature.
+No query is blocked by a missing feature: each one that fails uses a feature left out on purpose, isn't Cypher, or uses no feature the scanner knows.
 
 ## Left out on purpose, and not Cypher
 
@@ -59,8 +46,7 @@ The failing queries that use each:
 
 ## Checks of the scanner
 
-- False positives (a query that runs, with a feature found): 7 queries.
-  - pattern properties that aren't literals or parameters (`(n {born: x})`): 7
+- False positives (a query that runs, with a feature found): 0 queries.
 - Error before the features (a failing query whose error comes before the end of the item, in `RETURN`, `WITH` or a call, that the first feature found is in): 0 queries.
 - Queries where the scanner got stuck somewhere: 0.
 - Unclassified (failing with no feature found): 7 queries, by error (with the query's names taken out):
