@@ -6,6 +6,7 @@ __all__ = [
     "NodeNotFoundError",
     "EdgeNotFoundError",
     "CypherSchemaWarning",
+    "CypherTypeWarning",
     "CypherSchemaError",
 ]
 
@@ -105,6 +106,56 @@ class CypherSchemaWarning(UserWarning):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", ec.CypherSchemaWarning)
         print(graph.match("MATCH (p:Person) RETURN p.brn"))
+    ```
+    """
+
+    def __init__(self, message: str, line: int = 0, column: int = 0):
+        super().__init__(message)
+        self.line = line
+        self.column = column
+
+
+class CypherTypeWarning(UserWarning):
+    """
+    A Cypher query compared a date or time with a string, or with a date or time of another
+    kind.
+
+    Cypher never finds values of different types equal, and gives them no order, so
+    `n.born = '1990-05-01'` is false, and `n.born < '2000-01-01'` is `null`, for every date
+    `n.born`, even one that the string writes. The same goes for a date beside a date-time,
+    and for a date-time with a time zone beside one without. Such a query matches nothing,
+    with no error, so `match()`, `select_match()` and `count_matches()` warn, once a query, for
+    the first such comparison the query makes. The message gives the line and column of the
+    comparison, and how to compare the two, such as reading the string with `date()`.
+    `strict=True` doesn't make it an error, since it depends on the values, not the query.
+
+    Attributes
+    ----------
+    line
+        The line of the comparison in the query, counted from 1.
+    column
+        The column of the comparison's operator in its line, counted from 1.
+
+    Examples
+    --------
+    ```{python}
+    import warnings
+
+    import edgecase as ec
+
+    graph = ec.from_cypher("CREATE (:Person {name: 'Ann', born: date('1990-05-01')})")
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        graph.match("MATCH (p:Person) WHERE p.born = '1990-05-01' RETURN p.name")
+
+    print(caught[0].message)
+    ```
+
+    Reading the string as a date makes the comparison work:
+
+    ```{python}
+    graph.match("MATCH (p:Person) WHERE p.born = date('1990-05-01') RETURN p.name")
     ```
     """
 
