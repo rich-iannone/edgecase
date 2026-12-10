@@ -15,6 +15,7 @@ from typing import Any, Optional, Sequence, Union
 import polars as pl
 
 from edgecase import _core as rust
+from edgecase import cypher_temporal
 from edgecase import vectors as _vectors
 from edgecase.cypher import _TokenParser, cypher_error, labels_of, parse_create
 from edgecase.graph import (
@@ -7094,6 +7095,12 @@ def from_cypher(
     - a numeric `weight` property becomes the edge weight (and the graph is then weighted)
     - all other properties become attributes, with their values as strings, ints, floats,
       bools or lists; `null` values are left out, as in Neo4j
+    - dates and times, written with `date()`, `localdatetime()`, `datetime()`, `localtime()` or
+      `time()` and ISO 8601 text or a map of the parts (`date('1990-05-01')`,
+      `datetime({year: 2020, month: 1, timezone: 'Europe/Stockholm'})`), become Python `date`,
+      `datetime` and `time` values, those of `datetime()` and `time()` with a time zone (UTC
+      when the text gives none); durations (`duration('P1DT2H')`) become `timedelta`s, which
+      have no months, so a duration with months or years is an error
 
     Parameters
     ----------
@@ -7119,7 +7126,8 @@ def from_cypher(
     ValueError
         If the text isn't valid `CREATE` Cypher; the message gives the line and column. Also if
         a node has both Cypher labels and a `type` property, or a relationship has both a type
-        and a `rel` property, since both would go into the same attribute.
+        and a `rel` property, since both would go into the same attribute, or if a date, time or
+        duration can't be read or has months.
 
     See Also
     --------
@@ -7156,6 +7164,20 @@ def from_cypher(
     ```{python}
     print(graph.is_weighted())
     graph.get_node("Alice").attributes
+    ```
+
+    Dates and times become Python values, which a query can compare and take apart:
+
+    ```{python}
+    people = ec.from_cypher(
+        "CREATE (:Person {name: 'Ann', born: date('1990-05-01')}), "
+        "(:Person {name: 'Bo', born: date('1985-12-31')})"
+    )
+
+    print(people.get_node("Ann").attributes)
+    people.match(
+        "MATCH (p:Person) WHERE p.born < date('1989-01-01') RETURN p.name, p.born.year"
+    )
     ```
 
     A statement from `to_cypher()` comes back whole. The `payments()` network keeps its amounts,
@@ -7283,9 +7305,12 @@ def _cypher_value(value: Any, where: str) -> str:
         if any(v is None for v in value):
             raise ValueError(f"{where} is a list holding None, which Cypher can't store")
         return "[" + ", ".join(_cypher_value(v, where) for v in value) + "]"
+    if cypher_temporal.kind(value) is not None:
+        # a date, datetime, time or timedelta, as the Cypher function that makes it
+        return cypher_temporal.literal(value)
     raise ValueError(
         f"{where} is a {type(value).__name__}, which can't be a Cypher property (properties are "
-        "strings, numbers, booleans or lists of them)"
+        "strings, numbers, booleans, dates, times, durations or lists of them)"
     )
 
 
@@ -7319,6 +7344,11 @@ def to_cypher(
       `weight` property
     - other attributes become properties; `None` values are left out, and a `Vector` becomes a
       list of floats (the form Neo4j's vector indexes read)
+    - a Python `date` becomes `date('2015-07-21')`, a `datetime` `localdatetime(...)`, or with a
+      time zone `datetime(...)` (a named zone in brackets, as in
+      `'2015-07-21T21:40:00+02:00[Europe/Stockholm]'`), a `time` `localtime(...)` or `time(...)`,
+      and a `timedelta` `duration('P1DT2H')`, each with ISO 8601 text, so they load as Cypher's
+      dates, times and durations
 
     Cypher relationships always have a direction, so the edges of an undirected graph are
     written from source to target; read them back with `from_cypher(..., directed=False)`.
@@ -7344,7 +7374,8 @@ def to_cypher(
     ------
     ValueError
         If an attribute value can't be a Cypher property (a dict, say, or NaN), or a labeled
-        node also has a `label_key` attribute.
+        node also has a `label_key` attribute. Cypher properties are strings, numbers, booleans,
+        dates, times, durations and lists of them.
 
     See Also
     --------
@@ -7390,6 +7421,18 @@ def to_cypher(
 
     print(copy.is_directed(), copy.count_edges())
     copy.get_node("Ada").attributes
+    ```
+
+    Dates, times and durations are written with the Cypher functions that make them:
+
+    ```{python}
+    import datetime as dt
+
+    meetings = ec.Graph().add_nodes(["Ann", "Bo"]).add_edge(
+        "Ann", "Bo", day=dt.date(2026, 3, 2), length=dt.timedelta(minutes=45)
+    )
+
+    print(ec.to_cypher(meetings))
     ```
     """
     nodes = _nodes_of(graph)
