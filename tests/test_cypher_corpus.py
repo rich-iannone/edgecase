@@ -19,27 +19,19 @@ EXAMPLES = [
     ("MATCH (n) RETURN CASE n.x WHEN > 1 THEN 'a' WHEN IS NULL THEN 'b' END AS c",
      {"case_when_comparison"}),
     ("MATCH (n) RETURN CASE n.s WHEN STARTS WITH 'a' THEN 1 END AS c", {"case_when_comparison"}),
-    ("CALL { MATCH (n) RETURN n } RETURN n", {"call_subquery"}),
-    ("MATCH (n) RETURN n {.name, .born, x: 1} AS m", {"map_projection"}),
-    ("MATCH (n) RETURN n {.*} AS m", {"map_projection"}),
     ("MATCH (n) RETURN n.a || n.b AS x", {"concat_bars"}),
     ("MATCH (n) WHERE n.x IS :: INTEGER RETURN n", {"type_predicate"}),
     ("MATCH (n) WHERE n.x IS NOT TYPED STRING RETURN n", {"type_predicate"}),
-    ("MATCH (n:A&B) RETURN n", {"label_expression"}),
-    ("MATCH (n:!A) RETURN n", {"label_expression"}),
-    ("MATCH (a)-[r:!KNOWS]->(b) RETURN r", {"label_expression"}),
-    ("MATCH (a)<-[r]->(b) RETURN r", {"both_arrows"}),
+    ("MATCH (n IS Person) RETURN n", {"label_is"}),
     ("MATCH (n WHERE n.x > 1) RETURN n", {"pattern_where"}),
     ("MATCH (a)-[r WHERE r.w > 1]->(b) RETURN r", {"pattern_where"}),
-    ("MATCH (n) WITH max(n.x) AS top MATCH (m {x: top}) RETURN m", {"property_expression"}),
-    ("MATCH (n $props) RETURN n", {"property_expression"}),
     ("MATCH ((a)-->(b)){1,3} RETURN a", {"path_pattern"}),
-    ("MATCH (a)-[:R]->+(b) RETURN a", {"path_pattern"}),
-    ("MATCH p = SHORTEST 1 (a)-[:R]->+(b) RETURN p", {"path_selector", "path_pattern"}),
+    ("MATCH (a) (()-->()-->())+ (b) RETURN a", {"path_pattern"}),
+    ("MATCH (a) (()-[r]->() WHERE r.w > 1){1,3} (b) RETURN a", {"path_pattern"}),
+    ("MATCH (a)-->((b)-->(c)) RETURN a", {"path_pattern"}),
+    ("MATCH p = SHORTEST 1 (a)-[:R]->+(b) RETURN p", {"path_selector"}),
     ("MATCH p = shortestPath((a)-[:R]-(b)) RETURN p", {"shortest_fixed"}),
     ("MATCH (a), (b) RETURN shortestPath((a)-[*]-(b)) AS p", {"shortest_expression"}),
-    ("WITH 1 AS x MATCH (n) RETURN n, x", {"leading_projection"}),
-    ("RETURN 1 AS x", {"leading_projection"}),
     ("MATCH (n) RETURN n; MATCH (m) RETURN m", {"several_statements"}),
     ("MATCH (n) RETURN n OFFSET 2", {"offset"}),
     ("MATCH (n) RETURN toBoolean(n.x) AS x", {"fn:toBoolean"}),
@@ -54,7 +46,7 @@ EXAMPLES = [
     ("MERGE (n:A {x: 1}) ON CREATE SET n.y = 2 RETURN n", {"writes"}),
     ("MATCH (n) DETACH DELETE n", {"writes"}),
     ("MATCH (n) CALL (n) { DELETE n } IN TRANSACTIONS ON ERROR CONTINUE",
-     {"call_subquery", "writes"}),
+     {"writes"}),
     ("LOAD CSV FROM 'f.csv' AS row RETURN row", {"load_csv"}),
     ("MATCH (n) RETURN apoc.text.join(n.xs, ',') AS s", {"plugin:apoc"}),
     ("CALL apoc.meta.schema() YIELD value RETURN value", {"plugin:apoc"}),
@@ -65,6 +57,7 @@ EXAMPLES = [
     ("MATCH (n) WHERE n.x == 1 RETURN n", {"invalid:double_equal"}),
     (r"MATCH (n) WHERE n.x =~ '.*\d.*' RETURN n", {"invalid:escape"}),
     ("MATCH (a)-[:A:B]->(b) RETURN a", {"invalid:rel_types"}),
+    ("MATCH (n $props) RETURN n", {"invalid:pattern_parameter"}),
     ("MATCH p = shortestPath((a)-[*]-(b)-[*]-(c)) RETURN p", {"invalid:shortest_rels"}),
     ("MATCH (n) RETURN n SKIP size(n.xs)", {"invalid:skip_limit_variable"}),
     ("MATCH (n) RETURN n LIMIT n.k + 1", {"invalid:skip_limit_variable"}),
@@ -116,6 +109,23 @@ SUPPORTED = [
     "MATCH (n) WHERE any(x IN n.xs WHERE x > 1) AND all(x IN n.xs WHERE x < 9) "
     "AND none(x IN n.xs WHERE x = 5) AND single(x IN n.xs WHERE x = 2) RETURN n",
     "MATCH (n) RETURN reduce(s = 0, x IN n.xs | s + x) AS t",
+    "CALL { MATCH (n) RETURN n } RETURN n",
+    "MATCH (n) CALL (n) { MATCH (n)-->(m) RETURN m } RETURN m",
+    "MATCH (n) OPTIONAL CALL { WITH n MATCH (n)-->(m) RETURN m UNION MATCH (m) RETURN m } "
+    "RETURN m",
+    "MATCH (n) CALL (*) { RETURN n.x AS x } RETURN x",
+    "CALL db.schema.visualization()",
+    "CALL db.schema.visualization() YIELD nodes RETURN size(nodes) AS n",
+    "MATCH (n) RETURN n {.name, .born, x: 1} AS m, n {.*} AS all",
+    "MATCH (n:A&B), (m:!A), (o:(A|B)&!C), (p:%) WHERE n:A|B RETURN n",
+    "MATCH (a)-[r:!KNOWS]->(b), (a)<-[s]->(b) RETURN r, s",
+    "MATCH (n) WITH max(n.x) AS top MATCH (m {x: top}) RETURN m",
+    "MATCH (n {xs: [1, 'a', -2, null]}), (m {x: n.x + 1}) RETURN m",
+    "MATCH (a)-[:R]->+(b), (a)-[:R]-{2}(c), (a)<-[:R]-*(d) RETURN a",
+    "MATCH (a) (()-[:R]->()){1,3} (b) RETURN a",
+    "MATCH ((a)-->(b) WHERE a.x > b.x) RETURN a",
+    "WITH 1 AS x MATCH (n) RETURN n, x",
+    "RETURN 1 AS x",
 ]
 
 
@@ -172,9 +182,9 @@ class TestScanner:
         assert corpus.features(text)[0] == {"case_when_list": text.index(",")}
 
     def test_positions_of_several(self):
-        text = "MATCH (m) CALL { MATCH (x) RETURN x } RETURN toBoolean(x) AS f"
+        text = "MATCH (m) RETURN toBoolean(m.x) AS f OFFSET 1"
         assert corpus.features(text)[0] == {
-            "call_subquery": text.index("CALL"), "fn:toBoolean": text.index("toBoolean"),
+            "offset": text.index("OFFSET"), "fn:toBoolean": text.index("toBoolean"),
         }
 
     def test_features_inside_subqueries(self):
@@ -182,13 +192,18 @@ class TestScanner:
         assert corpus.features(text)[0] == {"fn:toBoolean": text.index("toBoolean")}
 
     def test_features_inside_patterns(self):
-        assert found("MATCH (n {x: toBoolean('1')}) RETURN n") == {
-            "property_expression", "fn:toBoolean",
-        }
+        assert found("MATCH (n {x: toBoolean('1')}) RETURN n") == {"fn:toBoolean"}
 
-    def test_list_of_literals_is_a_literal(self):
-        assert found("MATCH (n {xs: [1, 'a', -2, null]}) RETURN n") == set()
-        assert found("MATCH (n {xs: [1, x]}) RETURN n") == {"property_expression"}
+    def test_features_inside_call(self):
+        text = "MATCH (n) CALL (n) { RETURN toBoolean(n.x) AS f } RETURN f"
+        assert corpus.features(text) == ({"fn:toBoolean": text.index("toBoolean")}, [])
+
+    def test_pattern_parameter_in_writes(self):
+        # CREATE and MERGE take a parameter for the properties, as MATCH doesn't
+        assert found("CREATE (n $props)") == {"writes"}
+        assert found("MERGE (n:A {x: 1}) WITH n MATCH (m $p) RETURN m") == {
+            "writes", "invalid:pattern_parameter",
+        }
 
     def test_generic_case_conditions_are_expressions(self):
         # a generic CASE's WHEN is a condition; only a simple CASE's can start with a comparison
@@ -306,8 +321,7 @@ class TestMeasure:
         ("MATCH (n) RETURN n", "neo4jLabs_synthetic_gpt4o"),
         ("MATCH (n) RETURN n", "neo4j_crowdsourced"),
         ("MATCH (n)\\nRETURN n", "neo4j_crowdsourced"),
-        ("MATCH (n) CALL { MATCH (x) RETURN x } RETURN toBoolean(x) AS f",
-         "neo4jLabs_functional_cypher"),
+        ("MATCH (n) RETURN toBoolean(n.x) AS f OFFSET 1", "neo4jLabs_functional_cypher"),
         ("MATCH (n) RETURN toBoolean(n.x) AS f", "neo4jLabs_functional_cypher"),
         ("MATCH (n) SET n.x = 1", "neo4j_crowdsourced"),
         ("MATCH (n) WHERE n.x != 1 RETURN n", "neo4j_crowdsourced"),
@@ -319,7 +333,7 @@ class TestMeasure:
         assert [r["id"] for r in results] == list(range(7))
         assert results[0]["sources"] == ["neo4jLabs_synthetic_gpt4o", "neo4j_crowdsourced"]
         assert results[0]["runs"] and results[0]["explained"]
-        assert results[2]["features"] == {"call_subquery": 10, "fn:toBoolean": 45}
+        assert results[2]["features"] == {"fn:toBoolean": 17, "offset": 37}
         assert not results[2]["runs"] and results[2]["explained"]
         assert results[6]["features"] == {} and not results[6]["runs"]
 
@@ -337,8 +351,8 @@ class TestMeasure:
         s = corpus.summarize(corpus.measure(self.ROWS))
         assert (s["total"], s["runs"], s["blocked"], s["out"], s["not_cypher"],
                 s["unclassified"]) == (7, 2, 2, 1, 1, 1)
-        assert s["order"] == [("fn:toBoolean", 1, 2), ("call_subquery", 1, 1)]
-        assert s["together"] == {("call_subquery", "fn:toBoolean"): 1}
+        assert s["order"] == [("fn:toBoolean", 1, 2), ("offset", 1, 1)]
+        assert s["together"] == {("fn:toBoolean", "offset"): 1}
         assert s["families"]["crowdsourced"] == [5, 2, 0, 1, 2]
 
     def test_report(self):
@@ -348,8 +362,8 @@ class TestMeasure:
         assert "EdgeCase 9.9" in text
         assert "| run | 2 | 28.6% |" in text
         assert "| 1 | `toBoolean()` | 1 | 42.9% | 2 |" in text
-        assert "| 2 | `CALL { }` subqueries | 1 | 57.1% | 1 |" in text
-        assert "| `CALL { }` subqueries; `toBoolean()` | 1 |" in text
+        assert "| 2 | `OFFSET` (for `SKIP`) | 1 | 57.1% | 1 |" in text
+        assert "| `toBoolean()`; `OFFSET` (for `SKIP`) | 1 |" in text
         assert "| writing (" in text and "| `!=` (Cypher writes `<>`) | not Cypher | 1 |" in text
         assert "False positives (a query that runs, with a feature found): 0" in text
         assert "the variable `…` isn't defined in MATCH" in text
@@ -360,6 +374,12 @@ class TestMeasure:
         text = corpus.report(results, 1, "9.9")
         assert "Of the blocked queries, 0 (0.0%) need more than one feature.\n" in text
         assert "| features | queries |" not in text
+
+    def test_report_with_none_blocked(self):
+        results = corpus.measure([("MATCH (n) RETURN n", "s"), ("MATCH (n) SET n.x = 1", "s")])
+        text = corpus.report(results, 2, "9.9")
+        assert "No query is blocked by a missing feature" in text
+        assert "| # | feature |" not in text and "need more than one feature" not in text
 
 
 class TestGreedy:
