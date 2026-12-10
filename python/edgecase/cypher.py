@@ -9,11 +9,13 @@ reading the graph through a `GraphView`. A `Plan` orders the search for a query'
 query runs, `schema_problems()` finds the labels, types and properties it names that the graph
 doesn't have.
 
-This module imports nothing from the rest of EdgeCase, so that both `io` and `graph` can use it.
+This module imports nothing from the rest of EdgeCase but `cypher_temporal` (the temporal values,
+which imports nothing), so that both `io` and `graph` can use it.
 """
 
 from __future__ import annotations
 
+import datetime
 import decimal
 import difflib
 import itertools
@@ -22,6 +24,8 @@ import numbers
 import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Optional, Union
+
+from . import cypher_temporal as temporal
 
 # =============================================================================
 # Tokens
@@ -162,6 +166,14 @@ class ListExpr:
 
 
 @dataclass
+class MapExpr:
+    """A map of expressions, `{key: value, ...}`, its keys in the order written."""
+
+    items: dict[str, Expr]
+    pos: int = field(default=0, compare=False)
+
+
+@dataclass
 class Not:
     operand: Expr
     pos: int = field(default=0, compare=False)
@@ -234,8 +246,8 @@ class Subquery:
     end: int = field(default=0, compare=False, repr=False)
 
 
-Expr = Union[Literal, Param, Var, Prop, HasLabels, Call, Aggregate, ListExpr, Not, Neg, BoolOp,
-             Compare, IsNull, Subquery]
+Expr = Union[Literal, Param, Var, Prop, HasLabels, Call, Aggregate, ListExpr, MapExpr, Not, Neg,
+             BoolOp, Compare, IsNull, Subquery]
 
 
 @dataclass
@@ -445,6 +457,8 @@ def _children(expr: Expr) -> list[Expr]:
         return [e for e in (expr.arg, expr.percentile) if e is not None]
     if isinstance(expr, ListExpr):
         return expr.items
+    if isinstance(expr, MapExpr):
+        return list(expr.items.values())
     if isinstance(expr, BoolOp):
         return expr.operands
     if isinstance(expr, Subquery):
@@ -493,6 +507,8 @@ def substitute(expr: Expr, names: dict[str, Expr]) -> Expr:
         return replace(expr, arg=substitute(expr.arg, names))
     if isinstance(expr, ListExpr):
         return replace(expr, items=[substitute(e, names) for e in expr.items])
+    if isinstance(expr, MapExpr):
+        return replace(expr, items={k: substitute(e, names) for k, e in expr.items.items()})
     if isinstance(expr, BoolOp):
         return replace(expr, operands=[substitute(e, names) for e in expr.operands])
     return expr
@@ -560,6 +576,8 @@ class _CypherParser(_TokenParser):
         self._aggregating: Optional[str] = None
         # the variables that patterns and subqueries in expressions define inside them
         self._inner: set[str] = set()
+        # the time the text is read, for a temporal value of no argument, such as date()
+        self._now: Optional[datetime.datetime] = None
         pos = 0
         while pos < len(text):
             m = _TOKEN.match(text, pos)
@@ -1179,11 +1197,24 @@ class _CypherParser(_TokenParser):
                 out[key] = Param(self._param_name(self.tokens[self.i][1]), pos)
                 self.i += 1
             else:
-                out[key] = Literal(self._value(), pos)
+                value = self._value()
+                out[key] = Literal(self._stored(value, pos) if create else value, pos)
             if self._accept(","):
                 continue
             self._expect("}", "',' or '}' in the properties")
             return out, positions
+
+    def _stored(self, value: Any, pos: int) -> Any:
+        """A value of `CREATE` as an attribute holds it, a duration as a `timedelta`."""
+        if isinstance(value, list):
+            return [self._stored(v, pos) for v in value]
+        if isinstance(value, temporal.Duration):
+            if value.months:
+                self._fail(f"the duration {value} has months, which an attribute can't hold, "
+                           "since a timedelta has none; give it in days, as in "
+                           "duration('P30D')", pos)
+            return value.to_timedelta()
+        return value
 
     def _value(self) -> Any:
         kind, value, pos = self._next("a value")
@@ -1195,6 +1226,8 @@ class _CypherParser(_TokenParser):
             return -self._value()
         if kind == "name" and value.lower() in ("true", "false", "null"):
             return {"true": True, "false": False, "null": None}[value.lower()]
+        if kind == "name" and value.lower() in temporal.FUNCTIONS and self._peek() == "(":
+            return self._temporal_value(value, pos)
         if value == "[":
             items = []
             if self._accept("]"):
@@ -1208,6 +1241,35 @@ class _CypherParser(_TokenParser):
         if value == "{":
             self._fail("a property value can't be a map", pos)
         self._fail(f"expected a value, found {value!r}", pos)
+
+    def _temporal_value(self, fn: str, pos: int) -> Any:
+        """A date, time or duration written as a call, as in `date('2015-07-21')`, of its
+        ISO 8601 text, a map of its parts, or nothing (the time the text is read)."""
+        self._expect("(")
+        arg: Any = None
+        if self._accept("{"):
+            arg = {}
+            if not self._accept("}"):
+                while True:
+                    key = self._name("a key")
+                    self._expect(":", "':' after the key")
+                    arg[key] = self._value()
+                    if self._accept(","):
+                        continue
+                    self._expect("}", "',' or '}' in the map")
+                    break
+        elif self._peek() != ")":
+            arg_pos = self._pos()
+            arg = self._value()
+            if not isinstance(arg, str):
+                self._fail(f"{fn}() takes ISO 8601 text or a map, not {arg!r}", arg_pos)
+        self._expect(")", f"')' to close {fn}()")
+        if self._now is None:
+            self._now = datetime.datetime.now(datetime.timezone.utc)
+        try:
+            return temporal.make(fn.lower(), arg, lambda: self._now)
+        except temporal.TemporalError as e:
+            self._fail(f"{fn}() {e}", pos)
 
     def _unquote(self, token: str, pos: int) -> str:
         body, out, k = token[1:-1], [], 0
@@ -1342,6 +1404,7 @@ class _CypherParser(_TokenParser):
                 return Literal({"TRUE": True, "FALSE": False, "NULL": None}[upper], pos)
             if upper in ("COUNT", "EXISTS", "COLLECT") and self._peek() == "{":
                 return self._subquery(value, pos)
+            value = self._namespace(value)
             if self._accept("("):
                 if value.lower() in _AGGREGATES:
                     return self._aggregate(value, pos)
@@ -1376,8 +1439,34 @@ class _CypherParser(_TokenParser):
                 self._expect("]", "',' or ']' in the list")
             return ListExpr(items, pos)
         if value == "{":
-            self._fail("map values aren't supported in expressions", pos)
+            entries: dict[str, Expr] = {}
+            if not self._accept("}"):
+                while True:
+                    key_pos = self._pos()
+                    key = self._name("a key")
+                    self._expect(":", "':' after the key")
+                    if key in entries:
+                        self._fail(f"the key {key!r} is given twice", key_pos)
+                    entries[key] = self._expr()
+                    if self._accept(","):
+                        continue
+                    self._expect("}", "',' or '}' in the map")
+                    break
+            return MapExpr(entries, pos)
         self._fail(f"expected an expression, found {value!r}", pos)
+
+    def _namespace(self, name: str) -> str:
+        """`name`, or for a function in a namespace, as in `duration.between(`, its whole
+        name, after reading the rest of it."""
+        tokens, k = self.tokens, self.i
+        while (k + 1 < len(tokens) and tokens[k][:2] == ("punct", ".")
+               and tokens[k + 1][0] == "name"):
+            k += 2
+        if k == self.i or k >= len(tokens) or tokens[k][:2] != ("punct", "("):
+            return name
+        parts = [name] + [tokens[j][1] for j in range(self.i + 1, k, 2)]
+        self.i = k
+        return ".".join(parts)
 
     def _starts_pattern(self) -> bool:
         """Whether the next tokens are a node and then the start of a relationship, as in
@@ -1566,7 +1655,9 @@ class GraphView:
     - The labels of a node come from its `type` attribute (see `labels_of()`), and the type of
       a relationship is its `rel` attribute when that's a string.
 
-    Nodes and edges are read once and cached, so a view belongs to one query run.
+    Nodes and edges are read once and cached, so a view belongs to one query run, and it keeps
+    what's shared by the whole run: its clock, `now()`, and `clash`, the first comparison of a
+    date or time with a value of another type, as `(position, message)`, for a warning.
     """
 
     def __init__(self, graph: Any, label_key: Optional[str] = "name"):
@@ -1574,6 +1665,14 @@ class GraphView:
         self.label_key = label_key
         self._nodes: dict[int, tuple[Optional[str], dict]] = {}
         self._edges: dict[int, tuple[int, int, Optional[float], dict]] = {}
+        self._now: Optional[datetime.datetime] = None
+        self.clash: Optional[tuple[int, str]] = None
+
+    def now(self) -> datetime.datetime:
+        """The time the query runs, in UTC, the same for all of it (as for `date()`)."""
+        if self._now is None:
+            self._now = datetime.datetime.now(datetime.timezone.utc)
+        return self._now
 
     def node(self, node_id: int) -> tuple[Optional[str], dict]:
         """`(label, attributes)`."""
@@ -1649,6 +1748,9 @@ class GraphView:
 
 
 def _kind(value: Any) -> str:
+    kind = _KINDS.get(type(value))
+    if kind is not None:
+        return kind
     if value is None:
         return "null"
     if isinstance(value, bool):
@@ -1667,7 +1769,18 @@ def _kind(value: Any) -> str:
         return "relationship"
     if isinstance(value, PathRef):
         return "path"
-    return "other"
+    # "date", "localdatetime", "datetime", "localtime", "time" or "duration"
+    return temporal.kind(value) or "other"
+
+
+# the kinds of the most common types, looked up first (a datetime or time is local or not by its
+# time zone, and a subclass by the checks of _kind())
+_KINDS = {
+    type(None): "null", bool: "boolean", int: "number", float: "number", str: "string",
+    list: "list", tuple: "list", dict: "map", NodeRef: "node", RelRef: "relationship",
+    PathRef: "path", datetime.date: "date", datetime.timedelta: "duration",
+    temporal.Duration: "duration",
+}
 
 
 def _describe(value: Any) -> str:
@@ -1678,6 +1791,8 @@ def _describe(value: Any) -> str:
         return "a list of relationships"
     if isinstance(value, bool):
         return "true" if value else "false"
+    if kind in temporal.NAMES:
+        return temporal.describe(value)
     text = repr(value)
     return text if len(text) <= 40 else text[:37] + "..."
 
@@ -1696,7 +1811,9 @@ def _all_equal(pairs) -> Optional[bool]:
 
 def equals(a: Any, b: Any) -> Optional[bool]:
     """Cypher's `a = b`: `null` if either side is `null`, `false` for different types, and
-    numbers compare by value (so `1 = 1.0`). Lists and maps compare item by item."""
+    numbers compare by value (so `1 = 1.0`). Lists and maps compare item by item, date-times
+    with time zones (and times) as moments, so `12:00Z` is `13:00+01:00`, and durations by
+    their months, days and seconds, so `P1M` isn't `P30D`."""
     ka, kb = _kind(a), _kind(b)
     if ka == "null" or kb == "null":
         return None
@@ -1706,6 +1823,8 @@ def equals(a: Any, b: Any) -> Optional[bool]:
         return False if len(a) != len(b) else _all_equal(zip(a, b))
     if ka == "map":
         return False if a.keys() != b.keys() else _all_equal((a[k], b[k]) for k in a)
+    if ka == "duration":
+        return temporal.as_duration(a) == temporal.as_duration(b)
     try:
         return bool(a == b)
     except Exception:  # an odd attribute value that can't be compared
@@ -1714,9 +1833,10 @@ def equals(a: Any, b: Any) -> Optional[bool]:
 
 def order(a: Any, b: Any) -> Optional[int]:
     """Negative, zero or positive as `a` sorts before, with or after `b`, or `None` when they
-    can't be ordered (a `null`, different types, NaN, or types without an order)."""
+    can't be ordered (a `null`, different types, NaN, or types without an order, durations
+    among them)."""
     ka, kb = _kind(a), _kind(b)
-    if ka != kb or ka in ("null", "map", "node", "relationship", "path", "other"):
+    if ka != kb or ka in ("null", "map", "node", "relationship", "path", "duration", "other"):
         return None
     if ka == "list":
         for x, y in zip(a, b):
@@ -1829,6 +1949,10 @@ class Evaluator:
         items = [self.compile(item) for item in expr.items]
         return lambda binding: [item(binding) for item in items]
 
+    def _mapexpr(self, expr: MapExpr):
+        items = [(key, self.compile(item)) for key, item in expr.items.items()]
+        return lambda binding: {key: item(binding) for key, item in items}
+
     def _prop(self, expr: Prop):
         key, view = expr.key, self.view
         if isinstance(expr.subject, Var) and self.variables[expr.subject.name] != "value":
@@ -1859,6 +1983,12 @@ class Evaluator:
                 return value.get(key)
             if value is None:
                 return None
+            k = temporal.kind(value)
+            if k is not None:
+                found = temporal.field(value, key)
+                if found is None:
+                    self._fail(expr.key_pos, _no_field(k, key))
+                return found
             self._fail(expr.pos, f"can't read the property {key!r} of {_describe(value)}")
         return run
 
@@ -1917,16 +2047,18 @@ class Evaluator:
                     return apply(view, value)
                 except _ArgumentError as e:
                     self._fail(expr.pos, f"{expr.name}() {e}")
-            return run
-
-        def run(binding):
-            values = [arg(binding) for arg in args]
-            if any(value is None for value in values):
-                return None
-            try:
-                return apply(view, *values)
-            except _ArgumentError as e:
-                self._fail(expr.pos, f"{expr.name}() {e}")
+        else:
+            def run(binding):
+                values = [arg(binding) for arg in args]
+                if any(value is None for value in values):
+                    return None
+                try:
+                    return apply(view, *values)
+                except _ArgumentError as e:
+                    self._fail(expr.pos, f"{expr.name}() {e}")
+        if name in _TEMPORAL_FUNCTIONS and all(map(_constant, expr.args)):
+            # the same for every row, as the clock is, so it's made once, when first needed
+            return _once(run)
         return run
 
     # --- operators ------------------------------------------------------------
@@ -1997,11 +2129,15 @@ class Evaluator:
 
     def _compare(self, expr: Compare):
         left, right, op = self.compile(expr.left), self.compile(expr.right), expr.op
+        view = self.view
         if op in ("=", "<>"):
             negate = op == "<>"
 
             def run(binding):
-                same = equals(left(binding), right(binding))
+                a, b = left(binding), right(binding)
+                same = equals(a, b)
+                if same is False and view.clash is None:
+                    self._note_clash(expr, a, b)
                 return None if same is None else same != negate
         elif op in _ORDERINGS:
             test = _ORDERINGS[op]
@@ -2011,6 +2147,8 @@ class Evaluator:
                 if _is_nan(a) and _kind(b) == "number" or _is_nan(b) and _kind(a) == "number":
                     return False
                 c = order(a, b)
+                if c is None and view.clash is None:
+                    self._note_clash(expr, a, b)
                 return None if c is None else test(c)
         elif op == "IN":
             def run(binding):
@@ -2063,6 +2201,95 @@ class Evaluator:
             return re.compile(source)
         except re.error as e:
             self._fail(pos, f"the regular expression {source!r} is invalid: {e}")
+
+    def _note_clash(self, expr: Compare, a: Any, b: Any) -> None:
+        """Keep the comparison for a warning (the first of the run, in `view.clash`) when it
+        meets a date or time and a string, or two dates or times of different kinds, which are
+        never equal and have no order. Such a comparison is likely a mistake."""
+        message = _clash(a, b, expr.left, expr.right)
+        if message is not None:
+            self.view.clash = (expr.pos, f"this {expr.op} {message}")
+
+
+def _no_field(kind: str, key: str) -> str:
+    """The message for a property that a temporal value of `kind` doesn't have."""
+    known = list(temporal.FIELDS[kind])
+    close = _close_names(key, known)
+    hint = f"; did you mean {close[0]!r}?" if close else ""
+    return (f"a {temporal.NAMES[kind]} has no property {key!r}{hint} (its properties are "
+            f"{', '.join(known)})")
+
+
+def _written(expr: Expr) -> Optional[str]:
+    """The text of a simple expression (a variable, property, parameter, literal string, or a
+    function call of them), for a message."""
+    if isinstance(expr, Var):
+        return expr.name
+    if isinstance(expr, Param):
+        return "$" + expr.name
+    if isinstance(expr, Prop):
+        subject = _written(expr.subject)
+        return None if subject is None else f"{subject}.{expr.key}"
+    if isinstance(expr, Literal) and isinstance(expr.value, str):
+        return "'" + expr.value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+    if isinstance(expr, Call):
+        args = [_written(arg) for arg in expr.args]
+        return None if None in args else f"{expr.name}({', '.join(args)})"
+    return None
+
+
+def _clash(a: Any, b: Any, left: Expr, right: Expr) -> Optional[str]:
+    """What's wrong with comparing `a` (of `left`) with `b` (of `right`), and how to compare
+    them, when one is a date or time and the other a string or a date or time of another kind."""
+    ka, kb = _kind(a), _kind(b)
+    temporal_a, temporal_b = ka in temporal.NAMES, kb in temporal.NAMES
+    if not (temporal_a and (temporal_b or kb == "string")
+            or temporal_b and ka == "string") or ka == kb:
+        return None
+    sides = {ka: left, kb: right}
+    found = (f"compares a {temporal.NAMES.get(ka, ka)} with a {temporal.NAMES.get(kb, kb)}, "
+             "which are never equal and have no order, since they're of different types")
+
+    def call(fn: str, kind: str) -> str:
+        text = _written(sides[kind])
+        noun = temporal.NAMES.get(kind, kind)
+        return f"{fn}({text})" if text else f"{fn}() around the {noun}"
+
+    kinds = {ka, kb}
+    if "string" in kinds:
+        [k] = kinds - {"string"}
+        return found + f"; to read the string as a {temporal.NAMES[k]}, write {call(k, 'string')}"
+    dated, timed = kinds & {"localdatetime", "datetime"}, kinds & {"localtime", "time"}
+    if "date" in kinds and dated:
+        return found + f"; to compare their dates, write {call('date', dated.pop())}"
+    if kinds == {"localdatetime", "datetime"}:
+        return found + ("; to read the local date-time in UTC, write "
+                        f"{call('datetime', 'localdatetime')}")
+    if kinds == {"localtime", "time"}:
+        return found + f"; to read the local time in UTC, write {call('time', 'localtime')}"
+    if dated and timed:
+        [k] = timed
+        return found + f"; to compare their times, write {call(k, dated.pop())}"
+    return found
+
+
+def _constant(expr: Expr) -> bool:
+    """Whether `expr` has the same value for every row: a literal, a parameter, or a list or
+    map of them."""
+    if isinstance(expr, (Literal, Param)):
+        return True
+    return isinstance(expr, (ListExpr, MapExpr)) and all(map(_constant, _children(expr)))
+
+
+def _once(run):
+    """`run`, called for the first row only, its value kept for the others."""
+    found = []
+
+    def once(binding):
+        if not found:
+            found.append(run(binding))
+        return found[0]
+    return once
 
 
 class _ArgumentError(Exception):
@@ -2231,6 +2458,8 @@ def _fn_tostring(view, value):
         return value
     if isinstance(value, bool):
         return "true" if value else "false"
+    if not isinstance(value, (int, float)) and temporal.kind(value) is not None:
+        return temporal.text(value)
     number = _number_arg(value)
     return str(number) if isinstance(number, int) else _float_text(number)
 
@@ -2354,6 +2583,38 @@ def _fn_round(view, value, precision=None, mode=None):
                                 context=decimal.Context(prec=1000)))
 
 
+def _fn_temporal(fn: str):
+    """The implementation of `date()`, `datetime()` and the rest (see `temporal.make()`)."""
+    def apply(view, value=None):
+        if not (value is None or isinstance(value, (str, dict)) or temporal.kind(value)):
+            raise _cant_take(value)
+        try:
+            return temporal.make(fn, value, view.now)
+        except temporal.TemporalError as e:
+            raise _ArgumentError(str(e)) from None
+    return apply
+
+
+def _fn_timestamp(view):
+    epoch = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+    return (view.now() - epoch) // datetime.timedelta(milliseconds=1)
+
+
+def _fn_between(unit: Optional[str]):
+    """The implementation of `duration.between()` (no `unit`), `duration.inMonths()`,
+    `duration.inDays()` and `duration.inSeconds()`."""
+    def apply(view, a, b):
+        try:
+            return temporal.between(a, b, unit)
+        except temporal.TemporalError as e:
+            raise _ArgumentError(str(e)) from None
+    return apply
+
+
+# the functions that make temporal values, whose value for constant arguments is computed once
+_TEMPORAL_FUNCTIONS = frozenset(temporal.FUNCTIONS)
+
+
 # lower-cased name -> (fewest arguments, most arguments, implementation); an implementation
 # takes the view and the argument values, which aren't null, and raises an _ArgumentError for a
 # value it can't take. `exists()` and `coalesce()` are handled by the evaluator itself.
@@ -2371,13 +2632,21 @@ _FUNCTIONS = {
     "abs": (1, 1, _fn_abs), "floor": (1, 1, _fn_floor), "ceil": (1, 1, _fn_ceil),
     "round": (1, 3, _fn_round), "sqrt": (1, 1, _fn_sqrt),
     "coalesce": (1, math.inf, None), "exists": (1, 1, None),
+    **{fn: (0, 1, _fn_temporal(fn)) for fn in temporal.FUNCTIONS if fn != "duration"},
+    "duration": (1, 1, _fn_temporal("duration")), "timestamp": (0, 0, _fn_timestamp),
+    "duration.between": (2, 2, _fn_between(None)),
+    "duration.inmonths": (2, 2, _fn_between("months")),
+    "duration.indays": (2, 2, _fn_between("days")),
+    "duration.inseconds": (2, 2, _fn_between("seconds")),
 }
 # lower-cased name -> the name as documented
 _FUNCTION_NAMES = {f.lower(): f for f in (
     "id", "type", "labels", "properties", "keys", "startNode", "endNode", "size", "length",
     "nodes", "relationships", "head", "last", "range", "toFloat", "toInteger", "toString",
     "toLower", "toUpper", "split", "substring", "left", "right", "abs", "floor", "ceil", "round",
-    "sqrt", "coalesce", "exists")}
+    "sqrt", "coalesce", "exists", "date", "datetime", "localdatetime", "time", "localtime",
+    "timestamp", "duration", "duration.between", "duration.inMonths", "duration.inDays",
+    "duration.inSeconds")}
 _AGGREGATE_NAMES = ("avg", "collect", "count", "max", "min", "percentileCont", "percentileDisc",
                     "stDev", "stDevP", "sum")
 _AGGREGATE_WRITTEN = {name.lower(): name for name in _AGGREGATE_NAMES}
@@ -3451,6 +3720,9 @@ _CALL_KINDS = {
     "tointeger": "integer", "tostring": "string", "split": "strings", "substring": "string",
     "left": "string", "right": "string", "floor": "float", "ceil": "float", "round": "float",
     "sqrt": "float", "keys": "strings", "startnode": "node", "endnode": "node",
+    **{fn: fn for fn in temporal.FUNCTIONS}, "timestamp": "integer",
+    "duration.between": "duration", "duration.inmonths": "duration",
+    "duration.indays": "duration", "duration.inseconds": "duration",
 }
 # the kind of an item of a list of each kind, for head() and last()
 _ITEM_KINDS = {"nodes": "node", "relationships": "relationship", "strings": "string"}
@@ -3459,7 +3731,8 @@ _ITEM_KINDS = {"nodes": "node", "relationships": "relationship", "strings": "str
 def _column_kind(expr: Expr, variables: dict[str, str]) -> str:
     """What a `RETURN` column holds: a kind of `Query.variables` for a variable, `"property"`
     for `v.key`, `"nodes"` for a list of nodes, `"integer"`, `"float"`, `"string"`,
-    `"boolean"` or `"strings"` (a list of strings) when the expression can only give those (or
+    `"boolean"` or `"strings"` (a list of strings), or a temporal kind (`"date"`, `"duration"`
+    and the rest, as `temporal.kind()` names them), when the expression can only give those (or
     `null`), and `"value"` for anything else. (`"relationships"`, the kind of a
     variable-length relationship, is any list of relationships, as from `collect(r)`.)"""
     if isinstance(expr, Var):
@@ -3575,10 +3848,14 @@ class _Other:
 def hashable(value: Any) -> Any:
     """A hashable stand-in for a cell, for `RETURN DISTINCT` and grouping. Booleans are kept
     apart from the numbers they would hash as, every NaN is the same (as Cypher's grouping has
-    it, though `NaN = NaN` is false), lists and maps compare by their contents, and values of
-    no Cypher type (such as a `Decimal`) equal no number, string or boolean."""
+    it, though `NaN = NaN` is false), lists and maps compare by their contents, temporal values
+    as `equals()` compares them, and values of no Cypher type (such as a `Decimal`) equal no
+    number, string or boolean."""
     if isinstance(value, bool):
         return ("bool", value)
+    k = temporal.kind(value)
+    if k is not None:
+        return ("duration", temporal.as_duration(value)) if k == "duration" else (k, value)
     if isinstance(value, numbers.Real) and value != value:
         return ("nan",)
     if isinstance(value, (list, tuple)):
@@ -3592,11 +3869,13 @@ def hashable(value: Any) -> Any:
 
 def sort_key(value: Any) -> tuple:
     """A key that sorts values in Cypher's order for `ORDER BY`: maps, nodes, relationships,
-    lists, paths, strings, booleans, numbers, then `null`. Nodes and relationships sort by ID,
-    lists item by item (a list before the longer lists it starts), paths as the alternating
-    list of their nodes and relationships, `false` before `true`, and NaN after every other
-    number. Values of other types (odd attribute values) sort after paths, by type name and
-    then as text."""
+    lists, paths, temporal values, strings, booleans, numbers, then `null`. Nodes and
+    relationships sort by ID, lists item by item (a list before the longer lists it starts),
+    paths as the alternating list of their nodes and relationships, `false` before `true`, and
+    NaN after every other number. Temporal values sort by kind (date-times with time zones,
+    local date-times, dates, times with time zones, local times, then durations), and then in
+    time, durations by their length with a month of 30.436875 days. Values of other types (odd
+    attribute values) sort after them, by type name and then as text."""
     kind = _kind(value)
     if kind == "null":
         return (9,)
@@ -3619,7 +3898,14 @@ def sort_key(value: Any) -> tuple:
         return (4, tuple(steps))
     if kind == "map":
         return (0, tuple(sorted((str(k), sort_key(v)) for k, v in value.items())))
-    return (5, type(value).__name__, repr(value))
+    if kind in temporal.NAMES:
+        return (5, _TEMPORAL_RANKS[kind], temporal.sort_value(value))
+    return (5, len(_TEMPORAL_RANKS), type(value).__name__, repr(value))
+
+
+# the order of the temporal kinds in ORDER BY
+_TEMPORAL_RANKS = {kind: rank for rank, kind in enumerate(
+    ("datetime", "localdatetime", "date", "time", "localtime", "duration"))}
 
 
 _SIMPLE = frozenset({int, float, str, type(None)})
