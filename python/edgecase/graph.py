@@ -34834,8 +34834,8 @@ class Graph:
         matches instead, use `select_match()`, and to count them, `count_matches()`.
 
         The query is one or more `MATCH` clauses, each with an optional `WHERE`, and then an
-        optional `RETURN`. `WITH` can split it into parts, each of which runs on the rows of
-        the one before, and `UNION` can join several such queries into one table:
+        optional `RETURN`. `WITH` and `UNWIND` can split it into parts, each of which runs on
+        the rows of the one before, and `UNION` can join several such queries into one table:
 
         - **Patterns:** nodes such as `(p:Person {born: 1964})` and relationships such as
           `-[r:ACTED_IN]->`, `<-[:KNOWS]-` or `--`. Several patterns can be listed with commas,
@@ -34909,6 +34909,16 @@ class Graph:
           (`count(DISTINCT p)`) folds each different value once. An aggregation can sit inside
           an expression (`size(collect(m))`), which may also use the grouping keys
           (`[m.title, count(*)]`).
+        - **Lists:** `xs[0]` is the first item of a list and `xs[-1]` the last, `xs[1..3]` is
+          a slice (the second and third items), and `n['name']` or `row[key]` reads a property
+          or a map's value by a key that may be computed. `[x IN xs WHERE x > 0 | x * 2]` keeps
+          the items for which the `WHERE` is true and gives `x * 2` for each (either part can
+          be left out), and `[(p)-[:ACTED_IN]->(m) WHERE m.released > 2000 | m.title]` gives a
+          value for each match of a pattern. `any(x IN xs WHERE x > 0)`, `all(...)`,
+          `none(...)` and `single(...)` tell whether the condition is true for some item, for
+          every item, for none or for exactly one, and
+          `reduce(total = 0, x IN xs | total + x)` folds a list into one value, starting from
+          `total = 0` and computing the next `total` from each item.
         - **`ORDER BY`, `SKIP` and `LIMIT`:** these follow `RETURN`, in that order.
           `ORDER BY p.born DESC, p.name` sorts the rows by one or more expressions (`ASC`, the
           default, or `DESC`), which may use the names of the `RETURN` columns; after
@@ -34917,14 +34927,21 @@ class Graph:
           five; each takes an expression of constants and parameters that gives a non-negative
           integer (`LIMIT $n`, `SKIP $page * 10`).
         - **`WITH`:** ends a part of the query, and passes its rows on to the next part, which
-          starts with a `MATCH` (or another `WITH`) and ends with the next `WITH` or the end of
-          the query. `WITH` lists columns as `RETURN` does, and can be `DISTINCT`, aggregate,
-          and have `ORDER BY`, `SKIP` and `LIMIT`; then an optional `WHERE` filters its rows.
+          starts with a `MATCH` (or a `WITH` or `UNWIND`) and ends with the next `WITH`,
+          `UNWIND` or the end of the query. `WITH` lists columns as `RETURN` does, and can be
+          `DISTINCT`, aggregate, and have `ORDER BY`, `SKIP` and `LIMIT`; then an optional
+          `WHERE` filters its rows.
           So `MATCH (p)-[:ACTED_IN]->(m) WITH m, count(*) AS n WHERE n > 1` keeps the movies
           with more than one actor, and `WITH p ORDER BY p.born LIMIT 3` the three oldest
           people, for the rest of the query to go on from. Each expression that isn't a
           variable needs a name (`WITH p.name AS name`), and the next part sees only the
           columns `WITH` lists (`WITH *` lists every named variable).
+        - **`UNWIND`:** `UNWIND [1, 2, 3] AS x` makes a row for each item of a list, with `x`
+          the item, and like `WITH *`, ends a part of the query and passes on every variable.
+          It can start a query, as in
+          `UNWIND $names AS name MATCH (p:Person) WHERE p.name = name`, or follow a `MATCH` or
+          `WITH`, so `MATCH (p:Person) WITH collect(p) AS people UNWIND people AS q` gives the
+          people back as rows.
         - **`UNION`:** joins queries, each with its own clauses and variables, into one table,
           so `MATCH (p:Person) RETURN p.name AS name UNION MATCH (m:Movie) RETURN m.title AS
           name` lists people and movies in one column. `UNION` drops repeated rows and
@@ -34938,8 +34955,8 @@ class Graph:
           `EXISTS { ... }` tells whether there are any, and
           `COLLECT { MATCH (p)-->(m) RETURN m.title }` lists the values of a column, one for each
           row. The braces hold patterns with an optional `WHERE`, as in
-          `COUNT { (p)-->(m) WHERE m.released > 2000 }`, or a query that starts with `MATCH`,
-          which may go on with `OPTIONAL MATCH`, `WITH` and `RETURN`, and end without a
+          `COUNT { (p)-->(m) WHERE m.released > 2000 }`, or a query that starts with `MATCH`
+          or `UNWIND`, which may go on with `OPTIONAL MATCH`, `WITH` and `RETURN`, and end without a
           `RETURN` (but for `COLLECT`, whose `RETURN` has one column). They can go anywhere an
           expression can: in `WHERE`, `RETURN`, `WITH`, `ORDER BY`, or inside each other, and
           the query in them can be a `UNION`.
@@ -35061,6 +35078,26 @@ class Graph:
           `WITH` comes after its `ORDER BY`, `SKIP` and `LIMIT`, and sees only its columns. A
           variable that `WITH` doesn't list is gone from the next part, which can use its name
           for a new variable.
+        - **Lists:** an index past either end of a list gives `null`, as does a `null` list,
+          index or key, while a slice keeps what's within its bounds (`[1, 2][1..5]` is
+          `[2]`), and negative bounds count from the end. An index or bound that isn't an
+          integer raises an error. A comprehension's `WHERE` keeps an item only when it's
+          `true`, and its variable is defined only inside it, where it hides any other of the
+          same name. `any()` and `none()` are settled by an item for which the condition is
+          `true`, `all()` by one for which it's `false`, and `single()` by a second `true`
+          one; otherwise, a `null` condition makes them `null`. Of an empty list, `any()` and
+          `single()` are `false`, and `all()` and `none()` `true`, and all of these, and
+          comprehensions and `reduce()`, give `null` for a `null` list. A pattern
+          comprehension matches anew for each row, as a pattern in an expression does (see
+          below), and lists its values in the order of the matches. An aggregating function
+          can't be used inside one of these, which work on one item or match at a time.
+        - **`UNWIND`:** a part runs once for each item, so an empty or `null` list drops the
+          row, and a value that isn't a list gives one row of itself. `UNWIND` has no `WHERE`
+          (`WITH * WHERE ...` filters its rows), and can't define a variable that's already
+          defined, or end the query. When a list always holds nodes or relationships, such as
+          `collect(m)`, `nodes(p)` or a `WITH` column of one of those, the variable of
+          `UNWIND` or a comprehension over it is a node or relationship too, and can be used in
+          patterns, as in `UNWIND nodes(p) AS n MATCH (n)-->(o)`.
         - **`UNION`:** the table has the rows of each query in turn, with the columns in the
           order of the first query. `UNION` keeps the first of each set of equal rows,
           comparing values as `RETURN DISTINCT` does, but where the queries give a column
@@ -35091,7 +35128,8 @@ class Graph:
         `RETURN DISTINCT` keeps each row at the place of its first match, and an aggregation
         puts each group at the place of its first row. After `WITH`, the rows follow the
         order of the rows of `WITH`, and for each of those, the IDs of the variables that the
-        part adds. With `UNION`, each query's rows are in this order, one query after another.
+        part adds; after `UNWIND`, the order of the rows before it, and then of the items.
+        With `UNION`, each query's rows are in this order, one query after another.
 
         Parameters
         ----------
@@ -35110,8 +35148,9 @@ class Graph:
             rows, and with aggregation, the groups are made from the matches it found. It
             applies before `ORDER BY`, `SKIP` and `LIMIT` in the query, which sort and slice the
             rows it found; it's a cap on the work, while the query's own `LIMIT` gives the top
-            rows of the full result. After `WITH`, it applies to the last part only, so the
-            parts before it see every match. With `UNION`, it counts the rows of the table:
+            rows of the full result. After `WITH` or `UNWIND`, it applies to the last part
+            only, so the parts before it see every match. With `UNION`, it counts the rows of
+            the table:
             with `UNION ALL`, each query searches for the rows still needed, and with `UNION`,
             the table is cut after its repeated rows are dropped.
         use_labels
@@ -35160,8 +35199,11 @@ class Graph:
             `nanoseconds`, while a `timedelta` attribute is `Duration`. `timestamp()` is
             `Int64`. Maps, such as those of `properties()` and map literals, make a struct
             column with a field for every key of any row (`null` where a row lacks it).
-            Variables that `OPTIONAL MATCH` found nothing for are `null`. A query without
-            matches gives an empty table with the same columns.
+            Slices and comprehensions are lists, `any()`, `all()`, `none()` and `single()`
+            `Boolean`, and subscripts, `reduce()` and the variable of `UNWIND` have the type of
+            their values, with nodes and relationships shown as above. Variables that
+            `OPTIONAL MATCH` found nothing for are `null`. A query without matches gives an
+            empty table with the same columns.
 
         Raises
         ------
@@ -35184,7 +35226,12 @@ class Graph:
             variable, if `size()` or `length()` is given a pattern, if the query uses a
             variable that only a pattern or subquery in an expression defines, if `COLLECT { }`
             (or each query of a `UNION` in it) doesn't end with a `RETURN` of one column, if a subquery in `ORDER BY` names a
-            column of `RETURN` that isn't the variable of the same name, or if `limit=` isn't a
+            column of `RETURN` that isn't the variable of the same name, if a list's index or
+            bound isn't an integer, or a subscript is on a value that isn't a list, map, node
+            or relationship, if an aggregating function is inside a comprehension, a list
+            predicate or `reduce()`, if `any()`, `all()`, `none()` or `single()` has no
+            `WHERE`, if a pattern comprehension has no `|`, if `UNWIND` has a `WHERE`, defines a
+            variable that's already defined or ends the query, or if `limit=` isn't a
             non-negative integer.
         CypherSchemaError
             With `strict=True`, if the query names a label, relationship type or property that
@@ -35453,6 +35500,30 @@ class Graph:
             "UNION "
             "MATCH (p)-[:DIRECTED]->({title: 'The Matrix'}) "
             "RETURN 'directed' AS role, p.name AS name"
+        )
+        ```
+
+        `UNWIND` turns a list into rows, such as a list of names given in `params=`, and the
+        rest of the query goes on from each:
+
+        ```{python}
+        graph.match(
+            "UNWIND $names AS name MATCH (p:Person) WHERE p.name = name "
+            "RETURN name, p.born",
+            params={"names": ["Lana Wachowski", "Keanu Reeves"]},
+        )
+        ```
+
+        A pattern comprehension lists a value for each match of a pattern, subscripts take
+        items from lists, and `all()` tests every item of one. Here, each person's roles, and
+        whether everything they worked on came out before 2000:
+
+        ```{python}
+        graph.match(
+            "MATCH (p:Person) RETURN p.name AS name, "
+            "[(p)-[r:ACTED_IN]->(m) | r.roles[0] + ' in ' + m.title] AS credits, "
+            "all(y IN [(p)-->(m) | m.released] WHERE y < 2000) AS before_2000 "
+            "ORDER BY name"
         )
         ```
 
