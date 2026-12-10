@@ -301,7 +301,8 @@ class TestErrors:
     @pytest.mark.parametrize("expr, message", [
         ("zzz(a)", r"the function zzz\(\) isn't supported \(the supported ones are id\(\), "
                    r"type\(\), labels\(\), properties\(\), keys\(\), startNode\(\), .*, "
-                   r"coalesce\(\), exists\(\), date\(\), .*, duration\.inSeconds\(\), the "
+                   r"coalesce\(\), exists\(\), date\(\), .*, duration\.inSeconds\(\), "
+                   r"vector\.similarity\.cosine\(\), vector\.similarity\.euclidean\(\), the "
                    r"aggregating avg\(\), collect\(\), .*, sum\(\), and all\(\), any\(\), "
                    r"none\(\), single\(\) and reduce\(\), which take a variable over a list\) "
                    r"\(line 1, column 26\)"),
