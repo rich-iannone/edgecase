@@ -170,7 +170,8 @@ class TestFromCypher:
         assert g.get_graph_name() == "small"
         # a string is always the text, never a file name (the path's first separator is `/`, or
         # `\` on Windows)
-        with pytest.raises(ValueError, match="Cypher: unexpected character"):
+        with pytest.raises(ValueError, match="Cypher: only CREATE clauses can build a graph, "
+                                             "found '/'"):
             ec.from_cypher(str(path))
 
     def test_steps(self):
