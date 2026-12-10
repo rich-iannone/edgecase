@@ -27,6 +27,13 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Optional, Union
 
 from . import cypher_temporal as temporal
+from ._core import (
+    Vector,
+    node_vectors,
+    read_similarity_values,
+    vector_index_query,
+    vector_similarity,
+)
 
 # =============================================================================
 # Tokens
@@ -76,13 +83,23 @@ _SHORTEST = {"shortestpath": "shortestPath", "allshortestpaths": "allShortestPat
 # the clauses a query can start with, for messages
 _STARTS = "MATCH, UNWIND, WITH, RETURN or CALL"
 
-# the procedures CALL can run, lower-cased -> (as documented, the columns of its rows)
-_PROCEDURES = {"db.schema.visualization": ("db.schema.visualization", ("nodes", "relationships"))}
+# the procedures CALL can run, lower-cased -> (as documented, the columns of its rows, the kind
+# of the variable each column makes, what each of its arguments is)
+_PROCEDURES = {
+    "db.schema.visualization": ("db.schema.visualization", ("nodes", "relationships"),
+                                ("value", "value"), ()),
+    "db.index.vector.querynodes": ("db.index.vector.queryNodes", ("node", "score"),
+                                   ("node", "value"),
+                                   ("the index name", "the number of nodes", "the query vector")),
+}
 
 # for some procedures CALL can't run, lower-cased: a query that gives the same
 _INSTEAD = {
     "db.labels": "MATCH (n) UNWIND labels(n) AS label RETURN DISTINCT label",
     "db.relationshiptypes": "MATCH ()-[r]->() RETURN DISTINCT type(r) AS relationshipType",
+    "db.index.vector.queryrelationships": (
+        "MATCH ()-[r]->() WITH r, vector.similarity.cosine(r.embedding, $query) AS score "
+        "WHERE score IS NOT NULL RETURN r, score ORDER BY score DESC LIMIT 10"),
 }
 
 
@@ -597,11 +614,12 @@ class CallSubquery:
 @dataclass
 class ProcedureCall:
     """`[OPTIONAL] CALL name(args) [YIELD column [AS variable], ... [WHERE where]]`, a procedure,
-    which makes a row for each of its rows, with each yielded column as a new variable of kind
-    `"value"` (a row the `WHERE` keeps none of is dropped, or with `optional`, kept with them
-    all `null`). `name` is as documented (see `_PROCEDURES`), and `yields` holds `(column,
-    variable, pos)`, every column under its own name when `every` is set: a `CALL` without
-    `YIELD` (or with `YIELD *`), which is a query on its own."""
+    which makes rows for each row before it, from the values of its arguments there, with each
+    yielded column as a new variable of the column's kind in `_PROCEDURES` (a row the `WHERE`
+    keeps none of is dropped, or with `optional`, kept with them all `null`). `name` is as
+    documented (see `_PROCEDURES`), and `yields` holds `(column, variable, pos)`, every column
+    under its own name when `every` is set: a `CALL` without `YIELD` (or with `YIELD *`), which
+    is a query on its own."""
 
     name: str
     args: list[Expr]
@@ -953,7 +971,7 @@ def _unsupported(word: str) -> Optional[str]:
 
 def _unknown_procedure(written: str) -> str:
     """Why `CALL written()` can't run, as `_PROCEDURES` doesn't have it."""
-    known = _listing([f"{name}()" for name, _ in _PROCEDURES.values()], "or").replace("`", "")
+    known = _listing([f"{known[0]}()" for known in _PROCEDURES.values()], "or").replace("`", "")
     lower = written.lower()
     if lower.startswith("apoc."):
         message = f"{written}() is an APOC procedure, from a Neo4j plugin"
@@ -1252,9 +1270,11 @@ class _CypherParser(_TokenParser):
         for part in query.parts:
             for feed in part.feeds:
                 if isinstance(feed, ProcedureCall) and feed.every and not alone:
-                    self._fail(f"CALL {feed.name}() in a larger query needs YIELD to name the "
-                               f"columns it uses (not YIELD *), as in CALL {feed.name}() YIELD "
-                               f"{', '.join(_PROCEDURES[feed.name.lower()][1])}", feed.pos)
+                    _, columns, _, arguments = _PROCEDURES[feed.name.lower()]
+                    written = f"{feed.name}({'...' if arguments else ''})"
+                    self._fail(f"CALL {written} in a larger query needs YIELD to name the "
+                               f"columns it uses (not YIELD *), as in CALL {written} YIELD "
+                               f"{', '.join(columns)}", feed.pos)
         if not nested:
             self._check_variables(query)
         return query
@@ -1421,11 +1441,12 @@ class _CypherParser(_TokenParser):
         kinds = query.variables
         for arg in call.args:
             self._check_reads(query, arg, set(), "")
+        _, columns, column_kinds, _ = _PROCEDURES[call.name.lower()]
         for column, variable, pos in call.yields:
             if variable in kinds:
                 self._fail(f"the variable `{variable}` is already defined, so YIELD can't define "
                            f"it again; name it differently, as in YIELD {column} AS other", pos)
-            kinds[variable] = "value"
+            kinds[variable] = column_kinds[columns.index(column)]
         self._check_reads(query, call.where, set(), "")
 
     def _carried(self, part: Query) -> tuple[dict[str, str], dict[str, str]]:
@@ -1719,7 +1740,7 @@ class _CypherParser(_TokenParser):
         known = _PROCEDURES.get(written.lower())
         if known is None:
             self._fail(_unknown_procedure(written), pos)
-        name, columns = known
+        name, columns, _, arguments = known
         args: list[Expr] = []
         if self._accept("("):
             if not self._accept(")"):
@@ -1727,8 +1748,11 @@ class _CypherParser(_TokenParser):
                 while self._accept(","):
                     args.append(self._expr())
                 self._expect(")", "',' or ')' in the arguments")
-        if args:
-            self._fail(f"{name}() takes no arguments", pos)
+        if len(args) != len(arguments):
+            if not arguments:
+                self._fail(f"{name}() takes no arguments", pos)
+            self._fail(f"{name}() takes {_arity(len(arguments), len(arguments))}, "
+                       f"{_listing(arguments).replace('`', '')}, not {len(args)}", pos)
         call = ProcedureCall(name, args, optional=optional, pos=pos)
         if self._accept_keyword("YIELD"):
             if self._accept("*"):
@@ -2677,9 +2701,9 @@ def parse_query(text: str) -> Union[Query, UnionQuery]:
     ...] [SKIP ...] [LIMIT ...]]`, with any number of `WITH ... [ORDER BY ...] [SKIP ...]
     [LIMIT ...] [WHERE ...]` between them that split it into parts (see `Query`), and feeds
     before the clauses of any part: `UNWIND ... AS ...`, `[OPTIONAL] CALL [(scope)] { ... }`
-    and `[OPTIONAL] CALL db.schema.visualization() [YIELD ...]`. A query may start with any
-    of them, or with `WITH` or `RETURN`, which see one empty row. This gives the last part,
-    or for queries joined by `UNION` or `UNION ALL`, a `UnionQuery` of them, with the
+    and `[OPTIONAL] CALL procedure(...) [YIELD ...]` (see `_PROCEDURES`). A query may start
+    with any of them, or with `WITH` or `RETURN`, which see one empty row. This gives the last
+    part, or for queries joined by `UNION` or `UNION ALL`, a `UnionQuery` of them, with the
     parser's `notes` (see `Query.notes`)."""
     return _CypherParser(text).parse_query()
 
@@ -2735,8 +2759,11 @@ class GraphView:
       a relationship is its `rel` attribute when that's a string.
 
     Nodes and edges are read once and cached, so a view belongs to one query run, and it keeps
-    what's shared by the whole run: its clock, `now()`, and `clash`, the first comparison of a
-    date or time with a value of another type, as `(position, message)`, for a warning.
+    what's shared by the whole run: its clock, `now()`, `clash`, the first comparison of a
+    date or time with a value of another type, as `(position, message)`, for a warning, and
+    `vectors`, the node IDs and `Vector`s of each attribute that `db.index.vector.queryNodes()`
+    searched, and `similarity_values`, the lists that the vector functions have read (see
+    `_read_once()`).
     """
 
     def __init__(self, graph: Any, label_key: Optional[str] = "name"):
@@ -2744,6 +2771,8 @@ class GraphView:
         self.label_key = label_key
         self._nodes: dict[int, tuple[Optional[str], dict]] = {}
         self._edges: dict[int, tuple[int, int, Optional[float], dict]] = {}
+        self.vectors: dict[str, tuple[list[int], list[Vector]]] = {}
+        self.similarity_values: dict[int, tuple[list, Any]] = {}
         self._now: Optional[datetime.datetime] = None
         self.clash: Optional[tuple[int, str]] = None
 
@@ -2838,7 +2867,7 @@ def _kind(value: Any) -> str:
         return "number"
     if isinstance(value, str):
         return "string"
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, (list, tuple, Vector)):
         return "list"
     if isinstance(value, dict):
         return "map"
@@ -2853,13 +2882,24 @@ def _kind(value: Any) -> str:
 
 
 # the kinds of the most common types, looked up first (a datetime or time is local or not by its
-# time zone, and a subclass by the checks of _kind())
+# time zone, and a subclass by the checks of _kind()). A `Vector` is a list of its floats.
 _KINDS = {
     type(None): "null", bool: "boolean", int: "number", float: "number", str: "string",
-    list: "list", tuple: "list", dict: "map", NodeRef: "node", RelRef: "relationship",
-    PathRef: "path", datetime.date: "date", datetime.timedelta: "duration",
+    list: "list", tuple: "list", Vector: "list", dict: "map", NodeRef: "node",
+    RelRef: "relationship", PathRef: "path", datetime.date: "date", datetime.timedelta: "duration",
     temporal.Duration: "duration",
 }
+
+
+def _param_value(value: Any) -> Any:
+    """A parameter's value as a query reads it: a NumPy array or a Polars series as a list (an
+    embedding often comes as one), and anything else as it is."""
+    kind = type(value)
+    if kind.__name__ == "ndarray" and kind.__module__ == "numpy":
+        return value.tolist()
+    if kind.__name__ == "Series" and kind.__module__.startswith("polars"):
+        return value.to_list()
+    return value
 
 
 def _describe(value: Any) -> str:
@@ -2870,9 +2910,11 @@ def _describe(value: Any) -> str:
         return "a list of relationships"
     if isinstance(value, bool):
         return "true" if value else "false"
+    if value is None:
+        return "null"
     if kind in temporal.NAMES:
         return temporal.describe(value)
-    text = repr(value)
+    text = repr(value.tolist() if isinstance(value, Vector) else value)
     return text if len(text) <= 40 else text[:37] + "..."
 
 
@@ -3001,6 +3043,7 @@ class Evaluator:
             value = params[int(expr.name)]
         else:
             self._fail(expr.pos, f"the parameter ${expr.name} isn't given in params=")
+        value = _param_value(value)
         return lambda binding: value
 
     def _var(self, expr: Var):
@@ -3085,7 +3128,7 @@ class Evaluator:
                 return value.get(key)
             if value is None:
                 return None
-            if expr.subscript and isinstance(value, list):
+            if expr.subscript and _kind(value) == "list":
                 self._fail(expr.key_pos, f"a list's index is an integer, not {key!r}")
             if expr.subscript and temporal.kind(value) is None:
                 self._fail(expr.pos, f"only a list, map, node or relationship has a subscript, "
@@ -3865,7 +3908,7 @@ def _fn_endnode(view, value):
 
 
 def _fn_size(view, value):
-    if isinstance(value, (str, list, tuple)):
+    if isinstance(value, (str, list, tuple, Vector)):
         return len(value)
     raise _cant_take(value)
 
@@ -4111,6 +4154,65 @@ def _fn_between(unit: Optional[str]):
     return apply
 
 
+def _fn_similarity(metric: str):
+    """The implementation of `vector.similarity.cosine()` and `vector.similarity.euclidean()`,
+    which score as Neo4j does, from 0 to 1: (1 + cos) / 2, null for a zero vector, and
+    1 / (1 + d²) for the distance d. They take `Vector`s or lists of numbers, in `f64`."""
+    def apply(view, a, b):
+        try:
+            return vector_similarity(_read_once(view, a), _read_once(view, b), metric)
+        except ValueError:
+            raise _ArgumentError(_not_vectors(a, b)) from None
+    return apply
+
+
+def _read_once(view: "GraphView", value: Any) -> Any:
+    """A list of numbers as `vector_similarity()` reads it, read once while the same list comes
+    again, as a parameter's does on every row (a `Vector` needs no reading). The view keeps the
+    list, so its ID stays its own, and keeps up to 64 of them."""
+    if type(value) is not list:
+        return value
+    found = view.similarity_values.get(id(value))
+    if found is not None and found[0] is value:
+        return found[1]
+    read = read_similarity_values(value)
+    if read is None:
+        return value
+    if len(view.similarity_values) >= 64:
+        view.similarity_values.clear()
+    view.similarity_values[id(value)] = (value, read)
+    return read
+
+
+def _not_vectors(a: Any, b: Any) -> str:
+    """Why `a` and `b` aren't two lists of finite numbers of the same length, for
+    `_fn_similarity()`."""
+    for which, value in (("first", a), ("second", b)):
+        problem = _not_numbers(value, f"the {which} argument")
+        if problem is not None:
+            return f"takes two lists of {problem}"
+    return f"takes two lists of the same length, not of {len(a)} and {len(b)} numbers"
+
+
+def _not_numbers(value: Any, what: str) -> Optional[str]:
+    """Why `value`, which is `what`, isn't a non-empty list of finite numbers, as in "numbers,
+    but `what` is empty", or `None` when it is one."""
+    if _kind(value) != "list":
+        return f"numbers, but {what} is {_describe(value)}"
+    if not len(value):
+        return f"numbers, but {what} is empty"
+    for i, item in enumerate(value):
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            return f"numbers, but item {i} of {what} is {_describe(item)}"
+        try:
+            finite = math.isfinite(item)
+        except OverflowError:  # an int too large for a float
+            finite = False
+        if not finite:
+            return f"finite numbers, but item {i} of {what} is {_describe(item)}"
+    return None
+
+
 # the functions that make temporal values, whose value for constant arguments is computed once
 _TEMPORAL_FUNCTIONS = frozenset(temporal.FUNCTIONS)
 
@@ -4138,6 +4240,8 @@ _FUNCTIONS = {
     "duration.inmonths": (2, 2, _fn_between("months")),
     "duration.indays": (2, 2, _fn_between("days")),
     "duration.inseconds": (2, 2, _fn_between("seconds")),
+    "vector.similarity.cosine": (2, 2, _fn_similarity("cosine")),
+    "vector.similarity.euclidean": (2, 2, _fn_similarity("euclidean")),
 }
 # lower-cased name -> the name as documented
 _FUNCTION_NAMES = {f.lower(): f for f in (
@@ -4146,7 +4250,7 @@ _FUNCTION_NAMES = {f.lower(): f for f in (
     "toLower", "toUpper", "split", "substring", "left", "right", "abs", "floor", "ceil", "round",
     "sqrt", "coalesce", "exists", "date", "datetime", "localdatetime", "time", "localtime",
     "timestamp", "duration", "duration.between", "duration.inMonths", "duration.inDays",
-    "duration.inSeconds")}
+    "duration.inSeconds", "vector.similarity.cosine", "vector.similarity.euclidean")}
 _AGGREGATE_NAMES = ("avg", "collect", "count", "max", "min", "percentileCont", "percentileDisc",
                     "stDev", "stDevP", "sum")
 _AGGREGATE_WRITTEN = {name.lower(): name for name in _AGGREGATE_NAMES}
@@ -4631,7 +4735,7 @@ def _as_shortest(query: Query) -> Query:
     return replace(query, clauses=[replace(clause, patterns=[shortest])])
 
 
-def _schema_visualization(graph: Any, view: GraphView) -> list[dict]:
+def _schema_visualization(graph: Any, view: GraphView, args: list, fail) -> list[dict]:
     """The rows of `CALL db.schema.visualization()`: one, with `nodes`, a map `{"name": label}`
     for each node label, and `relationships`, a map `{"start": label, "type": type, "end":
     label}` for each relationship type and pair of labels of the nodes it joins (every pair,
@@ -4657,8 +4761,58 @@ def _schema_visualization(graph: Any, view: GraphView) -> list[dict]:
     return [{"nodes": nodes, "relationships": rels}]
 
 
-# how to find the rows of each procedure of `_PROCEDURES`, from the graph and its view
-_RUN_PROCEDURE = {"db.schema.visualization": _schema_visualization}
+def _query_nodes(graph: Any, view: GraphView, args: list, fail) -> list[dict]:
+    """The rows of `CALL db.index.vector.queryNodes(index, k, query)`: the `k` nodes whose
+    `Vector`s in the attribute `index` (which stands for a Neo4j vector index) are the most
+    similar to `query`, a `Vector` or a list of numbers, each as `{"node": id, "score": score}`,
+    with Neo4j's cosine score, (1 + cos) / 2, highest first and ties in ID order. As in a Neo4j
+    index, nodes without a vector and those with a zero vector (which has no cosine) are left
+    out."""
+    name = "db.index.vector.queryNodes()"
+    index, k, query = args
+    if not isinstance(index, str):
+        fail(0, f"{name} takes the index name as a string, the attribute that holds the "
+                f"vectors, not {_describe(index)}")
+    if not _is_integer(k) or k < 1:
+        fail(1, f"{name} takes the number of nodes as a positive integer, not {_describe(k)}")
+    problem = None if isinstance(query, Vector) else _not_numbers(query, "the query vector")
+    if problem is not None:
+        fail(2, f"{name} takes a list of {problem}")
+    try:
+        query = Vector(query)
+    except (TypeError, ValueError) as e:  # a value too large for a 32-bit float
+        fail(2, f"the query vector of {name} can't be a Vector: {e}")
+    if not any(query):
+        fail(2, f"the query vector of {name} is all zeros, so it has no cosine similarity")
+    found = view.vectors.get(index)
+    if found is None:
+        try:
+            found = view.vectors[index] = node_vectors(graph, index)
+        except (TypeError, ValueError) as e:  # not a Vector, or vectors of two lengths
+            fail(0, str(e))
+    ids, vectors = found
+    if not ids:
+        fail(0, _no_vectors(graph, view, index))
+    if len(vectors[0]) != len(query):
+        fail(2, f"the query vector has {len(query)} values, but the {index!r} vectors have "
+                f"{len(vectors[0])}")
+    return [{"node": ids[i], "score": score} for i, score in vector_index_query(vectors, query, k)]
+
+
+def _no_vectors(graph: Any, view: GraphView, index: str) -> str:
+    """Why `db.index.vector.queryNodes()` has no vectors to search in the attribute `index`."""
+    held = sorted({key for node in graph.get_node_ids()
+                   for key, value in view.node(node)[1].items() if isinstance(value, Vector)})
+    message = f"no node has a vector in the attribute {index!r}, which the index name stands for"
+    if held:
+        return f"{message}; the attributes with vectors are {_listing(held)}"
+    return f"{message}; set_node_vectors() gives nodes vectors"
+
+
+# how to find the rows of each procedure of `_PROCEDURES`, from the graph, its view, the values
+# of the arguments, and `fail(i, message)`, which raises an error at argument `i`
+_RUN_PROCEDURE = {"db.schema.visualization": _schema_visualization,
+                  "db.index.vector.queryNodes": _query_nodes}
 
 
 class Matcher:
@@ -4698,7 +4852,7 @@ class Matcher:
       start of a query extends a single empty row): an `UNWIND` a row for each item of its
       list, a `CALL { }` a row for each row of its subquery, whose matchers run once for each
       different set of values it imports, and a procedure a row for each of its rows, found
-      once.
+      once for each different set of argument values.
     - **Subqueries:** a pattern or subquery in an expression has a matcher of its own (and a
       `Projection`, when it has a `RETURN`), which shares the graph's `view` and settings, and
       runs once for each different set of values it imports (`Subquery.imports`), as the
@@ -4919,21 +5073,32 @@ class Matcher:
         return feed
 
     def _procedure(self, call: ProcedureCall):
-        """The feed of `call` (see `_feeder()`), whose rows are found once."""
+        """The feed of `call` (see `_feeder()`), whose rows are found once for each different
+        set of argument values."""
         where = None if call.where is None else self.evaluator.condition(call.where)
-        records: Optional[list[dict]] = None
+        args = [self.evaluator.compile(arg) for arg in call.args]
+        run = _RUN_PROCEDURE[call.name]
+        cache: dict[tuple, list[tuple]] = {}
+
+        def fail(i: int, message: str):
+            self.evaluator._fail(call.args[i].pos, message)
+
+        def rows_for(values: list) -> list[tuple]:
+            # each value with its type, so that 1 and 1.0 (or true) don't share a result
+            key = tuple([(type(value), hashable(value)) for value in values])
+            if key not in cache:
+                records = run(self.graph, self.view, values, fail)
+                cache[key] = [tuple([record[column] for column, _, _ in call.yields])
+                              for record in records]
+            return cache[key]
 
         def feed(rows):
-            nonlocal records
-            if records is None:
-                records = _RUN_PROCEDURE[call.name](self.graph, self.view)
-            yielded = [tuple([record[column] for column, _, _ in call.yields])
-                       for record in records]
             out = []
             for row in rows:
-                new = yielded
+                binding = dict(zip(self._names, row)) if args else {}
+                new = rows_for([arg(binding) for arg in args])
                 if where is not None:
-                    new = [values for values in yielded
+                    new = [values for values in new
                            if where(dict(zip(self._names, (*row, *values))))]
                 if not new and call.optional:
                     new = [(None,) * len(call.yields)]
@@ -5389,6 +5554,7 @@ _CALL_KINDS = {
     **{fn: fn for fn in temporal.FUNCTIONS}, "timestamp": "integer",
     "duration.between": "duration", "duration.inmonths": "duration",
     "duration.indays": "duration", "duration.inseconds": "duration",
+    "vector.similarity.cosine": "float", "vector.similarity.euclidean": "float",
 }
 # the kind of an item of a list of each kind, for head() and last()
 _ITEM_KINDS = {"nodes": "node", "relationships": "relationship", "strings": "string"}
@@ -5580,10 +5746,11 @@ def _cypher_value(kind: str, cell: Any) -> Any:
     return cell
 
 
-def plain(value: Any, label=None) -> Any:
+def plain(value: Any, label=None, inner: bool = False) -> Any:
     """An expression's value as a cell of a table: nodes and relationships as IDs (or nodes as
     `label(id)`, given `label`), a path as a dict `{"nodes": [...], "relationships": [...]}`,
-    and lists and maps item by item."""
+    and lists and maps item by item. A `Vector` stays one (so that a column of them is an
+    `Array` column), but one in a list or map (`inner`) becomes a list of its floats."""
     if isinstance(value, NodeRef):
         return value.id if label is None else label(value.id)
     if isinstance(value, RelRef):
@@ -5592,9 +5759,11 @@ def plain(value: Any, label=None) -> Any:
         return {"nodes": [n if label is None else label(n) for n in value.nodes],
                 "relationships": list(value.rels)}
     if isinstance(value, (list, tuple)):
-        return [plain(v, label) for v in value]
+        return [plain(v, label, True) for v in value]
     if isinstance(value, dict):
-        return {k: plain(v, label) for k, v in value.items()}
+        return {k: plain(v, label, True) for k, v in value.items()}
+    if inner and type(value) is Vector:
+        return value.tolist()
     return value
 
 
@@ -5635,7 +5804,7 @@ def hashable(value: Any) -> Any:
         return ("duration", temporal.as_duration(value)) if k == "duration" else (k, value)
     if isinstance(value, numbers.Real) and value != value:
         return ("nan",)
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, (list, tuple, Vector)):
         return ("list", tuple(hashable(v) for v in value))
     if isinstance(value, dict):
         return ("map", tuple(sorted((k, hashable(v)) for k, v in value.items())))
