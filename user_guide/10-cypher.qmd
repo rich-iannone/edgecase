@@ -433,6 +433,61 @@ spreads it into one column per key:
 movies.match("MATCH (m:Movie) RETURN properties(m) AS movie ORDER BY m.released").unnest("movie")
 ```
 
+### Arithmetic and `CASE`
+
+The operators `+`, `-`, `*`, `/`, `%` (the remainder), and `^` (a power) work wherever an
+expression does, as does a unary minus. `*`, `/`, and `%` come before `+` and `-`, `^` before them,
+and parentheses group as usual. This gives each actor's age in the year each of their films came
+out, for the films they made before they were 40:
+
+```{python}
+movies.match(
+    "MATCH (p:Person)-[:ACTED_IN]->(m:Movie) WHERE m.released - p.born < 40 "
+    "RETURN p.name AS name, m.title AS title, m.released - p.born AS age ORDER BY age"
+)
+```
+
+The numbers follow Neo4j's rules. Two integers give an integer, so `7 / 2` is 3 (an integer
+division goes toward zero, and `-7 / 2` is -3), and a float on either side gives a float, so
+`7 / 2.0` is 3.5. `^` always gives a float. An integer divided by zero, or an integer result too
+large for 64 bits, raises an error, while a float divided by zero is Infinity or NaN. `null` on
+either side gives `null`, as in the comparisons.
+
+`+` also joins strings, and a string with a number or a boolean, so `'born ' + p.born` is
+`'born 1964'`. On lists, it joins two lists or adds an item to one (`[1, 2] + 3` is `[1, 2, 3]`).
+Values that can't be combined, such as a string minus a number, raise an error, and where there's
+a likely fix, the message gives it: a string of digits times a number suggests `toInteger()`, for
+instance, and a date minus a date suggests `duration.between()`.
+
+`CASE` picks a value by condition. The generic form takes the `THEN` of the first `WHEN` that's
+true, and the simple form compares one value with each `WHEN` in turn. Either gives the `ELSE`, or
+`null` without one, when nothing matches:
+
+```{python}
+movies.match(
+    "MATCH (m:Movie) "
+    "RETURN m.title AS title, "
+    "CASE WHEN m.released < 2000 THEN '1990s' WHEN m.released < 2010 THEN '2000s' "
+    "ELSE 'later' END AS decade, "
+    "CASE left(m.title, 4) WHEN 'The ' THEN 'The Matrix' WHEN 'John' THEN 'John Wick' "
+    "END AS series "
+    "ORDER BY m.released"
+)
+```
+
+Only the chosen `THEN` is computed, so `CASE WHEN m.budget > 0 THEN m.revenue / m.budget END`
+never divides by zero. A `WHEN` of the generic form must be `true`, `false`, or `null`, and anything
+else raises an error. A `CASE` in `WHERE` filters, in `ORDER BY` sorts by a computed key, and
+inside `sum()` counts the rows that pass a test:
+
+```{python}
+movies.match(
+    "MATCH (p:Person)-[:ACTED_IN]->(m:Movie) "
+    "RETURN p.name AS name, sum(CASE WHEN m.released < 2005 THEN 1 ELSE 0 END) AS early, "
+    "count(*) AS films ORDER BY films DESC, name"
+)
+```
+
 ### Dates and times
 
 Cypher has types for dates, times, and durations, and EdgeCase holds them as Python values: a
@@ -507,6 +562,23 @@ Reading the string with `date()` gives the comparison it meant:
 ```{python}
 launches.match("MATCH (l:Launch) WHERE l.on < date('2025-01-01') RETURN l.name AS name")
 ```
+
+Adding a duration to a date or time moves it, and durations add, subtract, and multiply and
+divide by numbers. The months come first, with the day kept within the month, then the days, then
+the time, so 31 January plus a month is the last day of February. A date takes
+only whole days, a time wraps around midnight, and a date-time in a named time zone moves its days
+on the calendar and its time on the clock, so across a change to summer time, a day is 23 hours:
+
+```{python}
+launches.match(
+    "MATCH (l:Launch) "
+    "RETURN l.name AS name, l.on + duration({months: 1}) AS a_month_later, "
+    "l.on - duration({weeks: 2}) AS two_weeks_before, "
+    "date(l.at + duration({hours: 18})) AS eighteen_hours_on ORDER BY l.on"
+)
+```
+
+`sum()` and `avg()` work on durations as well as on numbers.
 
 ### Aggregation
 
@@ -773,8 +845,9 @@ nodes = movies.get_node_df()
 )
 ```
 
-The age of each actor at each release needs arithmetic, which isn't part of the supported Cypher,
-so the query finds the credits and Polars does the rest.
+Here the query finds the credits and Polars does the rest. Cypher could give the same table on its
+own, with `min(m.released - p.born)` and `max(m.released - p.born)`, but the join is the way in
+when the work is easier in Polars, or needs a function that Cypher in EdgeCase doesn't have.
 
 ## Acting on the matches
 
@@ -907,8 +980,7 @@ The common cases, and what to use instead:
 | Cypher | Instead |
 |---|---|
 | `CREATE`, `MERGE`, `SET`, `DELETE`, `REMOVE` | `from_cypher()` to build a graph, and `select_match()` followed by the `_ws` methods to change one |
-| arithmetic, such as `m.released - p.born` | compute in Polars on the `match()` table, or for dates, `duration.between()` |
-| `CASE`, list comprehensions, and functions not listed [above](#functions) | compute in Polars |
+| list comprehensions, and functions not listed [above](#functions) | compute in Polars on the `match()` table |
 | `UNWIND`, `CALL`, and procedures | Python code around the query, or EdgeCase's own methods |
 
 A Cypher pattern is one way to describe a shape. The other is to build the shape as a small
