@@ -476,7 +476,11 @@ def _cypher_column(name: str, kind: str, values: list) -> pl.Series:
     A column of `match()` that isn't of a kind with a fixed dtype: temporal values of one kind
     (see `_TEMPORAL_DTYPES`), with date-times with time zones in their zone when they all have
     the same named one and else in UTC, or any values, as `_attr_column()` makes a column.
+    An `avg()` of values of no known kind (`"average"`) is a float column, unless it gave
+    durations.
     """
+    if kind == "average" and not any(isinstance(v, _temporal.Duration) for v in values):
+        return pl.Series(name, values, dtype=pl.Float64)
     if _CYPHER_CELL_TYPES & set(map(type, values)):
         values = [_cypher_cell(v) for v in values]
     if kind == "datetime":
@@ -34852,9 +34856,9 @@ class Graph:
           variables `null`.
         - **`WHERE`:** comparisons (`=`, `<>`, `<`, `<=`, `>`, `>=`), `AND`, `OR`, `XOR`, `NOT`,
           `IS NULL`, `IN [...]`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, `=~` (a regular
-          expression that must match the whole string), label tests (`n:Person`), and the
-          functions below. Each `WHERE` belongs to its clause, and sees that clause's variables
-          and those of the clauses before it.
+          expression that must match the whole string), label tests (`n:Person`), arithmetic,
+          `CASE` and the functions below. Each `WHERE` belongs to its clause, and sees that
+          clause's variables and those of the clauses before it.
         - **`RETURN`:** chooses the columns, in order. Each is an expression, such as a
           variable (`RETURN p, m`), a property (`p.name`), a function call (`length(path)`,
           `toLower(p.name)`, `nodes(path)`), a comparison, a list (`[p.name, p.born]`) or a
@@ -34874,6 +34878,15 @@ class Graph:
           `round(x, precision, mode)`; and `coalesce()` (the first of its arguments that isn't
           `null`) and `exists(n.key)`. The last argument of `range()`, `substring()` and
           `round()` can be left out, and so can the mode of `round()`.
+        - **Arithmetic and `CASE`:** `+`, `-`, `*`, `/`, `%` (the remainder) and `^` (a power),
+          and a unary minus, as in `m.revenue - m.budget` or `WHERE m.revenue / m.budget > 3`.
+          `+` also joins strings (`p.name + '!'`, or with a number, as in `'born ' + p.born`) and
+          lists (`[1, 2] + [3]`, or `list + x` to add an item), and moves a date or time by a
+          duration (`d + duration({months: 1})`). Durations add and subtract, and multiply and
+          divide by numbers. `CASE WHEN m.released < 2000 THEN 'old' ELSE 'new' END` gives the
+          result of the first condition that is true, and
+          `CASE p.born WHEN 1964 THEN 'a' WHEN 1967 THEN 'b' END` that of the first value that
+          equals `p.born`; without an `ELSE`, either is `null` when none does.
         - **Dates, times and durations:** `date()`, `localdatetime()`, `datetime()`,
           `localtime()` and `time()` read ISO 8601 text (`date('2015-07-21')`,
           `datetime('2015-07-21T21:40:32+01:00')`, or with a named time zone,
@@ -34901,7 +34914,8 @@ class Graph:
           default, or `DESC`), which may use the names of the `RETURN` columns; after
           `RETURN DISTINCT` or an aggregation, it can only use the returned columns (and
           expressions of them). `SKIP 2` drops the first two rows and `LIMIT 5` keeps at most
-          five; each takes a non-negative integer or a parameter (`LIMIT $n`).
+          five; each takes an expression of constants and parameters that gives a non-negative
+          integer (`LIMIT $n`, `SKIP $page * 10`).
         - **`WITH`:** ends a part of the query, and passes its rows on to the next part, which
           starts with a `MATCH` (or another `WITH`) and ends with the next `WITH` or the end of
           the query. `WITH` lists columns as `RETURN` does, and can be `DISTINCT`, aggregate,
@@ -34996,6 +35010,28 @@ class Graph:
           precision, away from zero, unless the mode says otherwise (`'HALF_EVEN'`, `'UP'`,
           `'DOWN'`, `'CEILING'`, `'FLOOR'`, `'HALF_UP'` or `'HALF_DOWN'`). `floor()`, `ceil()`,
           `round()` and `sqrt()` give floats, and `sqrt()` of a negative number is NaN.
+        - **Arithmetic:** `null` on either side gives `null`. Integers give integers, which
+          divide toward zero (`-7 / 2` is -3) with a remainder of the dividend's sign (`-7 % 3`
+          is -1), and an integer that doesn't fit in 64 bits, or an integer divided by zero,
+          raises an error; with a float on either side the result is a float, and a float
+          divided by zero is Infinity or NaN. `^` always gives a float. Every operator groups
+          from the left and binds tighter than a comparison, `*`, `/` and `%` tighter than `+`
+          and `-`, `^` tighter still, and a unary minus tightest, so `2 ^ 3 ^ 2` is 64.0 and
+          `-2 ^ 2` is 4.0. Values that can't be combined raise an error, which suggests the fix
+          where there is one: a date minus a date points to `duration.between()`, a date plus a
+          number to `duration()`, and a string of digits times a number to `toInteger()`. A
+          duration moves a date or time by its months first (keeping the day within the month,
+          so 31 January plus a month is the last day of February), then its days, then its
+          seconds. A date takes the whole days of the seconds, a time wraps around midnight,
+          and a date-time with a time zone adds days on the calendar and seconds on the clock in
+          UTC, so across the change to summer time, `+ duration({days: 1})` keeps the time of
+          day and `+ duration({hours: 24})` gives an hour later. A fraction of a month, from
+          multiplying or dividing a duration, becomes days (of an average month, 30.436875 days)
+          and seconds.
+        - **`CASE`:** only the result that is chosen is computed. In `CASE x WHEN v ...`, a `v`
+          matches when it equals `x` as `=` does, so a `null` matches no `WHEN`, not even
+          `WHEN null`; in `CASE WHEN condition ...`, a condition that isn't `true`, `false` or
+          `null` raises an error.
         - **`ORDER BY`:** unlike a comparison, `ORDER BY` can sort any values. Values of one
           type sort in their own order (nodes and relationships by ID), and values of different
           types in Cypher's order: maps, nodes, relationships, lists, paths, dates and times,
@@ -35005,16 +35041,18 @@ class Graph:
           their length, with a month of 30.436875 days.
         - **Aggregation:** every aggregating function skips `null`s, so `count(x)` counts the
           rows where `x` isn't `null`. `collect()` lists the values in row order, `sum()` adds
-          numbers (giving 0 when there are none, and an integer for integers), `avg()` gives a
-          float, and `min()` and `max()` take the smallest and largest values in `ORDER BY`'s
-          order, so they work on any values. `stDev()` and `stDevP()` are the standard deviation
-          of a sample and of a whole population. `percentileCont(x, 0.9)` interpolates between
-          the two values nearest the 90th percentile, and `percentileDisc(x, 0.9)` takes the
-          value at that rank, as Neo4j computes them; the percentile is a number from 0 to 1
-          (or a parameter), the same for every row. `avg()`, `min()`, `max()` and the
-          percentiles of no values are `null`, and `stDev()` and `stDevP()` of fewer than two
-          values are 0. Grouping keys and `DISTINCT` compare values as `RETURN DISTINCT` does, where
-          `1` and `1.0` are the same value and so are any two NaNs.
+          numbers or durations (giving 0 when there are none, and an integer for integers),
+          `avg()` gives a float, or a duration for durations (a mix of numbers and durations
+          raises an error), and `min()` and `max()` take the smallest and largest values in
+          `ORDER BY`'s order, so they work on any values. `stDev()` and `stDevP()` are the
+          standard deviation of a sample and of a whole population. `percentileCont(x, 0.9)`
+          interpolates between the two values nearest the 90th percentile, and
+          `percentileDisc(x, 0.9)` takes the value at that rank, as Neo4j computes them; the
+          percentile is a number from 0 to 1 (or a parameter), the same for every row. `avg()`,
+          `min()`, `max()` and the percentiles of no values are `null`, and `stDev()` and
+          `stDevP()` of fewer than two values are 0. Grouping keys and `DISTINCT` compare values
+          as `RETURN DISTINCT` does, where `1` and `1.0` are the same value and so are any two
+          NaNs.
         - **`WITH`:** the next part runs once for each row of `WITH`, with its columns bound,
           so `WITH m MATCH (m)<--(q)` extends each movie with its neighbors, and a row that the
           next part can't extend is dropped (but kept by `OPTIONAL MATCH`). A column that holds
@@ -35105,22 +35143,23 @@ class Graph:
             lists; `.struct.field()` or `unnest()` takes them apart. With `RETURN`, the columns
             are the ones it lists: variables as above (and `startNode()` and `endNode()` as
             nodes), `id()`, `size()`, `length()`, `toInteger()` and `count()` as `Int64`,
-            `toFloat()`, `floor()`, `ceil()`, `round()`, `sqrt()`, `avg()`, `stDev()`,
-            `stDevP()` and `percentileCont()` as `Float64`, `type()`, `toString()`,
+            `toFloat()`, `floor()`, `ceil()`, `round()`, `sqrt()`, `avg()` (of numbers),
+            `stDev()`, `stDevP()` and `percentileCont()` as `Float64`, `type()`, `toString()`,
             `toLower()`, `toUpper()`, `substring()`, `left()` and `right()` as `String`,
             `labels()`, `keys()` and `split()` as `List(String)`, conditions as `Boolean`,
             `nodes()` and `relationships()` as lists of IDs (or labels, for nodes with
-            `use_labels=True`), `collect()` and `COLLECT { }` as lists, `COUNT { }` as
-            `Int64`, patterns, `exists()` and `EXISTS { }` as `Boolean`, and properties and
-            other expressions
-            with the type of their values. Dates are `Date`, date-times `Datetime`, in their
-            time zone when all of the column's are in one named zone and in UTC otherwise (and
-            with no time zone for local date-times), and times `Time`, those with time zones
-            in UTC. A duration from the query, such as one of `duration()` or
+            `use_labels=True`), `collect()` and `COLLECT { }` as lists, `COUNT { }` as `Int64`,
+            patterns, `exists()` and `EXISTS { }` as `Boolean`, arithmetic as `Int64` for
+            integers and `Float64` with a float (and for `^`), `+` of a string and strings,
+            numbers or booleans as `String`, `CASE` with the type of its results, and properties
+            and other expressions with the type of their values. Dates are `Date`, date-times
+            `Datetime`, in their time zone when all of the column's are in one named zone and in
+            UTC otherwise (and with no time zone for local date-times), and times `Time`, those
+            with time zones in UTC. A duration from the query, such as one of `duration()` or
             `duration.between()`, is a struct with the fields `months`, `days`, `seconds` and
             `nanoseconds`, while a `timedelta` attribute is `Duration`. `timestamp()` is
-            `Int64`. Maps, such as those of `properties()` and map literals, make a
-            struct column with a field for every key of any row (`null` where a row lacks it).
+            `Int64`. Maps, such as those of `properties()` and map literals, make a struct
+            column with a field for every key of any row (`null` where a row lacks it).
             Variables that `OPTIONAL MATCH` found nothing for are `null`. A query without
             matches gives an empty table with the same columns.
 
@@ -35130,7 +35169,8 @@ class Graph:
             If the query has a syntax error, uses something outside the supported subset, refers
             to an unknown variable or function, needs a parameter that `params=` doesn't give, or
             meets a value of the wrong type (such as `WHERE n.name` on a string,
-            `toLower(n.born)` on a number, or `sum()` of strings), or text or a map that a date
+            `toLower(n.born)` on a number, `sum()` of strings, or `n.name - 1`), an integer
+            divided by zero or one too large for 64 bits, or text or a map that a date
             or time function can't read (as in `date('07/21/2015')`). Also if there is no `RETURN`
             and the query names no variables (so there would be no columns), if `RETURN` gives
             two columns the same name, if an aggregating function is outside `RETURN` and
@@ -35338,6 +35378,18 @@ class Graph:
         graph.match(
             "MATCH (p:Person) RETURN p.name AS name, left(p.name, 1) AS initial, "
             "split(p.name, ' ') AS parts, toString(p.born) AS born ORDER BY name"
+        )
+        ```
+
+        Arithmetic and `CASE` compute new values. Here, each actor's age in the year of each of
+        their movies, and which side of 2000 the movie came out on:
+
+        ```{python}
+        graph.match(
+            "MATCH (p:Person)-[:ACTED_IN]->(m:Movie) "
+            "RETURN p.name AS name, m.title AS title, m.released - p.born AS age, "
+            "CASE WHEN m.released < 2000 THEN 'before' ELSE 'after' END AS era "
+            "ORDER BY age"
         )
         ```
 
