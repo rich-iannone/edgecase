@@ -330,6 +330,8 @@ reference:
       contents:
         - name: integrations.langchain.EdgeCaseGraph
           members: true
+        - name: integrations.llamaindex.EdgeCaseGraphStore
+          members: true
 
     - title: Step Log
       desc: The record of operations performed on a graph, which play() replays
