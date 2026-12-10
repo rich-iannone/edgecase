@@ -468,12 +468,12 @@ class TestAggregation:
         assert df.columns == ["p", "m", "n"] and df["n"].to_list() == [1, 1, 1]
 
     def test_value_errors(self, g):
-        with pytest.raises(ValueError, match=r"^Cypher: sum\(\) needs numbers, not 'Keanu Reeves' "
-                                             r"\(line 1, column 33\)"):
+        with pytest.raises(ValueError, match=r"^Cypher: sum\(\) needs numbers or durations, not "
+                                             r"'Keanu Reeves' \(line 1, column 33\)"):
             g.match("MATCH (p:Person) RETURN p.born, sum(p.name)")
-        with pytest.raises(ValueError, match=r"avg\(\) needs numbers, not a node"):
+        with pytest.raises(ValueError, match=r"avg\(\) needs numbers or durations, not a node"):
             g.match("MATCH (p:Person) RETURN avg(p)")
-        with pytest.raises(ValueError, match=r"avg\(\) needs numbers, not true"):
+        with pytest.raises(ValueError, match=r"avg\(\) needs numbers or durations, not true"):
             g.match("MATCH (p:Person) RETURN avg(p.born > 0)")
 
     def test_query_errors(self, g):
