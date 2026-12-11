@@ -190,31 +190,40 @@ class Model:
         if self.provider == "anthropic" and not self.key:
             sys.exit(f"Set {settings.get('api_key_env') or key_env} to the API key")
 
-    def request(self, messages):
+    def endpoint(self):
+        """The URL to post to, and the headers."""
         if self.provider == "anthropic":
             url = f"{self.base_url}/v1/messages"
             headers = {"x-api-key": self.key, "anthropic-version": "2023-06-01"}
-            body = {"model": self.model, "max_tokens": self.max_tokens, "messages": messages}
         else:
             url = f"{self.base_url}/chat/completions"
             headers = {"Authorization": f"Bearer {self.key}"} if self.key else {}
-            body = {"model": self.model, "messages": messages}
-            if self.max_tokens is not None:
-                body["max_tokens"] = self.max_tokens
+        headers["content-type"] = "application/json"
+        return url, headers
+
+    def body(self, messages):
+        body = {"model": self.model, "messages": messages}
+        if self.provider == "anthropic" or self.max_tokens is not None:
+            body["max_tokens"] = self.max_tokens
         if self.temperature is not None:
             body["temperature"] = self.temperature
-        headers["content-type"] = "application/json"
-        return url, headers, body
+        return body
+
+    def request(self, messages):
+        return (*self.endpoint(), self.body(messages))
 
     def __call__(self, messages, attempts=8):
-        url, headers, body = self.request(messages)
+        return self.content(self.post(self.body(messages), attempts))
+
+    def post(self, body, attempts=8):
+        """The API's reply to a request, as JSON, retrying what can be retried."""
+        url, headers = self.endpoint()
         data = json.dumps(body).encode()
         for attempt in range(attempts):
             request = urllib.request.Request(url, data=data, headers=headers, method="POST")
             try:
                 with urllib.request.urlopen(request, timeout=600) as response:
-                    reply = json.loads(response.read())
-                return self.content(reply)
+                    return json.loads(response.read())
             except urllib.error.HTTPError as error:
                 detail = error.read().decode(errors="replace")
                 if error.code not in (408, 409, 429, 500, 502, 503, 504, 529):
@@ -260,10 +269,11 @@ def settings_of(args):
     }
 
 
-def check_settings(step, settings, extra):
-    """Record a step's settings in run.json, or refuse settings that differ from those
-    recorded."""
-    run = read_json(RUN) if RUN.exists() else {"graphrag": GRAPHRAG}
+def check_settings(step, settings, extra, path=None):
+    """Record a step's settings in run.json (or `path`), or refuse settings that differ from
+    those recorded."""
+    path = RUN if path is None else path
+    run = read_json(path) if path.exists() else {"graphrag": GRAPHRAG}
     wanted = {**settings, **extra}
     wanted.pop("api_key_env", None)
     if step in run:
@@ -273,12 +283,12 @@ def check_settings(step, settings, extra):
                 k for k in set(recorded) | set(wanted) if recorded.get(k) != wanted.get(k)
             )
             sys.exit(
-                f"run.json's {step} settings differ in {', '.join(changed)}: {recorded}. "
-                "Use the same ones, or delete run.json and the records to start again."
+                f"{path.name}'s {step} settings differ in {', '.join(changed)}: {recorded}. "
+                f"Use the same ones, or delete {path.name} and the records to start again."
             )
     else:
         run[step] = {**wanted, "started": now()}
-        write_json(RUN, run)
+        write_json(path, run)
 
 
 # Extracting -------------------------------------------------------------------------------------

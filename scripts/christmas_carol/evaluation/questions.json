@@ -1,0 +1,525 @@
+{
+  "about": "Questions about A Christmas Carol for the evaluation in scripts/christmas_carol_agent.py, written from the book. A question's names are the things it names, which its seeds are found by. Its keywords are what a right answer holds: one of each list, as a whole word or words, in any case. Its kind is fact or relation (about the things it names), connection (between two of them) or theme (about the story).",
+  "questions": [
+    {
+      "id": "q01",
+      "kind": "fact",
+      "question": "Who was Scrooge's business partner?",
+      "names": [
+        "Scrooge"
+      ],
+      "answer": "Jacob Marley.",
+      "keywords": [
+        [
+          "Marley"
+        ]
+      ]
+    },
+    {
+      "id": "q02",
+      "kind": "relation",
+      "question": "Who is Scrooge's clerk?",
+      "names": [
+        "Scrooge"
+      ],
+      "answer": "Bob Cratchit.",
+      "keywords": [
+        [
+          "Cratchit",
+          "Bob"
+        ]
+      ]
+    },
+    {
+      "id": "q03",
+      "kind": "relation",
+      "question": "What is the name of Bob Cratchit's youngest son?",
+      "names": [
+        "Bob Cratchit"
+      ],
+      "answer": "Tiny Tim.",
+      "keywords": [
+        [
+          "Tim"
+        ]
+      ]
+    },
+    {
+      "id": "q04",
+      "kind": "relation",
+      "question": "Who is Scrooge's nephew?",
+      "names": [
+        "Scrooge"
+      ],
+      "answer": "Fred.",
+      "keywords": [
+        [
+          "Fred"
+        ]
+      ]
+    },
+    {
+      "id": "q05",
+      "kind": "relation",
+      "question": "Who was Fred's mother?",
+      "names": [
+        "Fred"
+      ],
+      "answer": "Fan, Scrooge's late sister.",
+      "keywords": [
+        [
+          "Fan"
+        ]
+      ]
+    },
+    {
+      "id": "q06",
+      "kind": "relation",
+      "question": "To whom was Scrooge apprenticed as a young man?",
+      "names": [
+        "Scrooge"
+      ],
+      "answer": "Old Fezziwig.",
+      "keywords": [
+        [
+          "Fezziwig"
+        ]
+      ]
+    },
+    {
+      "id": "q07",
+      "kind": "relation",
+      "question": "Who was Scrooge's fellow apprentice at Fezziwig's?",
+      "names": [
+        "Scrooge",
+        "Fezziwig"
+      ],
+      "answer": "Dick Wilkins.",
+      "keywords": [
+        [
+          "Dick",
+          "Wilkins"
+        ]
+      ]
+    },
+    {
+      "id": "q08",
+      "kind": "fact",
+      "question": "What did Fezziwig hold on Christmas Eve for his apprentices and household?",
+      "names": [
+        "Fezziwig"
+      ],
+      "answer": "A Christmas ball, with dancing and a feast.",
+      "keywords": [
+        [
+          "ball",
+          "dance",
+          "dancing",
+          "party",
+          "feast",
+          "fiddler"
+        ]
+      ]
+    },
+    {
+      "id": "q09",
+      "kind": "relation",
+      "question": "Who was the young woman Scrooge was once engaged to?",
+      "names": [
+        "Scrooge"
+      ],
+      "answer": "Belle.",
+      "keywords": [
+        [
+          "Belle"
+        ]
+      ]
+    },
+    {
+      "id": "q10",
+      "kind": "fact",
+      "question": "Why did Belle release Scrooge from their engagement?",
+      "names": [
+        "Belle"
+      ],
+      "answer": "Another idol, the love of gain, had displaced her: he had come to love money above all.",
+      "keywords": [
+        [
+          "money",
+          "gain",
+          "wealth",
+          "gold",
+          "greed",
+          "avarice",
+          "idol",
+          "riches",
+          "fortune"
+        ]
+      ]
+    },
+    {
+      "id": "q11",
+      "kind": "fact",
+      "question": "What does Marley's ghost wear?",
+      "names": [
+        "Marley"
+      ],
+      "answer": "A long chain he forged in life, of cash-boxes, keys, padlocks, ledgers, deeds and purses.",
+      "keywords": [
+        [
+          "chain",
+          "chains"
+        ]
+      ]
+    },
+    {
+      "id": "q12",
+      "kind": "fact",
+      "question": "How many spirits does Marley tell Scrooge will visit him?",
+      "names": [
+        "Marley",
+        "Scrooge"
+      ],
+      "answer": "Three.",
+      "keywords": [
+        [
+          "three",
+          "3"
+        ]
+      ]
+    },
+    {
+      "id": "q13",
+      "kind": "fact",
+      "question": "Whose face does Scrooge see in place of his door-knocker?",
+      "names": [
+        "Scrooge"
+      ],
+      "answer": "Marley's.",
+      "keywords": [
+        [
+          "Marley"
+        ]
+      ]
+    },
+    {
+      "id": "q14",
+      "kind": "fact",
+      "question": "Which spirit is the first to visit Scrooge after Marley?",
+      "names": [
+        "Scrooge",
+        "Marley"
+      ],
+      "answer": "The Ghost of Christmas Past.",
+      "keywords": [
+        [
+          "Christmas Past"
+        ]
+      ]
+    },
+    {
+      "id": "q15",
+      "kind": "fact",
+      "question": "Where does Scrooge see his younger self, alone at Christmas?",
+      "names": [
+        "Scrooge"
+      ],
+      "answer": "At his boarding school, in the schoolroom.",
+      "keywords": [
+        [
+          "school",
+          "schoolroom"
+        ]
+      ]
+    },
+    {
+      "id": "q16",
+      "kind": "relation",
+      "question": "Who comes to bring the young Scrooge home from school?",
+      "names": [
+        "Scrooge"
+      ],
+      "answer": "Fan, his little sister.",
+      "keywords": [
+        [
+          "Fan",
+          "sister"
+        ]
+      ]
+    },
+    {
+      "id": "q17",
+      "kind": "relation",
+      "question": "Which spirit takes Scrooge to the Cratchits' Christmas dinner?",
+      "names": [
+        "Scrooge",
+        "Cratchit"
+      ],
+      "answer": "The Ghost of Christmas Present.",
+      "keywords": [
+        [
+          "Christmas Present"
+        ]
+      ]
+    },
+    {
+      "id": "q18",
+      "kind": "relation",
+      "question": "Which of the Cratchit daughters works at a milliner's?",
+      "names": [
+        "Cratchit"
+      ],
+      "answer": "Martha.",
+      "keywords": [
+        [
+          "Martha"
+        ]
+      ]
+    },
+    {
+      "id": "q19",
+      "kind": "fact",
+      "question": "Who are the two children beneath the robe of the Ghost of Christmas Present?",
+      "names": [
+        "Ghost of Christmas Present"
+      ],
+      "answer": "Ignorance and Want.",
+      "keywords": [
+        [
+          "Ignorance"
+        ],
+        [
+          "Want"
+        ]
+      ]
+    },
+    {
+      "id": "q20",
+      "kind": "fact",
+      "question": "What does the Ghost of Christmas Present carry?",
+      "names": [
+        "Ghost of Christmas Present"
+      ],
+      "answer": "A glowing torch, shaped like Plenty's horn.",
+      "keywords": [
+        [
+          "torch",
+          "horn",
+          "cornucopia"
+        ]
+      ]
+    },
+    {
+      "id": "q21",
+      "kind": "fact",
+      "question": "What does the Ghost of Christmas Yet to Come finally show Scrooge?",
+      "names": [
+        "Christmas Yet to Come"
+      ],
+      "answer": "His own neglected grave.",
+      "keywords": [
+        [
+          "grave",
+          "gravestone",
+          "tombstone",
+          "tomb"
+        ]
+      ]
+    },
+    {
+      "id": "q22",
+      "kind": "relation",
+      "question": "In the future the last spirit shows, what has happened to Tiny Tim?",
+      "names": [
+        "Tiny Tim"
+      ],
+      "answer": "He has died.",
+      "keywords": [
+        [
+          "died",
+          "dies",
+          "dead",
+          "death",
+          "die"
+        ]
+      ]
+    },
+    {
+      "id": "q23",
+      "kind": "relation",
+      "question": "Who sell the dead man's belongings to Old Joe?",
+      "names": [
+        "Old Joe"
+      ],
+      "answer": "The charwoman (Mrs. Dilber), the laundress and the undertaker's man.",
+      "keywords": [
+        [
+          "charwoman",
+          "laundress",
+          "undertaker",
+          "Dilber"
+        ]
+      ]
+    },
+    {
+      "id": "q24",
+      "kind": "fact",
+      "question": "What does Scrooge call Christmas when his nephew wishes him a merry one?",
+      "names": [
+        "Scrooge"
+      ],
+      "answer": "Humbug.",
+      "keywords": [
+        [
+          "humbug"
+        ]
+      ]
+    },
+    {
+      "id": "q25",
+      "kind": "fact",
+      "question": "What do the two portly gentlemen who visit Scrooge's counting-house ask him for?",
+      "names": [
+        "Scrooge"
+      ],
+      "answer": "A donation, to provide for the poor and destitute at Christmas.",
+      "keywords": [
+        [
+          "poor",
+          "destitute",
+          "donation",
+          "provision",
+          "charity"
+        ]
+      ]
+    },
+    {
+      "id": "q26",
+      "kind": "relation",
+      "question": "What does Scrooge send to the Cratchits on Christmas morning?",
+      "names": [
+        "Scrooge",
+        "Cratchit"
+      ],
+      "answer": "The prize turkey.",
+      "keywords": [
+        [
+          "turkey"
+        ]
+      ]
+    },
+    {
+      "id": "q27",
+      "kind": "relation",
+      "question": "What does Scrooge do for Bob Cratchit after his change of heart?",
+      "names": [
+        "Scrooge",
+        "Bob Cratchit"
+      ],
+      "answer": "He raises his salary and helps his struggling family.",
+      "keywords": [
+        [
+          "salary",
+          "raise",
+          "raises",
+          "wages",
+          "pay"
+        ]
+      ]
+    },
+    {
+      "id": "q28",
+      "kind": "connection",
+      "question": "How is Fezziwig connected to Bob Cratchit?",
+      "names": [
+        "Fezziwig",
+        "Bob Cratchit"
+      ],
+      "answer": "Through Scrooge: Fezziwig was Scrooge's master, and Bob is Scrooge's clerk.",
+      "keywords": [
+        [
+          "Scrooge"
+        ]
+      ]
+    },
+    {
+      "id": "q29",
+      "kind": "connection",
+      "question": "How is Tiny Tim connected to Jacob Marley?",
+      "names": [
+        "Tiny Tim",
+        "Marley"
+      ],
+      "answer": "Through Scrooge: Marley was Scrooge's partner, and Tim is the son of Scrooge's clerk.",
+      "keywords": [
+        [
+          "Scrooge"
+        ]
+      ]
+    },
+    {
+      "id": "q30",
+      "kind": "connection",
+      "question": "How is Belle connected to Fred?",
+      "names": [
+        "Belle",
+        "Fred"
+      ],
+      "answer": "Through Scrooge: Belle was to marry him, and Fred is his nephew.",
+      "keywords": [
+        [
+          "Scrooge"
+        ]
+      ]
+    },
+    {
+      "id": "q31",
+      "kind": "theme",
+      "question": "What change does Scrooge go through over the story?",
+      "names": [
+        "Scrooge"
+      ],
+      "answer": "From a cold miser to a generous, kind man who keeps Christmas well.",
+      "keywords": [
+        [
+          "generous",
+          "generosity",
+          "kind",
+          "kindness",
+          "charitable",
+          "redeemed",
+          "redemption",
+          "transformed",
+          "transformation",
+          "reform",
+          "reformed",
+          "benevolent"
+        ]
+      ]
+    },
+    {
+      "id": "q32",
+      "kind": "theme",
+      "question": "Who visits Scrooge on Christmas Eve, in order?",
+      "names": [
+        "Scrooge"
+      ],
+      "answer": "Marley's ghost, then the Ghosts of Christmas Past, Present and Yet to Come.",
+      "keywords": [
+        [
+          "Marley"
+        ],
+        [
+          "Past"
+        ],
+        [
+          "Present"
+        ],
+        [
+          "Yet to Come",
+          "Future"
+        ]
+      ]
+    }
+  ]
+}
