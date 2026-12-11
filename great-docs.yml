@@ -1315,6 +1315,8 @@ reference:
         - from_graph_documents
         - from_graphrag
         - to_graphrag
+        - save_kg
+        - load_kg
 
     - title: Multiplex Networks
       desc: Multi-layer network container and cross-layer algorithms
