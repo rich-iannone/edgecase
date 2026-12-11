@@ -326,12 +326,15 @@ reference:
         - solara.GraphView
 
     - title: Integrations
-      desc: Graph stores for the frameworks that build applications on language models, which answer their Cypher queries from a graph in memory
+      desc: Graph stores for the frameworks that build applications on language models, which keep their knowledge graphs in a graph in memory
       contents:
         - name: integrations.langchain.EdgeCaseGraph
           members: true
         - name: integrations.llamaindex.EdgeCaseGraphStore
           members: true
+        - name: integrations.lightrag.EdgeCaseGraphStorage
+          members: true
+        - integrations.lightrag.register
 
     - title: Step Log
       desc: The record of operations performed on a graph, which play() replays
