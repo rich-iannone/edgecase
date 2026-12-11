@@ -4108,6 +4108,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 ![Strongly connected components](../assets/graphs/strongly-connected-components.light.svg){.lightbox fig-alt="A directed graph: a cycle A to B to C to A, a one-way edge C to D, a two-way pair D and E, and a separate one-way edge F to G. Following arrows, only the cycle and the two-way pair are mutually reachable, so there are four strong components, A, B, C in the accent color, D, E in teal, and the singletons F in violet and G in gold, listed on the card in the same colors." width="100%"}
 ```
 
+### `update_communities()` — Update the communities
+
+<img src="update-communities.light.svg" alt="The graph of the hierarchy figure, two joined triangles A to F (community 0, split into 2 and 3) and a five-node clique G to K (community 1), with a new node L joined to G and H. update_communities() clusters only the clique&#x27;s community again, with L, and leaves A to F as they were: communities 0, 2 and 3 are as before (teal). The six nodes G to L are the new community 4, split into 5, G, H and L, and 6, I, J and K (accent). Community 1 is gone, so its report is out of date." width="570">
+
+```markdown
+![Update the communities](../assets/graphs/update-communities.light.svg){.lightbox fig-alt="The graph of the hierarchy figure, two joined triangles A to F (community 0, split into 2 and 3) and a five-node clique G to K (community 1), with a new node L joined to G and H. update_communities() clusters only the clique's community again, with L, and leaves A to F as they were: communities 0, 2 and 3 are as before (teal). The six nodes G to L are the new community 4, split into 5, G, H and L, and 6, I, J and K (accent). Community 1 is gone, so its report is out of date." width="100%"}
+```
+
 ### `weakly_connected_components()` — Weakly connected components
 
 <img src="weakly-connected-components.light.svg" alt="A directed graph: a cycle A to B to C to A, a one-way edge C to D, a two-way pair D and E, and a separate edge F to G. Ignoring arrow direction leaves two pieces, A to E in the accent color and F, G in teal, which the card lists as the two weak components." width="570">
