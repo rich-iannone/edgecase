@@ -817,6 +817,80 @@ fn induced(g: &WGraph, nodes: &[usize]) -> WGraph {
     }
 }
 
+/// The graph induced on `nodes`, as `induced()` makes it, but under the null model of the whole
+/// of `g`: each node keeps its degree (and size) in `g`, and the total weight is `g`'s. A
+/// partition of `nodes` then scores as it would in `g` with the other nodes' communities fixed.
+fn induced_in_whole(g: &WGraph, nodes: &[usize]) -> WGraph {
+    let mut sub = induced(g, nodes);
+    sub.deg = nodes.iter().map(|&v| g.deg[v]).collect();
+    sub.size = nodes.iter().map(|&v| g.size[v]).collect();
+    sub.m2 = g.m2;
+    sub.div = g.div;
+    sub
+}
+
+/// The communities of a partition, by number, each with its nodes: `part[i]` is the community
+/// of `nodes[i]`.
+fn grouped(part: &[usize], nodes: &[usize]) -> Vec<Vec<usize>> {
+    let k = part.iter().copied().max().map_or(0, |x| x + 1);
+    let mut groups: Vec<Vec<usize>> = vec![Vec::new(); k];
+    for (&p, &v) in part.iter().zip(nodes) {
+        groups[p].push(v);
+    }
+    groups
+}
+
+/// The levels below the communities `current` of `base` (each a number and its nodes, indices
+/// into `base`), as hierarchical Leiden makes them: each community with at least
+/// `max_cluster_size` nodes is clustered again on its own, numbered on from `next_id`, until
+/// no community is that large or none of them splits. Appends a `(node ID, level, community,
+/// parent)` row for each node at each level, `ids` giving the nodes' IDs.
+#[allow(clippy::too_many_arguments)]
+fn levels_below(
+    base: &WGraph,
+    ids: &[u64],
+    mut current: Vec<(usize, Vec<usize>)>,
+    mut next_id: usize,
+    max_cluster_size: usize,
+    resolution: f64,
+    theta: f64,
+    rng: &mut ChaCha8Rng,
+    rows: &mut Vec<(u64, usize, usize, Option<usize>)>,
+) {
+    let mut level = 0;
+    loop {
+        level += 1;
+        let mut found: Vec<(usize, Vec<usize>)> = Vec::new();
+        for (parent, nodes) in &current {
+            if nodes.len() < max_cluster_size || nodes.len() < 2 {
+                continue;
+            }
+            let sub = induced(base, nodes);
+            if sub.adj.iter().all(|a| a.is_empty()) {
+                continue;
+            }
+            let part = leiden_of(&sub, resolution, theta, 10, rng);
+            let groups = grouped(&part, nodes);
+            if groups.len() < 2 {
+                continue;
+            }
+            for members in groups {
+                rows.extend(
+                    members
+                        .iter()
+                        .map(|&v| (ids[v], level, next_id, Some(*parent))),
+                );
+                found.push((next_id, members));
+                next_id += 1;
+            }
+        }
+        if found.is_empty() {
+            break;
+        }
+        current = found;
+    }
+}
+
 /// The nodes of `g`'s largest connected component, ascending; of two the same size, the one
 /// with the lowest node.
 fn largest_component(g: &WGraph) -> Vec<usize> {
@@ -885,56 +959,97 @@ pub fn leiden_hierarchical(
         return Ok(rows);
     }
     let mut rng = rng_from(seed);
+    let base_ids: Vec<u64> = keep.iter().map(|&v| ids[v]).collect();
 
-    // The communities of the level just made, by number, each with its nodes (ascending)
-    let group = |part: &[usize], nodes: &[usize]| -> Vec<Vec<usize>> {
-        let k = part.iter().copied().max().map_or(0, |x| x + 1);
-        let mut groups: Vec<Vec<usize>> = vec![Vec::new(); k];
-        for (&p, &v) in part.iter().zip(nodes) {
-            groups[p].push(v);
-        }
-        groups
-    };
     let all: Vec<usize> = (0..base.n()).collect();
     let top = leiden_of(&base, resolution, theta, 10, &mut rng);
-    let mut current: Vec<(usize, Vec<usize>)> = group(&top, &all).into_iter().enumerate().collect();
-    let mut next_id = current.len();
+    let current: Vec<(usize, Vec<usize>)> = grouped(&top, &all).into_iter().enumerate().collect();
     for (c, nodes) in &current {
-        rows.extend(nodes.iter().map(|&v| (ids[keep[v]], 0, *c, None)));
+        rows.extend(nodes.iter().map(|&v| (base_ids[v], 0, *c, None)));
     }
+    let next_id = current.len();
+    levels_below(
+        &base,
+        &base_ids,
+        current,
+        next_id,
+        max_cluster_size,
+        resolution,
+        theta,
+        &mut rng,
+        &mut rows,
+    );
+    Ok(rows)
+}
 
-    let mut level = 0;
-    loop {
-        level += 1;
-        let mut found: Vec<(usize, Vec<usize>)> = Vec::new();
-        for (parent, nodes) in &current {
-            if nodes.len() < max_cluster_size || nodes.len() < 2 {
-                continue;
-            }
-            let sub = induced(&base, nodes);
-            if sub.adj.iter().all(|a| a.is_empty()) {
-                continue;
-            }
-            let part = leiden_of(&sub, resolution, theta, 10, &mut rng);
-            let groups = group(&part, nodes);
-            if groups.len() < 2 {
-                continue;
-            }
-            for members in groups {
-                rows.extend(
-                    members
-                        .iter()
-                        .map(|&v| (ids[keep[v]], level, next_id, Some(*parent))),
-                );
-                found.push((next_id, members));
-                next_id += 1;
+/// Hierarchical Leiden on part of a graph, as `Graph.update_communities()` re-clusters it. Level
+/// 0 of the nodes `node_ids` is found under the whole graph's null model (each node keeps its
+/// degree in the whole graph, and the total weight is the whole graph's), so a partition of them
+/// scores as it would in the whole graph with the other nodes' communities fixed, and a part
+/// isn't split finer than level 0 would split it. The levels below are found as
+/// `leiden_hierarchical()` finds them. Returns its rows for these nodes only, with the
+/// communities numbered from 0 as it numbers them.
+#[pyfunction]
+#[pyo3(signature = (graph, node_ids, max_cluster_size=10, resolution=1.0, seed=None, objective="modularity", theta=0.01))]
+#[allow(clippy::too_many_arguments)]
+pub fn leiden_hierarchical_part(
+    graph: &Graph,
+    node_ids: Vec<u64>,
+    max_cluster_size: usize,
+    resolution: f64,
+    seed: Option<Seed>,
+    objective: &str,
+    theta: f64,
+) -> PyResult<Vec<(u64, usize, usize, Option<usize>)>> {
+    let cpm = leiden_options(objective, theta)?;
+    let seed = seed.map(u64::from);
+    let (full, ids) = WGraph::from_graph(graph);
+    let base = if cpm { full.into_cpm() } else { full };
+    let index: FxHashMap<u64, usize> = ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    let mut part_nodes = Vec::with_capacity(node_ids.len());
+    for id in &node_ids {
+        match index.get(id) {
+            Some(&v) => part_nodes.push(v),
+            None => {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "no node has the ID {}",
+                    id
+                )))
             }
         }
-        if found.is_empty() {
-            break;
-        }
-        current = found;
     }
+    part_nodes.sort_unstable();
+    part_nodes.dedup();
+    let mut rows: Vec<(u64, usize, usize, Option<usize>)> = Vec::new();
+    if part_nodes.is_empty() {
+        return Ok(rows);
+    }
+    let mut rng = rng_from(seed);
+
+    let top = leiden_of(
+        &induced_in_whole(&base, &part_nodes),
+        resolution,
+        theta,
+        10,
+        &mut rng,
+    );
+    let current: Vec<(usize, Vec<usize>)> =
+        grouped(&top, &part_nodes).into_iter().enumerate().collect();
+    for (c, nodes) in &current {
+        rows.extend(nodes.iter().map(|&v| (ids[v], 0, *c, None)));
+    }
+    let next_id = current.len();
+    levels_below(
+        &base,
+        &ids,
+        current,
+        next_id,
+        max_cluster_size,
+        resolution,
+        theta,
+        &mut rng,
+        &mut rows,
+    );
     Ok(rows)
 }
 
