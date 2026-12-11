@@ -572,6 +572,8 @@ def test_main_rejects_bad_arguments(capsys):
         main(["--dataset", "nonsense"])
     with pytest.raises(SystemExit):
         main(["--dataset", "karate_club", "--edges", "edges.parquet"])
+    with pytest.raises(SystemExit):
+        main(["--kg", "carol", "--dataset", "karate_club"])
     assert "karate_club" in capsys.readouterr().err
 
 
@@ -603,6 +605,21 @@ def test_main_serves_parquet_files_over_stdio(tmp_path):
     assert name == "carol"
     assert text(result).startswith("A directed graph of 8 nodes and 9 relationships.")
     name, result = stdio([*args, "--reports", str(reports)], "communities", {"community": 0})
+    assert data(result)["communities"][0]["title"] == "Group 0"
+
+
+def test_main_serves_a_saved_graph_over_stdio(tmp_path):
+    graph = carol()
+    graph.cmty_leiden_hierarchical(seed=1)
+    ec.save_kg(graph, tmp_path / "carol", reports={0: "The first group."})
+    name, result = stdio(["--kg", str(tmp_path / "carol")], "communities", {"community": 0})
+    assert data(result)["communities"][0]["title"] == "Community 0"
+    reports = tmp_path / "reports.parquet"
+    pl.DataFrame({"community": [0], "title": ["Group 0"], "full_content": ["..."]}).write_parquet(
+        reports
+    )
+    args = ["--kg", str(tmp_path / "carol"), "--reports", str(reports)]
+    name, result = stdio(args, "communities", {"community": 0})
     assert data(result)["communities"][0]["title"] == "Group 0"
 
 
