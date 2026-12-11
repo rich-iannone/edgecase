@@ -110,6 +110,8 @@ from edgecase.io import (
     from_tree_data,
     from_triples,
     from_tsv_edge_list,
+    load_kg,
+    save_kg,
     to_adjacency_data,
     to_adjlist,
     to_cypher,
@@ -261,6 +263,8 @@ __all__ = [
     "from_graph_documents",
     "from_graphrag",
     "to_graphrag",
+    "save_kg",
+    "load_kg",
     # Datasets
     "from_matrix_market",
     "load_dataset",
