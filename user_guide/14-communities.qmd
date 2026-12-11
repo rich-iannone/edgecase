@@ -380,6 +380,22 @@ characters, but Leiden leaves it whole, so it has no children. Each character al
 attributes: `communities`, its path down the hierarchy, and `community`, the last community on that
 path.
 
+When nodes or edges are added later, [`update_communities()`](../reference/Graph.update_communities.qmd)
+takes this table and clusters again only the communities the change touched, as part of the whole
+graph, leaving the rest and their numbers as they were. Here a newcomer joins Valjean and Javert:
+
+```{python}
+miserables.add_edges(
+    [("Newcomer", "Valjean"), ("Newcomer", "Javert")], auto_create_nodes=True
+)
+miserables.update_communities(hierarchy, seed=1)
+print(miserables.steps[-1].narration)
+```
+
+A community that came out with the same members and edges keeps its number, and the others get
+new ones, so the reports GraphRAG writes on the communities that were left alone still hold (see
+[Microsoft GraphRAG](28-other-libraries.qmd#microsoft-graphrag)).
+
 ## A fixed number of groups
 
 When the number of groups is known, or is part of the question, several methods take it as an
