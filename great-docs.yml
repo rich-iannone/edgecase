@@ -782,6 +782,7 @@ reference:
         - Graph.cmty_louvain_levels
         - Graph.cmty_leiden_levels
         - Graph.cmty_leiden_hierarchical
+        - Graph.update_communities
         - Graph.kernighan_lin_bisection
         - Graph.spectral_modularity_bipartition
         - Graph.greedy_node_swap_bipartition
