@@ -55,9 +55,9 @@ test = [
     "edgecase[shiny,solara]",
     "edgecase[streamlit]; python_version >= '3.11'",
     "edgecase[panel]; python_version >= '3.12'",
-    # the graph stores' frameworks, whose tests skip one that isn't installed; LlamaIndex and
-    # LightRAG need Python 3.11
-    "edgecase[langchain]",
+    # the frameworks of `edgecase.integrations`, whose tests skip one that isn't installed;
+    # LlamaIndex and LightRAG need Python 3.11
+    "edgecase[langchain,mcp]",
     "edgecase[llamaindex]; python_version >= '3.11'",
     "edgecase[lightrag]; python_version >= '3.11'",
 ]
@@ -91,8 +91,9 @@ panel = [
 solara = [
     "solara>=1.66.3",
 ]
-# The frameworks of the graph stores in `edgecase.integrations`, pinned to the minor version
-# tested, since their interfaces change between minor versions; a scheduled job tests the latest
+# The frameworks of `edgecase.integrations` (its graph stores and its MCP server), pinned to the
+# minor version tested, since their interfaces change between minor versions; a scheduled job
+# tests the latest
 langchain = [
     "langchain-neo4j>=0.11.0,<0.12",
 ]
@@ -101,6 +102,9 @@ llamaindex = [
 ]
 lightrag = [
     "lightrag-hku>=1.5.8,<1.6",
+]
+mcp = [
+    "mcp>=2.3,<2.4",
 ]
 # For the parity tests (`tests/test_parity.py`), which draw the viewer in headless Chromium; its
 # browser is installed apart, by `playwright install chromium`
