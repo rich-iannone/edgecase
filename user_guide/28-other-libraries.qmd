@@ -862,6 +862,30 @@ loaded, tables = ec.load_kg(saved)
 print(loaded.retrieve(seeds, method="community", reports=tables["reports"]).to_context())
 ```
 
+New documents bring new entities and relationships, which
+[`upsert_nodes()`](../reference/Graph.upsert_nodes.qmd) and
+[`upsert_edges()`](../reference/Graph.upsert_edges.qmd) add to the graph. Clustering it all again
+would renumber every community and leave no report usable, so
+[`update_communities()`](../reference/Graph.update_communities.qmd) takes the communities table
+from before and clusters again only the communities the change touched. Those get numbers never
+used before, and the others keep theirs, so a report is out of date exactly when its community's
+number is gone. Given the old reports as `reports=`, `summarize_communities()` keeps the ones that
+still hold and has the model write only the missing ones. Here a later chapter brings in Fred and
+his friend Topper, and the report on Scrooge's community is kept:
+
+```{python}
+loaded.upsert_nodes([("FRED", {"type": "PERSON"}), ("TOPPER", {"type": "PERSON"})])
+loaded.upsert_edges([("FRED", "TOPPER", {"weight": 4.0})])
+loaded.update_communities(tables["communities"], seed=1)
+
+reports = loaded.summarize_communities(summarize, reports=tables["reports"])
+reports.select("community", "level", "title", "summary", "size")
+```
+
+The table can't show a node whose description changed, or a new relationship between two
+communities: `update_communities(nodes=)` names those nodes, and their communities are clustered
+again too.
+
 ## Summary
 
 | Task | Function |
@@ -895,6 +919,8 @@ print(loaded.retrieve(seeds, method="community", reports=tables["reports"]).to_c
 | Put the reports on the seeds' communities in a prompt | `Graph.retrieve(method="community", reports=)` |
 | Save a knowledge graph with its communities and reports | `save_kg()` |
 | Load a saved knowledge graph | `load_kg()` |
+| Cluster again only the communities that new data touched | `Graph.update_communities()` |
+| Keep the reports that still hold, and write the missing ones | `Graph.summarize_communities(reports=)` |
 
 Whichever library computes a result, the pattern for bringing it back is the same: pair each value
 with its node label, and store it with `set_node_attrs()`, so the result joins the rest of the
