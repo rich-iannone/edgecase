@@ -1,8 +1,8 @@
 name: Integrations
 
-# The graph stores of `edgecase.integrations` against the latest releases of their frameworks,
-# which the `[langchain]`, `[llamaindex]` and `[lightrag]` extras pin to the minor version tested,
-# so that a release that breaks a graph store shows up here before the pin is raised
+# The graph stores and the MCP server of `edgecase.integrations` against the latest releases of
+# their frameworks, which the `[langchain]`, `[llamaindex]`, `[lightrag]` and `[mcp]` extras pin to
+# the minor version tested, so that a release that breaks one shows up here before the pin is raised
 on:
   schedule:
     - cron: "0 6 * * 1"
@@ -37,7 +37,7 @@ jobs:
       - name: Install the wheel, then the latest frameworks
         run: |
           python -m pip install "$(ls dist/*.whl)[test]"
-          python -m pip install --upgrade langchain-neo4j llama-index-core lightrag-hku
+          python -m pip install --upgrade langchain-neo4j llama-index-core lightrag-hku mcp
 
-      - name: Run the graph stores' tests
+      - name: Run the integrations' tests
         run: python -m pytest -q tests/test_integrations_*.py -p no:cacheprovider
