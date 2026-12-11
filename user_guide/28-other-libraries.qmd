@@ -529,6 +529,117 @@ on a graph that's already built. LlamaIndex's extractors that call a language mo
 `asyncio.run()`, which fails in a Jupyter notebook, where an event loop is already running;
 calling `nest_asyncio.apply()` first lets them run.
 
+## LightRAG
+
+LightRAG extracts a knowledge graph from documents with a language model, keeps it in a graph
+storage, and answers a question from the entities and relations nearest it.
+[`EdgeCaseGraphStorage`](../reference/integrations.lightrag.EdgeCaseGraphStorage.qmd) is a graph
+storage over an EdgeCase graph, which stands in for LightRAG's default `NetworkXStorage` and
+answers every call as it does; it needs the `lightrag` extra (`pip install edgecase[lightrag]`, on
+Python 3.11 or later). LightRAG makes its storages from their names, so
+[`register()`](../reference/integrations.lightrag.register.qmd) adds this one to the names it
+knows, and `graph_storage="EdgeCaseGraphStorage"` picks it.
+
+LightRAG reads documents with a language model and embeds what it finds with an embedding model,
+but `ainsert_custom_kg()` gives it a knowledge graph directly, so neither is needed here: `llm`
+only raises an error, and the embedding counts a few words. LightRAG's methods are coroutines,
+which a notebook can `await` at the top level:
+
+```{python}
+import logging
+import tempfile
+
+import numpy as np
+from lightrag import LightRAG, QueryParam
+from lightrag.utils import EmbeddingFunc
+
+from edgecase.integrations.lightrag import register
+
+for name in ("lightrag", "nano-vectordb"):
+    logging.getLogger(name).setLevel(logging.ERROR)
+register()
+
+
+async def llm(prompt, **kwargs):
+    raise RuntimeError("no language model in this example")
+
+
+words = ["scrooge", "marley", "ghost", "partner", "clerk"]
+
+
+async def embed(texts):
+    return np.array([[text.lower().count(w) + 0.01 for w in words] for text in texts])
+
+
+rag = LightRAG(
+    working_dir=tempfile.mkdtemp(),
+    graph_storage="EdgeCaseGraphStorage",
+    llm_model_func=llm,
+    embedding_func=EmbeddingFunc(embedding_dim=len(words), max_token_size=8192, func=embed),
+)
+await rag.initialize_storages()
+await rag.ainsert_custom_kg(
+    {
+        "chunks": [
+            {
+                "content": "Marley was dead. Scrooge was his partner. Bob is Scrooge's clerk.",
+                "source_id": "stave-1",
+            }
+        ],
+        "entities": [
+            {"entity_name": name, "entity_type": "person", "description": description,
+             "source_id": "stave-1"}
+            for name, description in [
+                ("Scrooge", "A miser."),
+                ("Marley", "Scrooge's late partner, now a ghost."),
+                ("Bob Cratchit", "Scrooge's clerk."),
+            ]
+        ],
+        "relationships": [
+            {"src_id": source, "tgt_id": "Scrooge", "keywords": keywords,
+             "description": description, "weight": 1.0, "source_id": "stave-1"}
+            for source, keywords, description in [
+                ("Marley", "partner", "Marley was Scrooge's partner."),
+                ("Bob Cratchit", "clerk", "Bob Cratchit is Scrooge's clerk."),
+            ]
+        ],
+    }
+)
+```
+
+The knowledge graph is `rag.chunk_entity_relation_graph.graph`, an undirected, weighted EdgeCase
+graph: each entity is a node labeled with its name, with its `entity_type` as its `type`, the label
+a [Cypher query](cypher.qmd) matches, and each relation is an edge, with its `weight` as the edge's
+weight. LightRAG upserted the entities and then the relations, each batch a step of the graph's
+[step log](step-log.qmd):
+
+```{python}
+stave = rag.chunk_entity_relation_graph.graph
+print([step.code for step in stave.steps])
+stave.match("MATCH (p:person)-[r]-(:person {name: 'Scrooge'}) RETURN p.name, r.keywords")
+```
+
+A query finds the entities whose embeddings are nearest its keywords, which a language model would
+pick from the question and which are given here, and reads their relations from the graph:
+
+```{python}
+found = await rag.aquery_data(
+    "Who was Marley's partner?",
+    param=QueryParam(mode="local", ll_keywords=["Marley"], enable_rerank=False),
+)
+print([entity["entity_name"] for entity in found["data"]["entities"]])
+print([(r["src_id"], r["tgt_id"]) for r in found["data"]["relationships"]])
+await rag.finalize_storages()
+```
+
+Once LightRAG has inserted a batch of documents, the storage saves the graph as two Parquet files
+in the working directory, and reads them back when LightRAG starts again. Anything done to the
+graph shows up in what LightRAG reads, but a change made to it directly doesn't reach LightRAG's
+vector stores of entities and relations, which its queries search first, so an entity added that
+way isn't found by a query until LightRAG adds it too (with `rag.acreate_entity()`, say). The
+graph is in the memory of one process, as `NetworkXStorage`'s is, so only that process should
+write to the working directory.
+
 ## Microsoft GraphRAG
 
 GraphRAG's indexer writes its knowledge graph as Parquet tables in an output directory: an
@@ -682,6 +793,7 @@ print(found.to_context())
 | Read LangChain's `GraphDocument` objects | `from_graph_documents()` |
 | Run LangChain's graph chains on a graph | `EdgeCaseGraph` |
 | Run LlamaIndex's property graph retrievers on a graph | `EdgeCaseGraphStore` |
+| Keep LightRAG's knowledge graph in a graph | `EdgeCaseGraphStorage` |
 | Read GraphRAG's output tables | `from_graphrag()` |
 | Write a graph as GraphRAG's tables | `to_graphrag()` |
 | Write a graph as text for a language model's prompt | `Graph.to_context()` |
