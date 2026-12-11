@@ -9448,40 +9448,6 @@ def _kg_count(value: Any) -> bool:
     return _is_count(value) and value >= 0
 
 
-def _kg_communities(graph: Graph) -> Optional[pl.DataFrame]:
-    """The table `cmty_leiden_hierarchical()` returns, from the nodes' `communities`, or `None`
-    when no node has them."""
-    paths = {}
-    for nid in graph.get_node_ids(limit=None):
-        path = (graph.get_node(nid).attributes or {}).get("communities")
-        if isinstance(path, (list, tuple)):
-            paths[nid] = path
-    if not paths:
-        return None
-    tree = graph._community_tree()
-    # an edge is in each community its ends share, which are the start of both their paths
-    inside: dict[int, list[int]] = {community: [] for community in tree}
-    for eid, source, target in sorted(graph._graph.edges()):
-        for a, b in zip(paths.get(source, ()), paths.get(target, ())):
-            if a != b:
-                break
-            inside[a].append(eid)
-    rows = [
-        (community, level, parent, children, members, inside[community], len(members))
-        for community, (level, parent, members, children) in tree.items()
-    ]
-    schema = {
-        "community": pl.Int64,
-        "level": pl.Int64,
-        "parent": pl.Int64,
-        "children": pl.List(pl.Int64),
-        "node_ids": pl.List(pl.Int64),
-        "edge_ids": pl.List(pl.Int64),
-        "size": pl.Int64,
-    }
-    return pl.DataFrame(rows, schema=schema, orient="row").sort("level", "community")
-
-
 def _kg_vectors(filepath: Path) -> dict[str, Optional[int]]:
     """The vector columns of a table `to_parquet()` wrote, with their lengths (`None` where the
     vectors' lengths differ)."""
@@ -9694,7 +9660,9 @@ def save_kg(
             )
         else:
             report_table = _polars_table(reports, "reports")
-    communities = _kg_communities(graph)
+    communities = graph._communities_table()
+    if communities.is_empty():
+        communities = None
 
     old: list[str] = []
     if folder.exists() and not folder.is_dir():
