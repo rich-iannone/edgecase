@@ -8036,14 +8036,16 @@ def _upsert_knowledge(
     combine: Any,
     defaults: dict,
     code: str,
+    key: tuple = ("rel",),
 ) -> Graph:
     """
-    Upsert `nodes` and then `edges` (keyed by their endpoints and `rel`) into `graph` as one
-    change: both are planned before anything changes, so an error leaves the graph as it was,
-    and the call is recorded as a single step.
+    Upsert `nodes` and then `edges` (keyed by their endpoints and the attributes of `key`) into
+    `graph` as one change: both are planned before anything changes, so an error leaves the
+    graph as it was, and the call is recorded as a single step.
 
     `defaults` gives the policies of attributes such as `type` that `combine=` doesn't name in a
-    dictionary (a single policy for every attribute doesn't reach them).
+    dictionary (a single policy for every attribute doesn't reach them). With `key=()`, an edge
+    is keyed by its endpoints alone, and merges into the lowest-ID edge between them.
     """
     base = _combine_lookup(combine)
     named = combine if isinstance(combine, Mapping) else {}
@@ -8053,7 +8055,7 @@ def _upsert_knowledge(
 
     added_nodes, merged_nodes, _ = graph._plan_upsert_nodes(nodes, {}, policy)
     new_ends, added_edges, merged_edges, _ = graph._plan_upsert_edges(
-        edges, {}, ("rel",), policy, True
+        edges, {}, key, policy, True
     )
 
     # The existing nodes and edges whose values change (not every one the call names)
