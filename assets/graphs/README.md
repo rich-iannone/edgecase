@@ -146,6 +146,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 ![Read triples](../assets/graphs/from-triples.light.svg){.lightbox fig-alt="Before: a table of five subject, predicate, object triples: Scrooge EMPLOYS Bob, Bob FATHER_OF Tim, Marley HAUNTS Scrooge, Scrooge EMPLOYS Bob again and Scrooge HELPS Tim, with the two EMPLOYS rows in the accent color. After from_triples(), a directed graph of the four characters with an edge for each relationship, labeled with its predicate. The repeated triple makes one edge, Scrooge EMPLOYS Bob, drawn in the accent color." width="100%"}
 ```
 
+### `load_kg()` — Load a knowledge graph
+
+<img src="load-kg.light.svg" alt="Before: the directory carol/ that save_kg() wrote, listing manifest.json, nodes.parquet with 4 rows, edges.parquet with 3 rows, and, in the accent color, communities.parquet with 2 rows and reports.parquet with 2 rows. After load_kg(), the graph of four people from A Christmas Carol, Marley HAUNTS Scrooge, Scrooge EMPLOYS Bob and Bob FATHER_OF Tim, back in its two communities, drawn as accent regions: Marley and Scrooge, and Bob and Tim." width="570">
+
+```markdown
+![Load a knowledge graph](../assets/graphs/load-kg.light.svg){.lightbox fig-alt="Before: the directory carol/ that save_kg() wrote, listing manifest.json, nodes.parquet with 4 rows, edges.parquet with 3 rows, and, in the accent color, communities.parquet with 2 rows and reports.parquet with 2 rows. After load_kg(), the graph of four people from A Christmas Carol, Marley HAUNTS Scrooge, Scrooge EMPLOYS Bob and Bob FATHER_OF Tim, back in its two communities, drawn as accent regions: Marley and Scrooge, and Bob and Tim." width="100%"}
+```
+
 ### `merge_nodes()` — Merge nodes
 
 <img src="merge-nodes.light.svg" alt="Before: four nodes, with A and B, two records of one entity, grouped in a tinted region. A carries a count of 2 and B of 1, and the edges are weighted: A to X 1, B to X 2, B to Y 1 and A to B 1. After merge_nodes() with combine sum, A, the less connected of the two, is gone with its edges, shown dashed. B, outlined, survives with the count 3 in the accent color, its edge to X has the weight 3 of both edges to X, and the edge between A and B is dropped rather than becoming a self-loop." width="570">
@@ -184,6 +192,14 @@ See `DOC_GRAPHICS_PLAN.md` at the repo root for the design system.
 
 ```markdown
 ![Rescale node attributes](../assets/graphs/rescale-node-attrs.light.svg){.lightbox fig-alt="Before: a six-node graph whose nodes carry raw scores from 0 to 10, shown as badges, all drawn at one size. After: the scores are rescaled linearly into the default range 0.5 to 1.0 and written as each node's size, so F becomes 0.5 and B 1.0, with every node drawn in proportion." width="100%"}
+```
+
+### `save_kg()` — Save a knowledge graph
+
+<img src="save-kg.light.svg" alt="Before: four people from A Christmas Carol, Marley HAUNTS Scrooge, Scrooge EMPLOYS Bob and Bob FATHER_OF Tim, in two communities drawn as accent regions: Marley and Scrooge, and Bob and Tim. After save_kg() with a report on each community, the directory carol/ lists its files: manifest.json, nodes.parquet with 4 rows, edges.parquet with 3 rows, and, in the accent color, communities.parquet with 2 rows and reports.parquet with 2 rows." width="570">
+
+```markdown
+![Save a knowledge graph](../assets/graphs/save-kg.light.svg){.lightbox fig-alt="Before: four people from A Christmas Carol, Marley HAUNTS Scrooge, Scrooge EMPLOYS Bob and Bob FATHER_OF Tim, in two communities drawn as accent regions: Marley and Scrooge, and Bob and Tim. After save_kg() with a report on each community, the directory carol/ lists its files: manifest.json, nodes.parquet with 4 rows, edges.parquet with 3 rows, and, in the accent color, communities.parquet with 2 rows and reports.parquet with 2 rows." width="100%"}
 ```
 
 ### `set_edge_attrs()` — Set edge attributes
