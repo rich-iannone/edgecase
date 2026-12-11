@@ -23,7 +23,9 @@ from edgecase.graph import (
     _combine_arg,
     _combine_lookup,
     _exact_as_floats,
+    _is_count,
     _mixed_items,
+    _report_texts,
     _value_kind,
 )
 from edgecase.steps import KIND_BUILD_EDGES, KIND_BUILD_NODES, StepDelta
@@ -9426,6 +9428,441 @@ def to_graphrag(
     return out
 
 
+# The directory that save_kg() writes: its manifest's name, format and version, and the
+# tables it makes itself
+_KG_MANIFEST = "manifest.json"
+_KG_FORMAT = "edgecase-kg"
+_KG_VERSION = 1
+_KG_TABLES = ("nodes", "edges", "communities", "reports")
+
+
+def _kg_table_name(name: Any) -> bool:
+    """Whether `name` can name a table of a saved graph: a file name, without a directory."""
+    return (
+        isinstance(name, str) and bool(name) and Path(name).name == name and name not in (".", "..")
+    )
+
+
+def _kg_count(value: Any) -> bool:
+    """Whether `value` is an integer of at least 0 (and not a bool)."""
+    return _is_count(value) and value >= 0
+
+
+def _kg_communities(graph: Graph) -> Optional[pl.DataFrame]:
+    """The table `cmty_leiden_hierarchical()` returns, from the nodes' `communities`, or `None`
+    when no node has them."""
+    paths = {}
+    for nid in graph.get_node_ids(limit=None):
+        path = (graph.get_node(nid).attributes or {}).get("communities")
+        if isinstance(path, (list, tuple)):
+            paths[nid] = path
+    if not paths:
+        return None
+    tree = graph._community_tree()
+    # an edge is in each community its ends share, which are the start of both their paths
+    inside: dict[int, list[int]] = {community: [] for community in tree}
+    for eid, source, target in sorted(graph._graph.edges()):
+        for a, b in zip(paths.get(source, ()), paths.get(target, ())):
+            if a != b:
+                break
+            inside[a].append(eid)
+    rows = [
+        (community, level, parent, children, members, inside[community], len(members))
+        for community, (level, parent, members, children) in tree.items()
+    ]
+    schema = {
+        "community": pl.Int64,
+        "level": pl.Int64,
+        "parent": pl.Int64,
+        "children": pl.List(pl.Int64),
+        "node_ids": pl.List(pl.Int64),
+        "edge_ids": pl.List(pl.Int64),
+        "size": pl.Int64,
+    }
+    return pl.DataFrame(rows, schema=schema, orient="row").sort("level", "community")
+
+
+def _kg_vectors(filepath: Path) -> dict[str, Optional[int]]:
+    """The vector columns of a table `to_parquet()` wrote, with their lengths (`None` where the
+    vectors' lengths differ)."""
+    named = set(_parquet_settings(filepath).get("vectors", []))
+    return {
+        name: dtype.size if isinstance(dtype, pl.Array) else None
+        for name, dtype in pl.read_parquet_schema(filepath).items()
+        if name in named or _vectors.is_vector_dtype(dtype)
+    }
+
+
+def _kg_manifest(folder: Path) -> dict:
+    """The manifest of a directory `save_kg()` wrote, checked."""
+    filepath = folder / _KG_MANIFEST
+    if not filepath.is_file():
+        raise FileNotFoundError(
+            f"{str(folder)!r} has no {_KG_MANIFEST}, so it isn't a directory save_kg() wrote"
+        )
+    try:
+        manifest = json.loads(filepath.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise ValueError(f"{str(filepath)!r} isn't valid JSON: {error}") from None
+    if not isinstance(manifest, dict) or manifest.get("format") != _KG_FORMAT:
+        raise ValueError(f"{str(filepath)!r} isn't a manifest that save_kg() wrote")
+    version = manifest.get("version")
+    if not _kg_count(version) or version > _KG_VERSION:
+        raise ValueError(
+            f"{str(filepath)!r} has format version {version!r}, and this version of EdgeCase "
+            f"reads versions up to {_KG_VERSION}"
+        )
+    tables = manifest.get("tables")
+    if (
+        not isinstance(tables, dict)
+        or "nodes" not in tables
+        or "edges" not in tables
+        or not all(_kg_table_name(name) and _kg_count(rows) for name, rows in tables.items())
+    ):
+        raise ValueError(f"{str(filepath)!r} doesn't list the tables as save_kg() does")
+    name = manifest.get("graph_name")
+    if (
+        not isinstance(manifest.get("directed"), bool)
+        or not isinstance(manifest.get("weighted"), bool)
+        or not (name is None or isinstance(name, str))
+    ):
+        raise ValueError(
+            f"{str(filepath)!r} doesn't give the graph's direction, weighting and name as "
+            "save_kg() does"
+        )
+    return manifest
+
+
+def save_kg(
+    graph: Graph,
+    path: Union[str, Path],
+    reports: Any = None,
+    tables: Optional[Mapping] = None,
+    overwrite: bool = False,
+) -> dict:
+    """
+    Save a knowledge graph, with its communities and their reports, to a directory.
+
+    ![Save a knowledge graph](../assets/graphs/save-kg.light.svg){.lightbox fig-alt="Before: four people from A Christmas Carol, Marley HAUNTS Scrooge, Scrooge EMPLOYS Bob and Bob FATHER_OF Tim, in two communities drawn as accent regions: Marley and Scrooge, and Bob and Tim. After save_kg() with a report on each community, the directory carol/ lists its files: manifest.json, nodes.parquet with 4 rows, edges.parquet with 3 rows, and, in the accent color, communities.parquet with 2 rows and reports.parquet with 2 rows." width="100%"}
+
+    A knowledge graph built for GraphRAG is more than its nodes and edges. Its entities have
+    embeddings, its communities have been found, and a language model has written a report on
+    each of them, which took time and cost money. `save_kg()` keeps all of it together in one
+    directory of Parquet files, which `load_kg()` reads back:
+
+    - `nodes.parquet` and `edges.parquet` are the node and edge tables `to_parquet()` writes, so
+      the nodes' vectors and the community each is in at each level (their `communities`
+      attribute, from `cmty_leiden_hierarchical()` or `from_graphrag()`) come back with them.
+    - `communities.parquet` has a row per community, made from the nodes' `communities`, with the
+      columns of the table `cmty_leiden_hierarchical()` returns: `community`, `level`, `parent`,
+      `children`, `node_ids`, `edge_ids` and `size`. It's written when a node has communities.
+    - `reports.parquet` is `reports=`, as it's given.
+    - every table in `tables=` (the text units the entities were found in, say) is written as
+      `<name>.parquet`.
+    - `manifest.json` says what the directory holds: the format and its version, the version of
+      EdgeCase that wrote it, the graph's name, whether it's directed and weighted, each table
+      with its number of rows, and the nodes' and edges' vectors with their lengths.
+
+    Each table is an ordinary Parquet file, so Polars, pandas, DuckDB and the like can read it
+    without EdgeCase.
+
+    Parameters
+    ----------
+    graph
+        The graph to save.
+    path
+        The directory to save it in, which is created if it doesn't exist.
+    reports
+        The reports on the communities: a table with `community` and `full_content` columns, as
+        `Graph.summarize_communities()` returns and GraphRAG's `community_reports` has (as a
+        Polars or pandas DataFrame), or a dict from community to text. Default is `None`, for no
+        reports.
+    tables
+        Other tables to save, as a dict from name to a Polars or pandas DataFrame. The names
+        `nodes`, `edges`, `communities` and `reports` are taken. Default is `None`, for none.
+    overwrite
+        Whether to save into a directory that isn't empty. The files of the graph saved there
+        before are replaced, or removed if this graph doesn't have them, and no other file is
+        touched. Default is `False`, which raises an error if the directory isn't empty.
+
+    Returns
+    -------
+    dict
+        The manifest, as written to `manifest.json`.
+
+    Raises
+    ------
+    FileExistsError
+        If `path` is a directory that isn't empty and `overwrite=` is `False`, or is a file.
+    ValueError
+        If a name in `tables=` is taken or isn't a file name, `reports=` lacks a `community` or
+        `full_content` column or has two reports on a community, or the nodes' communities
+        don't form a hierarchy.
+    TypeError
+        If `graph` isn't a `Graph`, a table isn't a Polars or pandas DataFrame, or a report or a
+        community isn't what it should be.
+
+    See Also
+    --------
+    load_kg : Load a knowledge graph saved with `save_kg()`.
+    to_parquet : Write a graph as typed node and edge tables.
+    to_graphrag : Write a graph as Microsoft GraphRAG's output tables.
+    Graph.summarize_communities : Write a report on each community with a language model.
+
+    Notes
+    -----
+    The graph's data is saved, but not its history: the steps in `Graph.steps` and the
+    computations behind computed attributes aren't, and `load_kg()` gives a graph whose one
+    step is the load. Reports are saved as they're given, so they aren't checked against the
+    graph's communities. Saving needs Polars 1.30 or later to keep the types of attributes
+    written as JSON (see `to_parquet()`).
+
+    Examples
+    --------
+    Here four people from *A Christmas Carol* fall into two communities, Scrooge with Marley and
+    the Cratchits, and a language model has written a report on each (two lines stand in for
+    its reports):
+
+    ```{python}
+    import json
+    import tempfile
+    from pathlib import Path
+
+    import edgecase as ec
+
+    carol = ec.from_triples(
+        [
+            ("Marley", "HAUNTS", "Scrooge"),
+            ("Scrooge", "EMPLOYS", "Bob Cratchit"),
+            ("Bob Cratchit", "FATHER_OF", "Tiny Tim"),
+        ],
+        directed=False,
+    )
+    carol.cmty_leiden_hierarchical(seed=1)
+    reports = {0: "Scrooge and his late partner.", 1: "The Cratchits."}
+
+    folder = Path(tempfile.mkdtemp()) / "carol"
+    manifest = ec.save_kg(carol, folder, reports=reports)
+
+    sorted(file.name for file in folder.iterdir())
+    ```
+
+    The manifest lists the tables, with their numbers of rows:
+
+    ```{python}
+    print(json.dumps(manifest["tables"]))
+    ```
+
+    ### Keeping the embeddings with the graph
+
+    Embedding thousands of descriptions takes a while, so the vectors are worth keeping. They
+    go into the node table as columns of numbers, and the manifest gives their lengths, which
+    a vector store needs before it reads them:
+
+    ```{python}
+    carol.set_node_vectors(
+        "embedding",
+        [[0.9, 0.1, 0.0], [0.8, 0.3, 0.1], [0.1, 0.9, 0.2], [0.0, 0.8, 0.5]],
+    )
+    manifest = ec.save_kg(carol, folder, reports=reports, overwrite=True)
+
+    manifest["vectors"]
+    ```
+    """
+    if not isinstance(graph, Graph):
+        raise TypeError(f"graph must be a Graph; got {type(graph).__name__}")
+    folder = Path(path)
+    given: dict[str, pl.DataFrame] = {}
+    for name, table in (tables or {}).items():
+        if not _kg_table_name(name):
+            raise ValueError(f"table names must be file names, without a directory; got {name!r}")
+        if name.lower() in _KG_TABLES:
+            raise ValueError(
+                f"tables= can't have a {name!r} table, since save_kg() writes {name.lower()!r}"
+            )
+        given[name] = _polars_table(table, name)
+    report_table = None
+    if reports is not None:
+        texts = _report_texts(reports)
+        if isinstance(reports, Mapping):
+            report_table = pl.DataFrame(
+                {
+                    "community": list(texts),
+                    "full_content": [report.content for report in texts.values()],
+                },
+                schema={"community": pl.Int64, "full_content": pl.String},
+            )
+        else:
+            report_table = _polars_table(reports, "reports")
+    communities = _kg_communities(graph)
+
+    old: list[str] = []
+    if folder.exists() and not folder.is_dir():
+        raise FileExistsError(f"{str(folder)!r} is a file, not a directory")
+    if folder.exists() and any(folder.iterdir()):
+        if not overwrite:
+            raise FileExistsError(
+                f"{str(folder)!r} isn't empty; use overwrite=True to save over the graph in it"
+            )
+        try:
+            old = list(_kg_manifest(folder)["tables"])
+        except (FileNotFoundError, ValueError):
+            old = []
+    folder.mkdir(parents=True, exist_ok=True)
+
+    to_parquet(graph, folder / "nodes.parquet", folder / "edges.parquet")
+    counts = {"nodes": graph.count_nodes(), "edges": graph.count_edges()}
+    for name, table in [("communities", communities), ("reports", report_table), *given.items()]:
+        if table is not None:
+            table.write_parquet(folder / f"{name}.parquet")
+            counts[name] = table.height
+    from edgecase import __version__
+
+    manifest = {
+        "format": _KG_FORMAT,
+        "version": _KG_VERSION,
+        "edgecase": __version__,
+        "graph_name": graph.get_graph_name(),
+        "directed": graph.is_directed(),
+        "weighted": graph.is_weighted(),
+        "tables": counts,
+        "vectors": {
+            "nodes": _kg_vectors(folder / "nodes.parquet"),
+            "edges": _kg_vectors(folder / "edges.parquet"),
+        },
+    }
+    (folder / _KG_MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    for name in old:
+        if name not in counts:
+            (folder / f"{name}.parquet").unlink(missing_ok=True)
+    return manifest
+
+
+def load_kg(path: Union[str, Path]) -> tuple[Graph, dict[str, pl.DataFrame]]:
+    """
+    Load a knowledge graph saved with `save_kg()`, with its communities and their reports.
+
+    ![Load a knowledge graph](../assets/graphs/load-kg.light.svg){.lightbox fig-alt="Before: the directory carol/ that save_kg() wrote, listing manifest.json, nodes.parquet with 4 rows, edges.parquet with 3 rows, and, in the accent color, communities.parquet with 2 rows and reports.parquet with 2 rows. After load_kg(), the graph of four people from A Christmas Carol, Marley HAUNTS Scrooge, Scrooge EMPLOYS Bob and Bob FATHER_OF Tim, back in its two communities, drawn as accent regions: Marley and Scrooge, and Bob and Tim." width="100%"}
+
+    `load_kg()` reads the directory that `save_kg()` wrote. The graph comes back as it was
+    saved, with the same node and edge IDs, its attributes and vectors, and the communities its
+    nodes are in, so `Graph.retrieve()`, `Graph.community_context()` and the like work on it
+    straight away. The other tables come back beside it, by name: `communities` (when the nodes
+    have communities), `reports` (when there were reports) and the tables given in `tables=`.
+
+    The manifest is checked first, and each table against the number of rows it gives, so a
+    directory that isn't one `save_kg()` wrote, or that has been changed since, is an error
+    rather than a graph with something missing.
+
+    Parameters
+    ----------
+    path
+        The directory `save_kg()` wrote.
+
+    Returns
+    -------
+    tuple[Graph, dict[str, pl.DataFrame]]
+        The graph, and its other tables by name, in the order they were saved.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the directory has no `manifest.json`, or lacks a table the manifest lists.
+    ValueError
+        If the manifest isn't one `save_kg()` wrote, or is from a later version of the format,
+        or a table doesn't have the number of rows it gives.
+
+    See Also
+    --------
+    save_kg : Save a knowledge graph, with its communities and their reports, to a directory.
+    from_parquet : Create a graph from Parquet files of a node table and an edge table.
+    from_graphrag : Create a graph from GraphRAG's output tables.
+
+    Examples
+    --------
+    A graph saved with its communities and a report on each comes back with them. Here are four
+    people from *A Christmas Carol* in two communities:
+
+    ```{python}
+    import tempfile
+    from pathlib import Path
+
+    import edgecase as ec
+
+    carol = ec.from_triples(
+        [
+            ("Marley", "HAUNTS", "Scrooge"),
+            ("Scrooge", "EMPLOYS", "Bob Cratchit"),
+            ("Bob Cratchit", "FATHER_OF", "Tiny Tim"),
+        ],
+        directed=False,
+    )
+    carol.cmty_leiden_hierarchical(seed=1)
+    reports = {0: "Scrooge and his late partner.", 1: "The Cratchits."}
+
+    folder = Path(tempfile.mkdtemp()) / "carol"
+    ec.save_kg(carol, folder, reports=reports)
+
+    graph, tables = ec.load_kg(folder)
+    graph.get_node_df()
+    ```
+
+    The communities table gives each community's members and the edges among them:
+
+    ```{python}
+    tables["communities"]
+    ```
+
+    The reports go to the methods that take `reports=`, as when they were written. Retrieving
+    Tiny Tim's community puts the report on the Cratchits ahead of what the graph says of them:
+
+    ```{python}
+    found = graph.retrieve("Tiny Tim", method="community", reports=tables["reports"])
+    print(found.to_context("triples"))
+    ```
+
+    ### Serving a saved graph to an agent
+
+    The MCP server reads a saved graph, with its reports, from the command line, so an agent
+    can query a graph built once:
+
+    ```bash
+    python -m edgecase.integrations.mcp --kg carol
+    ```
+    """
+    folder = Path(path)
+    manifest = _kg_manifest(folder)
+    files = {name: folder / f"{name}.parquet" for name in manifest["tables"]}
+    for name, filepath in files.items():
+        if not filepath.is_file():
+            raise FileNotFoundError(
+                f"{str(folder)!r} has no {filepath.name}, which its manifest lists"
+            )
+    found = {}
+    for name, filepath in files.items():
+        found[name] = pl.read_parquet(filepath)
+        if found[name].height != manifest["tables"][name]:
+            raise ValueError(
+                f"{filepath.name} has {found[name].height} rows, but the manifest says "
+                f"{manifest['tables'][name]}, so it was changed after save_kg() wrote it"
+            )
+    node_settings = _parquet_settings(files["nodes"])
+    edge_settings = _parquet_settings(files["edges"])
+    graph = _from_tables(
+        found.pop("nodes"),
+        found.pop("edges"),
+        node_settings.get("json", []),
+        edge_settings.get("json", []),
+        manifest["directed"],
+        manifest["weighted"],
+        manifest["graph_name"],
+        _code("load_kg", path),
+        node_vectors=node_settings.get("vectors", []),
+        edge_vectors=edge_settings.get("vectors", []),
+    )
+    return graph, found
+
+
 __all__ = [
     "from_matrix_market",
     "from_graphml",
@@ -9483,4 +9920,6 @@ __all__ = [
     "from_graph_documents",
     "from_graphrag",
     "to_graphrag",
+    "save_kg",
+    "load_kg",
 ]
