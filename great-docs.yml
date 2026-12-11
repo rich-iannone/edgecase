@@ -326,7 +326,7 @@ reference:
         - solara.GraphView
 
     - title: Integrations
-      desc: Graph stores for the frameworks that build applications on language models, which keep their knowledge graphs in a graph in memory
+      desc: Graph stores for the frameworks that build applications on language models, which keep their knowledge graphs in a graph in memory, and an MCP server that gives a graph to an AI assistant's tools
       contents:
         - name: integrations.langchain.EdgeCaseGraph
           members: true
@@ -335,6 +335,8 @@ reference:
         - name: integrations.lightrag.EdgeCaseGraphStorage
           members: true
         - integrations.lightrag.register
+        - integrations.mcp.make_server
+        - integrations.mcp.main
 
     - title: Step Log
       desc: The record of operations performed on a graph, which play() replays
