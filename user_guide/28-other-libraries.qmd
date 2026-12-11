@@ -681,10 +681,13 @@ note on how many there were, so that a large result doesn't fill the assistant's
 
 An assistant starts the server it connects to as a program, which serves over its standard input
 and output. [`main()`](../reference/integrations.mcp.main.qmd) is that program: it reads a graph
-from Parquet files that [`to_parquet()`](../reference/to_parquet.qmd) wrote, or loads one of
-EdgeCase's datasets, and serves it.
+and its reports from a directory that [`save_kg()`](../reference/save_kg.qmd) wrote (see
+[below](#microsoft-graphrag)), reads one from Parquet files that
+[`to_parquet()`](../reference/to_parquet.qmd) wrote, or loads one of EdgeCase's datasets, and
+serves it.
 
 ```
+python -m edgecase.integrations.mcp --kg carol
 python -m edgecase.integrations.mcp --nodes nodes.parquet --edges edges.parquet
 python -m edgecase.integrations.mcp --dataset karate_club
 ```
@@ -840,6 +843,25 @@ found = graphrag.retrieve(seeds, method="community", reports=reports)
 print(found.to_context())
 ```
 
+The embeddings and the reports take a model's time to make, so they're worth keeping with the
+graph. [`save_kg()`](../reference/save_kg.qmd) saves a knowledge graph to a directory: the node
+and edge tables of `to_parquet()`, with the vectors and each node's communities in them, a table
+of the communities, the reports, any other tables given in `tables=`, and a `manifest.json` that
+says what's there. [`load_kg()`](../reference/load_kg.qmd) reads it back, the graph with the same
+IDs and its other tables by name:
+
+```{python}
+import tempfile
+from pathlib import Path
+
+saved = Path(tempfile.mkdtemp()) / "carol"
+manifest = ec.save_kg(graphrag, saved, reports=reports)
+print(manifest["tables"], manifest["vectors"])
+
+loaded, tables = ec.load_kg(saved)
+print(loaded.retrieve(seeds, method="community", reports=tables["reports"]).to_context())
+```
+
 ## Summary
 
 | Task | Function |
@@ -871,6 +893,8 @@ print(found.to_context())
 | Write a community as text for a report on it | `Graph.community_context()` |
 | Have a language model write a report on each community | `Graph.summarize_communities()` |
 | Put the reports on the seeds' communities in a prompt | `Graph.retrieve(method="community", reports=)` |
+| Save a knowledge graph with its communities and reports | `save_kg()` |
+| Load a saved knowledge graph | `load_kg()` |
 
 Whichever library computes a result, the pattern for bringing it back is the same: pair each value
 with its node label, and store it with `set_node_attrs()`, so the result joins the rest of the
