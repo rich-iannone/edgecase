@@ -37,7 +37,9 @@ rest `muted`; `harmonic_function` and `local_and_global_consistency` follow
 ladder: level 0 on the left, level 1 on the right. `cmty_leiden_hierarchical`
 draws its whole hierarchy on one graph (two joined triangles and a K5): a
 community split again is a wide hull around its children's hulls, each in its
-number's color, and the card lists the communities by level. `kernighan_lin_bisection`
+number's color, and the card lists the communities by level. `update_communities`
+adds a node to the same graph and colors the communities by what happened to
+them: those as before `g2`, the new ones `accent`. `kernighan_lin_bisection`
 follows connectivity's cut recipe (sides g2 / g3, cut edges accent), from the
 starting split to the result; `lukes_partitioning` dashes its one cut edge.
 `greedy_node_swap_bipartition` repeats the Kernighan-Lin figure from the same
@@ -829,6 +831,51 @@ def cmty_leiden_hierarchical(s: Scene) -> None:
         s.hull(list(ns), GROUPS[c])
     s.card_centered(right, ["level 0", ("0 → A–F", "accent"), ("1 → G–K", "g2"), "level 1",
                             ("2 → A, B, C  in 0", "g3"), ("3 → D, E, F  in 0", "g4")],
+                    title="community")
+
+
+# The same graph and hierarchy, with a new node L joined to G and H. Only the
+# clique's community of level 0 is clustered again, with L: it becomes community 4
+# (six nodes, so split into 5 = G, H, L and 6 = I, J, K), and community 1 is gone.
+# Colored by what happened, not by number: the communities as before are g2, the
+# new ones accent, each a wide hull around its children's as in the hierarchy figure.
+UPDATE = {**HIER, "L": (3.37, -0.18)}
+UPDATE_EDGES = HIER_EDGES + [("L", "G"), ("L", "H")]
+# (community, level, parent, members)
+UPDATE_TABLE = [(0, 0, None, "ABCDEF"), (4, 0, None, "GHIJKL"), (2, 1, 0, "ABC"),
+                (3, 1, 0, "DEF"), (5, 1, 4, "GHL"), (6, 1, 4, "IJK")]
+
+
+@figure("update_communities", "communities", "Update the communities",
+        "The graph of the hierarchy figure, two joined triangles A to F (community 0, split "
+        "into 2 and 3) and a five-node clique G to K (community 1), with a new node L joined "
+        "to G and H. update_communities() clusters only the clique's community again, with "
+        "L, and leaves A to F as they were: communities 0, 2 and 3 are as before (teal). The "
+        "six nodes G to L are the new community 4, split into 5, G, H and L, and 6, I, J and "
+        "K (accent). Community 1 is gone, so its report is out of date.")
+def update_communities(s: Scene) -> None:
+    for seed in range(10):
+        g = _ec_graph(HIER, HIER_EDGES)
+        table = g.cmty_leiden_hierarchical(max_cluster_size=6, seed=seed)
+        g.add_nodes(["L"]).add_edges([("L", "G"), ("L", "H")])
+        updated = g.update_communities(table, max_cluster_size=6, seed=seed)
+        rows = updated.select("community", "level", "parent", "node_ids").rows()
+        found = [(c, lv, p, "".join(sorted(g.get_label_from_id(n) for n in ns)))
+                 for c, lv, p, ns in rows]
+        assert found == UPDATE_TABLE
+    left, right = compute(s, "g, with L added", "g.update_communities(table, 6)")
+    side = {k: "g2" if k in "ABCDEF" else "accent" for k in UPDATE}
+
+    def style(a, b):
+        return {"style": side[a]} if side[a] == side[b] else {}
+    s.graph(place(UPDATE, left, unit=UNIT, pad=14),
+            [(a, b, style(a, b)) for a, b in UPDATE_EDGES], styles=side)
+    s.hull(list("ABCDEF"), "g2", pad=19)
+    s.hull(list("GHIJKL"), "accent", pad=19)
+    for c, _, _, ns in UPDATE_TABLE[2:]:
+        s.hull(list(ns), side[ns[0]])
+    s.card_centered(right, ["as before", ("0, 2, 3 → A–F", "g2"), "new",
+                            ("4, 5, 6 → G–L", "accent"), "gone", "1 → a stale report"],
                     title="community")
 
 
