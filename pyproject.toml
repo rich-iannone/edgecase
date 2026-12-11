@@ -55,10 +55,11 @@ test = [
     "edgecase[shiny,solara]",
     "edgecase[streamlit]; python_version >= '3.11'",
     "edgecase[panel]; python_version >= '3.12'",
-    # the graph stores' frameworks, whose tests skip one that isn't installed; LlamaIndex needs
-    # Python 3.11
+    # the graph stores' frameworks, whose tests skip one that isn't installed; LlamaIndex and
+    # LightRAG need Python 3.11
     "edgecase[langchain]",
     "edgecase[llamaindex]; python_version >= '3.11'",
+    "edgecase[lightrag]; python_version >= '3.11'",
 ]
 dev = [
     "edgecase[test]",
@@ -97,6 +98,9 @@ langchain = [
 ]
 llamaindex = [
     "llama-index-core>=0.14.26,<0.15",
+]
+lightrag = [
+    "lightrag-hku>=1.5.8,<1.6",
 ]
 # For the parity tests (`tests/test_parity.py`), which draw the viewer in headless Chromium; its
 # browser is installed apart, by `playwright install chromium`
