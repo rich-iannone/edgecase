@@ -640,6 +640,70 @@ way isn't found by a query until LightRAG adds it too (with `rag.acreate_entity(
 graph is in the memory of one process, as `NetworkXStorage`'s is, so only that process should
 write to the working directory.
 
+## MCP
+
+The Model Context Protocol (MCP) is how AI assistants, such as Claude Desktop and Claude Code,
+call tools that other programs serve.
+[`make_server()`](../reference/integrations.mcp.make_server.qmd) makes an MCP server whose tools
+read a graph, so that an assistant can answer questions from it; it needs the `mcp` extra
+(`pip install edgecase[mcp]`). There are eight tools, each named after the graph method it calls:
+`get_schema` (what [`schema_text()`](../reference/Graph.schema_text.qmd) writes), `match` and
+`count_matches` for [Cypher](cypher.qmd) queries, `find_nodes`, `retrieve` (the context that
+[`retrieve()`](../reference/Graph.retrieve.qmd) gathers, written by
+[`to_context()`](../reference/Graph.to_context.qmd)), `shortest_path`, `centrality`, and
+`communities`. The MCP SDK's `Client` can call them in memory, as an assistant would over its
+connection:
+
+```{python}
+from mcp import Client
+
+from edgecase.integrations.mcp import make_server
+
+server = make_server(carol)
+async with Client(server) as client:
+    tools = await client.list_tools()
+    found = await client.call_tool("find_nodes", {"text": "marley"})
+    path = await client.call_tool("shortest_path", {"source": "Marley", "target": "Tiny Tim"})
+print([tool.name for tool in tools.tools])
+print(found.content[0].text)
+path.structured_content["relationships"]
+```
+
+The tools only read the graph, and each says so to the assistant, so it can call them without
+asking first. They record no steps in the graph's [step log](step-log.qmd), and they read the graph
+as it is at each call, so a graph that changes while it's served serves its changes. A query that
+fails, such as a Cypher query with a syntax error, gives the assistant the error's message, which
+it can correct the query from. `max_rows=` caps the rows a query returns (100 by default), with a
+note on how many there were, so that a large result doesn't fill the assistant's context; the
+`communities` tool clusters a copy of the graph if it has no communities of its own, and
+`reports=` gives it and `retrieve` the reports on them that
+[`summarize_communities()`](../reference/Graph.summarize_communities.qmd) writes.
+
+An assistant starts the server it connects to as a program, which serves over its standard input
+and output. [`main()`](../reference/integrations.mcp.main.qmd) is that program: it reads a graph
+from Parquet files that [`to_parquet()`](../reference/to_parquet.qmd) wrote, or loads one of
+EdgeCase's datasets, and serves it.
+
+```
+python -m edgecase.integrations.mcp --nodes nodes.parquet --edges edges.parquet
+python -m edgecase.integrations.mcp --dataset karate_club
+```
+
+For Claude Desktop, the server goes in `claude_desktop_config.json`, with the path of the Python
+that has EdgeCase installed:
+
+```json
+{
+  "mcpServers": {
+    "carol": {
+      "command": "/path/to/python",
+      "args": ["-m", "edgecase.integrations.mcp", "--nodes", "/path/to/nodes.parquet",
+               "--edges", "/path/to/edges.parquet"]
+    }
+  }
+}
+```
+
 ## Microsoft GraphRAG
 
 GraphRAG's indexer writes its knowledge graph as Parquet tables in an output directory: an
@@ -794,6 +858,8 @@ print(found.to_context())
 | Run LangChain's graph chains on a graph | `EdgeCaseGraph` |
 | Run LlamaIndex's property graph retrievers on a graph | `EdgeCaseGraphStore` |
 | Keep LightRAG's knowledge graph in a graph | `EdgeCaseGraphStorage` |
+| Serve a graph to an AI assistant's tools | `make_server()` |
+| Serve a saved graph or a dataset over MCP from the command line | `python -m edgecase.integrations.mcp` |
 | Read GraphRAG's output tables | `from_graphrag()` |
 | Write a graph as GraphRAG's tables | `to_graphrag()` |
 | Write a graph as text for a language model's prompt | `Graph.to_context()` |
