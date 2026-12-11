@@ -12,6 +12,12 @@ from_graphrag() and to_graphrag() go between GraphRAG's tables (entities and
 relationships, side by side, each titled with its table name) and the
 undirected, weighted graph they hold. The row that becomes an edge, or the
 edge whose row GraphRAG ranks first, is `accent` on both sides.
+
+save_kg() and load_kg() go between a graph in two communities (set by
+cmty_leiden_hierarchical(), each drawn as a region) and the directory that
+keeps it, drawn as a card listing its files with their rows. What a saved
+knowledge graph keeps beyond to_parquet()'s two tables, its communities and
+their reports, is `accent` on both sides.
 """
 
 from core import SIZE_NOTE, Box, Scene, figure, place, transform
@@ -203,3 +209,81 @@ def to_graphrag(s: Scene) -> None:
                            *[[a, b, str(c)] for a, b, c in combined]], [60, 52, 106],
          {(2, j): "accent" for j in range(3)}),
     ])
+
+
+# save_kg and load_kg: a graph with its communities, and the directory that keeps them
+KG = {"Marley": (0, 0), "Scrooge": (1.6, 0), "Tim": (0, 1.3), "Bob": (1.6, 1.3)}
+KG_NAMES = {"Marley": "w", "Scrooge": "e", "Tim": "w", "Bob": "e"}
+KG_TRIPLES = [("Marley", "HAUNTS", "Scrooge"), ("Scrooge", "EMPLOYS", "Bob"),
+              ("Bob", "FATHER_OF", "Tim")]
+KG_COMMUNITIES = [["Marley", "Scrooge"], ["Bob", "Tim"]]
+KG_REPORTS = {0: "Scrooge and his late partner.", 1: "The Cratchits."}
+
+
+def _kg_saved():
+    """The graph, its two communities set by cmty_leiden_hierarchical(), saved with a report
+    on each: the graph, the manifest and the graph loaded back."""
+    import tempfile
+
+    import edgecase as ec
+
+    g = ec.from_triples(KG_TRIPLES, directed=False)
+    g.cmty_leiden_hierarchical(seed=1)
+    with tempfile.TemporaryDirectory() as folder:
+        manifest = ec.save_kg(g, folder, reports=KG_REPORTS)
+        loaded, tables = ec.load_kg(folder)
+    assert manifest["tables"] == {"nodes": 4, "edges": 3, "communities": 2, "reports": 2}
+    assert list(tables) == ["communities", "reports"]
+    for graph in (g, loaded):
+        found = graph.get_node_df()
+        groups = found.group_by("community").agg("label").sort("community")["label"].to_list()
+        assert [sorted(members) for members in groups] == [sorted(c) for c in KG_COMMUNITIES]
+    return g, manifest, loaded
+
+
+def _kg_graph(s: Scene, box: Box, g) -> None:
+    edges = [(a, b, rel) for _, a, b, rel in g.get_edge_df(labels=True).iter_rows()]
+    s.graph(place(KG, box, unit=UNIT), [(a, b, {"weight": rel}) for a, b, rel in edges],
+            labels=False)
+    for members in KG_COMMUNITIES:
+        s.hull(members, "accent")
+    for k, where in KG_NAMES.items():
+        _name(s, k, k, where)
+
+
+def _kg_card(s: Scene, box: Box, manifest: dict) -> None:
+    rows = manifest["tables"]
+    width = max(len(f"{name}.parquet") for name in rows) + 2
+    lines = ["manifest.json"]
+    for name, count in rows.items():
+        line = f"{f'{name}.parquet':<{width}}{count} rows"
+        lines.append((line, "accent") if name in ("communities", "reports") else line)
+    s.card_centered(box, lines, title="carol/")
+
+
+@figure("save_kg", "mutation", "Save a knowledge graph",
+        "Before: four people from A Christmas Carol, Marley HAUNTS Scrooge, Scrooge EMPLOYS "
+        "Bob and Bob FATHER_OF Tim, in two communities drawn as accent regions: Marley and "
+        "Scrooge, and Bob and Tim. After save_kg() with a report on each community, the "
+        "directory carol/ lists its files: manifest.json, nodes.parquet with 4 rows, "
+        "edges.parquet with 3 rows, and, in the accent color, communities.parquet with 2 rows "
+        "and reports.parquet with 2 rows.")
+def save_kg(s: Scene) -> None:
+    g, manifest, _ = _kg_saved()
+    left, right = transform(s, "graph, reports", 'ec.save_kg(graph, "carol", reports=reports)')
+    _kg_graph(s, left, g)
+    _kg_card(s, right, manifest)
+
+
+@figure("load_kg", "mutation", "Load a knowledge graph",
+        "Before: the directory carol/ that save_kg() wrote, listing manifest.json, "
+        "nodes.parquet with 4 rows, edges.parquet with 3 rows, and, in the accent color, "
+        "communities.parquet with 2 rows and reports.parquet with 2 rows. After load_kg(), "
+        "the graph of four people from A Christmas Carol, Marley HAUNTS Scrooge, Scrooge "
+        "EMPLOYS Bob and Bob FATHER_OF Tim, back in its two communities, drawn as accent "
+        "regions: Marley and Scrooge, and Bob and Tim.")
+def load_kg(s: Scene) -> None:
+    _, manifest, loaded = _kg_saved()
+    left, right = transform(s, "carol/", 'graph, tables = ec.load_kg("carol")')
+    _kg_card(s, left, manifest)
+    _kg_graph(s, right, loaded)
