@@ -1,4 +1,5 @@
 import ast
+import asyncio
 import contextlib
 import importlib.util
 import os
@@ -160,14 +161,21 @@ def _make_namespace() -> dict:
 
 
 def execute_code_example(
-    code: str, context: str, namespace: dict | None = None
+    code: str,
+    context: str,
+    namespace: dict | None = None,
+    loop: asyncio.AbstractEventLoop | None = None,
 ) -> Tuple[bool, str]:
     """Execute a code example and return (success, error_message).
+
+    An example can use `await` at the top level, as in a notebook (the examples of the
+    LightRAG storage, whose methods are coroutines, do), and runs on `loop` if it does.
 
     Args:
         code: The Python code to execute
         context: Context string for error reporting
         namespace: Optional shared namespace; a fresh one is created if not given.
+        loop: The event loop for an example that awaits; a fresh one is used if not given.
 
     Returns:
         (True, "") if successful, (True, reason) if skipped for a missing optional package,
@@ -177,7 +185,13 @@ def execute_code_example(
         namespace = _make_namespace()
 
     try:
-        exec(code, namespace)
+        compiled = compile(code, f"<{context}>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+        awaiting = eval(compiled, namespace)
+        if awaiting is not None:
+            if loop is None:
+                asyncio.run(awaiting)
+            else:
+                loop.run_until_complete(awaiting)
         return True, ""
     except ImportError as e:
         # Examples for optional extras (an app framework, say) can't run without the
@@ -226,6 +240,8 @@ def test_all_docstring_examples():
     skipped = 0
     shared_ns: dict = {}  # namespace shared within a (filepath, context) group
     current_group: tuple = ()
+    # The event loop shared within a group too, as a notebook's is
+    loop = asyncio.new_event_loop()
 
     with _no_browser(), _in_temp_dir(), _kept_settings():
         for i, (filepath, context, code) in enumerate(all_examples, 1):
@@ -237,8 +253,10 @@ def test_all_docstring_examples():
             if group_key != current_group:
                 shared_ns = _make_namespace()
                 current_group = group_key
+                loop.close()
+                loop = asyncio.new_event_loop()
 
-            success, error = execute_code_example(code, context, namespace=shared_ns)
+            success, error = execute_code_example(code, context, namespace=shared_ns, loop=loop)
 
             if success and error:
                 print(f"- SKIPPED ({error})")
@@ -249,6 +267,7 @@ def test_all_docstring_examples():
             else:
                 print("✗ FAILED")
                 failures.append((location, code, error))
+    loop.close()
 
     # Print summary
     print("\n" + "=" * 80)
@@ -288,6 +307,15 @@ def test_docstring_harness_restores_the_runtime_setting():
     with _kept_settings():
         ec.set_runtime("none" if before == "inline" else "inline")
     assert svg_renderer._runtime == before
+
+
+def test_docstring_harness_runs_top_level_await():
+    namespace = _make_namespace()
+    with contextlib.closing(asyncio.new_event_loop()) as loop:
+        for code in ["import asyncio", "x = await asyncio.sleep(0, 'slept')", "y = x + '!'"]:
+            assert execute_code_example(code, "await", namespace=namespace, loop=loop) == (True, "")
+    assert namespace["y"] == "slept!"
+    assert execute_code_example("import asyncio\nawait asyncio.sleep(0)", "await") == (True, "")
 
 
 if __name__ == "__main__":
