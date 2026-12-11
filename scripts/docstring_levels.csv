@@ -354,6 +354,7 @@ cmty_semisync_label_propagation,L2,karate_club;les_miserables,G7
 cmty_louvain_levels,L2,karate_club;les_miserables,G7
 cmty_leiden_levels,L2,karate_club;les_miserables,G7
 cmty_leiden_hierarchical,L2,karate_club;les_miserables,
+update_communities,L1,,
 kernighan_lin_bisection,L3,karate_club;les_miserables,G7
 spectral_modularity_bipartition,L2,karate_club;les_miserables,G7
 greedy_node_swap_bipartition,L2,karate_club;les_miserables,G7
