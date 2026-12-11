@@ -147,6 +147,10 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m
     )?)?;
     m.add_function(wrap_pyfunction!(
+        algorithms::community_detection::leiden_hierarchical_part,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
         algorithms::community_detection::label_propagation_communities,
         m
     )?)?;
