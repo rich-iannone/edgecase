@@ -46,7 +46,7 @@ from pydantic import Field
 from edgecase import datasets
 from edgecase.graph import Graph, _report_texts
 from edgecase.integrations._common import _sanitized
-from edgecase.io import from_parquet
+from edgecase.io import from_parquet, load_kg
 
 __all__ = ["make_server", "main"]
 
@@ -604,11 +604,12 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     Serve a graph from Parquet files or a dataset over stdio, from the command line.
 
     This is what `python -m edgecase.integrations.mcp` runs, so that an MCP client can start the
-    server itself. It reads a graph, either from the Parquet files that `to_parquet()`
-    writes (with `--nodes` and `--edges`) or from one of EdgeCase's datasets (with
-    `--dataset`), makes a server with `make_server()` and serves it over stdio until the client
-    stops it. `--name` names the server and `--reports` gives a Parquet file of community
-    reports, as `make_server()`'s `name=` and `reports=` do.
+    server itself. It reads a graph, from a directory that `save_kg()` wrote (with `--kg`), from
+    the Parquet files that `to_parquet()` writes (with `--nodes` and `--edges`) or from one of
+    EdgeCase's datasets (with `--dataset`), makes a server with `make_server()` and serves it
+    over stdio until the client stops it. `--name` names the server and `--reports` gives a
+    Parquet file of community reports, as `make_server()`'s `name=` and `reports=` do. With
+    `--kg`, the reports saved with the graph are used, unless `--reports` gives others.
 
     An MCP client's configuration names the command that starts a server. For Claude Desktop,
     say, it's an entry of `"mcpServers"` in `claude_desktop_config.json`:
@@ -636,6 +637,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     See Also
     --------
     make_server : Make an MCP server whose tools read a graph.
+    load_kg : Load a knowledge graph saved with `save_kg()`.
     from_parquet : Create a graph from Parquet files of a node table and an edge table.
     """
     parser = argparse.ArgumentParser(
@@ -643,6 +645,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         description="Serve an EdgeCase graph to MCP clients over stdio.",
     )
     source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--kg", help="a graph and its reports, in a directory save_kg() wrote")
     source.add_argument("--edges", help="a Parquet file of edges, as to_parquet() writes")
     names = _dataset_names()
     source.add_argument(
@@ -657,11 +660,16 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     args = parser.parse_args(argv)
     if args.nodes is not None and args.edges is None:
         parser.error("--nodes needs --edges")
-    if args.dataset is not None:
+    reports = None
+    if args.kg is not None:
+        graph, tables = load_kg(args.kg)
+        reports = tables.get("reports")
+    elif args.dataset is not None:
         graph = getattr(datasets, args.dataset)()
     else:
         graph = from_parquet(args.nodes, args.edges)
-    reports = None if args.reports is None else pl.read_parquet(args.reports)
+    if args.reports is not None:
+        reports = pl.read_parquet(args.reports)
     make_server(graph, name=args.name, reports=reports).run()
 
 
