@@ -5,7 +5,7 @@ import math
 import unicodedata
 import uuid
 import zoneinfo
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from typing import Any, Callable, Iterator, Optional, Union
 
@@ -722,6 +722,17 @@ def _combine_arg(combine: Any) -> str:
     return f", combine={show(combine)}"
 
 
+# The columns of the table of communities that `cmty_leiden_hierarchical()` returns
+_COMMUNITY_COLUMNS = {
+    "community": pl.Int64,
+    "level": pl.Int64,
+    "parent": pl.Int64,
+    "children": pl.List(pl.Int64),
+    "node_ids": pl.List(pl.Int64),
+    "edge_ids": pl.List(pl.Int64),
+    "size": pl.Int64,
+}
+
 # The columns of GraphRAG's community_reports table, in its order, with their types, as
 # `summarize_communities()` writes them
 _REPORT_COLUMNS = {
@@ -789,6 +800,107 @@ def _report_texts(reports: Any) -> dict[int, "_context.Report"]:
             raise ValueError(f"reports= has two reports on community {community}")
         title = f"Community {community}" if title is None else str(title)
         found[community] = _context.Report(community, title, content)
+    return found
+
+
+# The columns of a report that hold the report itself, rather than where its community is
+_REPORT_CONTENT = (
+    "id",
+    "title",
+    "summary",
+    "full_content",
+    "rank",
+    "rating_explanation",
+    "findings",
+    "full_content_json",
+    "period",
+)
+
+
+def _kept_report(
+    community: int,
+    level: int,
+    parent: Optional[int],
+    children: list[int],
+    size: int,
+    given: Mapping,
+) -> dict:
+    """A row of the report table for a report that `summarize_communities()` keeps: its own
+    fields from `given` (a row of `reports=`, or just its `full_content`), as if `summarize` had
+    returned the text for the rest, and the community's place in the hierarchy as it is now."""
+    row = _community_report(community, level, parent, children, size, given["full_content"])
+    for column in _REPORT_CONTENT:
+        if given.get(column) is not None:
+            row[column] = given[column]
+    if row["rank"] is not None:
+        row["rank"] = float(row["rank"])
+    return row
+
+
+def _given_reports(reports: Any) -> dict[int, dict]:
+    """`reports=` of `summarize_communities()` as each report's fields, by community: those of
+    `_REPORT_CONTENT` that a table has, or the text of a dict."""
+    if reports is None:
+        return {}
+    texts = _report_texts(reports)
+    if isinstance(reports, Mapping):
+        return {community: {"full_content": text.content} for community, text in texts.items()}
+    table = reports if isinstance(reports, pl.DataFrame) else pl.from_pandas(reports)
+    columns = [column for column in _REPORT_CONTENT if column in table.columns]
+    rows = table.select("community", *columns).iter_rows(named=True)
+    return {row["community"]: row for row in rows}
+
+
+def _previous_communities(previous: Any) -> dict[int, tuple[int, Optional[int], set, set]]:
+    """`previous=` of `update_communities()`, the table `cmty_leiden_hierarchical()` returns, as
+    each community's level, parent, node IDs and edge IDs, by number."""
+    if not isinstance(previous, pl.DataFrame):
+        if type(previous).__module__.split(".")[0] != "pandas" or not hasattr(
+            previous, "columns"
+        ):
+            raise TypeError(
+                "previous= must be the table of communities that cmty_leiden_hierarchical() "
+                f"returns, as a Polars or pandas DataFrame; got {type(previous).__name__}"
+            )
+        previous = pl.from_pandas(previous)
+        # pandas holds a column of integers with nulls (the parents) as floats
+        for column in ("community", "level", "parent"):
+            if column in previous.columns and previous[column].dtype.is_float():
+                values = previous[column].drop_nulls()
+                if (values == values.round()).all():
+                    previous = previous.with_columns(pl.col(column).cast(pl.Int64))
+    columns = ("community", "level", "parent", "node_ids", "edge_ids")
+    for column in columns:
+        if column not in previous.columns:
+            raise ValueError(
+                f"previous= needs the columns of the table cmty_leiden_hierarchical() returns; "
+                f"it has no {column!r}"
+            )
+    found: dict[int, tuple[int, Optional[int], set, set]] = {}
+    for community, level, parent, node_ids, edge_ids in previous.select(columns).iter_rows():
+        if not _is_count(community) or not _is_count(level) or not (
+            parent is None or _is_count(parent)
+        ):
+            raise TypeError(
+                f"previous=: a community, its level and its parent must be integers; got "
+                f"{community!r}, {level!r} and {parent!r}"
+            )
+        ids = [*(node_ids or []), *(edge_ids or [])]
+        if not all(_is_count(i) for i in ids):
+            raise TypeError(
+                f"previous=: the node and edge IDs of community {community} must be integers"
+            )
+        if community in found:
+            raise ValueError(f"previous= has community {community} twice")
+        found[community] = (level, parent, set(node_ids or []), set(edge_ids or []))
+    for community, (level, parent, _, _) in found.items():
+        if (parent is None) != (level == 0) or (
+            parent is not None and found.get(parent, (None,))[0] != level - 1
+        ):
+            raise ValueError(
+                f"previous=: community {community}, at level {level}, has the parent "
+                f"{parent!r}, which isn't a community at the level above it"
+            )
     return found
 
 
@@ -38493,10 +38605,48 @@ class Graph:
     # Community Reports
     # ========================================
 
-    def _community_tree(self) -> dict[int, tuple[int, Optional[int], list[int], list[int]]]:
+    def _community_paths(self) -> dict[int, list]:
+        """The `communities` attribute of each node that has one, by node ID."""
+        paths = {}
+        for node_id in self.get_node_ids(limit=None):
+            path = (self.get_node(node_id).attributes or {}).get("communities")
+            if isinstance(path, (list, tuple)):
+                paths[node_id] = list(path)
+        return paths
+
+    @staticmethod
+    def _shared_edges(paths: dict[int, list], edges: Iterable) -> dict[int, list[int]]:
+        """The IDs of the `(edge ID, source, target)` edges inside each community of `paths`,
+        in order: an edge is in each community its ends share, which are the start of both
+        their paths."""
+        inside: dict[int, list[int]] = {}
+        for edge_id, source, target in sorted(edges):
+            for a, b in zip(paths.get(source, ()), paths.get(target, ())):
+                if a != b:
+                    break
+                inside.setdefault(a, []).append(edge_id)
+        return inside
+
+    def _communities_table(self) -> pl.DataFrame:
+        """The table `cmty_leiden_hierarchical()` returns, from the nodes' `communities` (empty
+        when no node has them)."""
+        tree = self._community_tree(required=False)
+        inside = self._shared_edges(self._community_paths(), self._graph.edges())
+        rows = [
+            (community, level, parent, children, members, inside.get(community, []), len(members))
+            for community, (level, parent, members, children) in tree.items()
+        ]
+        return pl.DataFrame(rows, schema=_COMMUNITY_COLUMNS, orient="row").sort(
+            "level", "community"
+        )
+
+    def _community_tree(
+        self, required: bool = True
+    ) -> dict[int, tuple[int, Optional[int], list[int], list[int]]]:
         """Each community in the nodes' `communities` attribute (as `cmty_leiden_hierarchical()`
         and `from_graphrag()` store it), by number: its level, its parent (`None` at level 0),
-        its members' IDs and its children, all in order."""
+        its members' IDs and its children, all in order. Without `required=`, no communities
+        give an empty dict rather than an error."""
         level_of: dict[int, int] = {}
         parent_of: dict[int, Optional[int]] = {}
         members: dict[int, list[int]] = {}
@@ -38523,7 +38673,7 @@ class Graph:
                     )
                 members.setdefault(community, []).append(node_id)
                 parent = community
-        if not members:
+        if not members and required:
             raise ValueError(
                 "no node has communities; cmty_leiden_hierarchical() and from_graphrag() store "
                 "them in the nodes' 'communities' attribute"
@@ -38798,6 +38948,7 @@ class Graph:
         self,
         summarize: Callable[[Context], Any],
         levels: Union[int, list[int], None] = None,
+        reports: Any = None,
         max_tokens: Optional[int] = 8000,
         format: str = "tables",
         node_attrs: Union[str, list[str], None] = None,
@@ -38843,6 +38994,11 @@ class Graph:
         from that many threads at once, so it must then be safe to call from several threads.
         An exception in `summarize` stops the work and is raised. The graph is not modified.
 
+        After `update_communities()`, `reports=` takes the reports written before. Those on
+        communities that are still in the graph are kept, those on communities that are gone
+        are dropped, and `summarize` writes only the missing ones. A kept report stands in for
+        its community in the contexts of the larger ones, as a written one does.
+
         Parameters
         ----------
         summarize
@@ -38852,6 +39008,13 @@ class Graph:
             The levels to report on, as a level or a list of levels, 0 being the coarsest.
             Default is `None`, for every level. A community whose sub-communities have no
             report is written whole, as far as `max_tokens=` allows.
+        reports
+            The reports to keep, from an earlier `summarize_communities()` or GraphRAG's
+            `community_reports` table (Polars or pandas), or a dict of each community's report
+            text. A report on a community that's no longer in the graph is dropped. A kept
+            report keeps its title, text and other fields, with its community's level, parent,
+            children and size as they are now; one given as text alone is titled
+            `Community 2` and so on. Default is `None`, which writes every report.
         max_tokens
             The most tokens a community's context can take. Default is `8000`, GraphRAG's own
             budget; `None` writes every community whole.
@@ -38878,7 +39041,8 @@ class Graph:
         Returns
         -------
         pl.DataFrame
-            A row per community, by level and then by number, with GraphRAG's
+            A row per community of `levels=`, written or kept, by level and then by number,
+            with GraphRAG's
             `community_reports` columns: `id` (a UUID made from the community's number, the
             same each time), `human_readable_id` and `community` (its number), `level`,
             `parent` (null at level 0, where GraphRAG writes -1), `children`, `title`,
@@ -38890,18 +39054,21 @@ class Graph:
         ------
         ValueError
             If no node has communities, `levels=` names a level that has none, `max_workers=`
-            isn't a positive integer, a community is at two levels or in two larger ones, or a
-            parameter is one that `to_context()` rejects.
+            isn't a positive integer, a community is at two levels or in two larger ones,
+            `reports=` lacks a `community` or `full_content` column or has two reports on a
+            community, or a parameter is one that `to_context()` rejects.
         TypeError
             If `summarize` isn't callable or returns something other than a `str` or a `dict`
             of report fields (with text for text and a number for `rating`), `levels=` isn't a
-            level or a list of them, or `count_tokens=` isn't callable or doesn't return an
-            integer.
+            level or a list of them, `reports=` isn't a table or a dict, or its communities
+            aren't integers or its reports text, or `count_tokens=` isn't callable or doesn't
+            return an integer.
 
         See Also
         --------
         community_context : Write one community as text, as `summarize` gets it.
         cmty_leiden_hierarchical : Find the hierarchy of communities that this reports on.
+        update_communities : Cluster again what a change touched, so most reports still hold.
         retrieve : Gather the part of the graph a question is about, with its reports.
         to_graphrag : Write the graph and the reports as GraphRAG's tables.
 
@@ -39016,6 +39183,42 @@ class Graph:
         tables = ec.to_graphrag(carol, tables={"community_reports": reports})
         list(tables)
         ```
+
+        ### Keeping the reports that still hold
+
+        After new nodes and edges, `update_communities()` clusters again only the communities
+        they touched, and gives those new numbers. It needs the table of the communities from
+        before the change, here from clustering again with the same seed, and the reports on
+        them:
+
+        ```{python}
+        before = carol.cmty_leiden_hierarchical(max_cluster_size=5, seed=1)
+        reports = carol.summarize_communities(summarize)
+        ```
+
+        A new member of the Cratchits:
+
+        ```{python}
+        carol.upsert_nodes([("Peter", {"description": "Bob's eldest son"})])
+        carol.upsert_edges([("Bob", "Peter"), ("Mrs. Cratchit", "Peter")])
+        carol.update_communities(before, max_cluster_size=5, seed=1)["community"].to_list()
+        ```
+
+        With `reports=`, the reports on communities 0 and 3 are kept and those on 1 and 2
+        dropped, and `summarize` is called once, for community 4:
+
+        ```{python}
+        written = []
+
+
+        def counted(context):
+            written.append(context)
+            return summarize(context)
+
+
+        updated = carol.summarize_communities(counted, reports=reports)
+        len(written), updated.select("community", "level", "title")
+        ```
         """
         if not callable(summarize):
             raise TypeError(
@@ -39041,13 +39244,23 @@ class Graph:
                         f"0 to {present[-1]}"
                     )
             chosen = sorted(set(given))
+        # The reports kept, on the communities there are now; the others are out of date
+        kept = {c: row for c, row in _given_reports(reports).items() if c in tree}
         rows = self._context_rows(format, node_attrs, edge_attrs, rank_by)
 
         texts: dict[int, _context.Report] = {}
         written: list[dict] = []
+        for community, given in kept.items():
+            level, parent, members, children = tree[community]
+            row = _kept_report(community, level, parent, list(children), len(members), given)
+            texts[community] = _context.Report(community, row["title"], row["full_content"])
+            if level in chosen:
+                written.append(row)
         # The deepest level first, so that a community's children have their reports before it
         for level in reversed(chosen):
-            communities = [c for c, (at, _, _, _) in tree.items() if at == level]
+            communities = [
+                c for c, (at, _, _, _) in tree.items() if at == level and c not in kept
+            ]
             contexts = [
                 self._community_context(tree, c, rows, texts, format, max_tokens, count_tokens)
                 for c in communities
@@ -54115,6 +54328,426 @@ class Graph:
                 narration=f"{method}() found {table.height} "
                 f"communit{'y' if table.height == 1 else 'ies'} on {n_levels} "
                 f"level{'' if n_levels == 1 else 's'}.",
+            )
+        return table
+
+    def update_communities(
+        self,
+        previous: Any,
+        nodes: Optional[list] = None,
+        max_cluster_size: int = 10,
+        resolution: float = 1.0,
+        seed: int | None = None,
+        objective: str = "modularity",
+        theta: float = 0.01,
+    ) -> pl.DataFrame:
+        """
+        Cluster again only the communities that a change to the graph touched.
+
+        ![Update the communities](../assets/graphs/update-communities.light.svg){.lightbox fig-alt="The graph of the hierarchy figure, two joined triangles A to F (community 0, split into 2 and 3) and a five-node clique G to K (community 1), with a new node L joined to G and H. update_communities() clusters only the clique's community again, with L, and leaves A to F as they were: communities 0, 2 and 3 are as before (teal). The six nodes G to L are the new community 4, split into 5, G, H and L, and 6, I, J and K (accent). Community 1 is gone, so its report is out of date." width="100%"}
+
+        A knowledge graph grows as documents come in: `upsert_nodes()` and `upsert_edges()` add
+        the entities and relationships of the new ones. Clustering the whole graph again with
+        `cmty_leiden_hierarchical()` would give communities with new numbers, so every report
+        from `summarize_communities()` would have to be written again, even on the parts of the
+        graph that didn't change. `update_communities()` clusters again only the communities
+        that the change touched, and leaves the others, and their numbers, as they were.
+
+        It compares `previous`, the table of communities from before the change, with the
+        graph. A community of level 0 is clustered again, with everything below it, when:
+
+        - one of its communities has lost or gained a node (a node deleted, or merged into
+          another);
+        - an edge between two nodes of one of its communities has been added or deleted;
+        - it holds a neighbor of a new node (one with no `communities` yet);
+        - it holds a node of `nodes=`.
+
+        Those communities and the new nodes are clustered again together, as
+        `cmty_leiden_hierarchical()` clusters a graph: Leiden first, then each community of
+        `max_cluster_size` nodes or more is clustered again on its own, and so on. A new node
+        with no edges to the rest becomes a community of its own.
+
+        A community that comes out with the nodes and edges it had before keeps its number,
+        even if it's at another level now. Every other community gets a number that the graph
+        has never used, so a report is out of date exactly when the number of its community is
+        no longer in the table. `summarize_communities(reports=)` keeps the reports that still
+        hold and writes only the missing ones.
+
+        The table can't show some changes, which `nodes=` names: a node whose description or
+        other attributes changed, an edge whose weight changed, or a new edge between two
+        communities. Each community holding one of these nodes is clustered again and gets a
+        new number, even with the same members, since its report no longer holds.
+
+        As with `cmty_leiden_hierarchical()`, each node's `communities` and `community`
+        attributes are set: on the nodes clustered again, and on no others. Give it the same
+        `max_cluster_size=`, `resolution=` and `objective=` as the clustering that made
+        `previous`, so that the communities clustered again are like the others.
+
+        Parameters
+        ----------
+        previous
+            The table of the graph's communities before the change, from
+            `cmty_leiden_hierarchical()`, `update_communities()` or `load_kg()`, as a Polars or
+            pandas DataFrame. It needs the columns `community`, `level`, `parent`, `node_ids`
+            and `edge_ids`.
+        nodes
+            Nodes (IDs or labels) whose communities must be clustered again, for the changes
+            the table can't show. A single node can be given on its own. Default is `None`.
+        max_cluster_size
+            The size at which a community is clustered again, as in
+            `cmty_leiden_hierarchical()`. Must be a positive integer. Default is `10`.
+        resolution
+            The resolution parameter of the objective. Default is `1.0`.
+        seed
+            Random seed, for a reproducible result.
+        objective
+            The quality Leiden maximizes: `"modularity"` (default) or `"cpm"`.
+        theta
+            Randomness of Leiden's refinement step. Must be positive. Default is `0.01`.
+
+        Returns
+        -------
+        pl.DataFrame
+            The graph's communities, as `cmty_leiden_hierarchical()` returns them: one row per
+            community, by level and then number, with the columns `community`, `level`,
+            `parent`, `children`, `node_ids`, `edge_ids` and `size`. The numbers aren't in
+            order of level after an update, since a community keeps its number.
+
+        Raises
+        ------
+        TypeError
+            If `previous=` isn't a Polars or pandas DataFrame, its communities, levels, parents
+            or IDs aren't integers, or `nodes=` isn't a node or a list of nodes.
+        ValueError
+            If `previous=` lacks a column, has a community twice or a parent that isn't at the
+            level above, doesn't match the communities on the nodes (a community they're in is
+            missing from it, or at another level or in another parent), `nodes=` names a node
+            that isn't in the graph, `max_cluster_size=` isn't a positive integer, `objective=`
+            is not `"modularity"` or `"cpm"`, or `theta=` is not positive.
+
+        Technical Notes
+        ---------------
+        The communities clustered again are clustered as a part of the whole graph, not as a
+        graph on their own. Modularity weighs each community's edges against what its nodes'
+        degrees would give at random, and that depends on the graph it's measured in: within a
+        few communities' worth of nodes, a group of them would look denser than it does in the
+        whole graph, and the region would split finer than the communities around it. So each
+        node keeps its degree in the whole graph, and the total edge weight is the whole
+        graph's (with `"cpm"`, the node counts likewise). A partition of the region then scores
+        as it would in the whole graph, and level 0 stays as coarse as
+        `cmty_leiden_hierarchical()` would make it. On the classic small networks, with a few nodes and edges added, the
+        modularity of level 0 after an update is about that of clustering the whole graph
+        again. The deeper levels are clustered as in `cmty_leiden_hierarchical()`, each
+        community on its own.
+
+        Nodes with no communities, such as those that `use_lcc=True` leaves out, count as new
+        nodes. A new edge between two communities can't be told from the table, as it isn't in
+        any community's `edge_ids`, so it changes nothing unless `nodes=` names its ends.
+
+        See Also
+        --------
+        cmty_leiden_hierarchical : Cluster the whole graph, for the first table.
+        summarize_communities : Write the reports, keeping those that still hold.
+        upsert_nodes : Add or update the nodes of new documents.
+        upsert_edges : Add or update the edges of new documents.
+        save_kg : Save the graph with its communities and reports.
+
+        Examples
+        --------
+        Some of the people of *A Christmas Carol*, with a description of each (as in the
+        examples of `summarize_communities()`), in three communities, the second of which
+        level 1 splits in two:
+
+        ```{python}
+        import itertools
+
+        import edgecase as ec
+
+        carol = ec.Graph().add_nodes(
+            [
+                ("Scrooge", {"description": "A miser who scorns Christmas"}),
+                ("Marley", {"description": "Scrooge's late partner, in chains"}),
+                ("Fezziwig", {"description": "Scrooge's kind old master"}),
+                ("Belle", {"description": "The woman Scrooge was to marry"}),
+                ("Dick Wilkins", {"description": "Scrooge's fellow apprentice"}),
+                ("Bob", {"description": "Scrooge's poorly paid clerk"}),
+                ("Mrs. Cratchit", {"description": "Bob's wife"}),
+                ("Tiny Tim", {"description": "Bob's youngest son"}),
+                ("Fred", {"description": "Scrooge's cheerful nephew"}),
+                ("Fred's wife", {"description": "Fred's wife, who laughs at Scrooge"}),
+                ("Topper", {"description": "A guest at Fred's party"}),
+            ]
+        )
+        past = ["Scrooge", "Marley", "Fezziwig", "Belle", "Dick Wilkins"]
+        carol.add_edges(list(itertools.combinations(past, 2)))
+        carol.add_edges(
+            [
+                ("Bob", "Mrs. Cratchit"),
+                ("Bob", "Tiny Tim"),
+                ("Mrs. Cratchit", "Tiny Tim"),
+                ("Fred", "Fred's wife"),
+                ("Fred", "Topper"),
+                ("Fred's wife", "Topper"),
+                ("Bob", "Fred"),
+                ("Mrs. Cratchit", "Fred's wife"),
+                ("Fred", "Scrooge"),
+            ]
+        )
+        table = carol.cmty_leiden_hierarchical(max_cluster_size=5, seed=1)
+        table.drop("edge_ids")
+        ```
+
+        A report on each, written by a stand-in for a language model that lists the people in
+        the context, and counts its calls:
+
+        ```{python}
+        calls = []
+
+
+        def summarize(context):
+            calls.append(context)
+            return "About " + ", ".join(carol.get_label_from_id(n) for n in context.node_ids)
+
+
+        reports = carol.summarize_communities(summarize)
+        len(calls)
+        ```
+
+        A new chapter brings in Peter, the Cratchits' eldest son:
+
+        ```{python}
+        carol.upsert_nodes([("Peter", {"description": "Bob's eldest son"})])
+        carol.upsert_edges([("Bob", "Peter"), ("Mrs. Cratchit", "Peter")])
+
+        updated = carol.update_communities(table, max_cluster_size=5, seed=1)
+        updated.drop("edge_ids")
+        ```
+
+        Peter's neighbors were in community 1, so it was clustered again, with him. The
+        Cratchits and Peter are the new community 4, and Fred's household, community 3, is as
+        it was, now on its own at level 0. Scrooge's past, community 0, wasn't touched. The
+        step says what happened:
+
+        ```{python}
+        print(carol.steps[-1].narration)
+        ```
+
+        The reports on the communities that are gone are out of date:
+
+        ```{python}
+        set(table["community"]) - set(updated["community"])
+        ```
+
+        `summarize_communities()` with `reports=` keeps the reports on the communities still
+        there and drops the others, so the model is asked once, for community 4:
+
+        ```{python}
+        calls.clear()
+        reports = carol.summarize_communities(summarize, reports=reports)
+        len(calls), reports.select("community", "level", "full_content")
+        ```
+
+        ### Changes the table can't show
+
+        A new description changes no community's members or edges, so `update_communities()`
+        can't find it in the table. `nodes=` names the node, and its community is clustered
+        again and given a new number:
+
+        ```{python}
+        carol.set_node_attrs(
+            "description", {"Fezziwig": "Scrooge's old master, who gives a ball on Christmas Eve"}
+        )
+        again = carol.update_communities(updated, nodes="Fezziwig", max_cluster_size=5, seed=1)
+        again.drop("edge_ids")
+        ```
+
+        Community 0 is now community 5, so its report is rewritten:
+
+        ```{python}
+        calls.clear()
+        reports = carol.summarize_communities(summarize, reports=reports)
+        [carol.get_label_from_id(n) for n in calls[0].node_ids]
+        ```
+
+        ### Between sessions
+
+        `save_kg()` saves the graph with its communities and reports, and `load_kg()` gives
+        them back, to update the next time:
+
+        ```{python}
+        import tempfile
+
+        folder = tempfile.mkdtemp()
+        ec.save_kg(carol, folder, reports=reports)
+        loaded, tables = ec.load_kg(folder)
+        ```
+
+        A new edge between two communities is in neither's `edge_ids`, so `nodes=` names its
+        ends:
+
+        ```{python}
+        loaded.upsert_edges([("Tiny Tim", "Topper")])
+        loaded.update_communities(
+            tables["communities"], nodes=["Tiny Tim", "Topper"], max_cluster_size=5, seed=1
+        ).drop("edge_ids")
+        ```
+
+        The Cratchits and Fred's household are now one community of level 0, which level 1
+        splits as before. Fred's household has the same members, but a new number, since
+        Topper was named: its report has to be written again, to tell of the new link.
+        """
+        if (
+            isinstance(max_cluster_size, bool)
+            or not isinstance(max_cluster_size, int)
+            or max_cluster_size < 1
+        ):
+            raise ValueError(
+                f"max_cluster_size must be a positive integer, got {max_cluster_size!r}"
+            )
+        before = _previous_communities(previous)
+        named: set[int] = set()
+        if nodes is not None:
+            given = [nodes] if isinstance(nodes, (str, int)) else nodes
+            if not isinstance(given, (list, tuple, set, range)):
+                raise TypeError(
+                    f"nodes= must be a node or a list of nodes (IDs or labels); got "
+                    f"{type(nodes).__name__}"
+                )
+            named = {self._resolve_node_id(node) for node in given}
+        paths = self._community_paths()
+        tree = self._community_tree(required=False)
+        for community, (level, parent, _, _) in tree.items():
+            if community not in before:
+                raise ValueError(
+                    f"previous= has no community {community}, which nodes are in; it must be "
+                    "the table of the graph's communities, from cmty_leiden_hierarchical(), "
+                    "update_communities() or load_kg()"
+                )
+            if before[community][:2] != (level, parent):
+                raise ValueError(
+                    f"previous= has community {community} at level {before[community][0]} in "
+                    f"community {before[community][1]}, and the nodes have it at level {level} "
+                    f"in community {parent}; it must be the table of the graph's communities"
+                )
+
+        def root(community: int) -> int:
+            while before[community][1] is not None:
+                community = before[community][1]
+            return community
+
+        # The communities of level 0 to cluster again: those with a community in them whose
+        # members or edges aren't the ones in previous=, those with a node of nodes=, and those
+        # with a neighbor of a new node
+        inside = self._shared_edges(paths, self._graph.edges())
+        roots: set[int] = set()
+        for community, (_, _, members, edge_ids) in before.items():
+            now = set(tree[community][2]) if community in tree else set()
+            if members != now or edge_ids != set(inside.get(community, [])):
+                roots.add(root(community))
+        new = {node_id for node_id in self.get_node_ids(limit=None) if node_id not in paths}
+        roots.update(paths[node_id][0] for node_id in named if node_id in paths)
+        for _, source, target in self._graph.edges():
+            if source in new and target in paths:
+                roots.add(paths[target][0])
+            if target in new and source in paths:
+                roots.add(paths[source][0])
+        roots &= set(tree)
+        region = sorted(new.union(*(tree[community][2] for community in roots)))
+
+        rows = (
+            rust.leiden_hierarchical_part(
+                self._graph,
+                region,
+                max_cluster_size=max_cluster_size,
+                resolution=resolution,
+                seed=seed,
+                objective=objective,
+                theta=theta,
+            )
+            if region
+            else []
+        )
+        local_paths: dict[int, list[int]] = {}
+        local_members: dict[int, set[int]] = {}
+        for node_id, _, community, _ in rows:
+            local_paths.setdefault(node_id, []).append(community)
+            local_members.setdefault(community, set()).add(node_id)
+        local_edges = self._shared_edges(
+            local_paths,
+            (
+                edge
+                for edge in self._graph.edges()
+                if edge[1] in local_paths and edge[2] in local_paths
+            ),
+        )
+        # A community that's as it was, with the same nodes and edges and none of nodes=, keeps
+        # its number, even at another level; the others get numbers never used before, so a
+        # report on a number that's gone is out of date. (No two communities have the same
+        # nodes, as a community splits into two or more.)
+        replaced = {
+            frozenset(members): community
+            for community, (_, _, members, _) in before.items()
+            if root(community) in roots
+        }
+        fresh = max([*before, *tree], default=-1) + 1
+        number: dict[int, int] = {}
+        for community in sorted(local_members):
+            members = local_members[community]
+            old = replaced.get(frozenset(members))
+            if (
+                old is not None
+                and before[old][3] == set(local_edges.get(community, []))
+                and not members & named
+            ):
+                number[community] = old
+            else:
+                number[community] = fresh
+                fresh += 1
+        for node_id, path in local_paths.items():
+            path = [number[community] for community in path]
+            self._graph.set_node_attr(node_id, "communities", path)
+            self._graph.set_node_attr(node_id, "community", path[-1])
+        table = self._communities_table()
+
+        params: dict[str, Any] = {}
+        if max_cluster_size != 10:
+            params["max_cluster_size"] = max_cluster_size
+        if resolution != 1.0:
+            params["resolution"] = resolution
+        if seed is not None:
+            params["seed"] = seed
+        if objective != "modularity":
+            params["objective"] = objective
+        if theta != 0.01:
+            params["theta"] = theta
+        method = "update_communities"
+        self._computations.append((method, params, "communities"))
+        self._computations.append((method, params, "community"))
+        if self._recording_depth == 0:
+            labels = [self._node_label(node_id) for node_id in sorted(named)]
+            args = (f", nodes={labels!r}" if nodes is not None else "") + "".join(
+                f", {k}={v!r}" for k, v in params.items()
+            )
+            now = set(table["community"].to_list())
+            n_new, n_gone = len(now - set(before)), len(set(before) - now)
+            n_kept = len(now & set(before))
+            self._record_step(
+                KIND_METRIC,
+                method,
+                f"G.{method}(previous{args})",
+                delta=StepDelta(
+                    attrs_changed={"communities": len(region), "community": len(region)},
+                    node_groups={
+                        self._node_label(node_id): number[path[-1]]
+                        for node_id, path in sorted(local_paths.items())
+                    },
+                ),
+                result=table,
+                narration=f"{method}() clustered {len(region)} "
+                f"node{'' if len(region) == 1 else 's'} again: {n_new} "
+                f"communit{'y is' if n_new == 1 else 'ies are'} new, {n_gone} "
+                f"{'is' if n_gone == 1 else 'are'} gone and {n_kept} "
+                f"{'is' if n_kept == 1 else 'are'} as before.",
             )
         return table
 
