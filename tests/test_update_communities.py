@@ -361,6 +361,29 @@ class TestQuality:
             q_full = graph.modularity(level0(graph))
             assert q_update > q_full - 0.03
 
+    @pytest.mark.parametrize("name", ["karate_club", "les_miserables", "football"])
+    def test_one_update_after_another(self, name):
+        # Each table is built from the last one's parts, so a slip would pile up
+        rng = random.Random(3)
+        graph = getattr(ec, name)()
+        table = graph.cmty_leiden_hierarchical(max_cluster_size=5, seed=1)
+        for k in range(12):
+            ids = graph.get_node_ids(limit=None)
+            change = k % 4
+            if change == 0:
+                graph.add_nodes([f"new{k}"])
+                new = graph.get_id_from_label(f"new{k}")
+                graph.add_edges([(new, t) for t in rng.sample(ids, 2)])
+            elif change == 1:
+                graph.add_edges([tuple(rng.sample(ids, 2))])
+            elif change == 2:
+                graph.delete_edge_by_id(rng.choice(sorted(graph._graph.edges()))[0])
+            else:
+                graph.delete_node(rng.choice(ids))
+            nodes = rng.sample(graph.get_node_ids(limit=None), 2) if k % 3 == 0 else None
+            table = graph.update_communities(table, nodes=nodes, max_cluster_size=5, seed=k)
+            check(graph, table, 5)
+
     @pytest.mark.parametrize("name", ["karate_club", "les_miserables", "dolphins", "football"])
     def test_a_community_clustered_again_comes_back_whole(self, name):
         # The whole graph's null model: on its own, as a graph, a community of level 0 would
@@ -408,6 +431,16 @@ class TestErrors:
         with pytest.raises(TypeError, match="node and edge IDs of community 0"):
             graph.update_communities(
                 table.with_columns(pl.col("node_ids").list.eval(pl.element().cast(pl.Float64)))
+            )
+        # A missing ID in a list of integers
+        with pytest.raises(TypeError, match="node and edge IDs of community 1"):
+            graph.update_communities(
+                table.with_columns(
+                    pl.when(pl.col("community") == 1)
+                    .then(pl.col("edge_ids").list.concat(pl.lit([None], dtype=pl.List(pl.Int64))))
+                    .otherwise(pl.col("edge_ids"))
+                    .alias("edge_ids")
+                )
             )
 
     def test_a_community_twice(self):
