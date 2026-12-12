@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Sequence
 
@@ -358,11 +359,15 @@ def build(
     # The number of items an edge needs before it's in: the reports, and one more than its
     # lower end's place
     needs = [n_reports + max(position[r.source], position[r.target]) + 1 for r in relationships]
+    # The edges in the order they come in as k grows, so that an attempt finds the ones it
+    # keeps without looking at the rest
+    by_need = sorted(range(len(relationships)), key=needs.__getitem__)
+    sorted_needs = [needs[i] for i in by_need]
 
     def attempt(k: int) -> tuple[str, list[Relationship], int]:
         if k == 0:
             return "", [], 0
-        kept = [r for r, n in zip(relationships, needs) if n <= k]
+        kept = [relationships[i] for i in sorted(by_need[: bisect_right(sorted_needs, k)])]
         written = write(
             reports[:k],
             entities[: max(k - n_reports, 0)],
@@ -376,13 +381,22 @@ def build(
             raise TypeError(f"count_tokens= must return an int; got {type(tokens).__name__}")
         return written, kept, tokens
 
-    k = n_reports + len(entities)
-    written, kept, tokens = attempt(k)
-    if max_tokens is not None and tokens > max_tokens:
-        # Each item added only adds lines, so the text grows with k, and the largest k that
-        # fits is found by halving
-        low, high = 0, k - 1
-        best = attempt(0)
+    total = n_reports + len(entities)
+    if max_tokens is None:
+        k = total
+        written, kept, tokens = attempt(k)
+    else:
+        # Each item added only adds lines, so the text grows with k. The largest k that fits
+        # is found by doubling k until the text doesn't fit and then halving between the last
+        # two, so a small budget on a large graph never writes the whole graph
+        low, best, high = 0, attempt(0), total
+        while low < high:
+            size = min(max(2 * low, 1), high)
+            found = attempt(size)
+            if found[2] > max_tokens:
+                high = size - 1
+                break
+            low, best = size, found
         while low < high:
             middle = (low + high + 1) // 2
             found = attempt(middle)
