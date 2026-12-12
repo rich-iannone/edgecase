@@ -682,9 +682,9 @@ note on how many there were, so that a large result doesn't fill the assistant's
 An assistant starts the server it connects to as a program, which serves over its standard input
 and output. [`main()`](../reference/integrations.mcp.main.qmd) is that program: it reads a graph
 and its reports from a directory that [`save_kg()`](../reference/save_kg.qmd) wrote (see
-[below](#microsoft-graphrag)), reads one from Parquet files that
-[`to_parquet()`](../reference/to_parquet.qmd) wrote, or loads one of EdgeCase's datasets, and
-serves it.
+[Knowledge graphs and GraphRAG](knowledge-graphs.qmd#saving-and-updating)), reads one from
+Parquet files that [`to_parquet()`](../reference/to_parquet.qmd) wrote, or loads one of
+EdgeCase's datasets, and serves it.
 
 ```
 python -m edgecase.integrations.mcp --kg carol
@@ -761,130 +761,9 @@ and `relationship_ids` are recomputed to match the graph. With `text_units=True`
 `from_graphrag()` adds each text unit as a `TextUnit` node with a `MENTIONS` edge to every entity
 found in it, and `to_graphrag()` writes those nodes back as the `text_units` table.
 
-A graph can also go into a prompt without GraphRAG.
-[`to_context()`](../reference/Graph.to_context.qmd) writes it in the layout GraphRAG's local search
-gives a language model: a table of entities, the most connected first, and a table of the
-relationships among them. The merged entity's two descriptions are on one line, and with
-`max_tokens=` the text keeps to a budget by leaving out the entities ranked last:
-
-```{python}
-print(graphrag.to_context())
-```
-
-GraphRAG's local search starts from the entities whose description embeddings are nearest the
-embedding of the question. Embeddings from any model can be given to the nodes with
-[`set_node_vectors()`](../reference/Graph.set_node_vectors.qmd), each one kept as a `Vector`, and
-[`vector_search()`](../reference/Graph.vector_search.qmd) finds the nodes nearest a vector, or
-nearest another node, best first. The three-number vectors here stand in for a model's hundreds,
-and the entities found make the graph for the prompt:
-
-```{python}
-graphrag.set_node_vectors(
-    "embedding",
-    {"SCROOGE": [0.9, 0.3, 0.1], "MARLEY": [0.5, 0.9, 0.1], "BOB CRATCHIT": [0.2, 0.1, 0.9]},
-)
-found = graphrag.vector_search([0.7, 0.7, 0.0], "embedding", k=2)
-print(graphrag.subgraph(found["id"].to_list()).to_context())
-```
-
-The same vectors can join the graph's nodes too:
-[`add_knn_edges()`](../reference/Graph.add_knn_edges.qmd) gives each node a `SIMILAR_TO` edge to
-the `k` nodes nearest it, weighted by their similarity, and
-`find_duplicate_nodes(method="vector")` pairs up entities whose embeddings are alike, which finds
-names for one entity that share no words.
-
-The names in a question find their entities without embeddings:
-[`find_nodes()`](../reference/Graph.find_nodes.qmd) matches text in the labels, or in any text
-attribute, exactly, as a part of the value, or within a few typos. The nodes found either way are
-the seeds for [`retrieve()`](../reference/Graph.retrieve.qmd), which gathers the part of the graph
-around them as GraphRAG systems do: the nodes within a few hops, the nodes a personalized
-PageRank from them ranks highest, a prize-collecting Steiner tree joining them, the shortest paths
-between them, or the members of their communities. It returns a `Retrieval`, ranked and kept to a
-budget of nodes and edges, whose `to_context()` writes it for the prompt in that order:
-
-```{python}
-seeds = graphrag.find_nodes("bob")
-found = graphrag.retrieve(seeds, max_nodes=2)
-print(found.to_context())
-```
-
-GraphRAG's global search answers questions about a whole corpus from reports a language model
-writes on its communities, each read from the community's entities and relationships, or, for a
-community too large to read whole, from the reports on the smaller communities in it.
-[`cmty_leiden_hierarchical()`](../reference/Graph.cmty_leiden_hierarchical.qmd) finds the levels
-of communities, [`community_context()`](../reference/Graph.community_context.qmd) writes one
-community as the text for its report, within a budget of tokens, and
-[`summarize_communities()`](../reference/Graph.summarize_communities.qmd) has a model write them
-all, the finest level first. It passes each community's text to a function, which would send it
-to the model with GraphRAG's prompt and return the reply, a dict of the report's `title`,
-`summary`, `rating`, and `findings`, or the report as text. The function here stands in for the
-model:
-
-```{python}
-graphrag.cmty_leiden_hierarchical(seed=1)
-
-
-def summarize(context):
-    people = len(context.node_ids)
-    return {"title": "Scrooge and his circle", "summary": f"{people} people around Scrooge."}
-
-
-reports = graphrag.summarize_communities(summarize)
-reports.select("community", "level", "title", "summary", "size")
-```
-
-The reports come back as GraphRAG's `community_reports` table, which `to_graphrag()` writes with
-the rest, and `max_workers=` writes the reports on each level in that many threads at once. They
-can also go into a prompt: `retrieve(method="community")` takes them as `reports=`, and its
-`to_context()` writes the reports on the seeds' communities before their entities:
-
-```{python}
-found = graphrag.retrieve(seeds, method="community", reports=reports)
-print(found.to_context())
-```
-
-The embeddings and the reports take a model's time to make, so they're worth keeping with the
-graph. [`save_kg()`](../reference/save_kg.qmd) saves a knowledge graph to a directory: the node
-and edge tables of `to_parquet()`, with the vectors and each node's communities in them, a table
-of the communities, the reports, any other tables given in `tables=`, and a `manifest.json` that
-says what's there. [`load_kg()`](../reference/load_kg.qmd) reads it back, the graph with the same
-IDs and its other tables by name:
-
-```{python}
-import tempfile
-from pathlib import Path
-
-saved = Path(tempfile.mkdtemp()) / "carol"
-manifest = ec.save_kg(graphrag, saved, reports=reports)
-print(manifest["tables"], manifest["vectors"])
-
-loaded, tables = ec.load_kg(saved)
-print(loaded.retrieve(seeds, method="community", reports=tables["reports"]).to_context())
-```
-
-New documents bring new entities and relationships, which
-[`upsert_nodes()`](../reference/Graph.upsert_nodes.qmd) and
-[`upsert_edges()`](../reference/Graph.upsert_edges.qmd) add to the graph. Clustering it all again
-would renumber every community and leave no report usable, so
-[`update_communities()`](../reference/Graph.update_communities.qmd) takes the communities table
-from before and clusters again only the communities the change touched. Those get numbers never
-used before, and the others keep theirs, so a report is out of date exactly when its community's
-number is gone. Given the old reports as `reports=`, `summarize_communities()` keeps the ones that
-still hold and has the model write only the missing ones. Here a later chapter brings in Fred and
-his friend Topper, and the report on Scrooge's community is kept:
-
-```{python}
-loaded.upsert_nodes([("FRED", {"type": "PERSON"}), ("TOPPER", {"type": "PERSON"})])
-loaded.upsert_edges([("FRED", "TOPPER", {"weight": 4.0})])
-loaded.update_communities(tables["communities"], seed=1)
-
-reports = loaded.summarize_communities(summarize, reports=tables["reports"])
-reports.select("community", "level", "title", "summary", "size")
-```
-
-The table can't show a node whose description changed, or a new relationship between two
-communities: `update_communities(nodes=)` names those nodes, and their communities are clustered
-again too.
+The rest of GraphRAG's work on a graph, from finding the nodes a question is about to writing
+the context for its prompt and reports on its communities, and keeping the graph up to date as
+documents come in, is in [Knowledge graphs and GraphRAG](knowledge-graphs.qmd).
 
 ## Summary
 
@@ -908,19 +787,6 @@ again too.
 | Serve a saved graph or a dataset over MCP from the command line | `python -m edgecase.integrations.mcp` |
 | Read GraphRAG's output tables | `from_graphrag()` |
 | Write a graph as GraphRAG's tables | `to_graphrag()` |
-| Write a graph as text for a language model's prompt | `Graph.to_context()` |
-| Give nodes embeddings | `Graph.set_node_vectors()` |
-| Find the nodes nearest a vector or another node | `Graph.vector_search()` |
-| Join each node to the nodes most like it | `Graph.add_knn_edges()` |
-| Find the nodes a question names | `Graph.find_nodes()` |
-| Gather the part of a graph around some nodes for a prompt | `Graph.retrieve()` |
-| Write a community as text for a report on it | `Graph.community_context()` |
-| Have a language model write a report on each community | `Graph.summarize_communities()` |
-| Put the reports on the seeds' communities in a prompt | `Graph.retrieve(method="community", reports=)` |
-| Save a knowledge graph with its communities and reports | `save_kg()` |
-| Load a saved knowledge graph | `load_kg()` |
-| Cluster again only the communities that new data touched | `Graph.update_communities()` |
-| Keep the reports that still hold, and write the missing ones | `Graph.summarize_communities(reports=)` |
 
 Whichever library computes a result, the pattern for bringing it back is the same: pair each value
 with its node label, and store it with `set_node_attrs()`, so the result joins the rest of the
