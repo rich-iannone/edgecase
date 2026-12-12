@@ -370,6 +370,21 @@ class TestBudget:
         assert context == "" and context.node_ids == [] and context.edge_ids == []
         assert context.truncated and context.tokens == 0
 
+    def test_a_small_budget_never_writes_the_whole_graph(self):
+        # The search doubles the nodes kept until the text doesn't fit, so the longest text
+        # written is about twice the one returned
+        g = ec.Graph().add_nodes([f"n{i}" for i in range(2_000)])
+        g.add_edges([(f"n{i}", f"n{i + 1}") for i in range(1_999)])
+        lengths = []
+
+        def count(s):
+            lengths.append(len(s))
+            return estimate_tokens(s)
+
+        context = g.to_context(max_tokens=100, count_tokens=count)
+        assert context.truncated and context.tokens <= 100
+        assert max(lengths) < 3 * len(context)
+
     def test_no_budget_holds_everything(self):
         g = ec.les_miserables()
         context = g.to_context()
