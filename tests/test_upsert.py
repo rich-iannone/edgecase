@@ -83,6 +83,28 @@ class TestUpsertNodes:
         )
         assert _attrs(g, "A") == {"x": ["c1", "c2", "c3"]}
 
+    def test_union_of_values_that_cant_be_hashed(self):
+        g = ec.Graph().upsert_nodes(
+            [("A", {"x": [1, 2]}), ("A", {"x": [2, [3]]}), ("A", {"x": [[3], 1.0, True, 4]})],
+            combine="union",
+        )
+        assert _attrs(g, "A") == {"x": [1, 2, [3], 4]}
+
+    @pytest.mark.parametrize("policy", ["append", "union"])
+    def test_a_collected_list_is_a_plain_list_that_later_calls_leave_alone(self, policy):
+        g = ec.Graph().upsert_nodes([("A", {"x": "c1"}), ("A", {"x": "c2"})], combine=policy)
+        stored = g.get_node(g.get_id_from_label("A")).attributes["x"]
+        assert type(stored) is list
+        g.upsert_nodes([("A", {"x": "c3"}), ("A", {"x": "c4"})], combine=policy)
+        assert stored == ["c1", "c2"]
+        assert _attrs(g, "A") == {"x": ["c1", "c2", "c3", "c4"]}
+
+    def test_an_error_leaves_a_collected_list_as_it_was(self):
+        g = ec.Graph().upsert_nodes([("A", {"x": "c1"})], combine="union")
+        with pytest.raises(ValueError):
+            g.upsert_nodes([("A", {"x": "c2"}), ("A", {"x": "c3"}), (None, {})], combine="union")
+        assert _attrs(g, "A") == {"x": ["c1"]}
+
     @pytest.mark.parametrize(("policy", "expected"), [("sum", 9), ("max", 5), ("min", 1)])
     def test_numeric_policies(self, policy, expected):
         items = [("A", {"n": 3}), ("A", {"n": 5}), ("A", {"n": 1})]
