@@ -1,0 +1,600 @@
+---
+title: Knowledge graphs and GraphRAG
+guide-section: "Working with graphs"
+---
+
+```{python}
+#| echo: false
+#| output: false
+import great_docs as gd
+
+gd.enable_tbl_preview(n_head=8, n_tail=3)
+```
+
+A *knowledge graph* holds what is known about a set of things: the people, places, and events of a
+body of text, say, as nodes, and how they're related, as edges. Built by a language model that
+reads the text a chunk at a time, it can answer questions the text answers only in pieces. That's
+the idea of *GraphRAG*, retrieval-augmented generation over a graph: to answer a question, a model
+is given the part of the graph the question is about, rather than the passages of text most like
+it. EdgeCase does the graph's part of that work, and leaves the model calls to the code that makes
+them:
+
+| Stage | Methods |
+|---|---|
+| Build the graph from what a model extracted | [`upsert_nodes()`](../reference/Graph.upsert_nodes.qmd), [`upsert_edges()`](../reference/Graph.upsert_edges.qmd), [`from_triples()`](../reference/from_triples.qmd) |
+| Find and merge the entities named twice | [`find_duplicate_nodes()`](../reference/Graph.find_duplicate_nodes.qmd), [`merge_nodes()`](../reference/Graph.merge_nodes.qmd) |
+| Describe the graph for a text-to-Cypher prompt | [`schema_text()`](../reference/Graph.schema_text.qmd), [`match()`](../reference/Graph.match.qmd) |
+| Find its communities and have a model write a report on each | [`cmty_leiden_hierarchical()`](../reference/Graph.cmty_leiden_hierarchical.qmd), [`summarize_communities()`](../reference/Graph.summarize_communities.qmd) |
+| Find the nodes a question is about | [`find_nodes()`](../reference/Graph.find_nodes.qmd), [`vector_search()`](../reference/Graph.vector_search.qmd) |
+| Gather the part of the graph around them | [`retrieve()`](../reference/Graph.retrieve.qmd) |
+| Write it as text for the prompt | [`to_context()`](../reference/Graph.to_context.qmd) |
+| Keep it, and add to it later | [`save_kg()`](../reference/save_kg.qmd), [`update_communities()`](../reference/Graph.update_communities.qmd) |
+
+This page goes through the stages on a small graph of *A Christmas Carol*, the book that Microsoft
+GraphRAG's own tutorial indexes. Reading GraphRAG's output tables, and using a graph with
+LangChain, LlamaIndex, LightRAG, or an AI assistant's tools, are covered in
+[Other libraries](other-libraries.qmd).
+
+## Building a graph from extracted text
+
+A GraphRAG indexer splits the text into chunks, its *text units*, and asks a model for the entities
+and relationships in each one: an entity has a name, a type, and a description of what that chunk
+says about it, and a relationship joins two entities, with a type and a description of its own.
+Here is what a model might find in the five staves of the book, one chunk each:
+
+```{python}
+import edgecase as ec
+import polars as pl
+
+extraction = {
+    "stave-1": {
+        "entities": [
+            ("Scrooge", "Person", "A cold, tight-fisted old man who keeps a counting-house."),
+            ("Marley", "Ghost", "Scrooge's partner, seven years dead, who comes back in chains."),
+            ("Bob Cratchit", "Person", "Scrooge's clerk, who works in a cold little cell."),
+            ("Fred", "Person", "Scrooge's cheerful nephew, who asks him to Christmas dinner."),
+            ("Portly Gentleman", "Person", "A gentleman collecting for the poor at Christmas."),
+            ("Counting-house", "Place", "The office of the firm of Scrooge and Marley."),
+        ],
+        "relationships": [
+            ("Scrooge", "PARTNER_OF", "Marley", "Scrooge and Marley were partners for years."),
+            ("Bob Cratchit", "WORKS_FOR", "Scrooge", "Bob Cratchit is Scrooge's clerk."),
+            ("Fred", "NEPHEW_OF", "Scrooge", "Fred is the son of Scrooge's sister."),
+            ("Portly Gentleman", "ASKS_HELP_OF", "Scrooge", "He asks Scrooge to give to the poor."),
+            ("Marley", "VISITS", "Scrooge", "Marley warns Scrooge that three spirits will come."),
+            ("Scrooge", "WORKS_AT", "Counting-house", "Scrooge keeps the counting-house."),
+            ("Bob Cratchit", "WORKS_AT", "Counting-house", "Bob copies letters in its cell."),
+        ],
+    },
+    "stave-2": {
+        "entities": [
+            ("Scrooge", "Person", "As a boy, left alone at school; as a man, in love with gain."),
+            ("Ghost of Christmas Past", "Ghost", "The first of the three spirits."),
+            ("Fan", "Person", "Scrooge's little sister, who brings him home from school."),
+            ("Fred", "Person", "Fan's only child."),
+            ("Fezziwig", "Person", "Scrooge's kind old master, who gives a Christmas ball."),
+            ("Mrs. Fezziwig", "Person", "Fezziwig's wife, who dances with him at the ball."),
+            ("Dick Wilkins", "Person", "A fellow apprentice of Scrooge's, and his friend."),
+            ("Belle", "Person", "The young woman who ends her engagement to Scrooge."),
+            ("Fezziwig's Ball", "Event", "A Christmas Eve dance in Fezziwig's warehouse."),
+        ],
+        "relationships": [
+            ("Ghost of Christmas Past", "VISITS", "Scrooge", "It shows Scrooge his past."),
+            ("Fan", "SIBLING_OF", "Scrooge", "Fan is Scrooge's sister."),
+            ("Fan", "PARENT_OF", "Fred", "Fred is Fan's son."),
+            ("Scrooge", "WORKS_FOR", "Fezziwig", "Scrooge was apprenticed to Fezziwig."),
+            ("Dick Wilkins", "WORKS_FOR", "Fezziwig", "Dick was apprenticed to Fezziwig."),
+            ("Dick Wilkins", "FRIEND_OF", "Scrooge", "Dick was much attached to Scrooge."),
+            ("Mrs. Fezziwig", "MARRIED_TO", "Fezziwig", "Mrs. Fezziwig is Fezziwig's wife."),
+            ("Fezziwig", "HOSTS", "Fezziwig's Ball", "Fezziwig gives the ball."),
+            ("Mrs. Fezziwig", "ATTENDS", "Fezziwig's Ball", "She dances at the ball."),
+            ("Scrooge", "ATTENDS", "Fezziwig's Ball", "Scrooge dances at the ball."),
+            ("Dick Wilkins", "ATTENDS", "Fezziwig's Ball", "Dick dances at the ball."),
+            ("Belle", "ENGAGED_TO", "Scrooge", "Belle releases Scrooge from their engagement."),
+        ],
+    },
+    "stave-3": {
+        "entities": [
+            ("Ghost of Christmas Present", "Ghost", "The second spirit, a jolly giant."),
+            ("Bob Cratchit", "Person", "The father of a large, poor and loving family."),
+            ("Mrs. Cratchit", "Person", "Bob's wife, who makes the Christmas pudding."),
+            ("Martha Cratchit", "Person", "Bob's eldest daughter, apprenticed to a milliner."),
+            ("Peter Cratchit", "Person", "Bob's son, proud in his father's collar."),
+            ("Tiny Tim", "Person", "Bob's youngest son, who is lame and has a crutch."),
+            ("Cratchits' Christmas Dinner", "Event", "A goose and a pudding, shared by all."),
+            ("Fred", "Person", "Keeps Christmas merrily with his wife and friends."),
+            ("Fred's Wife", "Person", "Fred's pretty wife, who laughs at Scrooge's ways."),
+            ("Topper", "Person", "A friend of Fred's, who plays blind man's buff."),
+            ("Fred's Christmas Party", "Event", "Dinner, music and games at Fred's house."),
+        ],
+        "relationships": [
+            ("Ghost of Christmas Present", "VISITS", "Scrooge", "It shows Scrooge the present."),
+            ("Mrs. Cratchit", "MARRIED_TO", "Bob Cratchit", "Mrs. Cratchit is Bob's wife."),
+            ("Bob Cratchit", "PARENT_OF", "Martha Cratchit", "Martha is Bob's daughter."),
+            ("Bob Cratchit", "PARENT_OF", "Peter Cratchit", "Peter is Bob's son."),
+            ("Bob Cratchit", "PARENT_OF", "Tiny Tim", "Tiny Tim is Bob's son."),
+            ("Bob Cratchit", "HOSTS", "Cratchits' Christmas Dinner", "Bob carves the goose."),
+            ("Mrs. Cratchit", "HOSTS", "Cratchits' Christmas Dinner", "She brings the pudding."),
+            ("Tiny Tim", "ATTENDS", "Cratchits' Christmas Dinner", "God bless us, every one!"),
+            ("Bob Cratchit", "TOASTS", "Scrooge", "Bob toasts the Founder of the Feast."),
+            ("Ghost of Christmas Present", "WARNS_ABOUT", "Tiny Tim", "The child will die."),
+            ("Fred", "HOSTS", "Fred's Christmas Party", "Fred keeps Christmas at home."),
+            ("Fred's Wife", "MARRIED_TO", "Fred", "She is Fred's wife."),
+            ("Topper", "ATTENDS", "Fred's Christmas Party", "Topper plays blind man's buff."),
+            ("Fred's Wife", "ATTENDS", "Fred's Christmas Party", "She plays the harp."),
+            ("Fred", "TOASTS", "Scrooge", "Fred drinks to Uncle Scrooge's health."),
+        ],
+    },
+    "stave-4": {
+        "entities": [
+            ("Ghost of Christmas Yet to Come", "Ghost", "The last spirit, silent and hooded."),
+            ("Old Joe", "Person", "A dealer in rags and bones who buys a dead man's things."),
+            ("Mrs Dilber", "Person", "A laundress who sells the dead man's things to Old Joe."),
+            ("Old Joe's Shop", "Place", "A low shop where stolen goods are sold."),
+            ("Ebenezer Scrooge", "Person", "The name on a neglected grave."),
+            ("Tiny Tim", "Person", "Has died, and his family mourns him."),
+            ("Mrs Cratchit", "Person", "Sews by the fire, mourning Tiny Tim."),
+            ("Bob Cratchit", "Person", "Grieves for Tiny Tim."),
+            ("Fred", "Person", "Offers Bob Cratchit his help."),
+        ],
+        "relationships": [
+            (
+                "Ghost of Christmas Yet to Come", "VISITS", "Ebenezer Scrooge",
+                "It shows what may come.",
+            ),
+            ("Mrs Dilber", "SELLS_TO", "Old Joe", "She sells Old Joe the bed-curtains."),
+            ("Old Joe", "WORKS_AT", "Old Joe's Shop", "Old Joe keeps the shop."),
+            ("Mrs Dilber", "ROBS", "Ebenezer Scrooge", "She takes the dead man's things."),
+            ("Mrs Cratchit", "MOURNS", "Tiny Tim", "She mourns her son."),
+            ("Bob Cratchit", "MOURNS", "Tiny Tim", "Bob mourns his son."),
+            ("Fred", "HELPS", "Bob Cratchit", "Fred offers Bob his help."),
+        ],
+    },
+    "stave-5": {
+        "entities": [
+            ("Scrooge", "Person", "Wakes on Christmas morning a changed, generous man."),
+            ("Ghost of Christmas Yet To Come", "Ghost", "The spirit to whom Scrooge makes a vow."),
+            ("Prize Turkey", "Thing", "The prize turkey Scrooge sends to the Cratchits."),
+            ("Portly Gentleman", "Person", "Scrooge promises him a great sum for the poor."),
+            ("Fred's Christmas Party", "Event", "Scrooge comes, and is made welcome."),
+            ("Bob Cratchit", "Person", "Scrooge raises his salary."),
+            ("Tiny Tim", "Person", "Did not die; Scrooge is a second father to him."),
+        ],
+        "relationships": [
+            ("Scrooge", "PROMISES", "Ghost of Christmas Yet To Come", "He will honour Christmas."),
+            ("Scrooge", "SENDS", "Prize Turkey", "Scrooge sends the turkey to Bob's house."),
+            ("Prize Turkey", "GIVEN_TO", "Bob Cratchit", "The turkey goes to the Cratchits."),
+            ("Scrooge", "GIVES_TO", "Portly Gentleman", "Scrooge pledges a sum for the poor."),
+            ("Scrooge", "ATTENDS", "Fred's Christmas Party", "Scrooge dines at his nephew's."),
+            ("Scrooge", "HELPS", "Bob Cratchit", "Scrooge raises Bob's salary."),
+            ("Scrooge", "HELPS", "Tiny Tim", "Scrooge is a second father to Tiny Tim."),
+        ],
+    },
+}
+```
+
+The same entity turns up in several chunks, Scrooge in four of them, and each time with something
+new to say. [`upsert_nodes()`](../reference/Graph.upsert_nodes.qmd) adds the nodes a graph doesn't
+have yet and merges the others into the nodes already there, and
+[`upsert_edges()`](../reference/Graph.upsert_edges.qmd) does the same for edges, an edge being the
+same when its two ends and its `rel` are. `combine=` says how a value meets the one already there:
+`"append"` keeps every description, in a list, and `"union"` keeps each chunk's ID once, so every
+node and edge says where it was found:
+
+```{python}
+carol = ec.Graph(graph_name="A Christmas Carol")
+combine = {"description": "append", "text_unit_ids": "union"}
+for unit, found in extraction.items():
+    carol.upsert_nodes(
+        [
+            (name, {"type": kind, "description": text, "text_unit_ids": [unit]})
+            for name, kind, text in found["entities"]
+        ],
+        combine=combine,
+    )
+    carol.upsert_edges(
+        [
+            (source, target, {"rel": rel, "description": text, "text_unit_ids": [unit]})
+            for source, rel, target, text in found["relationships"]
+        ],
+        combine=combine,
+    )
+
+carol.get_node_df().select("label", "type", "description", "text_unit_ids")
+```
+
+The graph is undirected, as GraphRAG reads its relationships. Each call is a step of the graph's
+[step log](step-log.qmd), which says how many nodes or edges it added and how many it merged, so a
+graph built over many batches of documents can say what each batch did. Triples, the simpler shape
+that some extractors give, are read by [`from_triples()`](../reference/from_triples.qmd), and
+LangChain's `GraphDocument`s by [`from_graph_documents()`](../reference/from_graph_documents.qmd);
+both merge what's found more than once, and add to an existing graph given as `graph=`.
+
+## Entities named twice
+
+A model reading one chunk at a time doesn't know what it called an entity in the others. Here it
+wrote "Mrs. Cratchit" in one stave and "Mrs Cratchit" in another, and capitalized a word of the last
+spirit's name differently. Each pair is two nodes, splitting what's known about one entity in two.
+[`find_duplicate_nodes()`](../reference/Graph.find_duplicate_nodes.qmd) finds the names that look
+alike: `"fuzzy"` pairs the labels that are within a few edits of each other, for their length, once
+case and spacing are folded, and only between nodes of the same `type`:
+
+```{python}
+carol.find_duplicate_nodes("fuzzy")
+```
+
+Names that look nothing alike can name one entity too, which takes a reader, or embeddings (see
+[below](#finding-the-nodes-a-question-is-about)), to see. The fourth stave names Scrooge in full,
+as his gravestone does, and with only that stave's entities joined to him, the graph is in two
+pieces:
+
+```{python}
+print(carol.find_nodes("scrooge"))
+carol.is_connected()
+```
+
+[`merge_nodes()`](../reference/Graph.merge_nodes.qmd) merges each group of nodes into its most
+connected node, combining their attributes as the upserts do and moving their edges onto it. It
+takes several groups at once, here the two pairs found and the two Scrooges:
+
+```{python}
+pairs = carol.find_duplicate_nodes("fuzzy", groups=True)
+carol.merge_nodes([*pairs, ["Scrooge", "Ebenezer Scrooge"]], combine=combine)
+carol.count_nodes(), carol.is_connected()
+```
+
+The stave that saw Scrooge's grave now joins the rest of the story. Merging is the step most worth
+a look before it's made: two people of one name are not one person, and the pairs are a list to
+review, not a list to merge.
+
+## The schema and Cypher
+
+A model can answer some questions with a query, if it's told what the graph holds.
+[`schema_text()`](../reference/Graph.schema_text.qmd) writes the node types and relationship types,
+with their properties and the types each relationship joins, in the layout that LangChain's
+`Neo4jGraph` gives a text-to-Cypher prompt:
+
+```{python}
+print(carol.schema_text())
+```
+
+The query the model writes runs with [`match()`](../reference/Graph.match.qmd), which takes the
+`type` of a node as its Cypher label and the `rel` of an edge as its relationship type (see
+[Cypher queries](cypher.qmd)):
+
+```{python}
+carol.match(
+    "MATCH (g:Ghost)-[:VISITS]-(p:Person) RETURN g.name AS ghost, p.name AS visited"
+)
+```
+
+A query that names a label or relationship type the graph doesn't have warns, with the name it
+most likely meant, which a model can correct its query from.
+
+## Communities and their reports
+
+Some questions are about the whole text rather than a few things in it: what are its main themes,
+who are its households. GraphRAG answers them from reports a model writes on the graph's
+communities, at several levels of detail.
+[`cmty_leiden_hierarchical()`](../reference/Graph.cmty_leiden_hierarchical.qmd) finds them as
+GraphRAG does, with the Leiden method: it divides the graph into communities, then divides again
+each community larger than `max_cluster_size=`, down to communities that size or smaller. It
+stores each node's communities on the node, coarsest first, and returns a table of them:
+
+```{python}
+communities = carol.cmty_leiden_hierarchical(max_cluster_size=8, seed=1)
+communities.select("community", "level", "parent", "children", "size")
+```
+
+The first level has five communities, and the nine nodes of community 1 are divided again into
+communities 5 and 6. Drawn colored by their finest communities, the book's households fall apart
+from each other: the Cratchits, Fred's house, Fezziwig's, and Old Joe's shop, around Scrooge,
+whose community holds his past and most of the spirits that visit him:
+
+```{python}
+carol.plot(color_by="community", label_by="label", seed=2, width=700, height=480, node_size=10)
+```
+
+[`community_context()`](../reference/Graph.community_context.qmd) writes a community as the text
+for its report: its entities, the most connected first, and the relationships among them, within a
+budget of tokens. For a community too large for the budget, the reports on its smaller communities
+stand in for some of their members:
+
+```{python}
+print(carol.community_context(4))
+```
+
+[`summarize_communities()`](../reference/Graph.summarize_communities.qmd) has the reports written,
+the finest level first, so that they're there for the larger communities that need them. It passes
+each community's text to a function, which sends it to a model with a prompt, such as GraphRAG's
+community report prompt, and returns the reply, as text or as a dict of the report's `title`,
+`summary`, `rating`, and `findings`. With Anthropic's SDK, say, and the prompt in `REPORT_PROMPT`,
+with `{input_text}` where the community's text goes, the function is a few lines:
+
+```python
+import anthropic
+
+client = anthropic.Anthropic()
+
+
+def summarize(context):
+    reply = client.messages.create(
+        model="claude-sonnet-5",
+        max_tokens=2000,
+        messages=[{"role": "user", "content": REPORT_PROMPT.format(input_text=context)}],
+    )
+    return reply.content[0].text
+```
+
+The function here stands in for the model. A `Context` is the text, but also knows the IDs of the
+nodes in it, the most connected first, and this one names its report after the first two:
+
+```{python}
+def summarize(context):
+    names = [carol.get_label_from_id(node) for node in context.node_ids]
+    return {
+        "title": f"{names[0]} and {names[1]}",
+        "summary": f"{len(names)} entities: {', '.join(names)}.",
+    }
+
+
+reports = carol.summarize_communities(summarize)
+reports.select("community", "level", "title", "summary", "size")
+```
+
+The reports come back as GraphRAG's `community_reports` table. `max_workers=` writes the reports on
+each level in that many threads at once, which matters when each one waits on a model.
+
+## Finding the nodes a question is about
+
+A question comes in as text: "How is Fred connected to Tiny Tim?" The nodes it's about, the seeds
+of what the model will be given, are found by their names or by their meaning.
+[`find_nodes()`](../reference/Graph.find_nodes.qmd) matches text in the labels, or in any text
+attribute, exactly, as part of the value (the default), or within a few typos, and ranks what it
+finds:
+
+```{python}
+carol.find_nodes("fred")
+```
+
+A model, or a simpler rule, picks the names out of the question, and the best match for each is a
+seed:
+
+```{python}
+seeds = pl.concat([carol.find_nodes(name, k=1) for name in ["Fred", "Tiny Tim"]])
+seeds
+```
+
+A question that names nothing in the graph, such as "Which spirits came to Scrooge?", is found by
+meaning instead. GraphRAG's local search embeds each entity's description with an embedding model,
+and starts from the entities whose embeddings are nearest the question's.
+[`set_node_vectors()`](../reference/Graph.set_node_vectors.qmd) gives the nodes their embeddings,
+each kept as a `Vector`, and [`vector_search()`](../reference/Graph.vector_search.qmd) finds the
+nodes nearest a vector, best first. The `embed()` here stands in for the model, counting a few
+words where a model would give a few hundred numbers that capture the meaning:
+
+```{python}
+words = ["spirit", "ghost", "family", "son", "christmas", "poor", "dead"]
+
+
+def embed(text):
+    return [text.lower().count(word) for word in words]
+
+
+nodes = carol.get_node_df()
+carol.set_node_vectors(
+    "embedding", [embed(" ".join(texts)) for texts in nodes["description"]], nodes=nodes["id"]
+)
+carol.vector_search(embed("Which spirits came to Scrooge?"), "embedding", k=3)
+```
+
+The same embeddings can find names for one entity that share no words, with
+`find_duplicate_nodes(method="vector")`, and
+[`add_knn_edges()`](../reference/Graph.add_knn_edges.qmd) joins each node to the nodes most like
+it.
+
+## Gathering the graph around the seeds
+
+[`retrieve()`](../reference/Graph.retrieve.qmd) gathers the part of the graph around the seeds, in
+one of the ways GraphRAG systems do, ranked and kept to a budget of `max_nodes=`. It returns a
+`Retrieval`, with the nodes and edges it kept, best first, and the reason each node is there. The
+drawings below show four of its methods on the same question, with the nodes and edges each keeps,
+eight nodes at most, in the accent color. They all use this function, which draws the whole graph
+the same way each time:
+
+```{python}
+def draw(found):
+    return carol.plot(
+        label_by="label",
+        seed=2,
+        width=340,
+        height=300,
+        node_size=7,
+        max_labels=8,
+        highlight=found.nodes["id"].to_list(),
+        highlight_edges=found.edges["id"].to_list(),
+    )
+```
+
+`"khop"`, the default, takes the nodes within `hops=` edges of the seeds (two by default), the
+nearest first and then the most connected, as LightRAG gathers them. `"ppr"` takes the nodes that a
+random walk from the seeds visits most, by personalized PageRank, as HippoRAG ranks them, which
+can reach past the nearest nodes to those that many paths lead to:
+
+::: {layout-ncol="2"}
+
+```{python}
+draw(carol.retrieve(seeds, method="khop", max_nodes=8))
+```
+
+```{python}
+draw(carol.retrieve(seeds, method="ppr", max_nodes=8))
+```
+
+:::
+
+`"paths"` takes a shortest path between each pair of seeds, for questions about how two things are
+connected, as this one is, and `"pcst"`, a prize-collecting Steiner tree, as G-Retriever builds
+them, joins the seeds that are near each other, which here is the same path. `"community"` takes
+the members of the seeds' finest communities, as GraphRAG's local search takes in the communities
+of the entities it found:
+
+::: {layout-ncol="2"}
+
+```{python}
+draw(carol.retrieve(seeds, method="paths", max_nodes=8))
+```
+
+```{python}
+draw(carol.retrieve(seeds, method="community", max_nodes=8))
+```
+
+:::
+
+Two seeds in different communities bring in both, as here, Fred's house and the Cratchits' dinner,
+and the budget of eight leaves one of their nine members out. The `nodes` and `edges` tables say
+what was kept and why:
+
+```{python}
+found = carol.retrieve(seeds, method="paths")
+found.nodes
+```
+
+## Writing the context for the prompt
+
+What a model is given is text. [`to_context()`](../reference/Graph.to_context.qmd) writes a graph,
+or a retrieval, in the layout GraphRAG's local search uses: a table of entities, the most
+connected first (or, for a retrieval, in the order it ranked them), and a table of the
+relationships among them, with their descriptions. The descriptions in a list are joined on one
+line:
+
+```{python}
+context = found.to_context()
+print(context)
+```
+
+The path answers the question: Fred is Scrooge's nephew, and Scrooge became a second father to Tiny
+Tim. With `max_tokens=`, the text keeps to a budget by leaving out what's ranked last, and
+`format=` gives the context as Markdown tables, as JSON, or as triples instead. The context is a
+`str`, ready for a prompt:
+
+```{python}
+question = "How is Fred connected to Tiny Tim?"
+prompt = f"Answer the question from the knowledge graph.\n\n{context}\n\nQuestion: {question}"
+context.tokens, context.truncated
+```
+
+The community method also takes the reports, as `reports=`, and its context gives the reports on
+the seeds' communities first, before their entities and relationships, as GraphRAG's local search
+gives them:
+
+```{python}
+found = carol.retrieve(seeds, method="community", reports=reports)
+print(found.to_context(max_tokens=300))
+```
+
+## Saving and updating
+
+The embeddings and the reports take a model's time to make, so they're worth keeping with the
+graph. [`save_kg()`](../reference/save_kg.qmd) saves a knowledge graph to a directory: the node and
+edge tables of [`to_parquet()`](../reference/to_parquet.qmd), with the vectors and each node's
+communities in them, a table of the communities, the reports, any other tables given in
+`tables=`, and a `manifest.json` that says what's there. [`load_kg()`](../reference/load_kg.qmd)
+reads it back, the graph with the same IDs, and its other tables by name:
+
+```{python}
+import tempfile
+from pathlib import Path
+
+saved = Path(tempfile.mkdtemp()) / "carol"
+manifest = ec.save_kg(carol, saved, reports=reports)
+print(manifest["tables"], manifest["vectors"])
+
+carol, tables = ec.load_kg(saved)
+list(tables)
+```
+
+New documents bring new entities and relationships, which the upserts add. Clustering the graph all
+over again would renumber every community and leave no report usable, so
+[`update_communities()`](../reference/Graph.update_communities.qmd) takes the communities table
+from before and clusters again only the communities the change touched. Here a part of the third
+stave the extraction missed brings in Ignorance and Want, the two children the Ghost of Christmas
+Present shows Scrooge:
+
+```{python}
+carol.upsert_nodes(
+    [
+        ("Ignorance", {"type": "Person", "description": ["A wretched, ragged boy."]}),
+        ("Want", {"type": "Person", "description": ["A wretched, ragged girl."]}),
+    ],
+    text_unit_ids=["stave-3"],
+)
+carol.upsert_edges(
+    [
+        ("Ghost of Christmas Present", "Ignorance", {"rel": "SHOWS"}),
+        ("Ghost of Christmas Present", "Want", {"rel": "SHOWS"}),
+        ("Ignorance", "Want", {"rel": "SIBLING_OF"}),
+    ],
+    text_unit_ids=["stave-3"],
+)
+carol.update_communities(tables["communities"], max_cluster_size=8, seed=1)
+print(carol.steps[-1].narration)
+```
+
+The communities clustered again get numbers never used before, and the others keep theirs, so a
+report is out of date exactly when its community's number is gone. Given the old reports as
+`reports=`, `summarize_communities()` keeps the ones that still hold and has the model write only
+the missing ones, here three of eight:
+
+```{python}
+written = []
+
+
+def counted(context):
+    written.append(context)
+    return summarize(context)
+
+
+reports = carol.summarize_communities(counted, reports=tables["reports"])
+print(len(written))
+reports.select("community", "level", "title", "size")
+```
+
+The communities table can't show a change to a node's description, or a new relationship between
+two communities: `update_communities(nodes=)` names those nodes, and their communities are
+clustered again too.
+
+## Serving the graph
+
+A knowledge graph is usually read by a framework's retrievers or an AI assistant rather than by
+hand. EdgeCase's graph stores stand in for LangChain's `Neo4jGraph`, LlamaIndex's
+`Neo4jPropertyGraphStore`, and LightRAG's `NetworkXStorage`, without a database, and
+[`make_server()`](../reference/integrations.mcp.make_server.qmd) serves a graph to an assistant's
+tools over MCP, where `python -m edgecase.integrations.mcp --kg carol` serves a directory that
+`save_kg()` wrote, with its reports. [Other libraries](other-libraries.qmd) covers each of them,
+and reading GraphRAG's own output with [`from_graphrag()`](../reference/from_graphrag.qmd).
+
+## Summary
+
+| Task | Method |
+|---|---|
+| Add extracted entities and relationships, merging the ones already there | `Graph.upsert_nodes()`, `Graph.upsert_edges()` |
+| Build a knowledge graph from extracted triples | `from_triples()` |
+| Find entities named twice | `Graph.find_duplicate_nodes()` |
+| Merge them | `Graph.merge_nodes()` |
+| Describe the graph for a text-to-Cypher prompt | `Graph.schema_text()` |
+| Run the query a model writes | `Graph.match()` |
+| Find communities at several levels of detail | `Graph.cmty_leiden_hierarchical()` |
+| Write a community as text for a report on it | `Graph.community_context()` |
+| Have a language model write a report on each community | `Graph.summarize_communities()` |
+| Find the nodes a question names | `Graph.find_nodes()` |
+| Give nodes embeddings | `Graph.set_node_vectors()` |
+| Find the nodes nearest a vector or another node | `Graph.vector_search()` |
+| Join each node to the nodes most like it | `Graph.add_knn_edges()` |
+| Gather the part of a graph around some nodes for a prompt | `Graph.retrieve()` |
+| Write a graph or a retrieval as text for a prompt | `Graph.to_context()` |
+| Put the reports on the seeds' communities in a prompt | `Graph.retrieve(method="community", reports=)` |
+| Save a knowledge graph with its communities and reports | `save_kg()` |
+| Load a saved knowledge graph | `load_kg()` |
+| Cluster again only the communities that new data touched | `Graph.update_communities()` |
+| Keep the reports that still hold, and write the missing ones | `Graph.summarize_communities(reports=)` |
