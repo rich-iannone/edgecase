@@ -194,12 +194,20 @@ def _query_arg(query: str) -> str:
     return repr(text if len(text) <= 60 else text[:57] + "...")
 
 
+# The Neo4j names of the built-in types, found without the slow checks against `numbers`' classes
+_CYPHER_TYPES = {bool: "BOOLEAN", int: "INTEGER", float: "FLOAT", str: "STRING", list: "LIST",
+                 tuple: "LIST", dict: "MAP"}
+
+
 def _cypher_type(value: Any) -> str:
     """The Neo4j name of a property value's type (as `apoc.meta.data()` reports it, which
     text-to-Cypher prompts are written for), or the Python type's name for anything else."""
     import datetime
     import numbers
 
+    kind = _CYPHER_TYPES.get(type(value))
+    if kind is not None:
+        return kind
     if isinstance(value, bool):
         return "BOOLEAN"
     if isinstance(value, numbers.Integral):
@@ -315,10 +323,18 @@ def _schema_example(entry: dict) -> str:
     return ""
 
 
+# The kinds of the built-in types, found without the slow checks against `numbers`' classes
+_KINDS = {bool: "bool", int: "int", float: "float", str: "str", list: "list", tuple: "list",
+          dict: "dict"}
+
+
 def _value_kind(value: Any) -> str:
     """The kind of an attribute value, as far as building a DataFrame column is concerned."""
     import numbers
 
+    kind = _KINDS.get(type(value))
+    if kind is not None:
+        return kind
     if isinstance(value, bool):
         return "bool"
     if isinstance(value, numbers.Integral):
@@ -794,6 +810,19 @@ def _is_count(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _int_lists(lists: list[list[int]]) -> pl.Series:
+    """`lists` as a column of lists of integers. Built from one long column of the values and
+    the row of each, as Polars makes a Series of each Python list one at a time, which takes
+    seconds for a million (an empty list is a row with a missing value, dropped)."""
+    rows = [row for row, values in enumerate(lists) for _ in range(len(values) or 1)]
+    values = [value for values in lists for value in (values or (None,))]
+    return (
+        pl.DataFrame({"row": rows, "value": values}, schema={"row": pl.Int64, "value": pl.Int64})
+        .group_by("row", maintain_order=True)
+        .agg(pl.col("value").drop_nulls())["value"]
+    )
+
+
 def _report_texts(reports: Any) -> dict[int, "_context.Report"]:
     """`reports=` as the report on each community: a table with `community` and `full_content`
     columns, and optionally `title`, as `summarize_communities()` and GraphRAG write them, or a
@@ -911,6 +940,14 @@ def _previous_communities(previous: Any) -> dict[int, tuple[int, Optional[int], 
                 f"previous= needs the columns of the table cmty_leiden_hierarchical() returns; "
                 f"it has no {column!r}"
             )
+    # Lists of integers with none missing need no check of each ID
+    integers = all(
+        isinstance(previous[column].dtype, pl.List)
+        and previous[column].dtype.inner.is_integer()
+        and previous[column].list.drop_nulls().list.len().fill_null(0).sum()
+        == previous[column].list.len().fill_null(0).sum()
+        for column in ("node_ids", "edge_ids")
+    )
     found: dict[int, tuple[int, Optional[int], set, set]] = {}
     for community, level, parent, node_ids, edge_ids in previous.select(columns).iter_rows():
         if not _is_count(community) or not _is_count(level) or not (
@@ -920,8 +957,9 @@ def _previous_communities(previous: Any) -> dict[int, tuple[int, Optional[int], 
                 f"previous=: a community, its level and its parent must be integers; got "
                 f"{community!r}, {level!r} and {parent!r}"
             )
-        ids = [*(node_ids or []), *(edge_ids or [])]
-        if not all(_is_count(i) for i in ids):
+        if not integers and not all(
+            _is_count(i) for i in [*(node_ids or []), *(edge_ids or [])]
+        ):
             raise TypeError(
                 f"previous=: the node and edge IDs of community {community} must be integers"
             )
@@ -4209,13 +4247,17 @@ class Graph:
         are close: the score is `1 - d / n`, where `d` is the edit distance (the fewest
         characters inserted, deleted or replaced to turn one into the other) and `n` the length
         of the longer, and pairs score at least `threshold=`. The comparison runs in parallel in
-        Rust, and skips the pairs whose lengths are too far apart to reach the threshold.
+        Rust, and only compares labels that share a piece long enough to rule the rest out, so
+        a million labels of one type take seconds at the default threshold (lower thresholds
+        leave more to compare).
 
         Names that look nothing alike can name one thing too: "Scrooge" and "the old miser".
         With `method="vector"`, `by=` names an attribute of vectors, such as embeddings of the
         nodes' descriptions (see `set_node_vectors()`), and two nodes are a pair when their
         vectors' cosine similarity, the score, is at least `threshold=`. Every pair is compared,
-        in parallel in Rust.
+        in parallel in Rust, so the time grows with the square of the nodes of a type: on 12
+        cores, about half a second for 10,000 vectors of 384 values and 47 seconds for 80,000.
+        200,000 take about five minutes, and a million of one type about two hours.
 
         By default only nodes of the same `type` attribute are compared, so a city called Paris
         isn't paired with a person called Paris. Nodes without a `type` are compared with each
@@ -36618,9 +36660,13 @@ class Graph:
         def tally(groups: dict, name: Optional[str], props: dict) -> None:
             group = groups.setdefault(name, {"count": 0, "properties": {}})
             group["count"] += 1
+            properties = group["properties"]
             for key, value in props.items():
                 if value is not None:
-                    group["properties"].setdefault(key, _PropertyTally(sample)).add(value)
+                    tallied = properties.get(key)
+                    if tallied is None:
+                        tallied = properties[key] = _PropertyTally(sample)
+                    tallied.add(value)
 
         # Nodes, by label, with their properties as match() reads them
         nodes: dict = {}
@@ -37755,7 +37801,8 @@ class Graph:
         edge, either way, gets none. Only nodes with a vector in `name` take part. The k-nearest
         of every node are found exactly, comparing each pair once per node in parallel in Rust,
         so the time grows with the square of the number of nodes: about a second and a half
-        for 10,000 nodes with vectors of 384 values, and two or three minutes for 100,000.
+        for 10,000 nodes with vectors of 384 values, two or three minutes for 100,000, and
+        about four hours for a million (on 12 cores).
 
         Parameters
         ----------
@@ -38645,57 +38692,76 @@ class Graph:
     # ========================================
 
     def _community_paths(self) -> dict[int, list]:
-        """The `communities` attribute of each node that has one, by node ID."""
-        paths = {}
-        for node_id in self.get_node_ids(limit=None):
-            path = (self.get_node(node_id).attributes or {}).get("communities")
-            if isinstance(path, (list, tuple)):
-                paths[node_id] = list(path)
-        return paths
+        """The `communities` attribute of each node that has one, by node ID, in ID order."""
+        return {
+            node_id: list(path)
+            for node_id, path in self._graph.node_attr_values("communities")
+            if isinstance(path, (list, tuple))
+        }
 
     @staticmethod
     def _shared_edges(paths: dict[int, list], edges: Iterable) -> dict[int, list[int]]:
         """The IDs of the `(edge ID, source, target)` edges inside each community of `paths`,
-        in order: an edge is in each community its ends share, which are the start of both
-        their paths."""
+        in the edges' order (ID order, from `_edges_in_order()`): an edge is in each community
+        its ends share, which are the start of both their paths."""
         inside: dict[int, list[int]] = {}
-        for edge_id, source, target in sorted(edges):
+        for edge_id, source, target in edges:
             for a, b in zip(paths.get(source, ()), paths.get(target, ())):
                 if a != b:
                     break
                 inside.setdefault(a, []).append(edge_id)
         return inside
 
+    def _edges_in_order(self) -> list[tuple[int, int, int]]:
+        """Every edge as `(edge ID, source, target)`, in ID order."""
+        return sorted(self._graph.edges())
+
     def _communities_table(self) -> pl.DataFrame:
         """The table `cmty_leiden_hierarchical()` returns, from the nodes' `communities` (empty
         when no node has them)."""
-        tree = self._community_tree(required=False)
-        inside = self._shared_edges(self._community_paths(), self._graph.edges())
-        rows = [
-            (community, level, parent, children, members, inside.get(community, []), len(members))
-            for community, (level, parent, members, children) in tree.items()
-        ]
-        return pl.DataFrame(rows, schema=_COMMUNITY_COLUMNS, orient="row").sort(
-            "level", "community"
+        paths = self._community_paths()
+        tree = self._community_tree(required=False, paths=paths)
+        return self._community_frame(tree, self._shared_edges(paths, self._edges_in_order()))
+
+    @staticmethod
+    def _community_frame(
+        tree: dict[int, tuple[int, Optional[int], list[int], list[int]]],
+        inside: dict[int, list[int]],
+    ) -> pl.DataFrame:
+        """The communities table of `tree` (from `_community_tree()`), with the edges `inside`
+        each (from `_shared_edges()`), sorted by level and number."""
+        order = sorted(tree, key=lambda community: (tree[community][0], community))
+        rows = [tree[community] for community in order]
+        return pl.DataFrame(
+            {
+                "community": order,
+                "level": [row[0] for row in rows],
+                "parent": [row[1] for row in rows],
+                "children": _int_lists([row[3] for row in rows]),
+                "node_ids": _int_lists([row[2] for row in rows]),
+                "edge_ids": _int_lists([inside.get(community, []) for community in order]),
+                "size": [len(row[2]) for row in rows],
+            },
+            schema=_COMMUNITY_COLUMNS,
         )
 
     def _community_tree(
-        self, required: bool = True
+        self, required: bool = True, paths: Optional[dict[int, list]] = None
     ) -> dict[int, tuple[int, Optional[int], list[int], list[int]]]:
         """Each community in the nodes' `communities` attribute (as `cmty_leiden_hierarchical()`
         and `from_graphrag()` store it), by number: its level, its parent (`None` at level 0),
         its members' IDs and its children, all in order. Without `required=`, no communities
-        give an empty dict rather than an error."""
+        give an empty dict rather than an error. `paths=` is `_community_paths()`, when it's
+        at hand."""
         level_of: dict[int, int] = {}
         parent_of: dict[int, Optional[int]] = {}
         members: dict[int, list[int]] = {}
-        for node_id in sorted(self.get_node_ids(limit=None)):
-            path = (self.get_node(node_id).attributes or {}).get("communities")
-            if not isinstance(path, (list, tuple)):
-                continue
+        if paths is None:
+            paths = self._community_paths()
+        for node_id, path in paths.items():
             parent = None
             for level, community in enumerate(path):
-                if not _is_count(community):
+                if type(community) is not int and not _is_count(community):
                     raise TypeError(
                         f"the communities of node {self._node_label(node_id)!r} must be "
                         f"integers; got {community!r}"
@@ -54654,7 +54720,8 @@ class Graph:
                 )
             named = {self._resolve_node_id(node) for node in given}
         paths = self._community_paths()
-        tree = self._community_tree(required=False)
+        tree = self._community_tree(required=False, paths=paths)
+        edges = self._edges_in_order()
         for community, (level, parent, _, _) in tree.items():
             if community not in before:
                 raise ValueError(
@@ -54677,7 +54744,7 @@ class Graph:
         # The communities of level 0 to cluster again: those with a community in them whose
         # members or edges aren't the ones in previous=, those with a node of nodes=, and those
         # with a neighbor of a new node
-        inside = self._shared_edges(paths, self._graph.edges())
+        inside = self._shared_edges(paths, edges)
         roots: set[int] = set()
         for community, (_, _, members, edge_ids) in before.items():
             now = set(tree[community][2]) if community in tree else set()
@@ -54685,11 +54752,12 @@ class Graph:
                 roots.add(root(community))
         new = {node_id for node_id in self.get_node_ids(limit=None) if node_id not in paths}
         roots.update(paths[node_id][0] for node_id in named if node_id in paths)
-        for _, source, target in self._graph.edges():
-            if source in new and target in paths:
-                roots.add(paths[target][0])
-            if target in new and source in paths:
-                roots.add(paths[source][0])
+        if new:
+            for _, source, target in edges:
+                if source in new and target in paths:
+                    roots.add(paths[target][0])
+                if target in new and source in paths:
+                    roots.add(paths[source][0])
         roots &= set(tree)
         region = sorted(new.union(*(tree[community][2] for community in roots)))
 
@@ -54713,11 +54781,7 @@ class Graph:
             local_members.setdefault(community, set()).add(node_id)
         local_edges = self._shared_edges(
             local_paths,
-            (
-                edge
-                for edge in self._graph.edges()
-                if edge[1] in local_paths and edge[2] in local_paths
-            ),
+            (edge for edge in edges if edge[1] in local_paths and edge[2] in local_paths),
         )
         # A community that's as it was, with the same nodes and edges and none of nodes=, keeps
         # its number, even at another level; the others get numbers never used before, so a
@@ -54742,11 +54806,30 @@ class Graph:
             else:
                 number[community] = fresh
                 fresh += 1
-        for node_id, path in local_paths.items():
-            path = [number[community] for community in path]
+        # The table, from its parts rather than from the whole graph again: the communities
+        # outside the region are as they were, edges and all, and the region's are the ones just
+        # found, every node of it in one
+        after = {
+            community: entry for community, entry in tree.items() if root(community) not in roots
+        }
+        inside_after = {community: inside[community] for community in after if community in inside}
+        found = set()
+        for node_id in sorted(local_paths):
+            path = [number[community] for community in local_paths[node_id]]
             self._graph.set_node_attr(node_id, "communities", path)
             self._graph.set_node_attr(node_id, "community", path[-1])
-        table = self._communities_table()
+            parent = None
+            for level, community in enumerate(path):
+                after.setdefault(community, (level, parent, [], []))[2].append(node_id)
+                found.add(community)
+                parent = community
+        for community in sorted(found):
+            parent = after[community][1]
+            if parent is not None:
+                after[parent][3].append(community)
+        for community, edge_ids in local_edges.items():
+            inside_after[number[community]] = edge_ids
+        table = self._community_frame(after, inside_after)
 
         params: dict[str, Any] = {}
         if max_cluster_size != 10:
