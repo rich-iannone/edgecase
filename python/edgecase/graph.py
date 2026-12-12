@@ -627,6 +627,45 @@ def _as_list(value: Any) -> list:
     return list(value) if isinstance(value, (list, tuple)) else [value]
 
 
+class _Collected(list):
+    """
+    The list that `"append"` or `"union"` builds while one call combines values. It grows in
+    place, and keeps a set of its hashable values to find repeats, so that an entity found in
+    thousands of chunks takes linear time rather than a copy and a search of the list each time.
+    """
+
+    __slots__ = ("hashed", "unhashable")
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hashed: set = set()
+        self.unhashable = False
+
+    def collect(self, values: list, union: bool) -> "_Collected":
+        for value in values:
+            if union:
+                try:
+                    # Unhashable values are only in the list, and could equal a hashable one
+                    if value in self.hashed or (self.unhashable and value in self):
+                        continue
+                    self.hashed.add(value)
+                except TypeError:
+                    if value in self:
+                        continue
+                    self.unhashable = True
+            self.append(value)
+        return self
+
+
+def _settled(attrs: dict) -> dict:
+    """`attrs`, changed in place so that each list `_combine_value()` built is a plain list. The
+    graph stores what it's given, and a `_Collected` it held would grow in a later call."""
+    for key, value in attrs.items():
+        if isinstance(value, _Collected):
+            attrs[key] = list(value)
+    return attrs
+
+
 def _combine_value(key: str, policy: Any, old: Any, new: Any) -> Any:
     """
     The value of attribute `key` after an upsert gives `new` where the graph has `old`.
@@ -636,14 +675,10 @@ def _combine_value(key: str, policy: Any, old: Any, new: Any) -> Any:
     list from its first value on.
     """
     if policy in ("append", "union"):
-        values = ([] if old is None else _as_list(old)) + _as_list(new)
-        if policy == "append":
-            return values
-        unique: list = []
-        for value in values:
-            if value not in unique:
-                unique.append(value)
-        return unique
+        union = policy == "union"
+        if not isinstance(old, _Collected):
+            old = _Collected().collect([] if old is None else _as_list(old), union)
+        return old.collect(_as_list(new), union)
     if old is None or policy == "replace":
         return new
     if policy == "keep":
@@ -3452,6 +3487,8 @@ class Graph:
             for key, new in attrs.items():
                 value = _combine_value(key, policy(key), current.get(key), new)
                 current[key] = changes[key] = value
+        for attrs in (*added.values(), *merged.values()):
+            _settled(attrs)
         return added, merged, labels
 
     def _apply_upsert_nodes(self, added: dict, merged: dict) -> None:
@@ -3734,6 +3771,8 @@ class Graph:
                 if k == "weight":
                     _checked_weight(value)
                 current[k] = changes[k] = value
+        for attrs in (*(stored for _, _, stored in added.values()), *merged.values()):
+            _settled(attrs)
         return new_nodes, added, merged, pairs
 
     def _apply_upsert_edges(self, new_nodes: dict, added: dict, merged: dict) -> None:
@@ -4020,7 +4059,7 @@ class Graph:
                 for k, new in attrs.items():
                     if new is not None and k not in skip:
                         current[k] = _combine_value(k, policy(k), current.get(k), new)
-            return current
+            return _settled(current)
 
         # Each survivor's new attributes, with the ones that change
         node_changes: dict[int, dict] = {}
