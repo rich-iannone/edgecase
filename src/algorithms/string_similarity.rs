@@ -1,12 +1,14 @@
 //! Near-duplicate strings by Levenshtein ratio, for `Graph.find_duplicate_nodes()`.
 //!
 //! The ratio of two strings is `1 - d / n`, with `d` their edit distance (insertions, deletions and
-//! substitutions of Unicode code points) and `n` the length of the longer. Every pair of strings
-//! in the same block is compared, but only within the band of lengths that can reach the
-//! threshold, and each edit distance stops as soon as it exceeds what the threshold allows.
+//! substitutions of Unicode code points) and `n` the length of the longer. Two strings in the same
+//! block are compared only if their lengths are close enough to reach the threshold and they
+//! share a segment (see `similar_pairs()`), and each edit distance stops as soon as it exceeds
+//! what the threshold allows.
 
 use pyo3::prelude::*;
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 
 /// The most edits two strings, the longer of length `n`, can differ by and still have a ratio of
 /// at least `threshold`. The small slack keeps `1 - 2/10` from falling below `0.8` in floating
@@ -66,39 +68,116 @@ pub fn bounded_levenshtein(a: &[char], b: &[char], max: usize) -> Option<usize> 
     (prev[m] <= max).then_some(prev[m])
 }
 
+/// The length of the longest string that one of length `len` can reach the threshold with: past
+/// it, the difference in length is more than the edits allowed (which grow more slowly).
+fn longest_partner(len: usize, threshold: f64) -> usize {
+    let mut n = len;
+    while n + 1 - len <= max_edits(n + 1, threshold) {
+        n += 1;
+    }
+    n
+}
+
+/// The start and length of each of the `parts` segments that a string of length `len` is cut
+/// into, as even as they can be, the longer ones last. Segments are empty when `parts > len`.
+fn segments(len: usize, parts: usize) -> Vec<(usize, usize)> {
+    let (size, longer) = (len / parts, len % parts);
+    let mut start = 0;
+    (0..parts)
+        .map(|i| {
+            let segment = (start, size + usize::from(i >= parts - longer));
+            start += segment.1;
+            segment
+        })
+        .collect()
+}
+
 /// The pairs of strings in the same block whose Levenshtein ratio is at least `threshold`.
 ///
 /// `blocks[i]` is the block of `strings[i]`: strings in different blocks are never compared.
 /// Returns `(i, j, ratio)` with `i < j`, sorted by `(i, j)`. Empty strings are never paired.
+///
+/// Comparing every pair grows with the square of the strings, so they're compared only when
+/// they share a segment, as in Pass-Join (Li, Deng, Wang and Feng, 2011). A string of length `m`
+/// can be allowed at most `k` edits with any string as long or longer that can reach the
+/// threshold, and it's cut into `k + 1` segments. A string within `k` edits of it leaves one of
+/// the segments as it was (an edit changes at most one), and near where it was. So each string
+/// looks up, in an index of the segments of the strings as long or shorter, the pieces of itself
+/// near where each segment would be, and compares only the strings found.
 pub fn similar_pairs(
     strings: &[String],
     blocks: &[u64],
     threshold: f64,
 ) -> Vec<(usize, usize, f64)> {
     let chars: Vec<Vec<char>> = strings.iter().map(|s| s.chars().collect()).collect();
-    let mut order: Vec<usize> = (0..chars.len()).filter(|&i| !chars[i].is_empty()).collect();
-    order.sort_by_key(|&i| (blocks[i], chars[i].len(), i));
-    let mut pairs: Vec<(usize, usize, f64)> = (0..order.len())
+    let mut cuts: FxHashMap<usize, Vec<(usize, usize)>> = FxHashMap::default();
+    for a in chars.iter().filter(|a| !a.is_empty()) {
+        cuts.entry(a.len()).or_insert_with(|| {
+            let parts = max_edits(longest_partner(a.len(), threshold), threshold) + 1;
+            let cut = segments(a.len(), parts);
+            // A segment of one letter or none is in most strings, often in many places, so
+            // strings that short for their segments (as at low thresholds) are all compared,
+            // which they're filed for under one empty segment
+            if cut[0].1 <= 1 {
+                vec![(0, 0)]
+            } else {
+                cut
+            }
+        });
+    }
+    // (block, length, segment, its text) -> the strings with that segment, in order
+    let mut index: FxHashMap<(u64, usize, usize, &[char]), Vec<usize>> = FxHashMap::default();
+    for (i, a) in chars.iter().enumerate().filter(|(_, a)| !a.is_empty()) {
+        for (s, &(start, size)) in cuts[&a.len()].iter().enumerate() {
+            index
+                .entry((blocks[i], a.len(), s, &a[start..start + size]))
+                .or_default()
+                .push(i);
+        }
+    }
+    let mut pairs: Vec<(usize, usize, f64)> = (0..chars.len())
         .into_par_iter()
-        .flat_map_iter(|p| {
-            let i = order[p];
-            let a = &chars[i];
-            let mut found = Vec::new();
-            for &j in &order[p + 1..] {
-                if blocks[j] != blocks[i] {
-                    break;
+        .filter(|&j| !chars[j].is_empty())
+        .flat_map_iter(|j| {
+            let b = &chars[j];
+            let n = b.len();
+            let max = max_edits(n, threshold);
+            let mut candidates: Vec<usize> = Vec::new();
+            // A pair of equal lengths is found from both ends, and kept once
+            let mut take = |found: &Vec<usize>, m: usize| {
+                candidates.extend(found.iter().filter(|&&i| m < n || i < j));
+            };
+            // The strings as long or shorter, by as many as the edits allowed
+            for m in n.saturating_sub(max).max(1)..=n {
+                let Some(parts) = cuts.get(&m) else { continue };
+                if parts[0].1 == 0 {
+                    if let Some(found) = index.get(&(blocks[j], m, 0, &b[..0])) {
+                        take(found, m);
+                    }
+                    continue;
                 }
-                let b = &chars[j];
-                // Lengths only grow from here, and the gap grows faster than the edits allowed.
-                let max = max_edits(b.len(), threshold);
-                if b.len() - a.len() > max {
-                    break;
-                }
-                if let Some(d) = bounded_levenshtein(a, b, max) {
-                    found.push((i.min(j), i.max(j), 1.0 - d as f64 / b.len() as f64));
+                // A segment moves by the insertions less the deletions before it. Those, with
+                // the ones after it that make up the difference in length, are within `max`
+                let gap = n - m;
+                for (s, &(start, size)) in parts.iter().enumerate() {
+                    let first = start.saturating_sub((max - gap) / 2);
+                    let last = (start + (max + gap) / 2).min(n - size);
+                    for at in first..=last {
+                        if let Some(found) = index.get(&(blocks[j], m, s, &b[at..at + size])) {
+                            take(found, m);
+                        }
+                    }
                 }
             }
-            found
+            candidates.sort_unstable();
+            candidates.dedup();
+            candidates
+                .into_iter()
+                .filter_map(|i| {
+                    let d = bounded_levenshtein(&chars[i], b, max)?;
+                    Some((i.min(j), i.max(j), 1.0 - d as f64 / n as f64))
+                })
+                .collect::<Vec<_>>()
         })
         .collect();
     pairs.sort_by(|x, y| (x.0, x.1).cmp(&(y.0, y.1)));
@@ -307,6 +386,65 @@ mod tests {
                 .iter()
                 .map(|&(i, j, _)| (i, j))
                 .collect();
+            assert_eq!(found, expected, "threshold {threshold}");
+        }
+    }
+
+    #[test]
+    fn segments_cover_the_string() {
+        assert_eq!(segments(10, 3), vec![(0, 3), (3, 3), (6, 4)]);
+        assert_eq!(segments(2, 3), vec![(0, 0), (0, 1), (1, 1)]);
+        assert_eq!(longest_partner(10, 0.8), 12);
+        assert_eq!(longest_partner(3, 0.8), 3);
+    }
+
+    #[test]
+    fn indexed_pairs_agree_with_every_pair_compared_on_random_strings() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(7);
+        // Few letters, and copies with a few edits, so that many pairs are close
+        let mut words: Vec<Vec<char>> = Vec::new();
+        for _ in 0..300 {
+            let len = rng.gen_range(0..=40);
+            words.push(
+                (0..len)
+                    .map(|_| rng.gen_range(b'a'..=b'd') as char)
+                    .collect(),
+            );
+        }
+        for _ in 0..300 {
+            let mut word = words[rng.gen_range(0..words.len())].clone();
+            for _ in 0..rng.gen_range(1..=4) {
+                let at = rng.gen_range(0..=word.len());
+                match rng.gen_range(0..3) {
+                    0 => word.insert(at, rng.gen_range(b'a'..=b'e') as char),
+                    1 if at < word.len() => {
+                        word.remove(at);
+                    }
+                    _ if at < word.len() => word[at] = rng.gen_range(b'a'..=b'e') as char,
+                    _ => {}
+                }
+            }
+            words.push(word);
+        }
+        let strings: Vec<String> = words.iter().map(|w| w.iter().collect()).collect();
+        let blocks: Vec<u64> = (0..words.len()).map(|_| rng.gen_range(0..2)).collect();
+        for threshold in [0.3, 0.5, 0.66, 0.75, 0.8, 0.85, 0.9, 1.0] {
+            let mut expected = Vec::new();
+            for i in 0..words.len() {
+                for j in i + 1..words.len() {
+                    let (a, b) = (&words[i], &words[j]);
+                    if blocks[i] != blocks[j] || a.is_empty() || b.is_empty() {
+                        continue;
+                    }
+                    let n = a.len().max(b.len());
+                    if levenshtein(a, b) <= max_edits(n, threshold) {
+                        expected.push((i, j, 1.0 - levenshtein(a, b) as f64 / n as f64));
+                    }
+                }
+            }
+            let found = similar_pairs(&strings, &blocks, threshold);
+            assert!(!expected.is_empty(), "threshold {threshold}");
             assert_eq!(found, expected, "threshold {threshold}");
         }
     }
