@@ -235,6 +235,13 @@ Community detection
   method. See also **Louvain method**, **Leiden method**, **label propagation**, **resolution**, and
   **stochastic block model**. [Learn more](communities.qmd).
 
+Community report
+: A summary a language model writes of a **community** of a **knowledge graph**, read from its
+  entities and relationships, or, for a community too large to read whole, from the reports on the
+  smaller communities in it. **GraphRAG** answers questions about a whole corpus from them.
+  Available via `summarize_communities()`, with `community_context()` writing the text a report is
+  read from. [Learn more](knowledge-graphs.qmd#communities-and-their-reports).
+
 Complement
 : The graph on the same nodes that has an edge exactly where the original has none. Available via
   `complement()`. [Learn more](transforming.qmd#derived-graphs).
@@ -469,6 +476,12 @@ Eigenvector centrality
   `eigen_centrality()`. See also **PageRank**, **Katz centrality**, and **hubs and authorities**.
   [Learn more](centrality.qmd#spectral-centrality).
 
+Embedding
+: A vector of numbers that a model gives a piece of text, or a node, so that things alike in
+  meaning have vectors near each other. **GraphRAG** embeds the description of each entity, to find
+  those nearest a question. Kept on the nodes with `set_node_vectors()` and searched with
+  `vector_search()`. [Learn more](knowledge-graphs.qmd#finding-the-nodes-a-question-is-about).
+
 Enrichment
 : A statistical test of whether a group of nodes, such as a **community** or a **disease module**,
   contains more nodes of some category than chance would produce, usually with a hypergeometric
@@ -476,6 +489,12 @@ Enrichment
   `subgraph_enrichment()` and `module_annotation_enrichment()`, which tests every community at once
   with a correction for multiple testing. [Learn
   more](network-biology.qmd#interpreting-modules-with-annotations).
+
+Entity resolution
+: Finding the nodes of a **knowledge graph** that stand for the same thing under different names,
+  such as "Scrooge" and "Ebenezer Scrooge", and merging them into one. Available via
+  `find_duplicate_nodes()` and `merge_nodes()`. [Learn
+  more](knowledge-graphs.qmd#entities-named-twice).
 
 Epidemic threshold
 : The transmission rate below which an infection dies out and above which it can reach a sizable
@@ -567,6 +586,13 @@ Graph product
   lexicographic products link the pairs by other rules. Available via `cartesian_product()`,
   `tensor_product()`, `strong_product()`, and `lexicographic_product()`. [Learn
   more](transforming.qmd#products).
+
+GraphRAG
+: **Retrieval-augmented generation** over a **knowledge graph** built from the text, rather than
+  over the text's passages alone: the question finds its entities in the graph, and the model is
+  given the part of the graph around them, or the **community reports** on it. Also the name of
+  Microsoft's system of that kind, whose tables `from_graphrag()` and `to_graphrag()` read and
+  write. Available via `retrieve()` and `to_context()`. [Learn more](knowledge-graphs.qmd).
 
 Great Tables
 : A Python package, installed together with EdgeCase, that turns a data frame into a formatted,
@@ -672,6 +698,11 @@ Katz centrality
   by a factor $\alpha$ per step. Unlike **eigenvector centrality**, it gives every node some score,
   which suits directed graphs. Available via `katz_centrality()`, with the related
   `alpha_centrality()`. [Learn more](centrality.qmd#spectral-centrality).
+
+Knowledge graph
+: A graph of what is known about a set of things, with the things, such as people, places, and
+  events, as nodes, and the relationships between them as typed edges, each with a description.
+  Often built by a language model from text. [Learn more](knowledge-graphs.qmd).
 
 Label
 : The optional, human-readable string name of a node, such as `"Ada"` or `"BRCA1"`. Labels are
@@ -1032,6 +1063,11 @@ return_dict
   results as a dictionary keyed by **node ID** instead of storing them on the graph. See **stored
   results**. [Learn more](get-started.qmd#three-ideas-that-run-through-the-library).
 
+Retrieval-augmented generation (RAG)
+: Answering a question with a language model that is given, in its prompt, what a search found
+  about the question, so that it answers from those facts rather than from memory alone. See also
+  **GraphRAG**. [Learn more](knowledge-graphs.qmd).
+
 Rewiring
 : Randomly swapping the endpoints of pairs of edges, so that the edges change but every node keeps
   its **degree**. Repeated many times, it turns a network into a sample from its degree-preserving
@@ -1309,6 +1345,12 @@ Undirected graph
   `directed=True`, and an undirected edge still records which endpoint was given as its **source**
   and which as its **target**. See also **directed graph**. [Learn
   more](graph-model.qmd#directed-and-undirected-graphs).
+
+Upsert
+: Adding records that aren't there yet and merging the others into the records already there, in
+  one operation. A **knowledge graph** built from many documents meets the same entity many times.
+  Available via `upsert_nodes()` and `upsert_edges()`. [Learn
+  more](knowledge-graphs.qmd#building-a-graph-from-extracted-text).
 
 Vertex
 : See **node**.
