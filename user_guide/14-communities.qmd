@@ -394,7 +394,7 @@ print(miserables.steps[-1].narration)
 
 A community that came out with the same members and edges keeps its number, and the others get
 new ones, so the reports GraphRAG writes on the communities that were left alone still hold (see
-[Microsoft GraphRAG](28-other-libraries.qmd#microsoft-graphrag)).
+[Knowledge graphs and GraphRAG](knowledge-graphs.qmd#saving-and-updating)).
 
 ## A fixed number of groups
 

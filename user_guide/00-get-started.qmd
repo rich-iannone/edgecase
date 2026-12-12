@@ -127,8 +127,8 @@ the first few are familiar.
   [construction methods](building-graphs.qmd), [generators](generators.qmd), and the
   [bundled datasets](datasets.qmd).
 - **Working with graphs** covers [node and edge data](node-and-edge-data.qmd),
-  [selections](selections.qmd), [traversals](traversals.qmd), and
-  [Cypher queries](cypher.qmd).
+  [selections](selections.qmd), [traversals](traversals.qmd),
+  [Cypher queries](cypher.qmd), and [knowledge graphs and GraphRAG](knowledge-graphs.qmd).
 - **Analysis** works through the algorithm families, from
   [structural properties](structure.qmd) and [paths](paths.qmd) to
   [centrality](centrality.qmd), [communities](communities.qmd), and beyond.
