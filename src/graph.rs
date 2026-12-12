@@ -383,6 +383,35 @@ impl EdgeIndex {
             preds.push(pred);
         }
     }
+
+    /// Work out the weights of the pair `source`-`target` again after one of its edges changed
+    /// weight, from its edges in the order `build()` takes them, so the sums come out the same
+    fn reweigh(&mut self, edges: &[Edge], source: u64, target: u64, directed: bool) {
+        let mut positions = self
+            .positions_by_pair
+            .get(&(source, target))
+            .cloned()
+            .unwrap_or_default();
+        let mut orientations = vec![(source, target)];
+        if !directed && source != target {
+            if let Some(reverse) = self.positions_by_pair.get(&(target, source)) {
+                positions.extend_from_slice(reverse);
+            }
+            positions.sort_unstable();
+            orientations.push((target, source));
+        }
+        let mut lowest = f64::INFINITY;
+        let mut total = 0.0;
+        for position in positions {
+            let weight = edges[position].weight.unwrap_or(1.0);
+            lowest = lowest.min(weight);
+            total += weight;
+        }
+        for pair in orientations {
+            self.weight_by_pair.insert(pair, lowest);
+            self.total_weight_by_pair.insert(pair, total);
+        }
+    }
 }
 
 // Edge-index helpers (outside #[pymethods], so they aren't exposed to Python)
@@ -1222,6 +1251,22 @@ impl Graph {
         Ok(())
     }
 
+    /// The attribute `key` of each node that has it, as `(node ID, value)` in ID order: one
+    /// call for a pass over every node, without the copy of each node that `get_node()` makes
+    pub fn node_attr_values(&self, py: Python, key: &str) -> PyResult<Vec<(u64, PyObject)>> {
+        let mut ids: Vec<u64> = self.nodes.keys().copied().collect();
+        ids.sort_unstable();
+        let mut values = Vec::new();
+        for id in ids {
+            if let Some(attrs) = &self.nodes[&id].attributes {
+                if let Some(value) = attrs.bind(py).get_item(key)? {
+                    values.push((id, value.unbind()));
+                }
+            }
+        }
+        Ok(values)
+    }
+
     /// Set or update an attribute on an edge (including weight)
     pub fn set_edge_attr(
         &mut self,
@@ -1230,31 +1275,41 @@ impl Graph {
         key: &str,
         value: PyObject,
     ) -> PyResult<()> {
-        // The weight may change; the index is rebuilt on next use
-        self.invalidate_edge_index();
-        let edge = self
-            .edges
-            .iter_mut()
-            .find(|e| e.id == edge_id)
+        // Found by the index rather than a scan of the edges, which made setting attributes on
+        // many edges of a large graph (as an upsert does) quadratic
+        let position = self
+            .edge_index()
+            .position_by_id
+            .get(&edge_id)
+            .copied()
             .ok_or_else(|| {
                 pyo3::exceptions::PyKeyError::new_err(format!(
                     "Edge with ID {} does not exist",
                     edge_id
                 ))
             })?;
+        let edge = &mut self.edges[position];
 
         // Special handling for weight
         if key == "weight" {
             // Try to extract as f64
-            if let Ok(weight_val) = value.extract::<f64>(py) {
+            let weight = if let Ok(weight_val) = value.extract::<f64>(py) {
                 check_edge_weight(Some(weight_val))?;
-                edge.weight = Some(weight_val);
+                Some(weight_val)
             } else if value.is_none(py) {
-                edge.weight = None;
+                None
             } else {
                 return Err(pyo3::exceptions::PyTypeError::new_err(
                     "Weight must be a float or None",
                 ));
+            };
+            if edge.weight != weight {
+                edge.weight = weight;
+                let (source, target) = (edge.source, edge.target);
+                // The index stays, with the weights of the edge's pair worked out again
+                if let Some(index) = self.edge_index.get_mut() {
+                    index.reweigh(&self.edges, source, target, self.directed);
+                }
             }
         } else {
             // Handle regular attributes
