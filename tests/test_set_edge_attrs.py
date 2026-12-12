@@ -411,3 +411,57 @@ class TestSetEdgeAttrsSourceTargetFilters:
         G_.add_edge("C", "A")
         G_.set_edge_attrs("w", 1, sources=["A"])
         assert len(G_.get_edge_attrs("w")) == 2
+
+
+class TestSetEdgeAttrsWeightsAfterIndexing:
+    """Weights changed after a search has indexed the edges count as a new graph's would."""
+
+    # Parallel edges, and pairs stored both ways round, so an undirected pair has several edges
+    EDGES = [("A", "B"), ("B", "A"), ("A", "B"), ("B", "C"), ("C", "D"), ("D", "C"), ("A", "D"),
+             ("D", "E"), ("E", "F"), ("C", "F"), ("F", "C")]
+
+    def build(self, directed, weights):
+        G_ = ec.Graph(directed=directed, weighted=True)
+        for label in "ABCDEF":
+            G_.add_node(label=label)
+        for (u, v), w in zip(self.EDGES, weights):
+            G_.add_edge(u, v, weight=w)
+        return G_
+
+    @pytest.mark.parametrize("directed", [False, True])
+    def test_shortest_paths_match_a_new_graph(self, directed):
+        """The cheapest edge of each pair is worked out again when one of its edges changes."""
+        import random
+
+        rng = random.Random(3)
+        weights = [float(rng.randint(1, 9)) for _ in self.EDGES]
+        G_ = self.build(directed, weights)
+        for _ in range(30):
+            G_.all_pairs_shortest_path_length()
+            edge = rng.randrange(len(self.EDGES))
+            weights[edge] = None if rng.random() < 0.2 else float(rng.randint(1, 9))
+            G_.set_edge_attrs("weight", {G_.get_edge_ids()[edge]: weights[edge]})
+            fresh = self.build(directed, weights)
+            assert G_.all_pairs_shortest_path_length() == fresh.all_pairs_shortest_path_length()
+
+    def test_total_weight_of_parallel_edges_follows_a_change(self):
+        """Label votes use the sum of a pair's weights, which follows a changed edge."""
+        G_ = ec.Graph(weighted=True)
+        for label in "ABC":
+            G_.add_node(label=label)
+        G_.add_edge("C", "A", weight=1.0)
+        G_.add_edge("A", "C", weight=1.0)
+        G_.add_edge("C", "B", weight=3.0)
+        a, b, c = (G_.get_id_from_label(x) for x in "ABC")
+        assert G_.label_propagation({a: 0, b: 1}, return_dict=True)[c] == 1
+        G_.set_edge_attrs("weight", {G_.get_edge_ids()[1]: 5.0})
+        assert G_.label_propagation({a: 0, b: 1}, return_dict=True)[c] == 0
+
+    def test_other_attributes_and_missing_edges(self):
+        """Other attributes leave the weights be, and an edge that isn't there is an error."""
+        G_ = self.build(False, [2.0] * len(self.EDGES))
+        before = G_.all_pairs_shortest_path_length()
+        G_.set_edge_attrs("color", "red")
+        assert G_.all_pairs_shortest_path_length() == before
+        with pytest.raises(KeyError, match="Edge with ID 999 does not exist"):
+            G_._graph.set_edge_attr(999, "weight", 1.0)
