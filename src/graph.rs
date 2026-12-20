@@ -1103,6 +1103,156 @@ impl Graph {
         }
     }
 
+    /// Build a graph in one call from parallel arrays of edge endpoints.
+    ///
+    /// This is the bulk constructor for converters (such as the NetworkX backend): one call
+    /// instead of one `add_node()`/`add_edge()` call per element. The nodes are unlabeled and get
+    /// the IDs `1..=num_nodes`; entry `i` is an edge from `sources[i]` to `targets[i]` with
+    /// weight `weights[i]` (`None` for no weight), and edges get the IDs `1, 2, ...` in the order
+    /// they are kept. Each node's neighbors (`neighbors()`) are listed in entry order. With
+    /// `require_weights=True` a `None` weight is an error.
+    ///
+    /// With `symmetric=True` (undirected graphs only) the arrays list every edge in both
+    /// orientations, the way an adjacency structure does (a self-loop once): only the entries
+    /// with `source <= target` become edges, but every entry adds its target to its source's
+    /// neighbors, so each node keeps the neighbor order of the adjacency structure. The listing
+    /// must really be symmetric (only unequal numbers of `source < target` and `source >
+    /// target` entries are detected); otherwise edges and neighbor lists disagree.
+    #[staticmethod]
+    #[pyo3(signature = (num_nodes, sources, targets, weights=None, directed=false, symmetric=false,
+                        require_weights=false))]
+    fn from_edge_arrays(
+        num_nodes: u64,
+        sources: Vec<u64>,
+        targets: Vec<u64>,
+        weights: Option<Vec<Option<f64>>>,
+        directed: bool,
+        symmetric: bool,
+        require_weights: bool,
+    ) -> PyResult<Self> {
+        use pyo3::exceptions::{PyMemoryError, PyValueError};
+
+        if sources.len() != targets.len() {
+            return Err(PyValueError::new_err(
+                "sources and targets must have the same length",
+            ));
+        }
+        if let Some(ref weights) = weights {
+            if weights.len() != sources.len() {
+                return Err(PyValueError::new_err(
+                    "weights must have the same length as sources",
+                ));
+            }
+            for &weight in weights {
+                if require_weights && weight.is_none() {
+                    return Err(PyValueError::new_err("Edge weight must not be None"));
+                }
+                check_edge_weight(weight)?;
+            }
+        }
+        if directed && symmetric {
+            return Err(PyValueError::new_err(
+                "symmetric=True is only valid for undirected graphs",
+            ));
+        }
+        // Every node is allocated up front, so refuse absurd counts before allocating
+        if num_nodes > u32::MAX as u64 {
+            return Err(PyValueError::new_err(format!(
+                "num_nodes must be at most {}, got {}",
+                u32::MAX,
+                num_nodes
+            )));
+        }
+        if let Some((&source, &target)) = sources
+            .iter()
+            .zip(targets.iter())
+            .find(|(&s, &t)| s == 0 || s > num_nodes || t == 0 || t > num_nodes)
+        {
+            return Err(PyValueError::new_err(format!(
+                "Edge ({}, {}) refers to a node outside 1..={}",
+                source, target, num_nodes
+            )));
+        }
+        // A cheap check that a symmetric listing has both orientations of each edge (it does
+        // not catch every mismatch: the input must really be symmetric)
+        if symmetric {
+            let forward = sources.iter().zip(&targets).filter(|(s, t)| s < t).count();
+            let backward = sources.iter().zip(&targets).filter(|(s, t)| s > t).count();
+            if forward != backward {
+                return Err(PyValueError::new_err(
+                    "symmetric=True needs every edge listed in both orientations",
+                ));
+            }
+        }
+
+        let n = num_nodes as usize;
+        let capacity = if symmetric {
+            sources.len() / 2 + 1
+        } else {
+            sources.len()
+        };
+        let mut graph = Graph::new(directed, weights.is_some());
+        let out_of_memory = |_| PyMemoryError::new_err("not enough memory for the graph");
+        graph.nodes.try_reserve(n).map_err(out_of_memory)?;
+        graph.adjacency_list.try_reserve(n).map_err(out_of_memory)?;
+        graph
+            .node_creation_order
+            .try_reserve(n)
+            .map_err(out_of_memory)?;
+        graph.edges.try_reserve(capacity).map_err(out_of_memory)?;
+        graph
+            .edge_creation_order
+            .try_reserve(capacity)
+            .map_err(out_of_memory)?;
+
+        // Neighbor lists, indexed by node ID
+        let mut adjacency: Vec<Vec<u64>> = Vec::new();
+        adjacency.try_reserve_exact(n + 1).map_err(out_of_memory)?;
+        adjacency.resize_with(n + 1, Vec::new);
+        let mut edge_id = 1;
+        for (i, (&source, &target)) in sources.iter().zip(targets.iter()).enumerate() {
+            adjacency[source as usize].push(target);
+            if symmetric {
+                // The other orientation is its own entry; an undirected self-loop is listed
+                // twice among a node's neighbors, as `add_edge()` lists it
+                if source == target {
+                    adjacency[source as usize].push(source);
+                }
+                if source > target {
+                    continue;
+                }
+            } else if !directed {
+                adjacency[target as usize].push(source);
+            }
+            let weight = weights.as_ref().and_then(|w| w[i]);
+            graph.edges.push(Edge {
+                id: edge_id,
+                source,
+                target,
+                weight,
+                attributes: None,
+            });
+            graph.edge_creation_order.push(edge_id);
+            edge_id += 1;
+        }
+        graph.next_edge_id = edge_id;
+
+        for (id, neighbors) in (1..=num_nodes).zip(adjacency.into_iter().skip(1)) {
+            graph.nodes.insert(
+                id,
+                Node {
+                    id,
+                    label: None,
+                    attributes: None,
+                },
+            );
+            graph.adjacency_list.insert(id, neighbors);
+            graph.node_creation_order.push(id);
+        }
+        graph.next_node_id = num_nodes + 1;
+        Ok(graph)
+    }
+
     /// Add a node to the graph
     fn add_node(&mut self, node: Node) -> PyResult<u64> {
         // IDs and labels are unique: check both before changing anything (an existing ID used to
@@ -6061,101 +6211,75 @@ impl Graph {
     /// k-core is maximal subgraph where all nodes have degree >= k
     /// Coreness is the highest k for which a node belongs to the k-core
     ///
-    /// A directed graph's degree is the out-degree, as `k_core()` has it, so taking a node away
-    /// lowers the degrees of its predecessors. (It lowered its successors', which put the hub
-    /// of an out-star in the k-core of its out-degree, which `k_core()` found empty.)
+    /// A node's degree counts every edge end at it: parallel edges count separately, a
+    /// self-loop counts twice, and on a directed graph in- and out-edges both count (the
+    /// convention of NetworkX's `core_number` and igraph's `coreness(mode="all")`).
     ///
-    /// Batagelj and Zaversnik's O(m) peeling: the nodes sorted into buckets by degree, taken
-    /// from the lowest, each one's neighbors moved down a bucket while they are above it.
-    /// Taking every node of the least degree in a pass over all those left made a path of n
-    /// nodes take n/2 passes, O(n²)
+    /// Batagelj and Zaversnik's bin-sort algorithm, O(n + m). (This used to peel the
+    /// minimum-degree nodes one round at a time, scanning every remaining node per round,
+    /// O(n^2) on a long path; on directed graphs it counted only out-edges but lowered the
+    /// degrees of successors, so its results matched no definition.)
     #[inline]
     pub fn get_coreness(&self) -> FxHashMap<u64, usize> {
-        // Per-node tables by slot (the node ID itself, when the IDs are compact, so the nodes
-        // are peeled in ID order, near their neighbors in memory); a slot that isn't a node's
-        // has degree 0 and no neighbors, so it changes nothing
-        let slots = NodeSlots::new(self);
-        let n = slots.len;
-        let pos = |id: u64| slots.slot(id) as u32;
-        // Passes over the adjacency lists themselves, rather than a lookup in them per node
-        let mut degree = vec![0u32; n];
-        for (&id, neighbors) in &self.adjacency_list {
-            degree[pos(id) as usize] = neighbors.len() as u32;
+        let ids = self.sorted_node_ids();
+        let n = ids.len();
+        let position: FxHashMap<u64, usize> =
+            ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+        // Every edge end, as neighbor lists over positions
+        let mut neighbors: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for edge in &self.edges {
+            let (Some(&s), Some(&t)) = (position.get(&edge.source), position.get(&edge.target))
+            else {
+                continue;
+            };
+            neighbors[s].push(t);
+            neighbors[t].push(s);
         }
-        // The nodes whose degree drops when each node is removed, by slot, in
-        // `lowered[reach[u]..reach[u + 1]]`: its neighbors, or on a directed graph the sources
-        // of the edges into it
-        let mut reach = vec![0usize; n + 1];
-        let lowered: Vec<u32> = if self.directed {
-            for edge in &self.edges {
-                reach[pos(edge.target) as usize + 1] += 1;
-            }
-            for i in 0..n {
-                reach[i + 1] += reach[i];
-            }
-            let mut fill = reach[..n].to_vec();
-            let mut lowered = vec![0u32; reach[n]];
-            for edge in &self.edges {
-                let t = pos(edge.target) as usize;
-                lowered[fill[t]] = pos(edge.source);
-                fill[t] += 1;
-            }
-            lowered
-        } else {
-            for i in 0..n {
-                reach[i + 1] = reach[i] + degree[i] as usize;
-            }
-            let mut lowered = vec![0u32; reach[n]];
-            for (&id, neighbors) in &self.adjacency_list {
-                let at = reach[pos(id) as usize];
-                for (slot, &nb) in lowered[at..at + neighbors.len()].iter_mut().zip(neighbors) {
-                    *slot = pos(nb);
-                }
-            }
-            lowered
-        };
-        let most = degree.iter().copied().max().unwrap_or(0) as usize;
+        let mut degree: Vec<usize> = neighbors.iter().map(|list| list.len()).collect();
 
-        // `start[d]` is where the nodes of degree d begin in `order`, and `at[v]` is v's place
-        let mut start = vec![0u32; most + 2];
+        // Nodes sorted by degree (bin sort): `bin_start[d]` is where degree d starts in `order`
+        let max_degree = degree.iter().copied().max().unwrap_or(0);
+        let mut bin_start = vec![0usize; max_degree + 2];
         for &d in &degree {
-            start[d as usize + 1] += 1;
+            bin_start[d + 1] += 1;
         }
-        for d in 0..=most {
-            start[d + 1] += start[d];
+        for d in 0..=max_degree {
+            bin_start[d + 1] += bin_start[d];
         }
-        let mut at = vec![0u32; n];
-        let mut order = vec![0u32; n];
-        let mut next = start.clone();
+        let mut fill = bin_start.clone();
+        let mut order = vec![0usize; n];
+        let mut place = vec![0usize; n];
         for v in 0..n {
-            let d = degree[v] as usize;
-            at[v] = next[d];
-            order[at[v] as usize] = v as u32;
-            next[d] += 1;
+            place[v] = fill[degree[v]];
+            order[place[v]] = v;
+            fill[degree[v]] += 1;
         }
 
+        // Peel in degree order; a neighbor with a higher degree loses one and moves to the
+        // front of its bin, which keeps `order` sorted
         for i in 0..n {
-            let u = order[i] as usize;
-            let du = degree[u];
-            for &v in &lowered[reach[u]..reach[u + 1]] {
-                let v = v as usize;
-                let d = degree[v];
-                if d > du {
-                    // v swaps with the first node of its bucket, which then begins one later
-                    let first = start[d as usize];
-                    let w = order[first as usize] as usize;
-                    order.swap(at[v] as usize, first as usize);
-                    at[w] = at[v];
-                    at[v] = first;
-                    start[d as usize] += 1;
-                    degree[v] = d - 1;
+            let v = order[i];
+            for k in 0..neighbors[v].len() {
+                let u = neighbors[v][k];
+                if degree[u] > degree[v] {
+                    let du = degree[u];
+                    let pu = place[u];
+                    let pw = bin_start[du];
+                    let w = order[pw];
+                    if u != w {
+                        place[u] = pw;
+                        place[w] = pu;
+                        order[pu] = w;
+                        order[pw] = u;
+                    }
+                    bin_start[du] += 1;
+                    degree[u] -= 1;
                 }
             }
         }
-
-        self.nodes
-            .keys()
-            .map(|&id| (id, degree[slots.slot(id)] as usize))
+        ids.iter()
+            .enumerate()
+            .map(|(i, &id)| (id, degree[i]))
             .collect()
     }
 

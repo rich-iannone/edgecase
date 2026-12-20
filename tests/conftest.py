@@ -1,7 +1,12 @@
 import pytest
 from edgecase import Graph, Node, Edge
+from edgecase.nx_backend.versions import UNSUPPORTED
 import polars as pl
 import random
+
+# Under a NetworkX older than the backend runs for (all there is for Python 3.10), its tests
+# have nothing to test, and some of them use functions that NetworkX didn't have yet
+collect_ignore_glob = ["test_nx_backend_*.py"] if UNSUPPORTED else []
 
 
 @pytest.fixture

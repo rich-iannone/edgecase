@@ -494,25 +494,26 @@ class TestCoreness:
     @pytest.mark.parametrize("directed", [False, True])
     @pytest.mark.parametrize("seed", range(10))
     def test_each_node_is_in_the_k_core_of_its_coreness(self, directed, seed):
-        """A node's coreness is the largest k of a `k_core()` that it is in, which on a directed
-        graph counts out-degrees."""
+        """A node's coreness is the largest k of a `k_core()` that it is in, both counting a
+        directed graph's in- and out-edges."""
         G = nx.gnp_random_graph(30, 0.15, seed=seed, directed=directed)
         g = ec.Graph.from_edges(list(G.edges), directed=directed)
         coreness = g.coreness(return_dict=True)
         for k in range(max(coreness.values()) + 2):
             assert set(g.k_core(k).get_node_ids()) == {v for v, c in coreness.items() if c >= k}
 
-    def test_matches_networkx(self):
-        G = nx.gnp_random_graph(60, 0.1, seed=3)
-        g = ec.Graph.from_edges(list(G.edges))
+    @pytest.mark.parametrize("directed", [False, True])
+    def test_matches_networkx(self, directed):
+        G = nx.gnp_random_graph(60, 0.1, seed=3, directed=directed)
+        g = ec.Graph.from_edges(list(G.edges), directed=directed)
         got = {int(g.get_label_from_id(v)): c for v, c in g.coreness(return_dict=True).items()}
         assert got == {v: c for v, c in nx.core_number(G).items() if G.degree(v)}
 
     def test_directed_out_star(self):
-        """Removing a leaf, with no edges out, lowers no other node's degree, so the hub, whose
-        out-degree is the leaves', is left with none once they go."""
+        """A directed graph's degrees count in- and out-edges, so an out-star's cores are a
+        star's: the hub, like each leaf, has coreness 1."""
         g = ec.Graph.from_edges([(0, i) for i in range(1, 6)], directed=True)
-        assert set(g.coreness(return_dict=True).values()) == {0}
+        assert set(g.coreness(return_dict=True).values()) == {1}
 
     def test_a_long_path(self):
         """The peeling takes time linear in the edges (it used to take quadratic)."""
