@@ -125,8 +125,11 @@ reference:
         - Graph.add_edges
         - Graph.add_edge_by_id
         - Graph.add_edges_by_id
+        - Graph.add_edges_from_df
         - Graph.upsert_nodes
         - Graph.upsert_edges
+        - Graph.set_edge_key
+        - Graph.get_edge_key
         - Graph.merge_nodes
         - Graph.find_duplicate_nodes
         - Graph.from_edges
@@ -350,6 +353,7 @@ reference:
       desc: Temporal graphs, whose edges have times, seen through time with the Graph.time accessor, which gives views of windows of time, metrics over a sequence of windows, and journeys that respect time
       contents:
         - Graph.set_time
+        - Graph.from_events
         - Graph.time
         - name: temporal.TimeAccessor
           members: true
