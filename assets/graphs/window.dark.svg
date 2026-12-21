@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" width="760" height="220" role="img" xml:space="preserve">
+<title>Window of time</title>
+<rect width="760" height="220" fill="#0d1117"/>
+<line x1="362.0" y1="98.0" x2="390.0" y2="98.0" stroke="#e6edf3" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<polygon points="398.0,98.0 389.0,102.5 389.0,93.5" fill="#e6edf3" fill-opacity="1.0"/>
+<path d="M 75.60 98.00 L 85.21 98.00 L 94.82 98.00 L 104.43 98.00 L 114.04 98.00 L 123.65 98.00 L 133.26 98.00 L 142.87 98.00 L 152.48 98.00 L 162.09 98.00 L 165.05 98.00" fill="none" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="171.70,98.00 162.20,101.50 162.20,94.50" fill="#e6edf3" fill-opacity="1"/>
+<rect x="103.88" y="90.00" width="39.55" height="16" rx="3" fill="#0d1117"/>
+<text x="123.65" y="98.00" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#e6edf3" fill-opacity="1">Jan 2</text>
+<path d="M 203.51 90.84 L 212.03 86.58 L 220.56 82.32 L 229.08 78.06 L 237.61 73.80 L 246.13 69.54 L 254.65 65.27 L 263.18 61.01 L 271.70 56.75 L 280.22 52.49 L 282.80 51.20" fill="none" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="288.75,48.23 281.82,55.61 278.69,49.34" fill="#e6edf3" fill-opacity="1"/>
+<rect x="226.35" y="61.54" width="39.55" height="16" rx="3" fill="#0d1117"/>
+<text x="246.13" y="69.54" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#e6edf3" fill-opacity="1">Jan 1</text>
+<path d="M 203.51 105.16 L 212.03 109.42 L 220.56 113.68 L 229.08 117.94 L 237.61 122.20 L 246.13 126.46 L 254.65 130.73 L 263.18 134.99 L 271.70 139.25 L 280.22 143.51 L 282.80 144.80" fill="none" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="288.75,147.77 278.69,146.66 281.82,140.39" fill="#e6edf3" fill-opacity="1"/>
+<rect x="226.35" y="118.46" width="39.55" height="16" rx="3" fill="#0d1117"/>
+<text x="246.13" y="126.46" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#e6edf3" fill-opacity="1">Jan 3</text>
+<path d="M 304.40 56.40 L 304.40 64.57 L 304.40 72.74 L 304.40 80.91 L 304.40 89.08 L 304.40 97.25 L 304.40 105.42 L 304.40 113.59 L 304.40 121.76 L 304.40 129.93 L 304.40 131.45" fill="none" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="304.40,138.10 300.90,128.60 307.90,128.60" fill="#e6edf3" fill-opacity="1"/>
+<rect x="284.62" y="89.25" width="39.55" height="16" rx="3" fill="#0d1117"/>
+<text x="304.40" y="97.25" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#e6edf3" fill-opacity="1">Jan 4</text>
+<path d="M 471.60 98.00 L 481.21 98.00 L 490.82 98.00 L 500.43 98.00 L 510.04 98.00 L 519.65 98.00 L 529.26 98.00 L 538.87 98.00 L 548.48 98.00 L 558.09 98.00 L 560.53 98.00" fill="none" stroke="#f97316" stroke-opacity="1" stroke-width="2.25" stroke-linecap="round"/>
+<polygon points="567.70,98.00 557.45,101.88 557.45,94.12" fill="#f97316" fill-opacity="1"/>
+<rect x="499.88" y="90.00" width="39.55" height="16" rx="3" fill="#0d1117"/>
+<text x="519.65" y="98.00" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#f97316" fill-opacity="1">Jan 2</text>
+<path d="M 599.51 90.84 L 608.03 86.58 L 616.56 82.32 L 625.08 78.06 L 633.61 73.80 L 642.13 69.54 L 650.65 65.27 L 659.18 61.01 L 667.70 56.75 L 676.22 52.49 L 678.80 51.20" fill="none" stroke="#e6edf3" stroke-opacity="0.35" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="4 3"/>
+<polygon points="684.75,48.23 677.82,55.61 674.69,49.34" fill="#e6edf3" fill-opacity="0.35"/>
+<path d="M 599.51 105.16 L 608.03 109.42 L 616.56 113.68 L 625.08 117.94 L 633.61 122.20 L 642.13 126.46 L 650.65 130.73 L 659.18 134.99 L 667.70 139.25 L 676.22 143.51 L 678.33 144.57" fill="none" stroke="#f97316" stroke-opacity="1" stroke-width="2.25" stroke-linecap="round"/>
+<polygon points="684.75,147.77 673.85,146.66 677.31,139.72" fill="#f97316" fill-opacity="1"/>
+<rect x="622.35" y="118.46" width="39.55" height="16" rx="3" fill="#0d1117"/>
+<text x="642.13" y="126.46" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#f97316" fill-opacity="1">Jan 3</text>
+<path d="M 700.40 56.40 L 700.40 64.57 L 700.40 72.74 L 700.40 80.91 L 700.40 89.08 L 700.40 97.25 L 700.40 105.42 L 700.40 113.59 L 700.40 121.76 L 700.40 129.93 L 700.40 131.45" fill="none" stroke="#e6edf3" stroke-opacity="0.35" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="4 3"/>
+<polygon points="700.40,138.10 696.90,128.60 703.90,128.60" fill="#e6edf3" fill-opacity="0.35"/>
+<circle cx="59.6" cy="98.0" r="16" fill="#0d1117" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5"/>
+<text x="59.6" y="98.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e6edf3" fill-opacity="1">A</text>
+<circle cx="189.2" cy="98.0" r="16" fill="#0d1117" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5"/>
+<text x="189.2" y="98.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e6edf3" fill-opacity="1">B</text>
+<circle cx="304.4" cy="40.4" r="16" fill="#0d1117" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5"/>
+<text x="304.4" y="40.4" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e6edf3" fill-opacity="1">C</text>
+<circle cx="304.4" cy="155.6" r="16" fill="#0d1117" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5"/>
+<text x="304.4" y="155.6" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e6edf3" fill-opacity="1">D</text>
+<circle cx="455.6" cy="98.0" r="16" fill="#2e1f17" stroke="#f97316" stroke-opacity="1" stroke-width="2.25"/>
+<text x="455.6" y="98.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#f97316" fill-opacity="1">A</text>
+<circle cx="585.2" cy="98.0" r="16" fill="#2e1f17" stroke="#f97316" stroke-opacity="1" stroke-width="2.25"/>
+<text x="585.2" y="98.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#f97316" fill-opacity="1">B</text>
+<circle cx="700.4" cy="40.4" r="16" fill="#0d1117" stroke="#e6edf3" stroke-opacity="0.35" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text x="700.4" y="40.4" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e6edf3" fill-opacity="0.5">C</text>
+<circle cx="700.4" cy="155.6" r="16" fill="#2e1f17" stroke="#f97316" stroke-opacity="1" stroke-width="2.25"/>
+<text x="700.4" y="155.6" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#f97316" fill-opacity="1">D</text>
+<text x="182.0" y="206.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#e6edf3" fill-opacity="0.72">g</text>
+<text x="578.0" y="206.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#e6edf3" fill-opacity="0.72">g.time.window(&quot;2024-01-02&quot;, &quot;2024-01-04&quot;)</text>
+</svg>
