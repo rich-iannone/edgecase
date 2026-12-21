@@ -1,5 +1,7 @@
 from typing import Optional
 
+from edgecase._arguments import check_module
+
 # Sequential color schemes (single-hue, multi-hue)
 # Good for continuous data, ordered data
 SEQUENTIAL_PALETTES = {
@@ -728,3 +730,6 @@ def list_palettes(category: Optional[str] = None) -> list[str]:
     raise ValueError(
         f"Unknown category '{category}'. Available categories: {', '.join(PALETTE_CATEGORIES.keys())}"
     )
+
+
+check_module(__name__)
