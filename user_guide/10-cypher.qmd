@@ -665,6 +665,29 @@ launches.match(
 
 `sum()` and `avg()` work on durations as well as on numbers.
 
+A graph whose time is ordinal, named stages in an order given to `set_time(order=...)`, compares
+those stages in that order rather than alphabetically, in `WHERE`, `ORDER BY`, `min()`, and `max()`
+alike, and returns them as a Polars `Enum` column of the stages:
+
+```{python}
+import polars as pl
+
+moults = ec.Graph(
+    edges_df=pl.DataFrame(
+        {"from": ["a", "b", "a"], "to": ["b", "c", "c"], "stage": ["larva", "pupa", "egg"]}
+    ),
+    directed=True,
+)
+moults.set_time("stage", order=["egg", "larva", "pupa", "adult"])
+moults.match(
+    "MATCH (x)-[r]->(y) WHERE r.stage > 'egg' "
+    "RETURN x.name AS source, y.name AS target, r.stage AS stage ORDER BY stage"
+)
+```
+
+A string that names none of the stages, such as `'pupae'`, is never equal to one and has no
+order beside them, so it warns with a `CypherTypeWarning` that suggests the closest stage.
+
 ### Aggregation
 
 The aggregating functions `count()`, `collect()`, `sum()`, `avg()`, `min()`, `max()`, `stDev()`,
