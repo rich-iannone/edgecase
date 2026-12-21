@@ -21,8 +21,10 @@ import datetime as dt
 import heapq
 import math
 import numbers
+import os
 import re
 import warnings
+import zoneinfo
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
@@ -208,70 +210,7 @@ class _Times:
 
     def bound(self, value, name: str):
         """A window bound or a journey's `start=`/`deadline=`, as a value of the graph's kind."""
-        if value is None:
-            return None
-        kind = self.kind
-        if kind == "ordinal":
-            if not isinstance(value, str):
-                raise TypeError(
-                    f"{name}= must be a stage's label, since the graph's times are stages, not "
-                    f"{type(value).__name__}"
-                )
-            try:
-                return self.order.index(value)
-            except ValueError:
-                raise ValueError(f"{name}={value!r} isn't one of the stages") from None
-        if kind == "datetime":
-            given = value
-            if isinstance(value, str):
-                value = _parse_datetime(value, name)
-            elif isinstance(value, dt.datetime):
-                pass
-            elif isinstance(value, dt.date):
-                value = dt.datetime(value.year, value.month, value.day)
-            else:
-                raise TypeError(
-                    f"{name}= must be a datetime, a date or a string, since the graph's times "
-                    f"are datetimes, not {type(value).__name__}"
-                )
-            if self.aware and not _aware(value):
-                if isinstance(given, dt.datetime):
-                    raise ValueError(f"{name}={given!r} has no time zone, but the graph's times do")
-                value = value.replace(tzinfo=self.tzinfo)
-            elif not self.aware and _aware(value):
-                raise ValueError(f"{name}= has a time zone, but the graph's times don't")
-            return value
-        if kind == "date":
-            if isinstance(value, dt.datetime):
-                raise TypeError(f"{name}= is a datetime, but the graph's times are dates")
-            if isinstance(value, str):
-                try:
-                    return dt.date.fromisoformat(value)
-                except ValueError:
-                    raise ValueError(f"{name}={value!r} isn't a date") from None
-            if not isinstance(value, dt.date):
-                raise TypeError(
-                    f"{name}= must be a date or a string, since the graph's times are dates, "
-                    f"not {type(value).__name__}"
-                )
-            return value
-        if kind == "duration":
-            if isinstance(value, str):
-                return _fixed_length(value, name)
-            if not isinstance(value, dt.timedelta):
-                raise TypeError(
-                    f"{name}= must be a timedelta or a duration string, since the graph's times "
-                    f"are durations, not {type(value).__name__}"
-                )
-            return value
-        if isinstance(value, bool) or not isinstance(value, numbers.Real):
-            raise TypeError(
-                f"{name}= must be a number, since the graph's times are numbers, not "
-                f"{type(value).__name__}"
-            )
-        if isinstance(value, float) and math.isnan(value):
-            raise ValueError(f"{name}= is NaN")
-        return value
+        return _bound(value, name, self.kind, self.order, self.tzinfo)
 
     def wait(self, value, name: str):
         """A length of time that a journey waits (`min_wait=`, `max_wait=`): not negative."""
@@ -297,6 +236,74 @@ class _Times:
         if value < dt.timedelta(0):
             raise ValueError(f"{name}= can't be negative")
         return value
+
+
+def _bound(value, name: str, kind: Optional[str], order=None, tzinfo=None):
+    """A window bound or a journey's `start=`/`deadline=`, as a value of the kind of times
+    `kind` (with the stages `order`, and for datetimes, the time zone `tzinfo` or `None`)."""
+    if value is None:
+        return None
+    if kind == "ordinal":
+        if not isinstance(value, str):
+            raise TypeError(
+                f"{name}= must be a stage's label, since the graph's times are stages, not "
+                f"{type(value).__name__}"
+            )
+        try:
+            return order.index(value)
+        except ValueError:
+            raise ValueError(f"{name}={value!r} isn't one of the stages") from None
+    if kind == "datetime":
+        given = value
+        if isinstance(value, str):
+            value = _parse_datetime(value, name)
+        elif isinstance(value, dt.datetime):
+            pass
+        elif isinstance(value, dt.date):
+            value = dt.datetime(value.year, value.month, value.day)
+        else:
+            raise TypeError(
+                f"{name}= must be a datetime, a date or a string, since the graph's times "
+                f"are datetimes, not {type(value).__name__}"
+            )
+        if tzinfo is not None and not _aware(value):
+            if isinstance(given, dt.datetime):
+                raise ValueError(f"{name}={given!r} has no time zone, but the graph's times do")
+            value = value.replace(tzinfo=tzinfo)
+        elif tzinfo is None and _aware(value):
+            raise ValueError(f"{name}= has a time zone, but the graph's times don't")
+        return value
+    if kind == "date":
+        if isinstance(value, dt.datetime):
+            raise TypeError(f"{name}= is a datetime, but the graph's times are dates")
+        if isinstance(value, str):
+            try:
+                return dt.date.fromisoformat(value)
+            except ValueError:
+                raise ValueError(f"{name}={value!r} isn't a date") from None
+        if not isinstance(value, dt.date):
+            raise TypeError(
+                f"{name}= must be a date or a string, since the graph's times are dates, "
+                f"not {type(value).__name__}"
+            )
+        return value
+    if kind == "duration":
+        if isinstance(value, str):
+            return _fixed_length(value, name)
+        if not isinstance(value, dt.timedelta):
+            raise TypeError(
+                f"{name}= must be a timedelta or a duration string, since the graph's times "
+                f"are durations, not {type(value).__name__}"
+            )
+        return value
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise TypeError(
+            f"{name}= must be a number, since the graph's times are numbers, not "
+            f"{type(value).__name__}"
+        )
+    if isinstance(value, float) and math.isnan(value):
+        raise ValueError(f"{name}= is NaN")
+    return value
 
 
 def _stage_count(value, name: str, zero: bool = False) -> int:
@@ -580,8 +587,11 @@ def set_time(
     order=None,
     end_inclusive=None,
     open_end=None,
+    warn_open: bool = True,
 ) -> "Graph":
-    """Check and record a graph's time configuration (`Graph.set_time()`)."""
+    """Check and record a graph's time configuration (`Graph.set_time()`). `warn_open=False`
+    is for a caller that has already checked that the ends' column exists, where spans that
+    are all open aren't a sign of a misspelled `end=`."""
     if edge_time_from is not None:
         if edge_time_from not in _DERIVES:
             raise ValueError(
@@ -641,7 +651,7 @@ def set_time(
         end_length=end_length,
         open_end=open_end,
     )
-    if end is not None and n_with_end == 0:
+    if end is not None and n_with_end == 0 and warn_open:
         warnings.warn(f"no edge has the attribute {end!r}, so every span is open", stacklevel=3)
     if untimed:
         n = len(untimed)
@@ -675,6 +685,256 @@ def set_time(
         )
     for note in notes:
         warnings.warn(note, stacklevel=3)
+    return graph
+
+
+# --- Building a graph from events -------------------------------------------------------------
+
+# How a path's extension says to read it (a directory, a glob without an extension or a path
+# without one is read as Parquet). A CSV's dates and times are parsed, as they'd otherwise be
+# strings, which aren't times.
+_READERS = {
+    ".csv": lambda path: pl.scan_csv(path, try_parse_dates=True),
+    ".ipc": pl.scan_ipc,
+    ".arrow": pl.scan_ipc,
+    ".feather": pl.scan_ipc,
+    ".ndjson": pl.scan_ndjson,
+    ".jsonl": pl.scan_ndjson,
+    ".parquet": pl.scan_parquet,
+    ".pq": pl.scan_parquet,
+}
+
+
+def _scan(path) -> pl.LazyFrame:
+    """A file, a directory (Hive-partitioned or not), a glob or a URL of events, read lazily by
+    its extension."""
+    text = os.fspath(path)
+    if isinstance(text, bytes):
+        text = os.fsdecode(text)
+    if os.path.isdir(text):
+        return pl.scan_parquet(text)
+    name = text.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    suffix = os.path.splitext(name)[1].lower()
+    if suffix in _READERS:
+        return _READERS[suffix](text)
+    if suffix == "":
+        return pl.scan_parquet(text)
+    raise ValueError(
+        f"can't tell how to read {text!r} from its extension ({suffix}); read it with Polars and "
+        "pass the DataFrame or LazyFrame"
+    )
+
+
+def _events(data) -> "pl.DataFrame | pl.LazyFrame":
+    if isinstance(data, (str, bytes, os.PathLike)):
+        return _scan(data)
+    if isinstance(data, (pl.DataFrame, pl.LazyFrame)):
+        return data
+    if type(data).__module__.split(".")[0] == "pandas" and hasattr(data, "columns"):
+        return pl.from_pandas(data)
+    raise TypeError(
+        "the events must be a Polars DataFrame or LazyFrame, a pandas DataFrame, or a path, "
+        f"directory, glob or URL of files, not {type(data).__name__}"
+    )
+
+
+def _column_kind(dtype) -> tuple[Optional[str], Any]:
+    """The kind of times a column of `dtype` holds, as `_bound()` takes it, and the time zone of
+    aware datetimes, or `(None, None)` for a column whose times can't be compared as they are
+    (strings, or stages)."""
+    if isinstance(dtype, pl.Datetime):
+        if dtype.time_zone is None:
+            return "datetime", None
+        try:
+            return "datetime", zoneinfo.ZoneInfo(dtype.time_zone)
+        except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+            return None, None
+    if dtype == pl.Date:
+        return "date", None
+    if isinstance(dtype, pl.Duration):
+        return "duration", None
+    if dtype.is_numeric():
+        return "number", None
+    return None, None
+
+
+def _between_filter(schema, time: str, end: Optional[str], lo, hi, end_inclusive, open_end):
+    """
+    A filter that keeps at least the events of a window `[lo, hi]` (either `None` for no
+    bound) and drops most of the others, so that a large file isn't read whole, or `None` when
+    the time column's type doesn't allow one. The exact window is applied afterwards.
+    """
+    dtype = schema[time]
+    kind, tzinfo = _column_kind(dtype)
+    if kind is None:
+        return None
+    lo, hi = _bound(lo, "between", kind, None, tzinfo), _bound(hi, "between", kind, None, tzinfo)
+    if lo is not None and hi is not None and hi < lo:
+        raise ValueError("between= ends before it starts")
+
+    def literal(value):
+        return pl.lit(value).cast(dtype) if kind in ("datetime", "duration") else pl.lit(value)
+
+    conditions = [pl.col(time).is_not_null()]
+    if hi is not None:
+        conditions.append(pl.col(time) <= literal(hi))
+    if lo is not None:
+        if end is None:
+            conditions.append(pl.col(time) >= literal(lo))
+        elif open_end is None and schema[end] == dtype:
+            # A span is in the window if it ends after lo (an inclusive end reaches a little
+            # further than its value)
+            length = _end_length(end_inclusive)
+            low = lo if length is None else lo - dt.timedelta(microseconds=length)
+            conditions.append(pl.col(end).is_null() | (pl.col(end) >= literal(low)))
+    return pl.all_horizontal(conditions)
+
+
+def _event_key(key, schema, source, target, weight, rel) -> list[str]:
+    """`from_events(key=)` as the graph's edge key: the endpoints' columns as `"source"` and
+    `"target"`, and the weight's and the relationship type's as `"weight"` and `"rel"`."""
+    from edgecase.graph import _key_names
+
+    columns = []
+    for name in _key_names(key):
+        if name == source or name == target:
+            columns.append("source" if name == source else "target")
+        elif name == rel or name == weight:
+            columns.append("rel" if name == rel else "weight")
+        elif name == "id":
+            raise ValueError(
+                "an 'id' column is left out, since the graph numbers its edges itself, so it "
+                "can't be part of the edge key; rename it"
+            )
+        elif name in schema or name in ("source", "target"):
+            columns.append(name)
+        else:
+            raise ValueError(f"key= names {name!r}, which isn't a column of the events")
+    return columns
+
+
+def from_events(
+    cls,
+    data,
+    source: str,
+    target: str,
+    time: str,
+    end: Optional[str] = None,
+    span: str = "presence",
+    key=None,
+    directed: bool = True,
+    weight: Optional[str] = None,
+    rel: Optional[str] = None,
+    between=None,
+    order=None,
+    violations: str = "allow",
+    end_inclusive=None,
+    open_end=None,
+    graph_name: Optional[str] = None,
+) -> "Graph":
+    """Build a graph with time from a table, or files, of events (`Graph.from_events()`)."""
+    from edgecase.graph import _edge_columns
+    from edgecase.steps import KIND_BUILD_NODES
+
+    frame = _events(data)
+    schema = frame.collect_schema()
+    for setting, name in (("source", source), ("target", target), ("time", time), ("end", end)):
+        if name is None and setting == "end":
+            continue
+        if not isinstance(name, str):
+            raise TypeError(f"{setting}= must be a column name, not {type(name).__name__}")
+        if name not in schema:
+            raise ValueError(f"the events have no {name!r} column ({setting}=)")
+    for setting, name in (("time", time), ("end", end)):
+        if name is not None and name in (source, target, weight, rel, "weight"):
+            raise ValueError(f"{setting}={name!r} names a column that isn't a time's")
+    edge_key = None if key is None else _event_key(key, schema, source, target, weight, rel)
+    window = None
+    if between is not None:
+        if isinstance(between, (str, bytes)) or not isinstance(between, (tuple, list)):
+            raise TypeError(
+                "between= must be a (start, end) pair, with None for no bound, not "
+                f"{type(between).__name__}"
+            )
+        if len(between) != 2:
+            raise ValueError("between= must be a (start, end) pair, with None for no bound")
+        window = tuple(between)
+        condition = _between_filter(schema, time, end, *window, end_inclusive, open_end)
+        if condition is not None:
+            frame = frame.filter(condition)
+    if isinstance(frame, pl.LazyFrame):
+        frame = frame.collect()
+    weighted = weight is not None or "weight" in schema
+
+    def build(rows: pl.DataFrame) -> tuple:
+        if rows.height == 0:
+            raise ValueError(
+                "there are no events" if window is None else "there are no events in between="
+            )
+        graph = cls(directed=directed, weighted=weighted, graph_name=graph_name)
+        mark = graph._graph._addition_mark()
+        if edge_key is not None:
+            graph._graph._set_edge_key(edge_key)
+        table, names = _edge_columns(rows, source, target, weight, rel)
+        sources, targets, new = graph._endpoint_ids(table[source], table[target], True)
+        sources, targets = graph._create_endpoints(sources, targets, new)
+        graph._add_edge_frame(table, names, sources, targets, {})
+        set_time(
+            graph,
+            time,
+            end=end,
+            span=span,
+            violations=violations,
+            order=order,
+            end_inclusive=end_inclusive,
+            open_end=open_end,
+            warn_open=False,
+        )
+        return graph, mark
+
+    # The warnings of the graph that's returned are given once, and point at the caller
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        graph, mark = build(frame)
+    if window is not None:
+        view = graph.time.window(*window)
+        if view.count_edges() < graph.count_edges():
+            row_of = {edge_id: i for i, edge_id in enumerate(graph._graph.edge_ids())}
+            frame = frame[sorted(row_of[edge_id] for edge_id in view._graph.edge_ids())]
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                graph, mark = build(frame)
+    for warning in caught:
+        warnings.warn(warning.message, stacklevel=3)
+
+    n = frame.height
+    args = [
+        repr(os.fspath(data))
+        if isinstance(data, (str, os.PathLike))
+        else f"<{n} event{'' if n == 1 else 's'}>"
+    ]
+    for name, value, default in (
+        ("source", source, object()),
+        ("target", target, object()),
+        ("time", time, object()),
+        ("end", end, None),
+        ("span", span, "presence"),
+        ("key", key, None),
+        ("directed", directed, True),
+        ("weight", weight, None),
+        ("rel", rel, None),
+        ("between", between, None),
+        ("order", order, None),
+        ("violations", violations, "allow"),
+        ("end_inclusive", end_inclusive, None),
+        ("open_end", open_end, None),
+        ("graph_name", graph_name, None),
+    ):
+        if value != default:
+            args.append(f"{name}={value!r}")
+    graph._record_additions(
+        "from_events", f"Graph.from_events({', '.join(args)})", mark, KIND_BUILD_NODES
+    )
     return graph
 
 
