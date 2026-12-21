@@ -3,8 +3,8 @@
 use crate::algorithms::sparse_eigen::{CsrMatrix, RankOneUpdate, SymmetricOperator};
 use crate::edge_key::{KeySpec, KeyValue};
 use crate::temporal::{
-    Derive, EdgeTime, Inclusive, Lifetimes, NodeTime, TimeConfig, TimeCounts, TimeIndex, TimeSpec,
-    TimedEdges,
+    Derive, EdgeTime, Inclusive, JourneyHops, JourneyRows, Lifetimes, NodeTime, TimeConfig,
+    TimeCounts, TimeIndex, TimeSpec, TimedEdges,
 };
 use crate::utils::Seed;
 use nalgebra as na;
@@ -2819,6 +2819,77 @@ impl Graph {
         nodes: &str,
     ) -> PyResult<Graph> {
         self.view_in_time(py, lo, hi, closed, nodes)
+    }
+
+    /// The earliest arrival at each node from `node`, or the latest departure from each node to
+    /// it (see `time_journeys()`)
+    #[pyo3(
+        name = "_time_journeys",
+        signature = (
+            node, forward, start=None, deadline=None, strict=true, min_wait=None, max_wait=None,
+            respect_nodes=true
+        )
+    )]
+    #[allow(clippy::too_many_arguments)]
+    fn py_time_journeys(
+        &self,
+        py: Python,
+        node: u64,
+        forward: bool,
+        start: Option<&Bound<'_, PyAny>>,
+        deadline: Option<&Bound<'_, PyAny>>,
+        strict: bool,
+        min_wait: Option<&Bound<'_, PyAny>>,
+        max_wait: Option<&Bound<'_, PyAny>>,
+        respect_nodes: bool,
+    ) -> PyResult<JourneyRows> {
+        self.time_journeys(
+            py,
+            node,
+            forward,
+            start,
+            deadline,
+            strict,
+            min_wait,
+            max_wait,
+            respect_nodes,
+        )
+    }
+
+    /// One journey from `source` to `target` (see `time_journey()`)
+    #[pyo3(
+        name = "_time_journey",
+        signature = (
+            source, target, objective="earliest", start=None, deadline=None, strict=true,
+            min_wait=None, max_wait=None, respect_nodes=true
+        )
+    )]
+    #[allow(clippy::too_many_arguments)]
+    fn py_time_journey(
+        &self,
+        py: Python,
+        source: u64,
+        target: u64,
+        objective: &str,
+        start: Option<&Bound<'_, PyAny>>,
+        deadline: Option<&Bound<'_, PyAny>>,
+        strict: bool,
+        min_wait: Option<&Bound<'_, PyAny>>,
+        max_wait: Option<&Bound<'_, PyAny>>,
+        respect_nodes: bool,
+    ) -> PyResult<JourneyHops> {
+        self.time_journey(
+            py,
+            source,
+            target,
+            objective,
+            start,
+            deadline,
+            strict,
+            min_wait,
+            max_wait,
+            respect_nodes,
+        )
     }
 
     /// Get all node IDs
