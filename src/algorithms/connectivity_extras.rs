@@ -4,7 +4,7 @@
 //! community-aware link prediction scores.
 
 use crate::algorithms::approximation::Dinic;
-use crate::graph::{Edge, Graph, Node};
+use crate::graph::{Edge, Graph, Node, UnitFlow};
 use crate::utils::Seed;
 use pyo3::prelude::*;
 use rand::{Rng, SeedableRng};
@@ -993,14 +993,8 @@ fn undirected_components_at(nodes: &[usize], adj: &[Vec<usize>], k: i64) -> Vec<
             }
         }
         let k_usize = usize::try_from(k).unwrap_or(usize::MAX);
-        // Matula's method settles a simple piece quickly; with parallel edges it would take a
-        // flow per node, and `components_at` finds a single class about as fast
-        let mut pairs = edges.clone();
-        pairs.sort_unstable();
-        pairs.dedup();
-        if pairs.len() == edges.len()
-            && crate::graph::bridgeless_edge_connectivity(piece.len(), &edges, false, k_usize)
-                >= k_usize
+        if crate::graph::bridgeless_edge_connectivity(piece.len(), &edges, false, k_usize)
+            >= k_usize
         {
             out.push(piece);
             continue;
@@ -1089,66 +1083,176 @@ fn index_sccs(n: usize, arcs: &[(usize, usize)]) -> Vec<Vec<usize>> {
 }
 
 /// Groups of `nodes` with pairwise local edge connectivity at least `k` in both directions,
-/// counting only arcs inside `nodes`. The relation is transitive, so each class is the set of
-/// nodes mutually k-edge-connected to its first member. Mutually connected nodes share a
-/// strongly connected component, and every path between two nodes of a component stays inside
-/// it, so each component is split on its own; a node with fewer than `k` arcs out of it or into
-/// it (within its component) is a class of its own.
+/// counting only arcs inside `nodes`. Mutually connected nodes share a strongly connected
+/// component, and every path between two nodes of a component stays inside it, so each
+/// component is split on its own; a node with fewer than `k` arcs out of it or into it (within
+/// its component) is a class of its own.
+///
+/// The rest start as one block per component, and a block is checked by passes along the arcs
+/// and against them in turn. A pass takes the block's nodes one at a time, from a first node
+/// that stays the same, each after a flow into it from the nodes taken before it (together).
+/// If every flow reaches `k`, no cut of fewer than `k` arcs leaves the first node on the near
+/// side and another node of the block on the far side; a pass the other way rules out the cuts
+/// with the first node on the far side. A flow short of `k` comes with the sink's side of a
+/// smallest cut, which no class crosses, so that side is split off every block and the pass
+/// goes on without it. Once a pass splits nothing off, after one the other way, the block is a
+/// class.
 fn directed_components_at(nodes: &[usize], arcs: &[(usize, usize)], k: i64) -> Vec<Vec<usize>> {
+    let m = nodes.len();
     let pos: FxHashMap<usize, usize> = nodes.iter().enumerate().map(|(i, &v)| (v, i)).collect();
     let local: Vec<(usize, usize)> = arcs
         .iter()
         .filter_map(|(a, b)| Some((*pos.get(a)?, *pos.get(b)?)))
         .collect();
-    let mut component = vec![0usize; nodes.len()];
-    let mut place = vec![0usize; nodes.len()];
-    let sccs = index_sccs(nodes.len(), &local);
+    let mut component = vec![0usize; m];
+    let sccs = index_sccs(m, &local);
     for (c, members) in sccs.iter().enumerate() {
-        for (i, &v) in members.iter().enumerate() {
+        for &v in members {
             component[v] = c;
-            place[v] = i;
         }
     }
-    let mut nets: Vec<Dinic> = sccs.iter().map(|m| Dinic::new(m.len())).collect();
-    let mut arcs_out = vec![0i64; nodes.len()];
-    let mut arcs_in = vec![0i64; nodes.len()];
+    // `nets[0]` has the arcs and `nets[1]` the arcs reversed
+    let mut nets = [UnitFlow::new(m), UnitFlow::new(m)];
+    let (mut arcs_out, mut arcs_in) = (vec![0i64; m], vec![0i64; m]);
     for &(a, b) in &local {
         if component[a] == component[b] {
-            nets[component[a]].add(place[a], place[b], 1, 0);
+            nets[0].add_edge(a, b, false);
+            nets[1].add_edge(b, a, false);
             arcs_out[a] += 1;
             arcs_in[b] += 1;
         }
     }
+
+    // Each pass takes the nodes in breadth-first order through the component from its first
+    // node, so that the nodes taken after one another are close and the flows' paths short
+    const DONE: usize = usize::MAX;
     let mut out = Vec::new();
-    for (members, net) in sccs.iter().zip(&nets) {
-        let lambda = |s: usize, t: usize| net.clone().max_flow_up_to(place[s], place[t], k);
-        let mut remaining = Vec::new();
+    let (mut rank, mut block_of) = (vec![[0usize; 2]; m], vec![DONE; m]);
+    let mut blocks: Vec<Vec<usize>> = Vec::new();
+    for members in &sccs {
+        for (side, net) in nets.iter().enumerate() {
+            for (r, v) in net.order_from(members[0]).into_iter().enumerate() {
+                rank[v][side] = r;
+            }
+        }
+        let mut block = Vec::new();
         for &v in members {
             if arcs_out[v] < k || arcs_in[v] < k {
                 out.push(vec![nodes[v]]);
             } else {
-                remaining.push(v);
+                block_of[v] = blocks.len();
+                block.push(v);
             }
         }
-        remaining.sort_unstable();
-        while let Some(&r) = remaining.first() {
-            let mut class = vec![r];
-            let mut rest = Vec::new();
-            for &v in &remaining[1..] {
-                if lambda(r, v) >= k && lambda(v, r) >= k {
-                    class.push(v);
-                } else {
-                    rest.push(v);
+        if !block.is_empty() {
+            blocks.push(block);
+        }
+    }
+
+    let limit = usize::try_from(k).unwrap_or(usize::MAX);
+    let mut taken = vec![false; m];
+    let mut split_into: FxHashMap<usize, usize> = FxHashMap::default();
+    let mut b = 0;
+    while b < blocks.len() {
+        let mut block = std::mem::take(&mut blocks[b]);
+        block.retain(|&v| block_of[v] == b);
+        let Some(&first) = block.iter().min_by_key(|&&v| rank[v][0]) else {
+            b += 1;
+            continue;
+        };
+        for pass in 0.. {
+            let (side, before) = (pass % 2, block.len());
+            let net = &mut nets[side];
+            block.sort_unstable_by_key(|&v| (v != first, rank[v][side]));
+            for &v in &block {
+                if block_of[v] != b {
+                    continue;
+                }
+                if v == first || net.set_to_sink_up_to(&taken, v, limit) >= limit {
+                    taken[v] = true;
+                    continue;
+                }
+                split_into.clear();
+                for &w in net.sink_side() {
+                    let old = block_of[w];
+                    if old == DONE {
+                        continue;
+                    }
+                    let new = *split_into.entry(old).or_insert_with(|| {
+                        blocks.push(Vec::new());
+                        blocks.len() - 1
+                    });
+                    block_of[w] = new;
+                    blocks[new].push(w);
                 }
             }
-            let mut group: Vec<usize> = class.into_iter().map(|i| nodes[i]).collect();
-            group.sort_unstable();
-            out.push(group);
-            remaining = rest;
+            block.retain(|&v| block_of[v] == b);
+            for &v in &block {
+                taken[v] = false;
+            }
+            if block.len() == 1 || (pass > 0 && block.len() == before) {
+                break;
+            }
         }
+        for &v in &block {
+            block_of[v] = DONE;
+        }
+        let mut group: Vec<usize> = block.into_iter().map(|v| nodes[v]).collect();
+        group.sort_unstable();
+        out.push(group);
+        b += 1;
     }
     out.sort();
     out
+}
+
+/// Splits `group` into the nodes with `k` or more arcs both out of and into them from the
+/// others kept (which holds every k-edge-connected subgraph of 2 or more nodes) and the rest.
+/// `degree` is scratch space holding -1 outside calls.
+fn directed_k_core(
+    group: Vec<usize>,
+    out_adj: &[Vec<usize>],
+    in_adj: &[Vec<usize>],
+    k: i64,
+    degree: &mut [(i64, i64)],
+) -> (Vec<usize>, Vec<usize>) {
+    for &v in &group {
+        degree[v] = (0, 0);
+    }
+    let kept = |degree: &[(i64, i64)], w: usize| degree[w].0 >= k && degree[w].1 >= k;
+    for &v in &group {
+        let count = |adj: &[Vec<usize>]| adj[v].iter().filter(|&&w| degree[w].0 >= 0).count();
+        degree[v] = (count(out_adj) as i64, count(in_adj) as i64);
+    }
+    let mut peeled: Vec<usize> = group
+        .iter()
+        .copied()
+        .filter(|&v| !kept(degree, v))
+        .collect();
+    let mut i = 0;
+    while let Some(&v) = peeled.get(i) {
+        i += 1;
+        // v's arcs out are arcs into its out-neighbors, and the other way round
+        for (adj, into) in [(out_adj, true), (in_adj, false)] {
+            for &w in &adj[v] {
+                if kept(degree, w) {
+                    if into {
+                        degree[w].1 -= 1;
+                    } else {
+                        degree[w].0 -= 1;
+                    }
+                    if !kept(degree, w) {
+                        peeled.push(w);
+                    }
+                }
+            }
+        }
+    }
+    let core: Vec<usize> = group.iter().copied().filter(|&v| kept(degree, v)).collect();
+    for &v in &group {
+        degree[v] = (-1, -1);
+    }
+    (core, peeled)
 }
 
 /// The classes in linear time where they have a direct form: the strongly connected
@@ -1282,16 +1386,25 @@ pub fn k_edge_components(graph: &Graph, k: i64, subgraphs: bool) -> PyResult<Vec
     if !subgraphs {
         result = split(&all);
     } else {
-        let mut degree = vec![-1i64; if directed { 0 } else { ids.len() }];
+        let (n, directed_n) = (ids.len(), if directed { ids.len() } else { 0 });
+        let (mut out_adj, mut in_adj) =
+            (vec![Vec::new(); directed_n], vec![Vec::new(); directed_n]);
+        for &(a, b) in &arcs {
+            out_adj[a].push(b);
+            in_adj[b].push(a);
+        }
+        let mut degree = vec![-1i64; n - directed_n];
+        let mut degrees = vec![(-1i64, -1i64); directed_n];
         let mut todo = vec![all];
-        while let Some(mut group) = todo.pop() {
-            if !directed {
-                let (core, peeled) = k_core(group, &adj, k, &mut degree);
-                result.extend(peeled.into_iter().map(|v| vec![v]));
-                if core.is_empty() {
-                    continue;
-                }
-                group = core;
+        while let Some(group) = todo.pop() {
+            let (group, peeled) = if directed {
+                directed_k_core(group, &out_adj, &in_adj, k, &mut degrees)
+            } else {
+                k_core(group, &adj, k, &mut degree)
+            };
+            result.extend(peeled.into_iter().map(|v| vec![v]));
+            if group.is_empty() {
+                continue;
             }
             let parts = split(&group);
             if parts.len() == 1 {
