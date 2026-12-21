@@ -381,10 +381,10 @@ class TestUpsertEdges:
         with pytest.raises(ValueError, match="'source' and 'target' columns"):
             ec.Graph().upsert_edges(pl.DataFrame({"source": ["A"]}))
 
-    @pytest.mark.parametrize("key", ["source", ("source",), ("target", "rel"), ("source", 1)])
+    @pytest.mark.parametrize("key", [(), ("source", 1), 5])
     def test_bad_key_raises(self, key):
         g = ec.Graph().add_nodes(["A", "B"])
-        with pytest.raises(ValueError, match="key= must be"):
+        with pytest.raises(ValueError, match="an edge key must be"):
             g.upsert_edges([("A", "B")], key=key)
 
     def test_reserved_attribute_raises(self):
@@ -600,3 +600,164 @@ class TestExamples:
         ]
         drawn = carol.edge_subgraph(edges.filter(pl.col("weight") >= 30)["id"].to_list())
         assert {"JACOB MARLEY", "MARLEY"} <= set(drawn.get_node_df()["label"])
+
+
+def _ledger():
+    """A directed graph of two transfers, keyed by their `tx`."""
+    return (
+        ec.Graph(directed=True)
+        .set_edge_key("tx")
+        .add_edges(
+            [("ana", "ben", {"tx": 1, "amount": 50}), ("ben", "cy", {"tx": 2, "amount": 20})],
+            auto_create_nodes=True,
+        )
+    )
+
+
+class TestUpsertEdgesByKey:
+    def test_the_graph_key_is_the_default(self):
+        g = _ledger()
+        g.upsert_edges([("ben", "cy", {"tx": 2, "amount": 25}), ("cy", "ana", {"tx": 3})])
+        assert _edges(g) == [
+            ("ana", "ben", None, {"tx": 1, "amount": 50}),
+            ("ben", "cy", None, {"tx": 2, "amount": 25}),
+            ("cy", "ana", None, {"tx": 3}),
+        ]
+
+    def test_a_key_without_the_endpoints(self):
+        g = ec.Graph(directed=True).add_edges(
+            [("a", "b", {"tx": 1}), ("b", "c", {"tx": 2})], auto_create_nodes=True
+        )
+        g.upsert_edges([("b", "c", {"tx": 2, "n": 5})], key="tx")
+        assert _edges(g)[1] == ("b", "c", None, {"tx": 2, "n": 5})
+
+    def test_other_endpoints_raise(self):
+        g = _ledger()
+        with pytest.raises(ValueError, match="the ends 'ben' and 'ana', but edge 2 has them"):
+            g.upsert_edges([("ben", "ana", {"tx": 2, "amount": 1})])
+        assert _edges(g)[1] == ("ben", "cy", None, {"tx": 2, "amount": 20})
+
+    def test_an_explicit_key_other_than_the_graphs(self):
+        g = _ledger()
+        g.upsert_edges([("ana", "ben", {"amount": 5})], key=("source", "target"), combine="sum")
+        assert _edges(g)[0][3] == {"tx": 1, "amount": 55}
+
+    def test_a_dataframe(self):
+        g = _ledger()
+        df = pl.DataFrame({"source": ["ben"], "target": ["cy"], "tx": [2], "amount": [30]})
+        g.upsert_edges(df)
+        assert _edges(g)[1][3] == {"tx": 2, "amount": 30}
+        with pytest.raises(ValueError, match="no 'tx' column"):
+            g.upsert_edges(df.drop("tx"))
+
+    def test_a_lazyframe(self):
+        g = _ledger()
+        df = pl.DataFrame({"source": ["ben"], "target": ["cy"], "tx": [2], "amount": [30]})
+        g.upsert_edges(df.lazy())
+        assert _edges(g)[1][3] == {"tx": 2, "amount": 30}
+
+    def test_new_endpoints_are_created(self):
+        g = _ledger()
+        g.upsert_edges([("dee", "ana", {"tx": 3})], auto_create_nodes=True)
+        assert _edges(g)[2][:2] == ("dee", "ana")
+
+    def test_insert_missing_false(self):
+        g = _ledger()
+        g.upsert_edges([("ben", "cy", {"tx": 2, "amount": 25})], insert_missing=False)
+        assert _edges(g)[1][3]["amount"] == 25
+        with pytest.raises(
+            ValueError, match=r"no edge has the key tx = 9 \(item 1\), and insert_missing=False"
+        ):
+            g.upsert_edges(
+                [("ben", "cy", {"tx": 2, "amount": 1}), ("cy", "ana", {"tx": 9})],
+                insert_missing=False,
+            )
+        assert g.count_edges() == 2
+        assert _edges(g)[1][3]["amount"] == 25
+
+    def test_include_nulls(self):
+        g = _ledger()
+        g.upsert_edges([("ben", "cy", {"tx": 2, "amount": None})])
+        assert _edges(g)[1][3] == {"tx": 2, "amount": 20}
+        g.upsert_edges([("ben", "cy", {"tx": 2, "amount": None})], include_nulls=True)
+        assert _edges(g)[1][3].get("amount") is None
+
+    def test_include_nulls_from_a_dataframe(self):
+        g = _ledger()
+        df = pl.DataFrame(
+            {"source": ["ben"], "target": ["cy"], "tx": [2], "amount": [None]},
+            schema_overrides={"amount": pl.Int64},
+        )
+        g.upsert_edges(df, include_nulls=True)
+        assert _edges(g)[1][3].get("amount") is None
+
+    def test_a_key_moving_to_a_taken_value_raises(self):
+        g = _ledger()
+        with pytest.raises(ValueError, match="tx = 1"):
+            g.upsert_edges([("ben", "cy", {"amount": 1, "tx": 1})], key=("source", "target"))
+        assert _edges(g)[1][3] == {"tx": 2, "amount": 20}
+
+    def test_undirected_ends_match_either_way(self):
+        g = ec.Graph().set_edge_key(("source", "target"))
+        g.add_edges([("a", "b", {"n": 1})], auto_create_nodes=True)
+        g.upsert_edges([("b", "a", {"n": 2})])
+        assert g.count_edges() == 1
+        assert _edges(g)[0][3] == {"n": 2}
+
+    def test_recorded_args(self):
+        g = _ledger()
+        g.upsert_edges([("ben", "cy", {"tx": 2})], key="tx", insert_missing=False)
+        assert g.steps[-1].code.endswith("key='tx', insert_missing=False)")
+
+
+class TestUpsertNodesByAttribute:
+    def staff(self):
+        return ec.Graph().add_nodes([("Ana", {"staff_id": 7}), ("Ben", {"staff_id": 8})])
+
+    def test_matches_by_the_attribute(self):
+        g = self.staff()
+        df = pl.DataFrame({"staff_id": [8, 9], "team": ["red", "blue"]})
+        g.upsert_nodes(df, key="staff_id")
+        assert _nodes(g) == [
+            ("Ana", {"staff_id": 7}),
+            ("Ben", {"staff_id": 8, "team": "red"}),
+            (None, {"staff_id": 9, "team": "blue"}),
+        ]
+
+    def test_a_new_node_can_have_a_label(self):
+        g = self.staff()
+        g.upsert_nodes(pl.DataFrame({"label": ["Cy"], "staff_id": [9]}), key="staff_id")
+        assert _nodes(g)[-1] == ("Cy", {"staff_id": 9})
+
+    def test_a_label_must_be_the_matched_nodes(self):
+        g = self.staff()
+        df = pl.DataFrame({"label": ["Ben"], "staff_id": [7]})
+        with pytest.raises(ValueError, match="the staff_id 7 the label 'Ben', but its label is"):
+            g.upsert_nodes(df, key="staff_id")
+
+    def test_a_new_nodes_label_must_be_free(self):
+        g = self.staff()
+        df = pl.DataFrame({"label": ["Ben"], "staff_id": [10]})
+        with pytest.raises(ValueError, match="adds a node with the label 'Ben', which another"):
+            g.upsert_nodes(df, key="staff_id")
+        assert g.count_nodes() == 2
+
+    def test_the_lowest_id_wins(self):
+        g = ec.Graph().add_nodes([("A", {"k": 1}), ("B", {"k": 1})])
+        g.upsert_nodes(pl.DataFrame({"k": [1], "x": [5]}), key="k")
+        assert _nodes(g) == [("A", {"k": 1, "x": 5}), ("B", {"k": 1})]
+
+    def test_insert_missing_false(self):
+        g = self.staff()
+        with pytest.raises(ValueError, match=r"no node has the staff_id 11 \(row 0\)"):
+            g.upsert_nodes(pl.DataFrame({"staff_id": [11]}), key="staff_id", insert_missing=False)
+        with pytest.raises(ValueError, match="no node has the label 'Zed'"):
+            g.upsert_nodes(["Zed"], insert_missing=False)
+        assert g.count_nodes() == 2
+
+    def test_include_nulls(self):
+        g = ec.Graph().add_nodes([("Ana", {"team": "red"})])
+        g.upsert_nodes([("Ana", {"team": None})])
+        assert _attrs(g, "Ana") == {"team": "red"}
+        g.upsert_nodes([("Ana", {"team": None})], include_nulls=True)
+        assert _attrs(g, "Ana").get("team") is None
