@@ -156,6 +156,9 @@ GROWTH = {
     "k_truss": (sparse, lambda g, n: g.k_truss(3)),
     "maximum_independent_set": (sparse, lambda g, n: g.maximum_independent_set()),
     "minimum_weighted_dominating_set": (sparse, weighted_dominating_set),
+    "is_dominating_set": (directed, lambda g, n: g.is_dominating_set(g.dominating_set())),
+    # the nodes worth moving wait in a heap of gains
+    "maximum_cut": (sparse, lambda g, n: g.maximum_cut(seed=1)),
     "minimum_edge_cut": (directed, lambda g, n: g.minimum_edge_cut("0", str(n - 1))),
     "minimum_node_cut": (directed, lambda g, n: g.minimum_node_cut("0", str(n - 1))),
     "minimum_cut_value": (sparse, lambda g, n: g.minimum_cut_value("0", str(n - 1))),
@@ -729,9 +732,6 @@ def test_greedy_sets_are_valid(seed):
     for v in g.get_node_ids(limit=None):
         if v not in chosen:  # maximal: every other node has a chosen neighbor
             assert chosen & set(g.get_neighbors(v, mode="all")) - {v}
-    if g.is_directed():
-        # the two methods read edge direction in opposite ways (as documented)
-        return
     g.set_node_attrs("w", {v: float(v % 3) for v in g.get_node_ids(limit=None)})
     assert g.is_dominating_set(g.minimum_weighted_dominating_set(node_weight_attr="w"))
     assert g.is_dominating_set(g.minimum_weighted_dominating_set())
