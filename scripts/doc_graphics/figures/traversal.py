@@ -184,6 +184,32 @@ def trav_in_edge(s: Scene) -> None:
     _trav_edges(s, "g.trav_in_edge()", {("A", "C"), ("E", "C")})
 
 
+# The *_node pair runs the other way, from two selected edges (one into C, one out) to nodes.
+NODE_FROM = {("A", "C"), ("C", "D")}
+
+
+def _trav_ends(s: Scene, call: str, picked: str) -> None:
+    left, right = transform(s, "g", call)
+    _dir(s, left, "l.", edges=NODE_FROM)
+    _dir(s, right, "r.", nodes=picked)
+
+
+@figure("trav_out_node", "traversal", "Traverse to the nodes edges point to",
+        "Left: in a seven-node directed graph, two edges are selected (accent), A to C and C "
+        "to D. Right: after trav_out_node() the edge selection is gone and the nodes those "
+        "edges point to, C and D, are selected instead (accent).")
+def trav_out_node(s: Scene) -> None:
+    _trav_ends(s, "g.trav_out_node()", "CD")
+
+
+@figure("trav_in_node", "traversal", "Traverse to the nodes edges leave",
+        "Left: in a seven-node directed graph, two edges are selected (accent), A to C and C "
+        "to D. Right: after trav_in_node() the edge selection is gone and the nodes those "
+        "edges leave, A and C, are selected instead (accent).")
+def trav_in_node(s: Scene) -> None:
+    _trav_ends(s, "g.trav_in_node()", "AC")
+
+
 @figure("trav_reverse_edge", "traversal", "Traverse to reverse edges",
         "Left: two edges are selected in the accent color, C to D and A to C; C and D are "
         "also joined by a second edge from D back to C. Right: after trav_reverse_edge() "
