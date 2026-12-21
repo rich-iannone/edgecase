@@ -2,6 +2,7 @@ from typing import TYPE_CHECKING, Optional
 
 import polars as pl
 
+from edgecase._arguments import check_module
 from edgecase.graph import Graph
 
 # Great Tables is imported when a table is made, as it takes longer to import than EdgeCase
@@ -283,3 +284,6 @@ def tbl_centrality(
     if real:
         table = table.fmt_number(columns=real, decimals=3)
     return table.sub_missing()
+
+
+check_module(__name__)
