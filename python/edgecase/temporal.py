@@ -5,6 +5,11 @@ An edge's time is read from its attributes: a start (an event's time, or a span'
 for spans, an end. Spans are half-open, `[start, end)`; a null end leaves a span open, and an end
 equal to the start makes the edge an event. Edges with no start are untimed and are left out of
 every view and journey.
+
+Ordinal time is stages in a sequence, such as an organism's developmental stages, given as labels
+with their order. They're stored as their positions in the order, and spans are given with
+inclusive ends (an edge seen from "larva" to "pupa" is present at both), which are stored one past
+the last stage, so that spans are half-open inside, as with other time.
 """
 
 from __future__ import annotations
@@ -30,6 +35,9 @@ _SPANS = ("presence", "transit")
 _CLOSED = ("left", "right", "both", "none")
 _NODES = ("existing", "active", "all")
 _OBJECTIVES = ("earliest", "latest", "fastest", "fewest_hops")
+_DERIVES = ("source", "target", "later")
+_VIOLATIONS = ("allow", "raise")
+_NODE_START_DEFAULTS = ("unknown", "beginning")
 
 # Polars duration units: the fixed ones as lengths of time, and the calendar ones in months
 _FIXED_UNITS = {
@@ -46,6 +54,10 @@ _FIXED_UNITS = {
 _MONTH_UNITS = {"mo": 1, "q": 3, "y": 12}
 _LENGTH_PART = re.compile(r"(\d+)(ns|us|µs|ms|mo|s|m|h|d|w|q|y)")
 
+_NO_DURATIONS = (
+    "ordinal time has an order but no durations; use integer time if the stages are equally spaced"
+)
+
 
 @dataclass(frozen=True)
 class TimeConfig:
@@ -56,6 +68,10 @@ class TimeConfig:
     span: str = "presence"
     node_time: Optional[str] = None
     node_end: Optional[str] = None
+    order: Optional[tuple[str, ...]] = None
+    edge_time_from: Optional[str] = None
+    violations: str = "allow"
+    node_start_default: str = "unknown"
 
 
 # --- Reading times ----------------------------------------------------------------------------
@@ -71,14 +87,25 @@ class _Times:
 
     `edges` holds `(edge ID, source, target, start, end)` for each timed edge, in the order the
     edges are stored, where `end` equals `start` for an event and is `None` for an open span. It's
-    read when it's first used.
+    read when it's first used. Stages are their positions, and a span's end is one past its last
+    stage.
     """
 
     def __init__(self, graph: "Graph", config: dict):
         self.graph = graph
+        order = None if config["order"] is None else tuple(config["order"])
         self.config = TimeConfig(
-            config["start"], config["end"], config["span"], config["node_time"], config["node_end"]
+            config["start"],
+            config["end"],
+            config["span"],
+            config["node_time"],
+            config["node_end"],
+            order,
+            config["edge_time_from"],
+            config["violations"],
+            config["node_start_default"],
         )
+        self.order = order
         kind = config["kind"]
         self.kind: str = "number" if kind in ("int", "float") else kind
         self.has_float = kind == "float"
@@ -96,7 +123,7 @@ class _Times:
 
     def _decode(self, keys: list) -> list:
         """Times as the Rust graph gives them (as microseconds, days or numbers) as values."""
-        if self.kind == "number":
+        if self.kind in ("number", "ordinal"):
             return keys
         series = pl.Series(keys, dtype=pl.Int64)
         if self.kind == "date":
@@ -120,10 +147,19 @@ class _Times:
             return pl.Date
         if self.kind == "duration":
             return pl.Duration("us")
+        if self.kind == "ordinal":
+            return pl.Enum(self.order)
         return pl.Float64 if self.has_float else pl.Int64
 
+    def label(self, position):
+        """The label of the stage at a position, or `None` for `None`."""
+        return None if position is None else self.order[position]
+
     def series(self, name: str, values: list) -> pl.Series:
-        """A column of times (or of numbers, as `Float64` if any value is a float)."""
+        """A column of times (or of numbers, as `Float64` if any value is a float, or of the
+        labels of the stages at positions, as an `Enum`)."""
+        if self.kind == "ordinal":
+            return pl.Series(name, [self.label(v) for v in values], dtype=self.dtype)
         if self.kind in (None, "number"):
             floats = any(isinstance(v, float) for v in values)
             return pl.Series(name, values, dtype=pl.Float64 if floats else pl.Int64)
@@ -134,6 +170,16 @@ class _Times:
         if value is None:
             return None
         kind = self.kind
+        if kind == "ordinal":
+            if not isinstance(value, str):
+                raise TypeError(
+                    f"{name}= must be a stage's label, since the graph's times are stages, not "
+                    f"{type(value).__name__}"
+                )
+            try:
+                return self.order.index(value)
+            except ValueError:
+                raise ValueError(f"{name}={value!r} isn't one of the stages") from None
         if kind == "datetime":
             given = value
             if isinstance(value, str):
@@ -190,6 +236,8 @@ class _Times:
         """A length of time that a journey waits (`min_wait=`, `max_wait=`): not negative."""
         if value is None:
             return None
+        if self.kind == "ordinal":
+            return _stage_count(value, name, zero=True)
         if self.kind == "number":
             if isinstance(value, bool) or not isinstance(value, numbers.Real):
                 raise TypeError(
@@ -208,6 +256,24 @@ class _Times:
         if value < dt.timedelta(0):
             raise ValueError(f"{name}= can't be negative")
         return value
+
+
+def _stage_count(value, name: str, zero: bool = False) -> int:
+    """A length in stages (`every=`, `max_wait=`, ...) over ordinal time: a whole number, positive
+    (or not negative, with `zero`)."""
+    if isinstance(value, (str, dt.timedelta)):
+        raise TypeError(
+            f"{name}={value!r} is a length of time: {_NO_DURATIONS} ({name}= counts stages)"
+        )
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+        raise TypeError(
+            f"{name}= counts stages, so it must be a whole number, not {type(value).__name__}"
+        )
+    if value < 0:
+        raise ValueError(f"{name}= can't be negative")
+    if value == 0 and not zero:
+        raise ValueError(f"{name}= must be positive")
+    return int(value)
 
 
 def _parse_datetime(text: str, name: str) -> dt.datetime:
@@ -321,8 +387,12 @@ def _hops(times: _Times) -> dict[int, list[tuple]]:
             "as a trip from its start to its end)"
         )
     directed = times.graph._graph.is_directed
+    # A transit span over stages arrives at its last stage, one before its end
+    last = 1 if times.kind == "ordinal" else 0
     out = defaultdict(list)
     for eid, u, v, s, e in times.edges:
+        if e != s:
+            e -= last
         out[u].append((s, e, eid, v))
         if not directed and u != v:
             out[v].append((s, e, eid, u))
@@ -340,7 +410,9 @@ class _Journeys:
         self.start = times.bound(start, "start")
         self.deadline = times.bound(deadline, "deadline")
         if strict is None:
-            strict = times.config.span != "transit" or times.config.end is None
+            strict = times.kind != "ordinal" and (
+                times.config.span != "transit" or times.config.end is None
+            )
         self.strict = bool(strict)
         self.min_wait = times.wait(min_wait, "min_wait")
         self.max_wait = times.wait(max_wait, "max_wait")
@@ -456,15 +528,30 @@ class _Journeys:
 
 def set_time(
     graph: "Graph",
-    start: Optional[str],
+    start: Optional[str] = None,
     end: Optional[str] = None,
     span: str = "presence",
     node_time: Optional[str] = None,
     node_end: Optional[str] = None,
+    node_start_default: str = "unknown",
+    edge_time_from: Optional[str] = None,
+    violations: str = "allow",
+    order=None,
 ) -> "Graph":
     """Check and record a graph's time configuration (`Graph.set_time()`)."""
+    if edge_time_from is not None:
+        if edge_time_from not in _DERIVES:
+            raise ValueError(
+                f"edge_time_from= must be 'source', 'target' or 'later', not {edge_time_from!r}"
+            )
+        if node_time is None:
+            raise ValueError("edge_time_from= needs node_time=, the attribute that dates the edges")
+        if end is not None:
+            raise ValueError("edge_time_from= dates each edge as an event, so it can't take end=")
+        if start is None and isinstance(node_time, str):
+            start = node_time
     if start is None:
-        if end is not None or node_time is not None or node_end is not None:
+        if end is not None or node_time is not None or node_end is not None or order is not None:
             raise ValueError("set_time() needs start=, the attribute that holds the edges' time")
         graph._graph._clear_time()
         return graph
@@ -482,16 +569,44 @@ def set_time(
         raise ValueError("span='transit' needs end=, the attribute that holds each trip's end")
     if node_end is not None and node_time is None:
         raise ValueError("node_end= needs node_time=")
-    untimed, n_with_end, n_declared = graph._graph._set_time(
-        start, end, transit=span == "transit", node_time=node_time, node_end=node_end
+    if node_start_default not in _NODE_START_DEFAULTS:
+        raise ValueError(
+            f"node_start_default= must be 'unknown' or 'beginning', not {node_start_default!r}"
+        )
+    if node_start_default == "beginning" and node_time is None:
+        raise ValueError("node_start_default='beginning' needs node_time=")
+    if violations not in _VIOLATIONS:
+        raise ValueError(f"violations= must be 'allow' or 'raise', not {violations!r}")
+    if order is not None:
+        order = _stages(order)
+    untimed, n_with_end, n_declared, n_violations = graph._graph._set_time(
+        start,
+        end,
+        transit=span == "transit",
+        node_time=node_time,
+        node_end=node_end,
+        order=order,
+        edge_time_from=edge_time_from,
+        raise_violations=violations == "raise",
+        from_beginning=node_start_default == "beginning",
     )
     if end is not None and n_with_end == 0:
         warnings.warn(f"no edge has the attribute {end!r}, so every span is open", stacklevel=3)
     if untimed:
         n = len(untimed)
+        one = n == 1
+        if edge_time_from is None:
+            why = f"{'has' if one else 'have'} no {start!r}"
+        else:
+            whose = {
+                "source": "its source has" if one else "their sources have",
+                "target": "its target has" if one else "their targets have",
+                "later": "neither of its ends has" if one else "neither of their ends has",
+            }[edge_time_from]
+            why = f"{'is' if one else 'are'} untimed, since {whose} no {node_time!r},"
         warnings.warn(
-            f"{n} edge{'s have' if n != 1 else ' has'} no {start!r} and {'are' if n != 1 else 'is'}"
-            " left out of every view and journey (g.time.untimed() lists them)",
+            f"{n} edge{'' if one else 's'} {why} and {'is' if one else 'are'} left out of every "
+            "view and journey (g.time.untimed() lists them)",
             stacklevel=3,
         )
     if node_time is not None and n_declared == 0:
@@ -500,7 +615,37 @@ def set_time(
             "edges",
             stacklevel=3,
         )
+    if n_violations:
+        n = n_violations
+        warnings.warn(
+            f"{n} edge{'s are' if n != 1 else ' is'} outside the lifetime of an end "
+            "(g.time.violations() lists them)",
+            stacklevel=3,
+        )
     return graph
+
+
+def _stages(order) -> list[str]:
+    """`set_time()`'s `order=`, the stages' labels in order: a list or tuple, or a `pl.Enum`."""
+    if isinstance(order, pl.Enum):
+        labels = order.categories.to_list()
+    elif isinstance(order, (list, tuple)):
+        labels = list(order)
+    else:
+        raise TypeError(
+            "order= must be a list of the stages' labels in order, or a pl.Enum, not "
+            f"{type(order).__name__}"
+        )
+    if not labels:
+        raise ValueError("order= needs at least one stage")
+    seen = set()
+    for label in labels:
+        if not isinstance(label, str):
+            raise TypeError(f"order= must hold the stages' labels, as strings, not {label!r}")
+        if label in seen:
+            raise ValueError(f"order= has the stage {label!r} twice")
+        seen.add(label)
+    return labels
 
 
 class TimeAccessor:
@@ -510,8 +655,9 @@ class TimeAccessor:
     `g.time` is a thin object that refers to the graph `g` and holds nothing else. Its methods
     read the times that `Graph.set_time()` configured: views of the graph in a window of time
     (`window()`, `until()` and `at()`), sequences of windows with a metric for each
-    (`windows()`), and journeys that respect time (`earliest_arrival()` and `path()`). Printing
-    it gives a summary of the configuration, the range of times and the counts.
+    (`windows()`), journeys that respect time (`earliest_arrival()` and `path()`), and the
+    edges without a time or outside their ends' lifetimes (`untimed()` and `violations()`).
+    Printing it gives a summary of the configuration, the range of times and the counts.
 
     On a graph without time, the methods raise `ValueError: no time is set; call set_time()
     first`.
@@ -559,15 +705,28 @@ class TimeAccessor:
             return f"<TimeAccessor: {NO_TIME}>"
         times = self._times()
         config = times.config
-        if config.end is None:
+        if config.edge_time_from is not None:
+            whose = {
+                "source": "their sources'",
+                "target": "their targets'",
+                "later": "the later of their ends'",
+            }[config.edge_time_from]
+            what = f"{config.start!r}, events dated by {whose} {config.node_time!r}"
+        elif config.end is None:
             what = f"{config.start!r}, events"
         else:
             what = f"{config.start!r} to {config.end!r}, {config.span} spans"
         if times.kind == "datetime":
             zone = f" ({times.dtype.time_zone})" if times.aware else " (naive)"
+        elif times.kind == "ordinal":
+            order = times.order
+            shown = order if len(order) <= 6 else order[:3] + ("...",) + order[-2:]
+            n = len(order)
+            zone = f", {n} stage{'s' if n != 1 else ''} ({', '.join(shown)})"
         else:
             zone = ""
-        strict = "strict" if config.span != "transit" else "non-strict"
+        ordinal = times.kind == "ordinal"
+        strict = "strict" if config.span != "transit" and not ordinal else "non-strict"
         lines = [
             "Time",
             f"  edges:  {what} (journeys {strict} by default)",
@@ -576,21 +735,32 @@ class TimeAccessor:
         if times.edges:
             lo = min(s for *_, s, _ in times.edges)
             ends = [e for *_, e in times.edges if e is not None]
+            if ordinal:
+                # a span over stages ends one past its last stage
+                ends = [e - (e != s) for *_, s, e in times.edges if e is not None]
             hi = max([s for *_, s, _ in times.edges] + ends)
+            if ordinal:
+                lo, hi = times.label(lo), times.label(hi)
             lines.append(f"  range:  {lo} to {hi}")
         n_open = sum(1 for *_, e in times.edges if e is None)
         timed = f"{len(times.edges)} timed edge{'s' if len(times.edges) != 1 else ''}"
         if n_open:
             timed += f" ({n_open} open)"
-        lines.append(f"  counts: {timed}, {len(times.untimed)} untimed")
+        counts = f"  counts: {timed}, {len(times.untimed)} untimed"
+        if config.node_time is not None:
+            n = len(self._g._graph._time_violations())
+            counts += f", {n} violation{'s' if n != 1 else ''}"
+        lines.append(counts)
         if config.node_time is not None:
             lifetimes, _, _, declared = self._g._graph._node_lifetimes()
             node_what = repr(config.node_time)
             if config.node_end is not None:
                 node_what += f" to {config.node_end!r}"
+            rest = "from the beginning" if config.node_start_default == "beginning" else "inferred"
+            raises = "; violations raise" if config.violations == "raise" else ""
             lines.append(
                 f"  nodes:  lifetimes from {node_what} ({declared} declared, "
-                f"{len(lifetimes) - declared} inferred)"
+                f"{len(lifetimes) - declared} {rest}){raises}"
             )
         else:
             lines.append("  nodes:  lifetimes inferred from the edges")
@@ -626,6 +796,72 @@ class TimeAccessor:
         """
         return list(self._times().untimed)
 
+    def violations(self, labels: bool = False) -> pl.DataFrame:
+        """
+        The edges outside the lifetime of one of their ends.
+
+        A node's lifetime is declared by its `node_time=` and `node_end=` attributes (see
+        `Graph.set_time()`), and an edge violates it if it lies outside it: an event before the
+        node's start or at or after its end, or a span that isn't wholly inside it (so an open
+        span is a violation at a node that ends). A start that isn't declared can't be violated.
+        Views and journeys still use the edges; this lists them so they can be fixed or
+        dropped. With `violations="raise"`, `set_time()` and later writes don't allow them.
+
+        Parameters
+        ----------
+        labels
+            If `True`, the `source` and `target` columns hold the ends' labels rather than their
+            node IDs, as in `get_edge_df()`.
+
+        Returns
+        -------
+        pl.DataFrame
+            One row per violation, in edge ID order: the edge's `id`, `source` and `target`, its
+            time attributes, and `outside`, the end whose lifetime it's outside: `"source"`,
+            `"target"` or `"both"`. It has no rows if there are none.
+
+        Examples
+        --------
+        A paper can only cite papers already published, so a citation dated before the cited
+        paper is a mistake in the data:
+
+        ```{python}
+        import warnings
+        import polars as pl
+        import edgecase as ec
+
+        papers = pl.DataFrame({"id": ["P1", "P2", "P3"], "year": [2001, 2003, 2005]})
+        citations = pl.DataFrame({
+            "from": ["P2", "P3", "P3"],
+            "to": ["P1", "P2", "P1"],
+            "year": [2003, 2005, 2000],
+        })
+        g = ec.Graph(nodes_df=papers, edges_df=citations, directed=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # set_time() warns about the violation
+            g.set_time("year", node_time="year")
+        g.time.violations(labels=True)
+        ```
+        """
+        times = self._times()
+        found = self._g._graph._time_violations()
+        config = times.config
+        columns = ["id", "source", "target", config.start]
+        if config.end is not None:
+            columns.append(config.end)
+        frame = self._g.get_edge_df(labels=labels)
+        columns = [c for c in columns if c in frame.columns]
+        ids = [eid for eid, _ in found]
+        outside = pl.DataFrame(
+            {
+                "id": pl.Series(ids, dtype=frame.schema["id"]),
+                "outside": pl.Series(
+                    [("source", "target", "both")[ends - 1] for _, ends in found], dtype=pl.String
+                ),
+            }
+        )
+        return frame.select(columns).join(outside, on="id", how="inner").sort("id")
+
     # Views
 
     def window(
@@ -647,14 +883,15 @@ class TimeAccessor:
         ----------
         start
             The window's start, or `None` for no lower bound. A `datetime`, a `date`, a string
-            such as `"2024-03-01"` or `"2024-03-01T09:30"`, a `timedelta` or a number, as the
-            graph's times are. On a graph with time-zone-aware datetimes, strings and dates are
-            read in its zone.
+            such as `"2024-03-01"` or `"2024-03-01T09:30"`, a `timedelta`, a number or a stage's
+            label, as the graph's times are. On a graph with time-zone-aware datetimes, strings
+            and dates are read in its zone.
         end
             The window's end, or `None` for no upper bound.
         closed
             Which bounds the window includes: `"left"` (the default, `[start, end)`),
-            `"right"`, `"both"` or `"none"`, as in Polars.
+            `"right"`, `"both"` or `"none"`, as in Polars. Over stages, the default is `"both"`,
+            so a window from one stage to another includes both.
         nodes
             Which nodes the view keeps: `"existing"` (the nodes whose lifetimes overlap the
             window, the default with `node_time=`), `"active"` (the endpoints of the view's
@@ -693,7 +930,7 @@ class TimeAccessor:
         """
         times = self._times()
         if closed is None:
-            closed = "left"
+            closed = "both" if times.kind == "ordinal" else "left"
         elif closed not in _CLOSED:
             raise ValueError(
                 f"closed= must be one of {', '.join(map(repr, _CLOSED))}, not {closed!r}"
@@ -790,26 +1027,35 @@ class TimeAccessor:
         `every="1mo"` starts them on the 1st. Each is half-open, `[start, end)`. Windows with no
         edges are kept, so the time axis has no gaps.
 
-        Nothing is computed until the sequence is used: iterating gives `(start, end, Graph)`,
-        and `.metrics()` gives a table of metrics.
+        Over stages (ordinal time), `every=` and `period=` count stages, and the windows tile
+        the stages from the first to the last: `every=1` gives a window per stage. Each window
+        is shown by its first and last stages, both included.
+
+        Nothing is computed until the sequence is used: iterating gives `(start, end, Graph)`
+        (over stages, `(first_stage, last_stage, Graph)`), and `.metrics()` gives a table of
+        metrics.
 
         Parameters
         ----------
         every
             The step between window starts: a Polars duration string such as `"1h"`, `"1d"`,
             `"1w"` or `"1mo"`, or a `timedelta`, for times that are dates, datetimes or
-            durations, and a number for numeric times. Calendar units (`mo`, `q` and `y`) are
-            for dates and datetimes only.
+            durations, a number for numeric times, and a whole number of stages for ordinal
+            time. Calendar units (`mo`, `q` and `y`) are for dates and datetimes only.
         period
             Each window's length, as for `every=` (by default, `every`, so the windows tile time
             without overlapping).
         start
-            The first window's start (by default, the earliest time, truncated to `every`).
+            The first window's start (by default, the earliest time, truncated to `every`, or
+            over stages, the first stage).
         end
             The end of the range: the windows are those that start before it (by default, those
-            that start no later than the latest time).
+            that start no later than the latest time). Over stages, it's the last stage the
+            windows cover (by default, the last of all), and a window that would go past it ends
+            there.
         offset
-            A shift of the window starts, as for `every=` and possibly negative.
+            A shift of the window starts, as for `every=` and possibly negative. Not used over
+            stages, where `start=` gives the first window's stage.
         cumulative
             If `True`, every window starts at the first window's start (an expanding window),
             and ends where the window of the plain sequence would.
@@ -862,9 +1108,11 @@ class TimeAccessor:
         time order. An event at `t` departs and arrives at `t`, and a transit span
         (`span="transit"`) departs at its start and arrives at its end. Between consecutive
         edges, the next departure must be after the last arrival (`strict=True`, the default for
-        events) or no earlier than it (`strict=False`, the default for transit spans), and the
-        wait between them at least `min_wait` and at most `max_wait`. On an undirected graph, an
-        edge can be crossed either way.
+        events) or no earlier than it (`strict=False`, the default for transit spans and for
+        stages), and the wait between them at least `min_wait` and at most `max_wait`. On an
+        undirected graph, an edge can be crossed either way. Over stages, a transit span arrives
+        at its last stage, and waits are counted in stages, so `max_wait=0` keeps the journey
+        within one stage.
 
         Parameters
         ----------
@@ -876,7 +1124,7 @@ class TimeAccessor:
             The latest time a journey can arrive (by default, any time).
         strict
             Whether consecutive edges need strictly increasing times (by default, `True` for
-            events and `False` for transit spans).
+            events and `False` for transit spans and for stages).
         min_wait
             The least time to wait between one arrival and the next departure.
         max_wait
@@ -969,7 +1217,8 @@ class TimeAccessor:
             The node it ends at.
         objective
             What the journey optimizes. Only `"earliest"` (the earliest arrival) is available so
-            far; `"latest"`, `"fastest"` and `"fewest_hops"` are planned.
+            far; `"latest"`, `"fastest"` and `"fewest_hops"` are planned. Stages have no
+            durations, so `"fastest"` raises over them.
         start, deadline, strict, min_wait, max_wait
             As for `earliest_arrival()`.
 
@@ -1005,9 +1254,11 @@ class TimeAccessor:
             raise ValueError(
                 f"objective= must be one of {', '.join(map(repr, _OBJECTIVES))}, not {objective!r}"
             )
+        times = self._times()
+        if objective == "fastest" and times.kind == "ordinal":
+            raise ValueError(f"objective='fastest' needs durations: {_NO_DURATIONS}")
         if objective != "earliest":
             raise NotImplementedError(f"objective={objective!r} isn't available yet")
-        times = self._times()
         src = self._g._resolve_node_id(source)
         dst = self._g._resolve_node_id(target)
         search = _Journeys(times, src, start, deadline, strict, min_wait, max_wait)
@@ -1024,12 +1275,14 @@ class TimeAccessor:
 
 
 def _window_bounds(times: _Times, every, period, start, end, offset, cumulative) -> list:
-    """The `(start, end, view start)` of each window of `windows()`."""
+    """The `(start, end)` of each window of `windows()`, half-open (for stages, positions)."""
     kind = times.kind
     lo = times.bound(start, "start")
     hi = times.bound(end, "end")
     if lo is not None and hi is not None and hi < lo:
         raise ValueError("end= can't be before start=")
+    if kind == "ordinal":
+        return _stage_bounds(times, every, period, lo, hi, offset, cumulative)
     starts = [s for *_, s, _ in times.edges]
     max_start = max(starts) if starts else None
     ends = [e for *_, s, e in times.edges if e is not None and e != s]
@@ -1113,12 +1366,27 @@ def _window_bounds(times: _Times, every, period, start, end, offset, cumulative)
     return bounds
 
 
+def _stage_bounds(times: _Times, every, period, lo, hi, offset, cumulative) -> list:
+    """`_window_bounds()` over stages: windows of `every` stages, from `lo` to `hi` (positions,
+    both included, by default the first stage and the last), the last window cut short at
+    `hi`."""
+    if offset is not None:
+        raise ValueError("offset= isn't used with ordinal time; start= gives the first stage")
+    every = _stage_count(every, "every")
+    period = every if period is None else _stage_count(period, "period")
+    first = 0 if lo is None else lo
+    stop = len(times.order) if hi is None else hi + 1
+    starts = range(first, stop, every)
+    return [(first if cumulative else ws, min(ws + period, stop)) for ws in starts]
+
+
 class TimeWindows:
     """
     A sequence of windows of time over a graph, as `Graph.time.windows()` describes them.
 
     Nothing is computed until it's used. `len()` gives the number of windows, iterating gives
-    `(start, end, Graph)` for each, and `metrics()` gives a table of metrics, a row per window.
+    `(start, end, Graph)` for each (over stages, `(first_stage, last_stage, Graph)`), and
+    `metrics()` gives a table of metrics, a row per window.
     """
 
     def __init__(self, graph: "Graph", times: _Times, bounds: list, nodes: Optional[str]):
@@ -1134,14 +1402,20 @@ class TimeWindows:
 
     def __iter__(self) -> Iterator[tuple[Any, Any, "Graph"]]:
         for ws, we in self._bounds:
-            yield ws, we, _view(self._times, ws, we, "left", self._nodes)
+            yield (*self._shown(ws, we), _view(self._times, ws, we, "left", self._nodes))
+
+    def _shown(self, ws, we) -> tuple:
+        """A window's bounds as they're shown: for stages, its first and last stages."""
+        if self._times.kind == "ordinal":
+            return self._times.label(ws), self._times.label(we - 1)
+        return ws, we
 
     def __repr__(self) -> str:
         n = len(self._bounds)
         if not n:
             return "<TimeWindows: no windows>"
-        first, last = self._bounds[0], self._bounds[-1]
-        return f"<TimeWindows: {n} window{'s' if n != 1 else ''}, {first[0]} to {last[1]}>"
+        first, last = self._shown(*self._bounds[0])[0], self._shown(*self._bounds[-1])[1]
+        return f"<TimeWindows: {n} window{'s' if n != 1 else ''}, {first} to {last}>"
 
     def metrics(self, *metrics, errors: str = "null", **named) -> pl.DataFrame:
         """
@@ -1164,7 +1438,8 @@ class TimeWindows:
         Returns
         -------
         pl.DataFrame
-            The windows' `start` and `end`, then a column per metric, in the order given.
+            The windows' `start` and `end` (over stages, `first_stage` and `last_stage`, both
+            included), then a column per metric, in the order given.
 
         Examples
         --------
@@ -1215,8 +1490,10 @@ class TimeWindows:
                 )
             columns.append((name, metric))
         names = [name for name, _ in columns]
+        ordinal = self._times.kind == "ordinal"
+        bound_names = ("first_stage", "last_stage") if ordinal else ("start", "end")
         for name in names:
-            if name in ("start", "end") or names.count(name) > 1:
+            if name in bound_names or names.count(name) > 1:
                 raise ValueError(f"the column name {name!r} is used twice")
         values = {name: [] for name in names}
         starts, ends = [], []
@@ -1231,7 +1508,11 @@ class TimeWindows:
                         raise
                     value = None
                 values[name].append(value)
-        frame = [self._times.series("start", starts), self._times.series("end", ends)]
+        if ordinal:
+            dtype = self._times.dtype
+            frame = [pl.Series(n, v, dtype=dtype) for n, v in zip(bound_names, (starts, ends))]
+        else:
+            frame = [self._times.series("start", starts), self._times.series("end", ends)]
         frame += [pl.Series(name, values[name], strict=False) for name in names]
         return pl.DataFrame(frame)
 
