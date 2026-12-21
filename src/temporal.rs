@@ -100,6 +100,46 @@ impl Derive {
     }
 }
 
+/// Whether the given ends of spans and lifetimes include their last moment, so that each is
+/// stored one unit past its given end, `set_time(end_inclusive=)`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Inclusive {
+    No,
+    /// One day for dates, one for integers and one stage for stages
+    Unit,
+    /// The data's resolution, in microseconds, for datetimes and durations
+    Length(i64),
+}
+
+const FLOAT_INCLUSIVE: &str =
+    "float times have no unit to add to an end, so their ends can't be inclusive (end_inclusive=)";
+
+impl Inclusive {
+    /// What's added to a given end of times of `kind` to store it
+    fn unit(self, kind: TimeKind) -> PyResult<i64> {
+        match (self, kind) {
+            (Inclusive::No, _) => Ok(0),
+            (_, TimeKind::Float) => Err(PyValueError::new_err(FLOAT_INCLUSIVE)),
+            (Inclusive::Unit, TimeKind::Date | TimeKind::Int | TimeKind::Ordinal) => Ok(1),
+            (Inclusive::Unit, _) => Err(PyValueError::new_err(format!(
+                "{}s have no unit to add to an inclusive end; give end_inclusive= their \
+                 resolution instead, such as '1s' for ends like 23:59:59",
+                kind.name()
+            ))),
+            (Inclusive::Length(us), TimeKind::Datetime | TimeKind::Duration) => Ok(us),
+            (Inclusive::Length(us), TimeKind::Date) if us % DAY_US == 0 => Ok(us / DAY_US),
+            (Inclusive::Length(_), TimeKind::Date) => Err(PyValueError::new_err(
+                "end_inclusive= must be a whole number of days for dates (or True, for one day)",
+            )),
+            (Inclusive::Length(_), _) => Err(PyValueError::new_err(format!(
+                "end_inclusive= is a length of time only for datetimes and durations; give {} \
+                 time end_inclusive=True",
+                kind.name()
+            ))),
+        }
+    }
+}
+
 /// What `set_time()` was given, and the type of the times it found
 #[derive(Debug)]
 pub struct TimeConfig {
@@ -122,6 +162,10 @@ pub struct TimeConfig {
     /// Whether a node with no declared start has existed from the beginning, rather than
     /// starting at its first edge
     pub from_beginning: bool,
+    /// Whether the given ends include their last moment
+    pub inclusive: Inclusive,
+    /// A placeholder end that means a span or lifetime is still open (`9999-12-31`), or `None`
+    pub open_end: Option<Py<PyAny>>,
 }
 
 impl TimeConfig {
@@ -138,7 +182,14 @@ impl TimeConfig {
             derive: self.derive,
             raise_violations: self.raise_violations,
             from_beginning: self.from_beginning,
+            inclusive: self.inclusive,
+            open_end: self.open_end.as_ref().map(|v| v.clone_ref(py)),
         }
+    }
+
+    /// What a stored end is past the given one (set when the configuration is), in keys
+    pub(crate) fn end_unit(&self) -> i64 {
+        self.inclusive.unit(self.kind).unwrap_or(0)
     }
 
     /// Whether `key` is one of the attributes that hold the edges' time
@@ -544,22 +595,116 @@ impl Scan {
     }
 }
 
-/// An end as it's stored: for stages, which are given with inclusive ends, one past the last
-/// stage's position, so that a span is half-open as with other time
-fn stored_end(kind: TimeKind, end: Val) -> Val {
-    match (kind, end) {
-        (TimeKind::Ordinal, Val::I(i)) => Val::I(i + 1),
-        _ => end,
+/// The last date, `date.max`, as a key
+const MAX_DATE: i64 = 2_932_896;
+/// The last datetime, `datetime.max`, as a key
+const MAX_DATETIME: i64 = 253_402_300_799_999_999;
+/// The first date of the year 9000 as a key, from which an end is taken to be a placeholder
+const YEAR_9000: i64 = 2_567_655;
+const DAY_US: i64 = 86_400_000_000;
+
+/// An end as it's stored, read as a time of `kind`: one unit past an end that includes its
+/// last moment (as stages' ends do by default), so that every span is half-open. `value` is
+/// the attribute `attr` of `whose`, for the message when there's no time past the end.
+fn stored_end(
+    config: &TimeConfig,
+    kind: TimeKind,
+    end: Val,
+    (value, whose, attr): (&Bound<'_, PyAny>, &str, &str),
+) -> PyResult<Val> {
+    let unit = config.inclusive.unit(kind)?;
+    let Val::I(i) = end else {
+        return Ok(end);
+    };
+    if unit == 0 {
+        return Ok(end);
+    }
+    let last = match kind {
+        TimeKind::Date => MAX_DATE,
+        TimeKind::Datetime => MAX_DATETIME,
+        _ => i64::MAX,
+    };
+    if i > last - unit {
+        let value = value.repr()?;
+        return Err(PyValueError::new_err(format!(
+            "{whose}'s {} is {value}, which leaves no time after it for an inclusive end to be \
+             stored as; if it means that the span is still open, give set_time() \
+             open_end={value}",
+            repr(value.py(), attr)?
+        )));
+    }
+    Ok(Val::I(i + unit))
+}
+
+/// Whether `value`, a given end, is the placeholder that means the span or lifetime is still open
+fn is_open_end(config: &TimeConfig, value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    match &config.open_end {
+        Some(open) => value.eq(open.bind(value.py())),
+        None => Ok(false),
     }
 }
 
-/// Whether a lifetime with these keys ends before it starts (for stages, whose end key is one
-/// past the last stage, when it has no stage)
-fn ends_before(kind: TimeKind, start: i64, end: i64) -> bool {
-    if kind == TimeKind::Ordinal {
-        end <= start
-    } else {
-        end < start
+/// Check that `open_end=` is a time of the graph's type (or one of its stages)
+fn check_open_end(py: Python<'_>, config: &TimeConfig) -> PyResult<()> {
+    let Some(open) = &config.open_end else {
+        return Ok(());
+    };
+    let open = open.bind(py);
+    if let Some(stages) = &config.stages {
+        let label = open.downcast::<PyString>().ok();
+        return match label.map(|l| l.to_str().map(|l| stages.positions.contains_key(l))) {
+            Some(Ok(true)) => Ok(()),
+            Some(Err(err)) => Err(err),
+            _ => Err(PyValueError::new_err(format!(
+                "open_end={} isn't one of the stages",
+                open.repr()?
+            ))),
+        };
+    }
+    let kind = Cat::of(config.kind);
+    let Some(found) = classify(open)? else {
+        return Err(PyTypeError::new_err(format!(
+            "open_end={} isn't a time (a datetime, date, duration or number)",
+            open.repr()?
+        )));
+    };
+    if found.cat() != kind {
+        return Err(PyValueError::new_err(format!(
+            "open_end= is a {}, but the graph's times are {}s",
+            found.cat().name(),
+            kind.name()
+        )));
+    }
+    if let Found::Datetime { aware } = found {
+        if aware != config.tzinfo.is_some() {
+            let (has, times) = if aware {
+                ("has a time zone", "don't")
+            } else {
+                ("has no time zone", "do")
+            };
+            return Err(PyValueError::new_err(format!(
+                "open_end= {has}, but the graph's times {times}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a lifetime with these keys ends before it starts (when the given end is before the
+/// start, for an end key past an inclusive end)
+fn ends_before(config: &TimeConfig, start: i64, end: i64) -> bool {
+    end - config.end_unit() < start
+}
+
+/// Whether the given end whose stored key is `end` is in the year 9000 or later, and so
+/// probably a placeholder for an open span
+fn far_end(config: &TimeConfig, end: i64) -> bool {
+    let given = end - config.end_unit();
+    match config.kind {
+        TimeKind::Date => given >= YEAR_9000,
+        // In UTC, for time-zone-aware datetimes
+        TimeKind::Datetime => given >= YEAR_9000 * DAY_US,
+        _ => false,
     }
 }
 
@@ -619,8 +764,8 @@ fn span_text(
         parts.push(format!("from {}", shown(s)?));
     }
     match end {
-        Some(e) if config.kind == TimeKind::Ordinal => {
-            parts.push(format!("through {}", shown(e - 1)?))
+        Some(e) if config.end_unit() > 0 => {
+            parts.push(format!("through {}", shown(e - config.end_unit())?))
         }
         Some(e) => parts.push(format!("until {}", shown(e)?)),
         None => parts.push("on".to_string()),
@@ -675,8 +820,13 @@ fn read_edge<'py>(
     let Some(end_name) = config.end.as_deref() else {
         return Ok(Some((start, Some(start))));
     };
-    match get_attr(attrs, end_name, set)? {
-        Some(end_value) => {
+    let end_value = get_attr(attrs, end_name, set)?;
+    let open = match &end_value {
+        Some(value) => is_open_end(config, value)?,
+        None => false,
+    };
+    match end_value {
+        Some(end_value) if !open => {
             let end = scan.read(&end_value, &whose, end_name)?;
             if end.lt(start) {
                 return Err(PyValueError::new_err(format!(
@@ -685,13 +835,16 @@ fn read_edge<'py>(
                     start_value.repr()?
                 )));
             }
-            Ok(Some((start, Some(stored_end(config.kind, end)))))
+            let kind = scan.kind().unwrap_or(config.kind);
+            let end = stored_end(config, kind, end, (&end_value, &whose, end_name))?;
+            Ok(Some((start, Some(end))))
         }
-        None if config.transit => Err(PyValueError::new_err(format!(
-            "edge {id} has no {}; a transit span needs an end",
-            repr(start_value.py(), end_name)?
+        _ if config.transit => Err(PyValueError::new_err(format!(
+            "edge {id} has no {}{}; a transit span needs an end",
+            repr(start_value.py(), end_name)?,
+            if open { " (it's open_end=)" } else { "" }
         ))),
-        None => Ok(Some((start, None))),
+        _ => Ok(Some((start, None))),
     }
 }
 
@@ -711,16 +864,38 @@ fn read_node<'py>(
     set: Override<'_, 'py>,
 ) -> PyResult<(Option<Val>, Option<Val>)> {
     let whose = format!("node {id}");
-    let mut read = |name: &Option<String>| -> PyResult<Option<Val>> {
-        let Some(name) = name else { return Ok(None) };
-        match get_attr(attrs, name, set)? {
-            Some(value) => Ok(Some(scan.read(&value, &whose, name)?)),
-            None => Ok(None),
-        }
+    let start = match config.node_time.as_deref() {
+        Some(name) => match get_attr(attrs, name, set)? {
+            Some(value) => Some(scan.read(&value, &whose, name)?),
+            None => None,
+        },
+        None => None,
     };
-    let start = read(&config.node_time)?;
-    let end = read(&config.node_end)?;
-    Ok((start, end.map(|e| stored_end(config.kind, e))))
+    let end = match config.node_end.as_deref() {
+        Some(name) => match get_attr(attrs, name, set)? {
+            Some(value) => node_end(scan, config, &value, &whose, name)?,
+            None => None,
+        },
+        None => None,
+    };
+    Ok((start, end))
+}
+
+/// A node's end from the value of its `node_end=` attribute, as it's stored (`None` for the
+/// placeholder of `open_end=`)
+fn node_end(
+    scan: &mut Scan,
+    config: &TimeConfig,
+    value: &Bound<'_, PyAny>,
+    whose: &str,
+    name: &str,
+) -> PyResult<Option<Val>> {
+    if is_open_end(config, value)? {
+        return Ok(None);
+    }
+    let end = scan.read(value, whose, name)?;
+    let kind = scan.kind().unwrap_or(config.kind);
+    Ok(Some(stored_end(config, kind, end, (value, whose, name))?))
 }
 
 /// A key as the Python value of the graph's type, for messages
@@ -1028,7 +1203,7 @@ impl Read {
                 .map(|v| v.key(kind))
                 .or_else(|| first.get(&id).copied());
             if let (Some(s), Some(e)) = (start, end.map(|v| v.key(kind))) {
-                if ends_before(kind, s, e) {
+                if ends_before(&self.config, s, e) {
                     return Err(node_ends_early(py, &self.config, id, s, e));
                 }
             }
@@ -1213,6 +1388,16 @@ pub(crate) fn merged_node_time(
     }))
 }
 
+/// Check that the floats `scan` may have read can make the graph's times floats, which they
+/// can't when ends are inclusive
+fn check_floats(config: &TimeConfig, scan: &Scan) -> PyResult<()> {
+    let floats = config.kind == TimeKind::Int && scan.kind() == Some(TimeKind::Float);
+    if floats && config.inclusive != Inclusive::No {
+        return Err(PyValueError::new_err(FLOAT_INCLUSIVE));
+    }
+    Ok(())
+}
+
 fn same_config(a: &Option<Arc<TimeConfig>>, b: &Option<Arc<TimeConfig>>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -1221,12 +1406,8 @@ fn same_config(a: &Option<Arc<TimeConfig>>, b: &Option<Arc<TimeConfig>>) -> bool
 }
 
 fn node_ends_early(py: Python<'_>, config: &TimeConfig, id: u64, start: i64, end: i64) -> PyErr {
-    // A stage's end key is one past it
-    let end = if config.kind == TimeKind::Ordinal {
-        end - 1
-    } else {
-        end
-    };
+    // An inclusive end's key is past it
+    let end = end - config.end_unit();
     let reprs = (|| -> PyResult<(String, String)> {
         Ok((
             decode(py, config, end)?.bind(py).repr()?.to_string(),
@@ -1251,12 +1432,15 @@ pub(crate) struct TimeSpec {
     pub derive: Option<Derive>,
     pub raise_violations: bool,
     pub from_beginning: bool,
+    /// Whether ends are inclusive, by default only for stages
+    pub inclusive: Option<Inclusive>,
+    pub open_end: Option<Py<PyAny>>,
 }
 
 /// What `set_time()` found: the untimed edges' IDs (in increasing order), the number of edges
-/// with an end, the number of nodes with a declared start and the number of edges outside an
-/// endpoint's lifetime
-pub(crate) type TimeCounts = (Vec<u64>, usize, usize, usize);
+/// with an end, the number of nodes with a declared start, the number of edges outside an
+/// endpoint's lifetime, and warnings about the times (see `Graph::time_notes()`)
+pub(crate) type TimeCounts = (Vec<u64>, usize, usize, usize, Vec<String>);
 
 /// The timed edges' IDs, sources, targets, starts and ends
 pub(crate) type TimedEdges = (Vec<u64>, Vec<u64>, Vec<u64>, Vec<PyObject>, Vec<PyObject>);
@@ -1313,13 +1497,13 @@ impl Graph {
                 let Some(value) = get_attr(attrs, name, None)? else {
                     continue;
                 };
-                let val = scan.read(&value, &format!("node {id}"), name)?;
-                let entry = nodes.entry(id).or_default();
+                let whose = format!("node {id}");
                 if is_start {
-                    entry.0 = Some(val);
+                    let val = scan.read(&value, &whose, name)?;
+                    nodes.entry(id).or_default().0 = Some(val);
                     n_declared += 1;
-                } else {
-                    entry.1 = Some(stored_end(config.kind, val));
+                } else if let Some(end) = node_end(&mut scan, &config, &value, &whose, name)? {
+                    nodes.entry(id).or_default().1 = Some(end);
                 }
             }
         }
@@ -1327,6 +1511,8 @@ impl Graph {
             config.kind = kind;
         }
         config.tzinfo = scan.tzinfo.take();
+        config.inclusive.unit(config.kind)?;
+        check_open_end(py, &config)?;
         let mut dated = Vec::new();
         if let Some(derive) = config.derive {
             let kind = config.kind;
@@ -1418,13 +1604,17 @@ impl Graph {
             Some(stages) => Scan::for_stages(stages.clone()),
             None => Scan::new(),
         };
+        let inclusive = spec.inclusive.unwrap_or(match stages {
+            Some(_) => Inclusive::Unit,
+            None => Inclusive::No,
+        });
         let config = TimeConfig {
             start: spec.start,
             end: spec.end,
             transit: spec.transit,
             node_time: spec.node_time,
             node_end: spec.node_end,
-            // Settled by what's read, except for stages, whose ends are read as inclusive
+            // Settled by what's read, except for stages
             kind: if stages.is_some() {
                 TimeKind::Ordinal
             } else {
@@ -1435,6 +1625,8 @@ impl Graph {
             derive: spec.derive,
             raise_violations: spec.raise_violations,
             from_beginning: spec.from_beginning,
+            inclusive,
+            open_end: spec.open_end,
         };
         let read = self.read_times(py, config, scan, true)?;
         if read.untimed.len() == self.edges.len() {
@@ -1452,14 +1644,13 @@ impl Graph {
             };
             return Err(PyValueError::new_err(message));
         }
-        let counts = (
-            read.untimed.clone(),
-            read.n_with_end,
-            read.n_declared,
-            read.n_violations,
-        );
+        let (untimed, n_with_end) = (read.untimed.clone(), read.n_with_end);
+        let (n_declared, n_violations) = (read.n_declared, read.n_violations);
         self.store_times(py, read)?;
-        Ok(counts)
+        let mut ids: Vec<u64> = self.nodes.keys().copied().collect();
+        ids.sort_unstable();
+        let notes = self.time_notes(py, 0, &ids, false)?;
+        Ok((untimed, n_with_end, n_declared, n_violations, notes))
     }
 
     /// Remove the time configuration, leaving a static graph
@@ -1488,11 +1679,12 @@ impl Graph {
 
     /// The graph's configuration once `scan` has read a value: with float times if it read a
     /// float and the times have been integers, whose keys are then converted
-    fn settle_kind(&mut self, py: Python<'_>, scan: &Scan) -> Arc<TimeConfig> {
+    fn settle_kind(&mut self, py: Python<'_>, scan: &Scan) -> PyResult<Arc<TimeConfig>> {
         let config = self.time.clone().expect("a time configuration");
         if config.kind != TimeKind::Int || scan.kind() != Some(TimeKind::Float) {
-            return config;
+            return Ok(config);
         }
+        check_floats(&config, scan)?;
         let floats = Arc::new(config.with_kind(py, TimeKind::Float));
         let convert = |key: &mut Option<i64>| *key = key.map(|k| float_key(k as f64));
         for edge in &mut self.edges {
@@ -1511,7 +1703,7 @@ impl Graph {
         }
         self.time = Some(floats.clone());
         self.time_index.take();
-        floats
+        Ok(floats)
     }
 
     /// The time of an edge about to be stored with ID `id`, under the graph's configuration:
@@ -1549,7 +1741,7 @@ impl Graph {
                 Check::Stored(position) => self.check_edge_change(py, position, keys, floats)?,
             }
         }
-        let config = self.settle_kind(py, &scan);
+        let config = self.settle_kind(py, &scan)?;
         let (start, end) = edge_keys(config.kind, read);
         Ok(Some(Box::new(EdgeTime { config, start, end })))
     }
@@ -1582,7 +1774,7 @@ impl Graph {
             let nodes = Overlay::from_iter([(id, keys)]);
             self.check_changes(py, &nodes, &FxHashMap::default(), floats)?;
         }
-        let config = self.settle_kind(py, &scan);
+        let config = self.settle_kind(py, &scan)?;
         let kind = config.kind;
         Ok(Some(Box::new(NodeTime {
             config,
@@ -1877,6 +2069,116 @@ impl Graph {
         Ok(())
     }
 
+    /// Warnings about the times of the edges stored from position `edges_from` on and of the
+    /// nodes `nodes`: ends in the year 9000 or later, which are almost always placeholders for
+    /// open spans, and with `range`, numbers far outside the range of the edges before them,
+    /// which suggest a different unit (seconds against milliseconds)
+    pub(crate) fn time_notes(
+        &self,
+        py: Python<'_>,
+        edges_from: usize,
+        nodes: &[u64],
+        range: bool,
+    ) -> PyResult<Vec<String>> {
+        let Some(config) = self.time.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let mut notes = Vec::new();
+        let new_edges = &self.edges[edges_from.min(self.edges.len())..];
+        let far = |end: Option<i64>| end.is_some_and(|e| far_end(config, e));
+        let far_edges: Vec<&Edge> = new_edges
+            .iter()
+            .filter(|e| e.time.as_ref().is_some_and(|t| !t.is_event() && far(t.end)))
+            .collect();
+        if let (Some(edge), Some(name)) = (far_edges.first(), config.end.as_deref()) {
+            let n = far_edges.len();
+            let attrs = edge.attributes.as_ref().map(|a| a.bind(py));
+            let value = get_attr(attrs, name, None)?.map(|v| v.repr()).transpose()?;
+            let value = value.map(|v| v.to_string()).unwrap_or_default();
+            notes.push(format!(
+                "{n} edge{} {} in the year 9000 or later (edge {}'s {} is {value}), which is \
+                 almost never a real time; if such an end means that the span is still open, \
+                 give set_time() open_end={value}",
+                if n == 1 { "" } else { "s" },
+                if n == 1 { "ends" } else { "end" },
+                edge.id,
+                repr(py, name)?
+            ));
+        }
+        let far_nodes: Vec<u64> = nodes
+            .iter()
+            .copied()
+            .filter(|id| {
+                let time = self.nodes.get(id).and_then(|n| n.time.as_ref());
+                time.is_some_and(|t| far(t.end))
+            })
+            .collect();
+        if let (Some(&id), Some(name)) = (far_nodes.first(), config.node_end.as_deref()) {
+            let n = far_nodes.len();
+            let value = node_value(py, &self.nodes[&id], name)?
+                .map(|v| v.repr())
+                .transpose()?;
+            let value = value.map(|v| v.to_string()).unwrap_or_default();
+            notes.push(format!(
+                "{n} node{} lifetime{} {} in the year 9000 or later (node {id}'s {} is {value}), \
+                 which is almost never a real time; if such an end means that the node still \
+                 exists, give set_time() open_end={value}",
+                if n == 1 { "'s" } else { "s'" },
+                if n == 1 { "" } else { "s" },
+                if n == 1 { "ends" } else { "end" },
+                repr(py, name)?
+            ));
+        }
+        if range && matches!(config.kind, TimeKind::Int | TimeKind::Float) {
+            if let Some(note) = self.range_note(config, edges_from) {
+                notes.push(note);
+            }
+        }
+        Ok(notes)
+    }
+
+    /// A warning if the times of the edges from position `edges_from` on lie outside the range
+    /// of the edges before them by more than 100 times its length, as numbers of another unit
+    /// would (a backfill of the year before is outside by about its length)
+    fn range_note(&self, config: &TimeConfig, edges_from: usize) -> Option<String> {
+        // Keys sort as the times do, for floats too
+        let range = |edges: &[Edge]| {
+            let keys = edges
+                .iter()
+                .filter_map(|e| e.time.as_ref())
+                .flat_map(|t| [t.start, t.end].into_iter().flatten());
+            keys.fold(None, |range: Option<(i64, i64)>, k| {
+                Some(range.map_or((k, k), |(lo, hi)| (lo.min(k), hi.max(k))))
+            })
+        };
+        let edges_from = edges_from.min(self.edges.len());
+        let (lo, hi) = range(&self.edges[..edges_from])?;
+        let (new_lo, new_hi) = range(&self.edges[edges_from..])?;
+        let float = config.kind == TimeKind::Float;
+        let value = |key: i64| if float { key_float(key) } else { key as f64 };
+        let length = value(hi) - value(lo);
+        let outside = (value(lo) - value(new_lo)).max(value(new_hi) - value(hi));
+        if length <= 0.0 || outside <= 100.0 * length {
+            return None;
+        }
+        let shown = |key: i64| {
+            if float {
+                format!("{:?}", key_float(key))
+            } else {
+                key.to_string()
+            }
+        };
+        Some(format!(
+            "the new edges' times ({} to {}) lie outside the range of the graph's ({} to {}) by \
+             more than 100 times its length, as times in a different unit would (seconds \
+             against milliseconds, say)",
+            shown(new_lo),
+            shown(new_hi),
+            shown(lo),
+            shown(hi)
+        ))
+    }
+
     /// The edges outside an end's declared lifetime, as `(edge ID, ends)` in ID order, where
     /// `ends` is 1 for the source, 2 for the target and 3 for both
     pub(crate) fn violations(&self) -> PyResult<Vec<(u64, u8)>> {
@@ -2095,6 +2397,7 @@ impl Graph {
             let set = Some((key, value.bind(py)));
             reads.push(read_edge(&mut scan, config, edge.id, attrs.as_ref(), set)?);
         }
+        check_floats(config, &scan)?;
         if config.raise_violations {
             let floats = config.kind == TimeKind::Int && scan.kind() == Some(TimeKind::Float);
             let kind = if floats { TimeKind::Float } else { config.kind };
@@ -2130,6 +2433,7 @@ impl Graph {
             let set = Some((key, value.bind(py)));
             reads.push(read_node(&mut scan, config, id, attrs.as_ref(), set)?);
         }
+        check_floats(config, &scan)?;
         if config.raise_violations {
             let floats = config.kind == TimeKind::Int && scan.kind() == Some(TimeKind::Float);
             let kind = if floats { TimeKind::Float } else { config.kind };
@@ -2214,6 +2518,14 @@ impl Graph {
             "unknown"
         };
         dict.set_item("node_start_default", default)?;
+        // A length of time is given in microseconds
+        match config.inclusive {
+            Inclusive::No => dict.set_item("end_inclusive", false)?,
+            Inclusive::Unit => dict.set_item("end_inclusive", true)?,
+            Inclusive::Length(us) => dict.set_item("end_inclusive", us)?,
+        }
+        dict.set_item("end_unit", config.end_unit())?;
+        dict.set_item("open_end", config.open_end.as_ref().map(|v| v.bind(py)))?;
         Ok(Some(dict))
     }
 
@@ -2270,7 +2582,7 @@ impl Graph {
             };
             let end = declared.and_then(|t| t.end);
             if let (Some(s), Some(e)) = (start, end) {
-                if ends_before(config.kind, s, e) {
+                if ends_before(config, s, e) {
                     return Err(node_ends_early(py, config, id, s, e));
                 }
             }
