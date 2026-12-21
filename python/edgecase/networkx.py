@@ -2,8 +2,11 @@ import importlib.util
 import warnings
 from typing import Optional
 
+from edgecase._arguments import check_module, user_stacklevel
+from edgecase.graph import Graph
 
-def to_networkx(graph, multigraph: bool = False):
+
+def to_networkx(graph: Graph, multigraph: bool = False):
     """Convert an EdgeCase Graph to a NetworkX graph.
 
     Creates a NetworkX graph preserving directionality, node/edge attributes, and optionally
@@ -144,7 +147,7 @@ def to_networkx(graph, multigraph: bool = False):
                 "Only the last edge will be preserved. Use multigraph=True "
                 "to preserve all edges.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=user_stacklevel(),
             )
 
         nx_graph.add_edges_from(
@@ -185,6 +188,8 @@ def from_networkx(nx_graph, weighted: Optional[bool] = None):
     ------
     ImportError
         If NetworkX is not installed.
+    TypeError
+        If `nx_graph` isn't a NetworkX graph.
     ValueError
         If two nodes have the same `str()`, such as `1` and `"1"`.
 
@@ -229,6 +234,8 @@ def from_networkx(nx_graph, weighted: Optional[bool] = None):
         raise ImportError(
             "NetworkX is required for graph conversion. Install it with: pip install networkx"
         )
+    if not all(hasattr(nx_graph, name) for name in ("nodes", "edges", "graph", "is_directed")):
+        raise TypeError(f"nx_graph= must be a NetworkX graph; got {type(nx_graph).__name__}")
 
     from edgecase.io import _build_graph, _code, _numeric_weight
 
@@ -263,3 +270,5 @@ def from_networkx(nx_graph, weighted: Optional[bool] = None):
 
 
 __all__ = ["to_networkx", "from_networkx"]
+
+check_module(__name__)
