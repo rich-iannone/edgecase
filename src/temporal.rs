@@ -4,7 +4,8 @@
 //! Times are stored as `i64` keys that sort as the times do: microseconds since 1970 for
 //! datetimes (in UTC for time-zone-aware ones), days since 1970-01-01 for dates, microseconds for
 //! durations, the numbers themselves for integers, and for floats their bits, mapped so that the
-//! keys sort as the floats do. The attribute dicts keep the values as they were given, so every
+//! keys sort as the floats do, and for stages (ordinal time) their positions in the order of
+//! stages. The attribute dicts keep the values as they were given, so every
 //! read of an attribute sees them unchanged, and writes to the time attributes go through the
 //! graph, which keeps the keys in step with them.
 //!
@@ -34,6 +35,8 @@ pub enum TimeKind {
     Duration,
     Int,
     Float,
+    /// Stages in a sequence, whose keys are their positions
+    Ordinal,
 }
 
 impl TimeKind {
@@ -44,6 +47,55 @@ impl TimeKind {
             TimeKind::Duration => "duration",
             TimeKind::Int => "int",
             TimeKind::Float => "float",
+            TimeKind::Ordinal => "ordinal",
+        }
+    }
+}
+
+/// The stages of ordinal time, in order
+#[derive(Debug)]
+pub struct Stages {
+    pub labels: Vec<String>,
+    positions: FxHashMap<String, i64>,
+}
+
+impl Stages {
+    pub fn new(labels: Vec<String>) -> Stages {
+        let positions = labels
+            .iter()
+            .enumerate()
+            .map(|(i, label)| (label.clone(), i as i64))
+            .collect();
+        Stages { labels, positions }
+    }
+}
+
+/// The endpoint whose start dates an edge, for `set_time(edge_time_from=)`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Derive {
+    Source,
+    Target,
+    /// The later of the two starts (the one known, if only one is)
+    Later,
+}
+
+impl Derive {
+    pub fn parse(name: &str) -> PyResult<Derive> {
+        match name {
+            "source" => Ok(Derive::Source),
+            "target" => Ok(Derive::Target),
+            "later" => Ok(Derive::Later),
+            _ => Err(PyValueError::new_err(format!(
+                "edge_time_from= must be 'source', 'target' or 'later', not '{name}'"
+            ))),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Derive::Source => "source",
+            Derive::Target => "target",
+            Derive::Later => "later",
         }
     }
 }
@@ -51,6 +103,7 @@ impl TimeKind {
 /// What `set_time()` was given, and the type of the times it found
 #[derive(Debug)]
 pub struct TimeConfig {
+    /// The attribute that holds each edge's start (with `derive`, the time it's given)
     pub start: String,
     pub end: Option<String>,
     pub transit: bool,
@@ -59,6 +112,16 @@ pub struct TimeConfig {
     pub kind: TimeKind,
     /// The time zone of time-zone-aware datetimes (the first one's), or `None`
     pub tzinfo: Option<Py<PyAny>>,
+    /// The stages of ordinal time, or `None`
+    pub stages: Option<Arc<Stages>>,
+    /// The endpoint whose start dates each edge, an event, or `None` when the edges hold their
+    /// own times
+    pub derive: Option<Derive>,
+    /// Whether an edge outside an endpoint's lifetime is an error
+    pub raise_violations: bool,
+    /// Whether a node with no declared start has existed from the beginning, rather than
+    /// starting at its first edge
+    pub from_beginning: bool,
 }
 
 impl TimeConfig {
@@ -71,22 +134,27 @@ impl TimeConfig {
             node_end: self.node_end.clone(),
             kind,
             tzinfo: self.tzinfo.as_ref().map(|tz| tz.clone_ref(py)),
+            stages: self.stages.clone(),
+            derive: self.derive,
+            raise_violations: self.raise_violations,
+            from_beginning: self.from_beginning,
         }
     }
 
     /// Whether `key` is one of the attributes that hold the edges' time
-    fn is_edge_attr(&self, key: &str) -> bool {
+    pub(crate) fn is_edge_attr(&self, key: &str) -> bool {
         self.start == key || self.end.as_deref() == Some(key)
     }
 
     /// Whether `key` is one of the attributes that hold the nodes' lifetimes
-    fn is_node_attr(&self, key: &str) -> bool {
+    pub(crate) fn is_node_attr(&self, key: &str) -> bool {
         self.node_time.as_deref() == Some(key) || self.node_end.as_deref() == Some(key)
     }
 }
 
 /// An edge's time: none (an untimed edge), an event's (`end == start`) or a span's,
-/// `[start, end)`, where an end of `None` leaves the span open
+/// `[start, end)`, where an end of `None` leaves the span open. Stages are given with inclusive
+/// ends, so a span's end key is one past its last stage's position.
 #[derive(Clone, Debug)]
 pub struct EdgeTime {
     pub config: Arc<TimeConfig>,
@@ -173,6 +241,7 @@ enum Cat {
     Date,
     Duration,
     Number,
+    Stage,
 }
 
 impl Cat {
@@ -182,6 +251,7 @@ impl Cat {
             TimeKind::Date => Cat::Date,
             TimeKind::Duration => Cat::Duration,
             TimeKind::Int | TimeKind::Float => Cat::Number,
+            TimeKind::Ordinal => Cat::Stage,
         }
     }
 
@@ -191,6 +261,7 @@ impl Cat {
             Cat::Date => "date",
             Cat::Duration => "duration",
             Cat::Number => "number",
+            Cat::Stage => "stage",
         }
     }
 }
@@ -314,6 +385,8 @@ pub(crate) struct Scan {
     aware: bool,
     tzinfo: Option<Py<PyAny>>,
     floats: bool,
+    /// The stages, for reading ordinal time
+    stages: Option<Arc<Stages>>,
     /// What the type is checked against, in messages
     against: &'static str,
 }
@@ -325,7 +398,18 @@ impl Scan {
             aware: false,
             tzinfo: None,
             floats: false,
+            stages: None,
             against: "the times before it",
+        }
+    }
+
+    /// For `set_time()` with `order=`, the stages in order
+    pub fn for_stages(stages: Arc<Stages>) -> Self {
+        Scan {
+            cat: Some(Cat::Stage),
+            stages: Some(stages),
+            against: "the times",
+            ..Scan::new()
         }
     }
 
@@ -335,6 +419,7 @@ impl Scan {
             aware: config.tzinfo.is_some(),
             tzinfo: config.tzinfo.as_ref().map(|tz| tz.clone_ref(py)),
             floats: config.kind == TimeKind::Float,
+            stages: config.stages.clone(),
             against: "the graph's times",
         }
     }
@@ -347,17 +432,28 @@ impl Scan {
             Cat::Duration => TimeKind::Duration,
             Cat::Number if self.floats => TimeKind::Float,
             Cat::Number => TimeKind::Int,
+            Cat::Stage => TimeKind::Ordinal,
         })
     }
 
     /// `value`, the attribute `attr` of `whose` (`"edge 3"`), as a time
     fn read(&mut self, value: &Bound<'_, PyAny>, whose: &str, attr: &str) -> PyResult<Val> {
         let py = value.py();
+        if let Some(stages) = &self.stages {
+            return self.read_stage(stages, value, whose, attr);
+        }
         let Some(found) = classify(value)? else {
+            // Strings are stages when `set_time()` is given their order
+            let hint = if value.is_instance_of::<PyString>() {
+                "; for stages in a sequence, give set_time() their order (order=)"
+            } else {
+                ""
+            };
             return Err(PyTypeError::new_err(format!(
-                "{whose}'s {} is {}, which isn't a time (a datetime, date, duration or number)",
+                "{whose}'s {} is {}, which isn't a time {}{hint}",
                 repr(py, attr)?,
-                value.repr()?
+                value.repr()?,
+                "(a datetime, date, duration or number)"
             )));
         };
         let Some(val) = encode(value, found)? else {
@@ -412,6 +508,132 @@ impl Scan {
         }
         Ok(val)
     }
+
+    /// `read()` for ordinal time: a stage's position
+    fn read_stage(
+        &self,
+        stages: &Stages,
+        value: &Bound<'_, PyAny>,
+        whose: &str,
+        attr: &str,
+    ) -> PyResult<Val> {
+        let py = value.py();
+        if let Ok(label) = value.downcast::<PyString>() {
+            return match stages.positions.get(label.to_str()?) {
+                Some(&position) => Ok(Val::I(position)),
+                None => Err(PyValueError::new_err(format!(
+                    "{whose}'s {} is {}, which isn't one of the stages",
+                    repr(py, attr)?,
+                    value.repr()?
+                ))),
+            };
+        }
+        if let Some(found) = classify(value)? {
+            return Err(PyValueError::new_err(format!(
+                "{whose}'s {} is a {}, but {} are stages",
+                repr(py, attr)?,
+                found.cat().name(),
+                self.against
+            )));
+        }
+        Err(PyTypeError::new_err(format!(
+            "{whose}'s {} is {}, which isn't a stage (one of the labels in the order of stages)",
+            repr(py, attr)?,
+            value.repr()?
+        )))
+    }
+}
+
+/// An end as it's stored: for stages, which are given with inclusive ends, one past the last
+/// stage's position, so that a span is half-open as with other time
+fn stored_end(kind: TimeKind, end: Val) -> Val {
+    match (kind, end) {
+        (TimeKind::Ordinal, Val::I(i)) => Val::I(i + 1),
+        _ => end,
+    }
+}
+
+/// Whether a lifetime with these keys ends before it starts (for stages, whose end key is one
+/// past the last stage, when it has no stage)
+fn ends_before(kind: TimeKind, start: i64, end: i64) -> bool {
+    if kind == TimeKind::Ordinal {
+        end <= start
+    } else {
+        end < start
+    }
+}
+
+/// Whether an edge with the keys `start` and `end` lies outside a node's declared lifetime,
+/// `(start, end)`: an event outside `[start, end)`, or a span not within it (so an open span is
+/// outside a lifetime that ends). A start that isn't declared can't be passed, since it's the
+/// node's first edge's, or the beginning.
+fn outside(start: i64, end: Option<i64>, lifetime: (Option<i64>, Option<i64>)) -> bool {
+    if lifetime.0.is_some_and(|s| start < s) {
+        return true;
+    }
+    match lifetime.1 {
+        None => false,
+        Some(e) if end == Some(start) => start >= e,
+        Some(e) => end.is_none_or(|b| b > e),
+    }
+}
+
+/// The node that dates an edge from `source` to `target` under `derive`, with its start key,
+/// given each one's `(ID, declared start)`; `None` if that node has no start (for `Later`, if
+/// neither has one)
+fn dating_node(
+    derive: Derive,
+    source: (u64, Option<i64>),
+    target: (u64, Option<i64>),
+) -> Option<(u64, i64)> {
+    let with = |(id, start): (u64, Option<i64>)| start.map(|s| (id, s));
+    match derive {
+        Derive::Source => with(source),
+        Derive::Target => with(target),
+        Derive::Later => match (with(source), with(target)) {
+            (Some(s), Some(t)) => Some(if t.1 > s.1 { t } else { s }),
+            (s, t) => s.or(t),
+        },
+    }
+}
+
+/// Lifetimes about to be declared, by node ID, which checks read in place of the nodes' own
+pub(crate) type Overlay = FxHashMap<u64, (Option<i64>, Option<i64>)>;
+
+/// A span of keys in words, for messages: `"at 3"` for an event, and otherwise `"from 3 until
+/// 5"`, `"from 3 on"` or `"until 5"` (`"through"` the last stage, for stages)
+fn span_text(
+    py: Python<'_>,
+    config: &TimeConfig,
+    start: Option<i64>,
+    end: Option<i64>,
+) -> PyResult<String> {
+    let shown = |key: i64| -> PyResult<String> {
+        Ok(decode(py, config, key)?.bind(py).repr()?.to_string())
+    };
+    if let (Some(s), true) = (start, end == start) {
+        return Ok(format!("at {}", shown(s)?));
+    }
+    let mut parts = Vec::new();
+    if let Some(s) = start {
+        parts.push(format!("from {}", shown(s)?));
+    }
+    match end {
+        Some(e) if config.kind == TimeKind::Ordinal => {
+            parts.push(format!("through {}", shown(e - 1)?))
+        }
+        Some(e) => parts.push(format!("until {}", shown(e)?)),
+        None => parts.push("on".to_string()),
+    }
+    Ok(parts.join(" "))
+}
+
+/// The edge whose time `Graph::edge_time()` reads, for checking it against its ends' lifetimes:
+/// a new one with its source and target, or the one stored at a position
+#[derive(Clone, Copy)]
+pub(crate) enum Check {
+    New(u64, u64),
+    Stored(usize),
 }
 
 /// An attribute being given a value, standing in for the dict's value of that attribute
@@ -463,7 +685,7 @@ fn read_edge<'py>(
                     start_value.repr()?
                 )));
             }
-            Ok(Some((start, Some(end))))
+            Ok(Some((start, Some(stored_end(config.kind, end)))))
         }
         None if config.transit => Err(PyValueError::new_err(format!(
             "edge {id} has no {}; a transit span needs an end",
@@ -498,7 +720,7 @@ fn read_node<'py>(
     };
     let start = read(&config.node_time)?;
     let end = read(&config.node_end)?;
-    Ok((start, end))
+    Ok((start, end.map(|e| stored_end(config.kind, e))))
 }
 
 /// A key as the Python value of the graph's type, for messages
@@ -522,6 +744,16 @@ fn decode(py: Python<'_>, config: &TimeConfig, key: i64) -> PyResult<PyObject> {
             .unbind(),
         TimeKind::Duration => micros()?.unbind(),
         TimeKind::Int | TimeKind::Float => key_value(py, config.kind, Some(key))?,
+        TimeKind::Ordinal => {
+            let label = config
+                .stages
+                .as_ref()
+                .and_then(|stages| stages.labels.get(usize::try_from(key).ok()?));
+            match label {
+                Some(label) => PyString::new(py, label).into_any().unbind(),
+                None => key.into_pyobject(py)?.into_any().unbind(),
+            }
+        }
     })
 }
 
@@ -757,18 +989,22 @@ fn end_key(end: Option<i64>) -> i128 {
 struct Read {
     config: TimeConfig,
     edges: Vec<EdgeRead>,
+    /// With `edge_time_from=`, the value each edge's time attribute is given (`None` for an
+    /// untimed edge), in the order of the edges; otherwise empty
+    dated: Vec<Option<PyObject>>,
     /// Each node's declared lifetime, by ID
     nodes: FxHashMap<u64, (Option<Val>, Option<Val>)>,
     untimed: Vec<u64>,
     n_with_end: usize,
     n_declared: usize,
+    n_violations: usize,
 }
 
 impl Read {
     /// Check that no node ends before it starts, its start being declared or else its first
-    /// edge's
+    /// edge's (or the beginning)
     fn check_lifetimes(&self, py: Python<'_>, graph: &Graph) -> PyResult<()> {
-        if self.config.node_end.is_none() {
+        if self.config.node_end.is_none() || self.config.from_beginning {
             return Ok(());
         }
         let kind = self.config.kind;
@@ -792,12 +1028,145 @@ impl Read {
                 .map(|v| v.key(kind))
                 .or_else(|| first.get(&id).copied());
             if let (Some(s), Some(e)) = (start, end.map(|v| v.key(kind))) {
-                if e < s {
+                if ends_before(kind, s, e) {
                     return Err(node_ends_early(py, &self.config, id, s, e));
                 }
             }
         }
         Ok(())
+    }
+
+    /// The number of edges outside an endpoint's declared lifetime, raising on the first (in
+    /// ID order) with `raise`
+    fn count_violations(&self, py: Python<'_>, graph: &Graph, raise: bool) -> PyResult<usize> {
+        let kind = self.config.kind;
+        let lifetime = |id: u64| {
+            self.nodes.get(&id).map_or((None, None), |&(s, e)| {
+                (s.map(|v| v.key(kind)), e.map(|v| v.key(kind)))
+            })
+        };
+        let mut found: Vec<(u64, usize)> = Vec::new();
+        for (position, (edge, read)) in graph.edges.iter().zip(&self.edges).enumerate() {
+            let (Some(start), end) = edge_keys(kind, *read) else {
+                continue;
+            };
+            let ends = [lifetime(edge.source), lifetime(edge.target)];
+            if ends.iter().any(|&l| outside(start, end, l)) {
+                found.push((edge.id, position));
+            }
+        }
+        if raise {
+            if let Some(&(_, position)) = found.iter().min() {
+                let edge = &graph.edges[position];
+                let (start, end) = edge_keys(kind, self.edges[position]);
+                let mut lifetimes = Overlay::default();
+                for id in [edge.source, edge.target] {
+                    lifetimes.insert(id, lifetime(id));
+                }
+                let ends = (edge.id, edge.source, edge.target);
+                return Err(graph
+                    .violation(py, &self.config, ends, start, end, &lifetimes)
+                    .expect("a violation"));
+            }
+        }
+        Ok(found.len())
+    }
+}
+
+/// A node's attribute `name`, or `None` if it's missing or `None`
+fn node_value<'py>(
+    py: Python<'py>,
+    node: &Node,
+    name: &str,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    get_attr(node.attributes.as_ref().map(|a| a.bind(py)), name, None)
+}
+
+/// Check that edge `id`'s time attribute, if it has one, is the time `edge_time_from=` dates
+/// it with: `value`, the start of `dating`, one of its ends (`None` if it's left untimed)
+fn check_dated(
+    py: Python<'_>,
+    config: &TimeConfig,
+    ends: (u64, u64),
+    attrs: Option<&Bound<'_, PyDict>>,
+    dating: Option<u64>,
+    value: Option<&Bound<'_, PyAny>>,
+) -> PyResult<()> {
+    match get_attr(attrs, &config.start, None)? {
+        Some(given) => check_dated_value(py, config, ends, &given, dating, value),
+        None => Ok(()),
+    }
+}
+
+/// `check_dated()` for the value `given` of the time attribute (being written to it, where
+/// `None` is only the value of an untimed edge)
+fn check_dated_value(
+    py: Python<'_>,
+    config: &TimeConfig,
+    (id, source): (u64, u64),
+    given: &Bound<'_, PyAny>,
+    dating: Option<u64>,
+    value: Option<&Bound<'_, PyAny>>,
+) -> PyResult<()> {
+    if given.is_none() && value.is_none() {
+        return Ok(());
+    }
+    let derive = config.derive.expect("edge_time_from=");
+    let node_time = repr(py, config.node_time.as_deref().unwrap_or_default())?;
+    let reason = match (dating, value) {
+        (Some(node), Some(value)) => {
+            if given.eq(value)? {
+                return Ok(());
+            }
+            let role = if node == source { "source" } else { "target" };
+            format!("dates it by its {role}'s {node_time} ({})", value.repr()?)
+        }
+        _ => {
+            let whose = match derive {
+                Derive::Source => "its source has",
+                Derive::Target => "its target has",
+                Derive::Later => "neither of its ends has",
+            };
+            format!("leaves it untimed, since {whose} no {node_time}")
+        }
+    };
+    Err(PyValueError::new_err(format!(
+        "edge {id}'s {} is {}, but edge_time_from='{}' {reason}",
+        repr(py, &config.start)?,
+        given.repr()?,
+        derive.name()
+    )))
+}
+
+/// The time of an edge that `dating`, a node with its start key, dates under `edge_time_from=`
+/// (an event at that start, or untimed for `None`)
+fn dated_time(config: &Arc<TimeConfig>, dating: Option<(u64, i64)>) -> Box<EdgeTime> {
+    let key = dating.map(|(_, key)| key);
+    Box::new(EdgeTime {
+        config: config.clone(),
+        start: key,
+        end: key,
+    })
+}
+
+/// Give an edge's time attribute `name` the value `edge_time_from=` dates it with, or remove
+/// the attribute when it's left untimed
+fn write_dated(
+    py: Python<'_>,
+    edge: &mut Edge,
+    name: &str,
+    value: Option<&Bound<'_, PyAny>>,
+) -> PyResult<()> {
+    match value {
+        Some(value) => edge
+            .attributes
+            .get_or_insert_with(|| PyDict::new(py).unbind())
+            .bind(py)
+            .set_item(name, value),
+        None => match &edge.attributes {
+            Some(attrs) if attrs.bind(py).contains(name)? => attrs.bind(py).del_item(name),
+            _ => Ok(()),
+        },
     }
 }
 
@@ -852,6 +1221,12 @@ fn same_config(a: &Option<Arc<TimeConfig>>, b: &Option<Arc<TimeConfig>>) -> bool
 }
 
 fn node_ends_early(py: Python<'_>, config: &TimeConfig, id: u64, start: i64, end: i64) -> PyErr {
+    // A stage's end key is one past it
+    let end = if config.kind == TimeKind::Ordinal {
+        end - 1
+    } else {
+        end
+    };
     let reprs = (|| -> PyResult<(String, String)> {
         Ok((
             decode(py, config, end)?.bind(py).repr()?.to_string(),
@@ -864,9 +1239,24 @@ fn node_ends_early(py: Python<'_>, config: &TimeConfig, id: u64, start: i64, end
     }
 }
 
+/// What `set_time()` is given
+pub(crate) struct TimeSpec {
+    pub start: String,
+    pub end: Option<String>,
+    pub transit: bool,
+    pub node_time: Option<String>,
+    pub node_end: Option<String>,
+    /// The stages, for ordinal time
+    pub order: Option<Vec<String>>,
+    pub derive: Option<Derive>,
+    pub raise_violations: bool,
+    pub from_beginning: bool,
+}
+
 /// What `set_time()` found: the untimed edges' IDs (in increasing order), the number of edges
-/// with an end, and the number of nodes with a declared start
-pub(crate) type TimeCounts = (Vec<u64>, usize, usize);
+/// with an end, the number of nodes with a declared start and the number of edges outside an
+/// endpoint's lifetime
+pub(crate) type TimeCounts = (Vec<u64>, usize, usize, usize);
 
 /// The timed edges' IDs, sources, targets, starts and ends
 pub(crate) type TimedEdges = (Vec<u64>, Vec<u64>, Vec<u64>, Vec<PyObject>, Vec<PyObject>);
@@ -886,21 +1276,31 @@ impl Graph {
             .ok_or_else(|| PyValueError::new_err(NO_TIME))
     }
 
-    /// Read every edge's and node's time under `config` (whose kind is settled by what's read)
-    fn read_times(&self, py: Python<'_>, mut config: TimeConfig, mut scan: Scan) -> PyResult<Read> {
+    /// Read every edge's and node's time under `config` (whose kind is settled by what's read),
+    /// with `edge_time_from=` dating each edge from its ends. With `strict`, as for
+    /// `set_time()`, an edge whose time attribute isn't the time it's dated with is an error
+    /// (unless the graph dated it), and so is a violation, when they raise.
+    fn read_times(
+        &self,
+        py: Python<'_>,
+        mut config: TimeConfig,
+        mut scan: Scan,
+        strict: bool,
+    ) -> PyResult<Read> {
         let mut edges = Vec::with_capacity(self.edges.len());
         let (mut untimed, mut n_with_end) = (Vec::new(), 0);
-        for edge in &self.edges {
-            let attrs = edge.attributes.as_ref().map(|a| a.bind(py));
-            let read = read_edge(&mut scan, &config, edge.id, attrs, None)?;
-            match read {
-                None => untimed.push(edge.id),
-                Some((_, Some(_))) if config.end.is_some() => n_with_end += 1,
-                _ => {}
+        if config.derive.is_none() {
+            for edge in &self.edges {
+                let attrs = edge.attributes.as_ref().map(|a| a.bind(py));
+                let read = read_edge(&mut scan, &config, edge.id, attrs, None)?;
+                match read {
+                    None => untimed.push(edge.id),
+                    Some((_, Some(_))) if config.end.is_some() => n_with_end += 1,
+                    _ => {}
+                }
+                edges.push(read);
             }
-            edges.push(read);
         }
-        untimed.sort_unstable();
         // The nodes' starts and then their ends, each in ID order
         let mut ids: Vec<u64> = self.nodes.keys().copied().collect();
         ids.sort_unstable();
@@ -919,7 +1319,7 @@ impl Graph {
                     entry.0 = Some(val);
                     n_declared += 1;
                 } else {
-                    entry.1 = Some(val);
+                    entry.1 = Some(stored_end(config.kind, val));
                 }
             }
         }
@@ -927,22 +1327,62 @@ impl Graph {
             config.kind = kind;
         }
         config.tzinfo = scan.tzinfo.take();
-        let read = Read {
+        let mut dated = Vec::new();
+        if let Some(derive) = config.derive {
+            let kind = config.kind;
+            let node_time = config.node_time.as_deref().expect("node_time=");
+            let start_of = |id: u64| (id, nodes.get(&id).and_then(|l| l.0).map(|v| v.key(kind)));
+            // Times the graph already dates into the attribute are its own, and dated again
+            let own = self
+                .time
+                .as_ref()
+                .is_some_and(|c| c.derive.is_some() && c.start == config.start);
+            for edge in &self.edges {
+                let dating = dating_node(derive, start_of(edge.source), start_of(edge.target));
+                let node = dating.map(|(node, _)| node);
+                let value = match node {
+                    Some(node) => node_value(py, &self.nodes[&node], node_time)?,
+                    None => None,
+                };
+                if strict && !own {
+                    let attrs = edge.attributes.as_ref().map(|a| a.bind(py));
+                    let ends = (edge.id, edge.source);
+                    check_dated(py, &config, ends, attrs, node, value.as_ref())?;
+                }
+                match node.and_then(|node| nodes[&node].0) {
+                    Some(start) => edges.push(Some((start, Some(start)))),
+                    None => {
+                        untimed.push(edge.id);
+                        edges.push(None);
+                    }
+                }
+                dated.push(value.map(Bound::unbind));
+            }
+        }
+        untimed.sort_unstable();
+        let mut read = Read {
             config,
             edges,
+            dated,
             nodes,
             untimed,
             n_with_end,
             n_declared,
+            n_violations: 0,
         };
         read.check_lifetimes(py, self)?;
+        let raise = strict && read.config.raise_violations;
+        read.n_violations = read.count_violations(py, self, raise)?;
         Ok(read)
     }
 
     /// Store times read by `read_times()`
-    fn store_times(&mut self, read: Read) {
+    fn store_times(&mut self, py: Python<'_>, read: Read) -> PyResult<()> {
         let config = Arc::new(read.config);
         let kind = config.kind;
+        for (edge, value) in self.edges.iter_mut().zip(&read.dated) {
+            write_dated(py, edge, &config.start, value.as_ref().map(|v| v.bind(py)))?;
+        }
         for (edge, times) in self.edges.iter_mut().zip(read.edges) {
             let (start, end) = edge_keys(kind, times);
             edge.time = Some(Box::new(EdgeTime {
@@ -963,36 +1403,62 @@ impl Graph {
         self.time = Some(config);
         self.time_off = false;
         self.time_index.take();
+        Ok(())
     }
 
-    /// Record the time configuration, reading and checking every edge's and node's time
+    /// Record the time configuration, reading and checking every edge's and node's time. The
+    /// times are stages when `order` gives them, and otherwise of the type found.
     pub(crate) fn set_time_config(
         &mut self,
         py: Python<'_>,
-        start: String,
-        end: Option<String>,
-        transit: bool,
-        node_time: Option<String>,
-        node_end: Option<String>,
+        spec: TimeSpec,
     ) -> PyResult<TimeCounts> {
-        let config = TimeConfig {
-            start,
-            end,
-            transit,
-            node_time,
-            node_end,
-            kind: TimeKind::Int,
-            tzinfo: None,
+        let stages = spec.order.map(|labels| Arc::new(Stages::new(labels)));
+        let scan = match &stages {
+            Some(stages) => Scan::for_stages(stages.clone()),
+            None => Scan::new(),
         };
-        let read = self.read_times(py, config, Scan::new())?;
+        let config = TimeConfig {
+            start: spec.start,
+            end: spec.end,
+            transit: spec.transit,
+            node_time: spec.node_time,
+            node_end: spec.node_end,
+            // Settled by what's read, except for stages, whose ends are read as inclusive
+            kind: if stages.is_some() {
+                TimeKind::Ordinal
+            } else {
+                TimeKind::Int
+            },
+            tzinfo: None,
+            stages,
+            derive: spec.derive,
+            raise_violations: spec.raise_violations,
+            from_beginning: spec.from_beginning,
+        };
+        let read = self.read_times(py, config, scan, true)?;
         if read.untimed.len() == self.edges.len() {
-            return Err(PyValueError::new_err(format!(
-                "no edge has the attribute {}",
-                repr(py, &read.config.start)?
-            )));
+            let config = &read.config;
+            let message = match (config.derive, config.node_time.as_deref()) {
+                (Some(derive), Some(node_time)) => {
+                    let whose = match derive {
+                        Derive::Source => "has a source with",
+                        Derive::Target => "has a target with",
+                        Derive::Later => "has an end with",
+                    };
+                    format!("no edge {whose} the attribute {}", repr(py, node_time)?)
+                }
+                _ => format!("no edge has the attribute {}", repr(py, &config.start)?),
+            };
+            return Err(PyValueError::new_err(message));
         }
-        let counts = (read.untimed.clone(), read.n_with_end, read.n_declared);
-        self.store_times(read);
+        let counts = (
+            read.untimed.clone(),
+            read.n_with_end,
+            read.n_declared,
+            read.n_violations,
+        );
+        self.store_times(py, read)?;
         Ok(counts)
     }
 
@@ -1016,9 +1482,8 @@ impl Graph {
             return Ok(());
         }
         let scan = Scan::for_config(py, config);
-        let read = self.read_times(py, config.with_kind(py, config.kind), scan)?;
-        self.store_times(read);
-        Ok(())
+        let read = self.read_times(py, config.with_kind(py, config.kind), scan, false)?;
+        self.store_times(py, read)
     }
 
     /// The graph's configuration once `scan` has read a value: with float times if it read a
@@ -1052,7 +1517,8 @@ impl Graph {
     /// The time of an edge about to be stored with ID `id`, under the graph's configuration:
     /// the time it carries (`carried`) if that was read under it, or else read from `attrs`,
     /// with `set` (an attribute being given a value) in place of the dict's value. A graph
-    /// with no configuration takes the carried time's.
+    /// with no configuration takes the carried time's. With `check`, a time it reads is
+    /// checked against the edge's ends' lifetimes, when violations raise.
     pub(crate) fn edge_time<'py>(
         &mut self,
         py: Python<'py>,
@@ -1060,17 +1526,11 @@ impl Graph {
         attrs: Option<&Bound<'py, PyDict>>,
         carried: Option<Box<EdgeTime>>,
         set: Override<'_, 'py>,
+        check: Option<Check>,
     ) -> PyResult<Option<Box<EdgeTime>>> {
-        if self.time_off {
+        let Some(config) = self.config_for(py, carried.as_ref().map(|t| &t.config))? else {
             return Ok(None);
-        }
-        if self.time.is_none() {
-            match &carried {
-                None => return Ok(None),
-                Some(time) => self.adopt_time(py, &time.config.clone())?,
-            }
-        }
-        let config = self.time.clone().expect("a time configuration");
+        };
         if let Some(time) = carried {
             if set.is_none() && Arc::ptr_eq(&time.config, &config) {
                 return Ok(Some(time));
@@ -1078,12 +1538,24 @@ impl Graph {
         }
         let mut scan = Scan::for_config(py, &config);
         let read = read_edge(&mut scan, &config, id, attrs, set)?;
+        // Checked before a float makes the graph's times floats
+        if let Some(check) = check.filter(|_| config.raise_violations) {
+            let floats = config.kind == TimeKind::Int && scan.kind() == Some(TimeKind::Float);
+            let keys = edge_keys(if floats { TimeKind::Float } else { config.kind }, read);
+            match check {
+                Check::New(source, target) => {
+                    self.check_new_edge(py, (id, source, target), keys, floats)?
+                }
+                Check::Stored(position) => self.check_edge_change(py, position, keys, floats)?,
+            }
+        }
         let config = self.settle_kind(py, &scan);
         let (start, end) = edge_keys(config.kind, read);
         Ok(Some(Box::new(EdgeTime { config, start, end })))
     }
 
-    /// The time of a node about to be stored, as `edge_time()` gives an edge's
+    /// The time of a node about to be stored, as `edge_time()` gives an edge's, with `check`
+    /// checking the node's edges against its new lifetime
     pub(crate) fn node_time<'py>(
         &mut self,
         py: Python<'py>,
@@ -1091,17 +1563,11 @@ impl Graph {
         attrs: Option<&Bound<'py, PyDict>>,
         carried: Option<Box<NodeTime>>,
         set: Override<'_, 'py>,
+        check: bool,
     ) -> PyResult<Option<Box<NodeTime>>> {
-        if self.time_off {
+        let Some(config) = self.config_for(py, carried.as_ref().map(|t| &t.config))? else {
             return Ok(None);
-        }
-        if self.time.is_none() {
-            match &carried {
-                None => return Ok(None),
-                Some(time) => self.adopt_time(py, &time.config.clone())?,
-            }
-        }
-        let config = self.time.clone().expect("a time configuration");
+        };
         if let Some(time) = carried {
             if set.is_none() && Arc::ptr_eq(&time.config, &config) {
                 return Ok(Some(time));
@@ -1109,6 +1575,13 @@ impl Graph {
         }
         let mut scan = Scan::for_config(py, &config);
         let (start, end) = read_node(&mut scan, &config, id, attrs, set)?;
+        if check && config.raise_violations {
+            let floats = config.kind == TimeKind::Int && scan.kind() == Some(TimeKind::Float);
+            let kind = if floats { TimeKind::Float } else { config.kind };
+            let keys = (start.map(|v| v.key(kind)), end.map(|v| v.key(kind)));
+            let nodes = Overlay::from_iter([(id, keys)]);
+            self.check_changes(py, &nodes, &FxHashMap::default(), floats)?;
+        }
         let config = self.settle_kind(py, &scan);
         let kind = config.kind;
         Ok(Some(Box::new(NodeTime {
@@ -1118,17 +1591,316 @@ impl Graph {
         })))
     }
 
-    /// Give `edge` its time for being stored, as `edge_time()` does, raising if it's wrong
+    /// The configuration of a graph about to store an edge or node that carries the
+    /// configuration `carried`, which a graph without one takes; `None` if it's without time
+    fn config_for(
+        &mut self,
+        py: Python<'_>,
+        carried: Option<&Arc<TimeConfig>>,
+    ) -> PyResult<Option<Arc<TimeConfig>>> {
+        if self.time_off {
+            return Ok(None);
+        }
+        if self.time.is_none() {
+            match carried {
+                None => return Ok(None),
+                Some(config) => self.adopt_time(py, &config.clone())?,
+            }
+        }
+        Ok(self.time.clone())
+    }
+
+    /// Give `edge` its time for being stored, as `edge_time()` does, raising if it's wrong (or,
+    /// when they raise, outside an end's lifetime). An edge that carries a time comes from a
+    /// graph, by way of a method that builds one, and is taken as `time_derived_edge()` takes
+    /// an edge, except that a time that can't be read is still an error.
     pub(crate) fn time_edge(&mut self, edge: &mut Edge) -> PyResult<()> {
+        self.give_edge_time(edge, true)
+    }
+
+    /// `time_edge()`, or with `strict` false, its lenient form for `time_derived_edge()`, where
+    /// a time attribute that disagrees with the time `edge_time_from=` dates the edge with is
+    /// replaced, and violations aren't checked
+    fn give_edge_time(&mut self, edge: &mut Edge, strict: bool) -> PyResult<()> {
         if self.time.is_none() && edge.time.is_none() {
             return Ok(());
         }
+        let strict = strict && edge.time.is_none();
         Python::with_gil(|py| {
-            let attrs = edge.attributes.as_ref().map(|a| a.bind(py).clone());
             let carried = edge.time.take();
-            edge.time = self.edge_time(py, edge.id, attrs.as_ref(), carried, None)?;
+            let Some(config) = self.config_for(py, carried.as_ref().map(|t| &t.config))? else {
+                return Ok(());
+            };
+            if config.derive.is_some() {
+                return self.date_edge(py, &config, edge, strict);
+            }
+            let attrs = edge.attributes.as_ref().map(|a| a.bind(py).clone());
+            let check = strict.then_some(Check::New(edge.source, edge.target));
+            edge.time = self.edge_time(py, edge.id, attrs.as_ref(), carried, None, check)?;
             Ok(())
         })
+    }
+
+    /// Give `edge` the time `edge_time_from=` dates it with, from its ends' starts, writing it
+    /// to its time attribute; with `strict`, a time attribute the edge already has must be
+    /// that time, and violations are checked when they raise
+    fn date_edge(
+        &self,
+        py: Python<'_>,
+        config: &Arc<TimeConfig>,
+        edge: &mut Edge,
+        strict: bool,
+    ) -> PyResult<()> {
+        let (dating, value) = self.dated(py, config, edge.source, edge.target)?;
+        let node = dating.map(|(node, _)| node);
+        if strict {
+            let attrs = edge.attributes.as_ref().map(|a| a.bind(py).clone());
+            let ends = (edge.id, edge.source);
+            check_dated(py, config, ends, attrs.as_ref(), node, value.as_ref())?;
+            // The dict may be the caller's, so the time is written to a copy
+            if let Some(attrs) = attrs {
+                edge.attributes = Some(attrs.copy()?.unbind());
+            }
+        }
+        let time = dated_time(config, dating);
+        if strict {
+            self.check_new_edge(
+                py,
+                (edge.id, edge.source, edge.target),
+                (time.start, time.end),
+                false,
+            )?;
+        }
+        edge.time = Some(time);
+        write_dated(py, edge, &config.start, value.as_ref())
+    }
+
+    /// The node that dates an edge from `source` to `target` under `edge_time_from=`, with its
+    /// start key, and its start, the value of the edge's time attribute (`None`s if the edge
+    /// is left untimed)
+    #[allow(clippy::type_complexity)]
+    fn dated<'py>(
+        &self,
+        py: Python<'py>,
+        config: &TimeConfig,
+        source: u64,
+        target: u64,
+    ) -> PyResult<(Option<(u64, i64)>, Option<Bound<'py, PyAny>>)> {
+        let dating = self.dating(config, source, target, &Overlay::default());
+        let node_time = config.node_time.as_deref().expect("node_time=");
+        let value = match dating {
+            Some((node, _)) => node_value(py, &self.nodes[&node], node_time)?,
+            None => None,
+        };
+        Ok((dating, value))
+    }
+
+    /// The node that dates an edge from `source` to `target` under `edge_time_from=`, with its
+    /// start key, its start being the one `overlay` gives it, if any
+    fn dating(
+        &self,
+        config: &TimeConfig,
+        source: u64,
+        target: u64,
+        overlay: &Overlay,
+    ) -> Option<(u64, i64)> {
+        let start_of = |id: u64| (id, self.declared(id, overlay).0);
+        dating_node(config.derive?, start_of(source), start_of(target))
+    }
+
+    /// Node `id`'s declared lifetime, or the one `overlay` gives it
+    fn declared(&self, id: u64, overlay: &Overlay) -> (Option<i64>, Option<i64>) {
+        if let Some(&lifetime) = overlay.get(&id) {
+            return lifetime;
+        }
+        let time = self.nodes.get(&id).and_then(|n| n.time.as_ref());
+        time.map_or((None, None), |t| (t.start, t.end))
+    }
+
+    /// The error for edge `(ID, source, target)`, with the keys `start` and `end`, outside the
+    /// lifetime of one of its ends (the one `overlay` gives, or else its declared one); `None`
+    /// if it's in both
+    fn violation(
+        &self,
+        py: Python<'_>,
+        config: &TimeConfig,
+        (id, source, target): (u64, u64, u64),
+        start: Option<i64>,
+        end: Option<i64>,
+        overlay: &Overlay,
+    ) -> Option<PyErr> {
+        let start = start?;
+        let ends = [("source", source), ("target", target)];
+        let (role, node) = ends
+            .into_iter()
+            .find(|&(_, node)| outside(start, end, self.declared(node, overlay)))?;
+        let lifetime = self.declared(node, overlay);
+        let message = (|| -> PyResult<String> {
+            Ok(format!(
+                "edge {} ({}) is outside the lifetime of its {role}, node {node} ({}), and \
+                 violations='raise' doesn't allow that",
+                id,
+                span_text(py, config, Some(start), end)?,
+                span_text(py, config, lifetime.0, lifetime.1)?
+            ))
+        })();
+        Some(match message {
+            Ok(message) => PyValueError::new_err(message),
+            Err(err) => err,
+        })
+    }
+
+    /// When violations raise, check an edge about to be stored, `(ID, source, target)`, with
+    /// the keys `(start, end)`, against its ends' lifetimes (`floats` as for `check_changes()`)
+    fn check_new_edge(
+        &self,
+        py: Python<'_>,
+        ends: (u64, u64, u64),
+        (start, end): (Option<i64>, Option<i64>),
+        floats: bool,
+    ) -> PyResult<()> {
+        let Some(config) = self.time.as_ref().filter(|c| c.raise_violations) else {
+            return Ok(());
+        };
+        let convert = |key: Option<i64>| match floats {
+            true => key.map(|k| float_key(k as f64)),
+            false => key,
+        };
+        let mut lifetimes = Overlay::default();
+        for id in [ends.1, ends.2] {
+            let (s, e) = self.declared(id, &Overlay::default());
+            lifetimes.insert(id, (convert(s), convert(e)));
+        }
+        let shown = match floats {
+            true => &config.with_kind(py, TimeKind::Float),
+            false => &**config,
+        };
+        match self.violation(py, shown, ends, start, end, &lifetimes) {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    /// `check_new_edge()` for the edge at `position`, about to be given the keys `keys`
+    fn check_edge_change(
+        &self,
+        py: Python<'_>,
+        position: usize,
+        keys: (Option<i64>, Option<i64>),
+        floats: bool,
+    ) -> PyResult<()> {
+        let edges = FxHashMap::from_iter([(position, keys)]);
+        self.check_changes(py, &Overlay::default(), &edges, floats)
+    }
+
+    /// When violations raise, check the edges that changes would affect against their ends'
+    /// lifetimes: `nodes` gives some nodes' new lifetimes, and `edges` some edges' new times,
+    /// by position. With `floats`, their keys are floats' while the graph's are integers'.
+    pub(crate) fn check_changes(
+        &self,
+        py: Python<'_>,
+        nodes: &Overlay,
+        edges: &FxHashMap<usize, (Option<i64>, Option<i64>)>,
+        floats: bool,
+    ) -> PyResult<()> {
+        let Some(config) = self.time.as_ref().filter(|c| c.raise_violations) else {
+            return Ok(());
+        };
+        let convert = |key: Option<i64>| match floats {
+            true => key.map(|k| float_key(k as f64)),
+            false => key,
+        };
+        let mut positions: Vec<usize> = edges.keys().copied().collect();
+        for &id in nodes.keys() {
+            positions.extend(self.incident_positions(id));
+        }
+        positions.sort_unstable();
+        positions.dedup();
+        // Every lifetime involved, in the keys of the changes
+        let mut lifetimes = nodes.clone();
+        for &position in &positions {
+            let edge = &self.edges[position];
+            for id in [edge.source, edge.target] {
+                lifetimes.entry(id).or_insert_with(|| {
+                    let (s, e) = self.declared(id, &Overlay::default());
+                    (convert(s), convert(e))
+                });
+            }
+        }
+        let shown = match floats {
+            true => &config.with_kind(py, TimeKind::Float),
+            false => &**config,
+        };
+        let mut found = Vec::new();
+        for position in positions {
+            let edge = &self.edges[position];
+            let (start, end) = match (edges.get(&position), config.derive) {
+                (Some(&time), _) => time,
+                (None, Some(_)) => {
+                    let key = self.dating(config, edge.source, edge.target, &lifetimes);
+                    (key.map(|(_, k)| k), key.map(|(_, k)| k))
+                }
+                (None, None) => match &edge.time {
+                    Some(time) => (convert(time.start), convert(time.end)),
+                    None => (None, None),
+                },
+            };
+            let ends = (edge.id, edge.source, edge.target);
+            if let Some(err) = self.violation(py, shown, ends, start, end, &lifetimes) {
+                found.push((edge.id, err));
+            }
+        }
+        // The first in ID order
+        match found.into_iter().min_by_key(|(id, _)| *id) {
+            Some((_, err)) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    /// After node `id`'s start changed, give each of its edges the time `edge_time_from=`
+    /// dates it with now
+    pub(crate) fn redate_edges(&mut self, py: Python<'_>, id: u64) -> PyResult<()> {
+        let Some(config) = self.time.clone().filter(|c| c.derive.is_some()) else {
+            return Ok(());
+        };
+        let mut changes = Vec::new();
+        for position in self.incident_positions(id) {
+            let edge = &self.edges[position];
+            changes.push((position, self.dated(py, &config, edge.source, edge.target)?));
+        }
+        for (position, (dating, value)) in changes {
+            let edge = &mut self.edges[position];
+            edge.time = Some(dated_time(&config, dating));
+            write_dated(py, edge, &config.start, value.as_ref())?;
+        }
+        self.time_index.take();
+        Ok(())
+    }
+
+    /// The edges outside an end's declared lifetime, as `(edge ID, ends)` in ID order, where
+    /// `ends` is 1 for the source, 2 for the target and 3 for both
+    pub(crate) fn violations(&self) -> PyResult<Vec<(u64, u8)>> {
+        self.configured()?;
+        let none = Overlay::default();
+        let mut out = Vec::new();
+        for edge in &self.edges {
+            let Some((start, end)) = edge.time.as_ref().and_then(|t| Some((t.start?, t.end)))
+            else {
+                continue;
+            };
+            let mut ends = 0;
+            if outside(start, end, self.declared(edge.source, &none)) {
+                ends |= 1;
+            }
+            if outside(start, end, self.declared(edge.target, &none)) {
+                ends |= 2;
+            }
+            if ends != 0 {
+                out.push((edge.id, ends));
+            }
+        }
+        out.sort_unstable();
+        Ok(out)
     }
 
     /// Give `node` its time for being stored, as `node_time()` does, raising if it's wrong
@@ -1139,7 +1911,7 @@ impl Graph {
         Python::with_gil(|py| {
             let attrs = node.attributes.as_ref().map(|a| a.bind(py).clone());
             let carried = node.time.take();
-            node.time = self.node_time(py, node.id, attrs.as_ref(), carried, None)?;
+            node.time = self.node_time(py, node.id, attrs.as_ref(), carried, None, false)?;
             Ok(())
         })
     }
@@ -1150,19 +1922,17 @@ impl Graph {
         if self.time.is_none() {
             return Ok(());
         }
-        Python::with_gil(|py| loop {
+        loop {
             let before = self.time.clone();
             for edge in edges.iter_mut() {
-                let attrs = edge.attributes.as_ref().map(|a| a.bind(py).clone());
-                let carried = edge.time.take();
-                edge.time = self.edge_time(py, edge.id, attrs.as_ref(), carried, None)?;
+                self.time_edge(edge)?;
             }
             // A float part way through makes the times floats, so the edges before it are
             // read again
             if same_config(&before, &self.time) {
                 return Ok(());
             }
-        })
+        }
     }
 
     /// `time_edges()` for nodes
@@ -1175,7 +1945,7 @@ impl Graph {
             for node in nodes.iter_mut() {
                 let attrs = node.attributes.as_ref().map(|a| a.bind(py).clone());
                 let carried = node.time.take();
-                node.time = self.node_time(py, node.id, attrs.as_ref(), carried, None)?;
+                node.time = self.node_time(py, node.id, attrs.as_ref(), carried, None, false)?;
             }
             if same_config(&before, &self.time) {
                 return Ok(());
@@ -1190,7 +1960,7 @@ impl Graph {
     pub(crate) fn time_derived_edge(&mut self, edge: &mut Edge) -> PyResult<()> {
         if self.time_off {
             edge.time = None;
-        } else if let Err(err) = self.time_edge(edge) {
+        } else if let Err(err) = self.give_edge_time(edge, false) {
             edge.time = None;
             self.drop_time(err)?;
         }
@@ -1235,7 +2005,8 @@ impl Graph {
     }
 
     /// Check a value being given to the attribute `key` of the edge at `position`, returning
-    /// the edge's new time if `key` holds time (and `None` if it doesn't)
+    /// the edge's new time if `key` holds time (and `None` if it doesn't). With
+    /// `edge_time_from=`, the time attribute can only be given the value it has.
     #[allow(clippy::type_complexity)]
     pub(crate) fn edge_time_for_set(
         &mut self,
@@ -1244,17 +2015,39 @@ impl Graph {
         key: &str,
         value: &Bound<'_, PyAny>,
     ) -> PyResult<Option<Option<Box<EdgeTime>>>> {
-        if !self.time.as_ref().is_some_and(|c| c.is_edge_attr(key)) {
+        let Some(config) = self.time.clone().filter(|c| c.is_edge_attr(key)) else {
             return Ok(None);
-        }
+        };
         let edge = &self.edges[position];
+        if config.derive.is_some() {
+            self.check_dated_write(py, &config, edge, value)?;
+            return Ok(Some(edge.time.clone()));
+        }
         let (id, carried) = (edge.id, edge.time.clone());
         let attrs = edge.attributes.as_ref().map(|a| a.bind(py).clone());
-        let time = self.edge_time(py, id, attrs.as_ref(), carried, Some((key, value)))?;
+        let set = Some((key, value));
+        let check = Some(Check::Stored(position));
+        let time = self.edge_time(py, id, attrs.as_ref(), carried, set, check)?;
         Ok(Some(time))
     }
 
-    /// `edge_time_for_set()` for a node
+    /// Check `value`, being written to `edge`'s time attribute under `edge_time_from=`, is the
+    /// value the attribute has
+    fn check_dated_write(
+        &self,
+        py: Python<'_>,
+        config: &TimeConfig,
+        edge: &Edge,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let (dating, dated) = self.dated(py, config, edge.source, edge.target)?;
+        let node = dating.map(|(node, _)| node);
+        let ends = (edge.id, edge.source);
+        check_dated_value(py, config, ends, value, node, dated.as_ref())
+    }
+
+    /// `edge_time_for_set()` for a node, checking the node's edges against its new lifetime
+    /// with `check`
     #[allow(clippy::type_complexity)]
     pub(crate) fn node_time_for_set(
         &mut self,
@@ -1262,6 +2055,7 @@ impl Graph {
         id: u64,
         key: &str,
         value: &Bound<'_, PyAny>,
+        check: bool,
     ) -> PyResult<Option<Option<Box<NodeTime>>>> {
         if !self.time.as_ref().is_some_and(|c| c.is_node_attr(key)) {
             return Ok(None);
@@ -1269,7 +2063,8 @@ impl Graph {
         let node = &self.nodes[&id];
         let carried = node.time.clone();
         let attrs = node.attributes.as_ref().map(|a| a.bind(py).clone());
-        let time = self.node_time(py, id, attrs.as_ref(), carried, Some((key, value)))?;
+        let set = Some((key, value));
+        let time = self.node_time(py, id, attrs.as_ref(), carried, set, check)?;
         Ok(Some(time))
     }
 
@@ -1286,12 +2081,30 @@ impl Graph {
         let Some(config) = self.time.as_ref().filter(|c| c.is_edge_attr(key)) else {
             return Ok(());
         };
+        if config.derive.is_some() {
+            for (&position, value) in positions.iter().zip(values) {
+                self.check_dated_write(py, config, &self.edges[position], value.bind(py))?;
+            }
+            return Ok(());
+        }
         let mut scan = Scan::for_config(py, config);
+        let mut reads = Vec::with_capacity(positions.len());
         for (&position, value) in positions.iter().zip(values) {
             let edge = &self.edges[position];
             let attrs = edge.attributes.as_ref().map(|a| a.bind(py).clone());
             let set = Some((key, value.bind(py)));
-            read_edge(&mut scan, config, edge.id, attrs.as_ref(), set)?;
+            reads.push(read_edge(&mut scan, config, edge.id, attrs.as_ref(), set)?);
+        }
+        if config.raise_violations {
+            let floats = config.kind == TimeKind::Int && scan.kind() == Some(TimeKind::Float);
+            let kind = if floats { TimeKind::Float } else { config.kind };
+            // The last write to an edge is the one that stays
+            let edges = positions
+                .iter()
+                .zip(reads)
+                .map(|(&position, read)| (position, edge_keys(kind, read)))
+                .collect();
+            self.check_changes(py, &Overlay::default(), &edges, floats)?;
         }
         Ok(())
     }
@@ -1308,24 +2121,63 @@ impl Graph {
             return Ok(());
         };
         let mut scan = Scan::for_config(py, config);
+        let mut reads = Vec::with_capacity(ids.len());
         for (&id, value) in ids.iter().zip(values) {
             let attrs = self.nodes[&id]
                 .attributes
                 .as_ref()
                 .map(|a| a.bind(py).clone());
-            read_node(
-                &mut scan,
-                config,
-                id,
-                attrs.as_ref(),
-                Some((key, value.bind(py))),
-            )?;
+            let set = Some((key, value.bind(py)));
+            reads.push(read_node(&mut scan, config, id, attrs.as_ref(), set)?);
+        }
+        if config.raise_violations {
+            let floats = config.kind == TimeKind::Int && scan.kind() == Some(TimeKind::Float);
+            let kind = if floats { TimeKind::Float } else { config.kind };
+            let nodes = ids
+                .iter()
+                .zip(reads)
+                .map(|(&id, (s, e))| (id, (s.map(|v| v.key(kind)), e.map(|v| v.key(kind)))))
+                .collect();
+            self.check_changes(py, &nodes, &FxHashMap::default(), floats)?;
         }
         Ok(())
     }
 
+    /// After the attribute `key` of node `id` is written, give its edges the times
+    /// `edge_time_from=` dates them with, if `key` is its start
+    pub(crate) fn after_node_write(&mut self, py: Python<'_>, id: u64, key: &str) -> PyResult<()> {
+        let derived = self
+            .time
+            .as_ref()
+            .is_some_and(|c| c.derive.is_some() && c.node_time.as_deref() == Some(key));
+        if derived {
+            self.redate_edges(py, id)?;
+        }
+        Ok(())
+    }
+
+    /// After the ends of the edge at `position` are swapped, give it the time
+    /// `edge_time_from=` dates it with, checking it first when violations raise
+    pub(crate) fn after_reversal(&mut self, py: Python<'_>, position: usize) -> PyResult<()> {
+        let Some(config) = self.time.clone().filter(|c| c.derive.is_some()) else {
+            return Ok(());
+        };
+        let edge = &self.edges[position];
+        let (dating, value) = self.dated(py, &config, edge.source, edge.target)?;
+        let time = dated_time(&config, dating);
+        let ends = (edge.id, edge.source, edge.target);
+        self.check_new_edge(py, ends, (time.start, time.end), false)?;
+        let edge = &mut self.edges[position];
+        edge.time = Some(time);
+        write_dated(py, edge, &config.start, value.as_ref())?;
+        self.time_index.take();
+        Ok(())
+    }
+
     /// The configuration as a dict: `start`, `end`, `span`, `node_time`, `node_end`, `kind`
-    /// (`"datetime"`, `"date"`, `"duration"`, `"int"` or `"float"`) and `tzinfo`
+    /// (`"datetime"`, `"date"`, `"duration"`, `"int"`, `"float"` or `"ordinal"`), `tzinfo`,
+    /// `order` (the stages, or `None`), `edge_time_from`, `violations` and
+    /// `node_start_default`
     pub(crate) fn time_config_dict<'py>(
         &self,
         py: Python<'py>,
@@ -1348,6 +2200,20 @@ impl Graph {
         dict.set_item("node_end", &config.node_end)?;
         dict.set_item("kind", config.kind.name())?;
         dict.set_item("tzinfo", config.tzinfo.as_ref().map(|tz| tz.bind(py)))?;
+        dict.set_item("order", config.stages.as_ref().map(|s| s.labels.clone()))?;
+        dict.set_item("edge_time_from", config.derive.map(|d| d.name()))?;
+        let violations = if config.raise_violations {
+            "raise"
+        } else {
+            "allow"
+        };
+        dict.set_item("violations", violations)?;
+        let default = if config.from_beginning {
+            "beginning"
+        } else {
+            "unknown"
+        };
+        dict.set_item("node_start_default", default)?;
         Ok(Some(dict))
     }
 
@@ -1385,7 +2251,8 @@ impl Graph {
     }
 
     /// Each node's lifetime, `(ID, start, end)` in ID order: declared, or else starting at the
-    /// node's first edge (a start of `None` is "always", and an end of `None` "still")
+    /// node's first edge, or with `node_start_default="beginning"`, at the beginning (a start
+    /// of `None` is "always", and an end of `None` "still")
     #[allow(clippy::type_complexity)]
     fn lifetimes(&self, py: Python<'_>) -> PyResult<Vec<(u64, Option<i64>, Option<i64>)>> {
         let config = self.configured()?;
@@ -1395,12 +2262,15 @@ impl Graph {
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
             let declared = self.nodes[&id].time.as_ref();
-            let start = declared
-                .and_then(|t| t.start)
-                .or_else(|| index.first_start.get(&id).copied());
+            let start = match config.from_beginning {
+                true => declared.and_then(|t| t.start),
+                false => declared
+                    .and_then(|t| t.start)
+                    .or_else(|| index.first_start.get(&id).copied()),
+            };
             let end = declared.and_then(|t| t.end);
             if let (Some(s), Some(e)) = (start, end) {
-                if e < s {
+                if ends_before(config.kind, s, e) {
                     return Err(node_ends_early(py, config, id, s, e));
                 }
             }
