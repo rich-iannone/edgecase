@@ -338,6 +338,11 @@ def _with_vectors(c):
     c.g.set_node_vectors("embedding", c.vectors())
 
 
+def _edge_selection(c):
+    """Select one of every ten edges, for the traversals that start from edges."""
+    c.g.select_edges_by_id(c.g.get_edge_ids(limit=None)[::10])
+
+
 def _matching(c):
     return [edge_id for edge_id in c.g.maximal_matching()]
 
@@ -461,6 +466,8 @@ OVERRIDES = {
         "conditions": lambda node_id: node_id % 50 == 0,
         "prepare": lambda c: c.g.select_nodes_by_id([c.n]),
     },
+    "trav_out_node": lambda c: {"prepare": _edge_selection},
+    "trav_in_node": lambda c: {"prepare": _edge_selection},
 }
 
 # Traversals and _ws methods act on a selection; these start from one of every ten nodes
