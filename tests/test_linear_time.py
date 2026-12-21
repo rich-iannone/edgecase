@@ -30,12 +30,15 @@ import edgecase as ec
 SMALL, LARGE = 2_000, 16_000
 
 
-def sparse(n, directed=False, seed=0):
-    """A path through nodes "0" to str(n - 1) plus n random chords (no self-loops)."""
+def sparse(n, directed=False, seed=0, acyclic=False):
+    """A path through nodes "0" to str(n - 1) plus n random chords (no self-loops), each from
+    the smaller node to the larger if `acyclic`."""
     rng = random.Random(seed)
     src = [*range(n - 1), *(rng.randrange(n) for _ in range(n))]
     dst = [*range(1, n), *(rng.randrange(n) for _ in range(n))]
     pairs = [(s, t) for s, t in zip(src, dst) if s != t]
+    if acyclic:
+        pairs = [(min(s, t), max(s, t)) for s, t in pairs]
     edges = pl.DataFrame({"from": [s for s, _ in pairs], "to": [t for _, t in pairs]})
     return ec.Graph(directed=directed, edges_df=edges)
 
@@ -86,6 +89,10 @@ def directed(n):
     return sparse(n, directed=True)
 
 
+def acyclic(n):
+    return sparse(n, directed=True, acyclic=True)
+
+
 @functools.cache
 def twin(n):
     """A second copy of `sparse(n)`, built once, to match against."""
@@ -106,6 +113,14 @@ def doubled_torus(n):
     g = torus(n)
     g.add_edge("0", "1")
     return g
+
+
+def circulant(n):
+    """Nodes 0 to n - 1 in a ring, each with arcs to the next three: 3-edge-connected, with
+    every way back from a node to the ones before it a third of the way round."""
+    pairs = [(i, (i + step) % n) for i in range(n) for step in (1, 2, 3)]
+    edges = pl.DataFrame({"from": [s for s, _ in pairs], "to": [t for _, t in pairs]})
+    return ec.Graph(directed=True, edges_df=edges)
 
 
 def k5_chain(n):
@@ -151,6 +166,8 @@ GROWTH = {
     "edge_connectivity": (directed, lambda g, n: g.edge_connectivity()),
     "edge_connectivity_undirected": (sparse, lambda g, n: g.edge_connectivity()),
     "edge_connectivity_bridgeless": (torus, lambda g, n: g.edge_connectivity()),
+    # flows from the nodes before, in breadth-first order one way and then the other
+    "edge_connectivity_circulant": (circulant, lambda g, n: g.edge_connectivity()),
     # parallel edges: contractions, then a Gomory-Hu tree cut off at the smallest cut so far
     "edge_connectivity_multigraph": (doubled_torus, lambda g, n: g.edge_connectivity()),
     "edge_connectivity_doubled_cycle": (
@@ -205,6 +222,11 @@ GROWTH = {
     "k_edge_subgraphs_k3": (k5_chain, lambda g, n: g.k_edge_subgraphs(3)),
     "k_edge_components_sparse_k3": (sparse, lambda g, n: g.k_edge_components(3)),
     "k_edge_subgraphs_sparse_k3": (sparse, lambda g, n: g.k_edge_subgraphs(3)),
+    # passes both ways over each block, splitting it at each cut smaller than k
+    "k_edge_components_circulant_k3": (circulant, lambda g, n: g.k_edge_components(3)),
+    "k_edge_subgraphs_circulant_k3": (circulant, lambda g, n: g.k_edge_subgraphs(3)),
+    "k_edge_components_directed_k2": (directed, lambda g, n: g.k_edge_components(2)),
+    "k_edge_subgraphs_directed_k2": (directed, lambda g, n: g.k_edge_subgraphs(2)),
     "k_edge_augmentation": (sparse, lambda g, n: g.k_edge_augmentation(2)),
     "network_robustness": (sparse, lambda g, n: g.network_robustness(return_dict=True)),
     "minimum_spanning_arborescence": (directed, lambda g, n: g.minimum_spanning_arborescence()),
@@ -228,6 +250,10 @@ GROWTH = {
     # the VF2++ matching order, kept in ordered sets
     "is_isomorphic": (sparse, lambda g, n: g.is_isomorphic(twin(n))),
     "find_isomorphism": (sparse, lambda g, n: g.find_isomorphism(twin(n))),
+    # the strongly connected components that the start nodes need come from splitting the
+    # graph's, not from a search for each node
+    "simple_cycles_directed": (lambda n: chain(n, True, True), lambda g, n: g.simple_cycles()),
+    "simple_cycles_acyclic": (acyclic, lambda g, n: g.simple_cycles()),
     # one resumed DFS for the cycles, an incremental topological order for the put-back
     "minimum_feedback_edge_set": (directed, lambda g, n: g.minimum_feedback_edge_set()),
     # one shortest-path search from all n / 10 terminals at once
@@ -550,10 +576,89 @@ def test_directed_k_edge_components_match_networkx(seed):
     d = nx.gnp_random_graph(rng.randrange(8, 24), rng.uniform(0.1, 0.4), seed, directed=True)
     d.remove_nodes_from(list(nx.isolates(d)))
     g = from_pairs([(str(u), str(v)) for u, v in d.edges], directed=True)
-    for k in (2, 3):
-        expected = sorted(sorted(str(v) for v in c) for c in nx.k_edge_components(d, k))
-        got = sorted(sorted(g.get_label_from_id(v) for v in c) for c in g.k_edge_components(k))
-        assert got == expected
+    for k in (2, 3, 4):
+        for ours, theirs in (
+            (g.k_edge_components(k), nx.k_edge_components(d, k)),
+            (g.k_edge_subgraphs(k), nx.k_edge_subgraphs(d, k)),
+        ):
+            got = sorted(sorted(g.get_label_from_id(v) for v in c) for c in ours)
+            assert got == sorted(sorted(str(v) for v in c) for c in theirs)
+
+
+def flow_classes(arcs, nodes, k):
+    """The classes of `nodes` mutually joined by k arc-disjoint paths both ways, using the arcs
+    among them (repeats adding up), by a maximum flow for every pair."""
+    h = nx.DiGraph()
+    h.add_nodes_from(nodes)
+    for s, t in arcs:
+        if s != t and s in h and t in h:
+            h.add_edge(s, t, capacity=h.get_edge_data(s, t, {"capacity": 0})["capacity"] + 1)
+    left, classes = set(nodes), []
+    while left:
+        first = min(left)
+        joined = {first}
+        for v in left - joined:
+            if min(nx.maximum_flow_value(h, *pair) for pair in ((first, v), (v, first))) >= k:
+                joined.add(v)
+        classes.append(sorted(joined))
+        left -= joined
+    return sorted(classes)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_directed_k_edge_components_with_repeated_arcs_match_flows(seed):
+    # rings of dense blocks, each joined to the next and the one before by a few arcs, with some
+    # arcs repeated: cuts below the degrees, found with a pass either way
+    rng = random.Random(seed)
+    blocks, size = rng.randrange(1, 6), rng.randrange(2, 7)
+    arcs = []
+    for b in range(blocks):
+        here = [b * size + i for i in range(size)]
+        arcs += [(u, v) for u in here for v in here if u != v and rng.random() < 0.8]
+        nxt = (b + 1) % blocks * size
+        arcs += [(rng.choice(here), nxt + rng.randrange(size)) for _ in range(rng.randrange(4))]
+        arcs += [(nxt + rng.randrange(size), rng.choice(here)) for _ in range(rng.randrange(4))]
+    arcs += [arc for arc in arcs if rng.random() < 0.2]
+    arcs = [(s, t) for s, t in arcs if s != t]
+    g = from_pairs(arcs, directed=True)
+    labels = sorted({v for arc in arcs for v in arc})
+    for k in (2, 3, 4):
+        got = sorted(sorted(int(g.get_label_from_id(v)) for v in c) for c in g.k_edge_components(k))
+        assert got == flow_classes(arcs, labels, k)
+        todo, expected = [labels], []
+        while todo:
+            parts = flow_classes(arcs, todo.pop(), k)
+            if len(parts) == 1:
+                expected += parts
+            else:
+                todo += parts
+        got = sorted(sorted(int(g.get_label_from_id(v)) for v in c) for c in g.k_edge_subgraphs(k))
+        assert got == sorted(expected)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_k_edge_components_of_multigraphs_match_flows(seed):
+    # Edges repeated up to seven times leave nodes with fewer neighbors than the smallest cut,
+    # past what the dominating-set search settles on its own
+    rng = random.Random(seed)
+    n = rng.randrange(2, 12)
+    edges = []
+    for s in range(n):
+        for t in range(s + 1, n):
+            if rng.random() < 0.4:
+                edges += [(s, t)] * rng.choice([1, 1, 2, 4, 7])
+    g = from_pairs(edges, directed=False)
+    labels = sorted({v for edge in edges for v in edge})
+    arcs = edges + [(t, s) for s, t in edges]
+    for k in (2, 3, 5, 8):
+        got = sorted(sorted(int(g.get_label_from_id(v)) for v in c) for c in g.k_edge_components(k))
+        assert got == flow_classes(arcs, labels, k)
+    if len(labels) > 1:
+        h = nx.Graph()
+        for s, t in edges:
+            h.add_edge(s, t, weight=h.get_edge_data(s, t, {"weight": 0})["weight"] + 1)
+        cut = nx.stoer_wagner(h)[0] if nx.is_connected(h) else 0
+        assert g.edge_connectivity() == cut
 
 
 def test_arborescences_over_many_contractions_match_networkx():
