@@ -2,6 +2,7 @@ import bisect
 import datetime as dt
 import json
 import math
+import os
 import unicodedata
 import uuid
 import zoneinfo
@@ -16,8 +17,10 @@ from edgecase import _core as rust
 from edgecase import context as _context
 from edgecase import cypher_temporal as _temporal
 from edgecase import vectors as _vectors
+from edgecase._arguments import check_arguments, user_stacklevel
 from edgecase.context import Context
 from edgecase.cypher import (
+    TimeStage,
     branches,
     cypher_error,
     labels_of,
@@ -527,12 +530,18 @@ def _cypher_column(name: str, kind: str, values: list) -> pl.Series:
     """
     A column of `match()` that isn't of a kind with a fixed dtype: temporal values of one kind
     (see `_TEMPORAL_DTYPES`), with date-times with time zones in their zone when they all have
-    the same named one and else in UTC, or any values, as `_attr_column()` makes a column.
+    the same named one and else in UTC, the stages of ordinal time as an `Enum` of the stages
+    when that's all there is (with nulls), or any values, as `_attr_column()` makes a column.
     An `avg()` of values of no known kind (`"average"`) is a float column, unless it gave
     durations.
     """
     if kind == "average" and not any(isinstance(v, _temporal.Duration) for v in values):
         return pl.Series(name, values, dtype=pl.Float64)
+    if TimeStage in set(map(type, values)):
+        orders = {v.stages if type(v) is TimeStage else () for v in values if v is not None}
+        if len(orders) == 1:
+            return pl.Series(name, values, dtype=pl.Enum(list(orders.pop())))
+        values = [str(v) if type(v) is TimeStage else v for v in values]
     if _CYPHER_CELL_TYPES & set(map(type, values)):
         values = [_cypher_cell(v) for v in values]
     if kind == "datetime":
@@ -1640,7 +1649,7 @@ class Graph:
                 import warnings
 
                 for note in notes:
-                    warnings.warn(note, stacklevel=3)
+                    warnings.warn(note, stacklevel=user_stacklevel())
 
     def _snapshot_selection(self, delta: StepDelta) -> None:
         """Capture the current node/edge selection into a StepDelta."""
@@ -2781,8 +2790,8 @@ class Graph:
         scientists one node at a time, and shows which way `from_node=` and `to_node=` point.
         """
         # Resolve the nodes to connect first, so a missing one raises before anything is added
-        from_id = self._resolve_node_id(from_node) if from_node is not None else None
-        to_id = self._resolve_node_id(to_node) if to_node is not None else None
+        from_id = None if from_node is None else self._resolve_node_id(from_node, arg="from_node")
+        to_id = None if to_node is None else self._resolve_node_id(to_node, arg="to_node")
 
         # The node and its edges go in together or not at all
         mark = self._graph._addition_mark()
@@ -3200,8 +3209,8 @@ class Graph:
         mark = self._graph._addition_mark()
         with self._atomic() if auto_create_nodes else nullcontext():
             # Resolve source and target to u64 IDs
-            source_id = self._resolve_node_id(source, auto_create=auto_create_nodes)
-            target_id = self._resolve_node_id(target, auto_create=auto_create_nodes)
+            source_id = self._resolve_node_id(source, auto_create_nodes, "source")
+            target_id = self._resolve_node_id(target, auto_create_nodes, "target")
 
             # Verify nodes exist if not auto-creating
             if not auto_create_nodes:
@@ -5416,7 +5425,7 @@ class Graph:
         elif columns is not None:
             if isinstance(columns, (bytes, Mapping)) or not isinstance(columns, Iterable):
                 raise TypeError(
-                    "the edge key must be an attribute name or a tuple of them, not "
+                    "columns= must be an attribute name or a tuple of them; got "
                     f"{type(columns).__name__}"
                 )
             columns = list(columns)
@@ -5454,7 +5463,7 @@ class Graph:
     def merge_nodes(
         self,
         nodes: list,
-        into: Optional[Union[int, str]] = None,
+        into: Union[int, str, list, None] = None,
         combine: Optional[Union[str, Callable, dict]] = None,
         key: tuple = ("source", "target", "rel"),
         self_loops: bool = False,
@@ -6185,7 +6194,7 @@ class Graph:
     @classmethod
     def from_edges(
         cls,
-        edges: Any,
+        edges: Iterable,
         directed: bool = False,
         weighted: Optional[bool] = None,
         nodes: Union[list, dict, None] = None,
@@ -6734,12 +6743,12 @@ class Graph:
             graph_name=graph_name,
         )
 
-    def _node_id_or_raise(self, node: Union[int, str]) -> int:
+    def _node_id_or_raise(self, node: Union[int, str], arg: Optional[str] = None) -> int:
         """Resolve a node ID or label, raising `ValueError` if it isn't in the graph.
 
         Same as `_resolve_node_id(node)`, which now checks integer IDs too.
         """
-        return self._resolve_node_id(node, auto_create=False)
+        return self._resolve_node_id(node, auto_create=False, arg=arg)
 
     def _seed_ids(self, seeds: dict) -> dict:
         """Key a dictionary of per-node values by node ID, resolving any string labels."""
@@ -6748,7 +6757,9 @@ class Graph:
             for node, value in seeds.items()
         }
 
-    def _resolve_node_id(self, node: Union[int, str], auto_create: bool = False) -> int:
+    def _resolve_node_id(
+        self, node: Union[int, str], auto_create: bool = False, arg: Optional[str] = None
+    ) -> int:
         """
         Resolve a node identifier (int or str) to a u64 ID.
 
@@ -6762,6 +6773,8 @@ class Graph:
         auto_create
             If `True` and `node=` is a string not in the graph, create a new node with that label.
             If `False`, raise an error for unknown labels.
+        arg
+            The name of the argument `node` came from, for the error a wrong type raises.
 
         Returns
         -------
@@ -6776,8 +6789,11 @@ class Graph:
         TypeError
             If `node=` is neither an integer nor a string (a `bool` counts as neither).
         """
-        if isinstance(node, bool):
-            raise TypeError(f"Node identifier must be int or str, got {type(node)}")
+        if isinstance(node, bool) or not isinstance(node, (int, str)):
+            what = "a node" if arg is None else f"{arg}="
+            raise TypeError(
+                f"{what} must be an integer ID or a string label; got {type(node).__name__}"
+            )
         if isinstance(node, int):
             # An unknown ID fails like an unknown label, rather than flowing on as a quiet
             # default further down
@@ -6801,9 +6817,6 @@ class Graph:
                     return self._graph.id_from_label(node)
                 else:
                     raise NodeNotFoundError(f"Node with label '{node}' not found in graph")
-        else:
-            raise TypeError(f"Node identifier must be int or str, got {type(node)}")
-
 
     def _edge_ids_by_endpoints(
         self,
@@ -7858,7 +7871,7 @@ class Graph:
     # Graph Information
     # ====================================================================
 
-    def describe(self, describe_hook: Optional[callable] = None) -> None:
+    def describe(self, describe_hook: Optional[Callable] = None) -> None:
         """
         Print a comprehensive description of the graph.
 
@@ -8190,7 +8203,7 @@ class Graph:
         edge_tone: str = "auto",
         shade: Optional[bool] = None,
         backend: str = "auto",
-        explore: Union[bool, str] = False,
+        explore: Union[bool, str, os.PathLike] = False,
         reduce: Union[str, dict, None] = None,
         stand_ins: Optional[bool] = None,
         spin: Optional[float] = None,
@@ -26740,7 +26753,7 @@ class Graph:
         [The graph model](../user-guide/graph-model.qmd#referring-to-nodes) fetches the same node by
         its ID and by its label.
         """
-        node_id = self._resolve_node_id(node, auto_create=False)
+        node_id = self._resolve_node_id(node, arg="node")
         return self._graph.get_node(node_id)
 
     def get_edge(self, edge_id: int) -> rust.Edge:
@@ -34170,7 +34183,7 @@ class Graph:
         graph of course prerequisites.
         """
         # Resolve node to integer ID
-        node_id = self._resolve_node_id(node)
+        node_id = self._resolve_node_id(node, arg="node")
 
         if mode not in ["out", "in", "all"]:
             raise ValueError("mode must be 'out', 'in', or 'all'")
@@ -34793,7 +34806,7 @@ class Graph:
     # Graph Selection System
     # ==============================================================================
 
-    def select_nodes(self, predicate, set_op: str = "union") -> "Graph":
+    def select_nodes(self, predicate: Callable[[Node], bool], set_op: str = "union") -> "Graph":
         """
         Select nodes using a predicate function.
 
@@ -34942,7 +34955,7 @@ class Graph:
 
         return self
 
-    def select_edges(self, predicate, set_op: str = "union") -> "Graph":
+    def select_edges(self, predicate: Callable[[Edge], bool], set_op: str = "union") -> "Graph":
         """
         Select edges using a predicate function.
 
@@ -36862,18 +36875,22 @@ class Graph:
         import warnings
 
         for line, column, message in problems:
-            # stacklevel 3 points at the caller of the query method
-            warnings.warn(CypherSchemaWarning(message, line, column), stacklevel=3)
+            warnings.warn(
+                CypherSchemaWarning(message, line, column), stacklevel=user_stacklevel()
+            )
         for pos, message in parsed.notes:
             line, column = line_column(query, pos)
             message = f"Cypher: {message} (line {line}, column {column})"
-            warnings.warn(CypherScopeWarning(message, line, column), stacklevel=3)
+            warnings.warn(
+                CypherScopeWarning(message, line, column), stacklevel=user_stacklevel()
+            )
         return parsed, matcher
 
     @staticmethod
     def _warn_clash(query: str, matcher: Any) -> None:
         """Warn, with a `CypherTypeWarning`, when the run of `query` compared a date or time
-        with a string or with a date or time of another kind (see `GraphView.clash`)."""
+        with a string or with a date or time of another kind, or a stage of ordinal time with a
+        string that isn't one (see `GraphView.clash`)."""
         if matcher.view.clash is None:
             return
         import warnings
@@ -36881,8 +36898,9 @@ class Graph:
         pos, message = matcher.view.clash
         line, column = line_column(query, pos)
         message = f"Cypher: {message} (line {line}, column {column})"
-        # stacklevel 3 points at the caller of the query method
-        warnings.warn(CypherTypeWarning(message, line, column), stacklevel=3)
+        warnings.warn(
+            CypherTypeWarning(message, line, column), stacklevel=user_stacklevel()
+        )
 
     @staticmethod
     def _match_args(**args) -> str:
@@ -42036,7 +42054,7 @@ class Graph:
 
     def trav_out_until(
         self,
-        conditions: callable,
+        conditions: Callable[[int], bool],
         max_steps: int = 30,
         exclude_unmatched: bool = True,
         add_to_selection: bool = False,
@@ -42286,7 +42304,7 @@ class Graph:
 
     def trav_in_until(
         self,
-        conditions: callable,
+        conditions: Callable[[int], bool],
         max_steps: int = 30,
         exclude_unmatched: bool = True,
         add_to_selection: bool = False,
@@ -44177,11 +44195,11 @@ class Graph:
     def colorize_node_attrs(
         self,
         node_attr_from: str = None,
-        values: dict[str, Any] = None,
+        values: dict[Union[int, str], Any] = None,
         node_attr_to: str = "color",
         palette: str | list[str] = "default",
         alpha: Optional[int] = None,
-        nodes: Optional[list[str]] = None,
+        nodes: Optional[list[Union[int, str]]] = None,
     ) -> "Graph":
         """
         Map node attribute values to colors.
@@ -44383,10 +44401,10 @@ class Graph:
     def rescale_node_attrs(
         self,
         node_attr_from: str = None,
-        values: dict[str, int | float] = None,
+        values: dict[Union[int, str], int | float] = None,
         node_attr_to: str = "size",
         range: list[float] = None,
-        nodes: Optional[list[str]] = None,
+        nodes: Optional[list[Union[int, str]]] = None,
     ) -> "Graph":
         """
         Rescale node attribute values to a range.
@@ -46239,7 +46257,7 @@ class Graph:
             warnings.warn(
                 f"k is {k}, but only {len(scores)} other nodes aren't isolated, so all of them "
                 "are returned",
-                stacklevel=2,
+                stacklevel=user_stacklevel(),
             )
         ranked = sorted(scores, key=lambda item: (-item[1], item[0]))[:k]
         result = dict(ranked)
@@ -46409,7 +46427,7 @@ class Graph:
             warnings.warn(
                 f"k is {k}, but only {len(scores)} other nodes aren't isolated, so all of them "
                 "are returned",
-                stacklevel=2,
+                stacklevel=user_stacklevel(),
             )
         result = dict(sorted(scores, key=lambda item: (-item[1], item[0]))[:k])
         if self._recording_depth == 0:
@@ -47637,7 +47655,9 @@ class Graph:
         Technical Notes
         ---------------
         Two different engines back this call. Directed graphs use Johnson's algorithm, at
-        $O\!\left((V + E)(C + 1)\right)$ time. Undirected
+        $O\!\left((V + E)(C + 1)\right)$ time: each strongly connected component is searched
+        from its lowest node, then split into the components left without that node, so
+        nodes on no cycle cost nothing beyond the first pass. Undirected
         graphs fall back to a backtracking DFS that starts fresh from every node; its worst
         case is exponential in $V$, but a canonicalization step ensures each cycle is
         emitted exactly once regardless of which starting node discovered it. Cycles come
@@ -54489,7 +54509,7 @@ class Graph:
             f"modularity needs a partition"
         )
 
-    def modularity(self, communities, resolution: float = 1.0) -> float:
+    def modularity(self, communities: Union[str, dict, list], resolution: float = 1.0) -> float:
         """
         Score a partition of the nodes into communities by its modularity.
 
@@ -54669,7 +54689,7 @@ class Graph:
             )
         return q
 
-    def partition_quality(self, communities) -> tuple[float, float]:
+    def partition_quality(self, communities: Union[str, dict, list]) -> tuple[float, float]:
         """
         Score a partition by its coverage and performance.
 
@@ -54806,7 +54826,7 @@ class Graph:
 
     def constant_potts_model(
         self,
-        communities,
+        communities: Union[str, dict, list],
         resolution: float = 1.0,
         node_weight_attr: str | None = None,
     ) -> float:
@@ -54970,7 +54990,7 @@ class Graph:
             for group in communities
         ]
 
-    def is_cover(self, communities) -> bool:
+    def is_cover(self, communities: list) -> bool:
         """
         Check whether a collection of node groups covers every node.
 
@@ -55058,7 +55078,7 @@ class Graph:
                     continue
         return covered.issuperset(self.get_node_ids(limit=None))
 
-    def overlapping_modularity(self, communities, resolution: float = 1.0) -> float:
+    def overlapping_modularity(self, communities: list, resolution: float = 1.0) -> float:
         """
         Score an overlapping cover of the nodes by Shen et al.'s extended modularity.
 
@@ -55175,7 +55195,7 @@ class Graph:
 
     def bipartite_modularity(
         self,
-        communities,
+        communities: Union[str, dict, list],
         top_nodes: list[Union[int, str]] | None = None,
         resolution: float = 1.0,
     ) -> float:
@@ -56624,7 +56644,7 @@ class Graph:
     def update_communities(
         self,
         previous: Any,
-        nodes: Optional[list] = None,
+        nodes: Union[int, str, list, None] = None,
         max_cluster_size: int = 10,
         resolution: float = 1.0,
         seed: int | None = None,
@@ -66128,7 +66148,7 @@ class Graph:
         [Structural properties](../user-guide/structure.qmd#degrees) covers the degree distribution,
         and the friendship paradox of neighbor degrees.
         """
-        node_id = self._resolve_node_id(node)
+        node_id = self._resolve_node_id(node, arg="node")
         if self._graph.is_directed:
             # In + out, both O(1) in Rust (the in-degree is counted in the edge index)
             return self._graph.in_degree(node_id) + self._graph.out_degree(node_id)
@@ -66205,7 +66225,7 @@ class Graph:
         """
         if not self._graph.is_directed:
             raise ValueError("in_degree only available for directed graphs")
-        node_id = self._node_id_or_raise(node)
+        node_id = self._node_id_or_raise(node, "node")
         return self._graph.in_degree(node_id)
 
     def get_out_degree(self, node: Union[int, str]) -> int:
@@ -66286,7 +66306,7 @@ class Graph:
         """
         if not self._graph.is_directed:
             raise ValueError("out_degree only available for directed graphs")
-        node_id = self._node_id_or_raise(node)
+        node_id = self._node_id_or_raise(node, "node")
         return self._graph.out_degree(node_id)
 
     def degree_distribution(self) -> dict[int, int]:
@@ -68981,7 +69001,7 @@ class Graph:
 
     def percolation_centrality(
         self,
-        states: dict[int, float] | None = None,
+        states: dict[Union[int, str], float] | None = None,
         weight_attr: str | None = None,
         weighted: bool | None = None,
         attr_name: str | None = None,
@@ -73667,7 +73687,7 @@ class Graph:
                 f"eigen_centrality() did not converge within max_iter={max_iter} rounds "
                 f"(tol={tol}); the scores may be inaccurate. Increase max_iter= to refine them.",
                 RuntimeWarning,
-                stacklevel=2,
+                stacklevel=user_stacklevel(),
             )
 
         # Auto-generate attribute name if not provided
@@ -73845,7 +73865,7 @@ class Graph:
                 f"reciprocal of the largest adjacency eigenvalue) the iteration diverges and the "
                 f"scores are meaningless; otherwise increase max_iter=.",
                 RuntimeWarning,
-                stacklevel=2,
+                stacklevel=user_stacklevel(),
             )
 
         if return_dict:
@@ -74274,7 +74294,7 @@ class Graph:
                 f"reciprocal of the largest adjacency eigenvalue) the iteration diverges and the "
                 f"scores are meaningless; otherwise increase max_iter=.",
                 RuntimeWarning,
-                stacklevel=2,
+                stacklevel=user_stacklevel(),
             )
 
         if return_dict:
@@ -78929,7 +78949,7 @@ class Graph:
         self,
         source: Union[int, str],
         target: Union[int, str],
-        heuristic=None,
+        heuristic: Optional[Callable[[int, int], float]] = None,
         weighted: bool | None = None,
     ) -> list[int] | None:
         r"""
@@ -79058,7 +79078,7 @@ class Graph:
         self,
         source: Union[int, str],
         target: Union[int, str],
-        heuristic=None,
+        heuristic: Optional[Callable[[int, int], float]] = None,
         weighted: bool | None = None,
     ) -> "int | float | None":
         """
@@ -84636,7 +84656,12 @@ class Graph:
                     processed.add((f, n))
         return {w for _, w in processed}
 
-    def is_d_separator(self, x, y, z) -> bool:
+    def is_d_separator(
+        self,
+        x: Union[int, str, Iterable[Union[int, str]]],
+        y: Union[int, str, Iterable[Union[int, str]]],
+        z: Union[int, str, Iterable[Union[int, str]]],
+    ) -> bool:
         r"""
         Check if a set of nodes d-separates two others in a directed acyclic graph.
 
@@ -84802,7 +84827,14 @@ class Graph:
             self._record_dsep_step("is_d_separator", x, y, z, value)
         return value
 
-    def is_minimal_d_separator(self, x, y, z, included=None, restricted=None) -> bool:
+    def is_minimal_d_separator(
+        self,
+        x: Union[int, str, Iterable[Union[int, str]]],
+        y: Union[int, str, Iterable[Union[int, str]]],
+        z: Union[int, str, Iterable[Union[int, str]]],
+        included: Optional[Union[int, str, Iterable[Union[int, str]]]] = None,
+        restricted: Optional[Union[int, str, Iterable[Union[int, str]]]] = None,
+    ) -> bool:
         """
         Check if a set d-separates two others and no proper subset does.
 
@@ -84918,7 +84950,13 @@ class Graph:
             self._record_dsep_step("is_minimal_d_separator", x, y, z, value)
         return value
 
-    def find_minimal_d_separator(self, x, y, included=None, restricted=None) -> list[int] | None:
+    def find_minimal_d_separator(
+        self,
+        x: Union[int, str, Iterable[Union[int, str]]],
+        y: Union[int, str, Iterable[Union[int, str]]],
+        included: Optional[Union[int, str, Iterable[Union[int, str]]]] = None,
+        restricted: Optional[Union[int, str, Iterable[Union[int, str]]]] = None,
+    ) -> list[int] | None:
         """
         Find a minimal set of nodes that d-separates two others in a directed acyclic graph.
 
@@ -85747,7 +85785,9 @@ class Graph:
             )
         return result
 
-    def lexicographical_topological_sort(self, key=None) -> list[int]:
+    def lexicographical_topological_sort(
+        self, key: Optional[Callable[[int], Any]] = None
+    ) -> list[int]:
         """
         Find the lexicographically smallest topological order of a directed acyclic graph.
 
@@ -89362,20 +89402,26 @@ class Graph:
         ![Node connectivity](../assets/graphs/node-connectivity.light.svg){.lightbox fig-alt="Two diamonds that share the hub node D, drawn in the accent color. Removing D alone disconnects the graph, so the node connectivity is 1, smaller than the edge connectivity of 2. The card shows the cut D and the value 1." width="100%"}
 
         Returns the minimum number of nodes whose removal disconnects the graph. This is the
-        smallest local node connectivity over pairs of non-adjacent nodes. Only pairs that
-        include one of the first `k + 1` nodes need checking, where `k` is the smallest value
-        found so far, since a cut of `k` nodes must leave one of them out (Even, 1975).
+        smallest local node connectivity over pairs of non-adjacent nodes. On an undirected
+        graph, only some pairs need checking (Esfahanian and Hakimi, 1984): with `v` a node of
+        least degree, a minimum cut either leaves `v` out, and so separates it from a node not
+        adjacent to it, or holds `v`, and so separates two of its neighbors.
 
         On a directed graph, "disconnected" means not strongly connected: some remaining node can
         no longer reach another along edge directions. A digraph that is only weakly connected
         therefore has connectivity `0`. Pairs are ordered (Even and Tarjan, 1975), because
-        separating `v` from `u` can take fewer nodes than separating `u` from `v`. Self-loops
-        and parallel edges don't change the result.
+        separating `v` from `u` can take fewer nodes than separating `u` from `v`, and only
+        pairs that include one of the first `k + 1` nodes need checking, where `k` is the
+        smallest value found so far, since a cut of `k` nodes must leave one of them out (Even,
+        1975). Self-loops and parallel edges don't change the result.
 
         Uses Menger's theorem: node connectivity equals the maximum number of node-disjoint paths.
-        Implementation transforms the problem to max-flow.
+        Implementation transforms the problem to max-flow, in one network reused for every pair,
+        and each flow stops once it reaches the smallest value found so far.
 
-        Time complexity: `O(k * V)` maximum flows, where `k` is the connectivity.
+        Time complexity: `O(V + d^2)` maximum flows on an undirected graph, where `d` is the least
+        degree, and `O(k * V)` on a directed one, where `k` is the connectivity; each flow takes
+        at most `k` augmenting paths.
 
         Returns
         -------
@@ -91080,9 +91126,10 @@ class Graph:
         $v$ not adjacent to it. For each such pair, the minimum $x$-$v$ separators form a
         lattice: starting from the one closest to $x$ (read from the residual network of a
         maximum flow), moving any separator node to $x$'s side and taking the closest separator
-        again reaches all of them, each found once. The work is a few maximum flows per cut, so
-        the method stays fast even when the number of cuts is large. Results match NetworkX's
-        `all_node_cuts()`.
+        again reaches all of them. Once they're found, an edge from $x$ to $v$ keeps every other
+        minimum cut and does away with these, so each cut is found for one pair only. The work
+        is a few maximum flows per cut, so the method stays fast even when the number of cuts is
+        large (a cycle of 400 nodes has 79,400). Results match NetworkX's `all_node_cuts()`.
 
         See Also
         --------
@@ -99269,7 +99316,7 @@ class Graph:
 
     def steiner_tree(
         self,
-        terminal_nodes: list[str],
+        terminal_nodes: list[Union[int, str]],
         weight_attr: str | None = None,
         return_subgraph: bool = True,
     ) -> "Graph | list[tuple[int, int, float]]":
@@ -105907,3 +105954,14 @@ class AdaStar:
             If no path exists or search hasn't been initialized.
         """
         return self.ada_star.extract_path(self.graph._graph)
+
+
+# The methods a loop might call once per node or edge go without the wrapper (it costs about a
+# tenth of a microsecond), and name a wrong node themselves
+_UNWRAPPED = frozenset({
+    "add_edge", "add_edge_by_id", "add_node", "get_degree", "get_edge", "get_id_from_label",
+    "get_in_degree", "get_label_from_id", "get_neighbors", "get_node", "get_node_ids_by_edge_id",
+    "get_out_degree", "get_predecessors", "get_successors", "has_edge", "has_edge_id", "has_node",
+})
+check_arguments(Graph, skip=_UNWRAPPED)
+check_arguments(AdaStar)
