@@ -521,7 +521,8 @@ routes = ec.from_pandas_edgelist(flights, source="from", target="to", edge_attr=
 EdgeCase is also a [NetworkX backend](https://networkx.org/documentation/stable/backends.html):
 installed alongside NetworkX, it lets existing NetworkX code run on EdgeCase's Rust core without
 changing anything but how the call is dispatched. Installing `edgecase` registers the backend; no
-extra package is needed.
+extra package is needed. The backend needs NetworkX 3.7 or later (and so Python 3.11 or later);
+with an older NetworkX, NetworkX runs every call itself.
 
 ```python
 import networkx as nx
