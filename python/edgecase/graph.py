@@ -1179,7 +1179,6 @@ class Graph:
         self._computations = []  # List of (method_name, params, attr_name) tuples
         self._aesthetics = []  # List of (attr_name, source_attr, operation) tuples
         self._display_attr: str | None = None  # set_node_attr_to_display(); plot() label default
-        self._time_config = None  # set_time()
 
         # Step recording (always on)
         import weakref
@@ -1421,17 +1420,18 @@ class Graph:
     # Step Recording
     # ==============================================================================
 
-    def _snapshot_state(self) -> tuple:
-        """Return (node_id_set, edge_set) for delta computation."""
-        node_ids = set(self.get_node_ids(limit=None))
-        edges = set()
-        is_dir = self.is_directed()
-        for eid, src, tgt in self.get_edges_as_tuples():
-            if is_dir:
-                edges.add((src, tgt))
-            else:
-                edges.add((min(src, tgt), max(src, tgt)))
-        return (node_ids, edges)
+    def _edges_by_id(self) -> dict[int, tuple[int, int]]:
+        """Each edge's (source, target) node IDs, by edge ID, for `_removed_since()`."""
+        return {eid: (src, tgt) for eid, src, tgt in self.get_edges_as_tuples()}
+
+    def _removed_since(self, before: dict[int, tuple[int, int]]) -> list[tuple[str, str]]:
+        """The ends of the edges of `before` (from `_edges_by_id()`) that are gone, by label, once
+        for each edge (parallel edges too), for a step's `edges_removed`."""
+        now = {eid for eid, _, _ in self.get_edges_as_tuples()}
+        gone = [ends for eid, ends in sorted(before.items()) if eid not in now]
+        nodes = list({n for ends in gone for n in ends})
+        name = dict(zip(nodes, self._node_labels(nodes)))
+        return [(name[s], name[t]) for s, t in gone]
 
     @contextmanager
     def _no_recording(self):
@@ -1862,9 +1862,18 @@ class Graph:
 
         Notes
         -----
-        The configuration is kept by the graph and by the views that `Graph.time` returns, but
-        not (for now) by graphs that other methods return, such as `subgraph()` or `k_core()`.
-        Setting it records no step.
+        The configuration is kept by the graph, by the views that `Graph.time` returns and by
+        graphs that other methods build from the graph's own edges: subsets such as
+        `subgraph()` and `k_core()`, copies such as `reverse()` and `to_undirected()`, and merges
+        such as `contract_nodes()`. An edge such a method adds (one of `transitive_closure()`'s,
+        say) is untimed. Graphs of new edges, such as `line_graph()`, `complement()` and the
+        products, have no time, and neither does a combination of graphs whose times are of
+        different kinds, which warns. Setting the configuration records no step.
+
+        Later writes to the time attributes, through `set_edge_attrs()`, `set_node_attrs()`,
+        `add_edge()` and the like, are read as they're made, and checked: a value that isn't a
+        time of the graph's kind raises, leaving the graph as it was. A float written to a graph
+        of integer times makes all its times floats.
 
         Examples
         --------
@@ -2215,14 +2224,13 @@ class Graph:
 
         self._steps = StepList()
         self._steps._graph_ref = weakref.ref(self)
-        # Labels as the step deltas record them, edges in stored (source, target) order
+        # Labels as the step deltas record them, edges in stored (source, target) order, once
+        # for each of their parallel edges
         self._steps.baseline = (
             sorted(self._node_label(n) for n in self.get_node_ids(limit=None)),
             sorted(
-                {
-                    (self._node_label(s), self._node_label(t))
-                    for _, s, t in self.get_edges_as_tuples()
-                }
+                (self._node_label(s), self._node_label(t))
+                for _, s, t in self.get_edges_as_tuples()
             ),
         )
         self._pending_note = None
@@ -3289,7 +3297,7 @@ class Graph:
                 KIND_BUILD_EDGES,
                 "add_edge_by_id",
                 code,
-                delta=StepDelta(edges_added=[(str(source), str(target))]),
+                delta=StepDelta(edges_added=[(self._node_label(source), self._node_label(target))]),
             )
 
         return self
@@ -4434,7 +4442,7 @@ class Graph:
         listed_labels = [[self._node_label(node_id) for node_id in group] for group in listed]
         absorbed_labels = [self._node_label(n) for _, absorbed in merging for n in absorbed]
         survivor_labels = [self._node_label(survivor) for survivor, _ in plans]
-        removed_ends = self._edges_ends(sorted(gone_with_nodes))
+        removed_ends = self._edges_ends(sorted(gone_with_nodes + to_delete))
         added_ends = [tuple(self._node_label(n) for n in ends) for ends, _ in new_edges]
         mutated_ends = self._edges_ends(updates)
 
@@ -5503,6 +5511,7 @@ class Graph:
             # Delete by edge ID
             if not self.has_edge_id(id):
                 raise EdgeNotFoundError(f"Edge with ID {id} does not exist")
+            ends = self._edge_ends(id) if self._recording_depth == 0 else None
             self._graph.delete_edge_by_id(id)
         elif source is not None and target is not None:
             # Resolve labels to IDs
@@ -5520,7 +5529,9 @@ class Graph:
         if self._recording_depth == 0:
             if id is not None:
                 code = f"G.delete_edge(id={id})"
-                self._record_step(KIND_REMOVE, "delete_edge", code, delta=StepDelta())
+                self._record_step(
+                    KIND_REMOVE, "delete_edge", code, delta=StepDelta(edges_removed=[ends])
+                )
             else:
                 s_label = self.get_label_from_id(self._resolve_node_id(source)) or str(source)
                 t_label = self.get_label_from_id(self._resolve_node_id(target)) or str(target)
@@ -5990,20 +6001,11 @@ class Graph:
         [Building graphs](../user-guide/building-graphs.qmd#cleaning-up) compares the three ways of
         making a graph simple.
         """
-        before = self._snapshot_state() if self._recording_depth == 0 else None
+        before = self._edges_by_id() if self._recording_depth == 0 else None
         self._graph.remove_selfloops()
 
         if before is not None:
-            _, old_edges = before
-            _, new_edges = self._snapshot_state()
-            removed = old_edges - new_edges
-            edges_removed = []
-            for src, tgt in sorted(removed):
-                src_obj = self.get_node(src)
-                tgt_obj = self.get_node(tgt)
-                s = str(src_obj.label) if src_obj and src_obj.label else str(src)
-                t = str(tgt_obj.label) if tgt_obj and tgt_obj.label else str(tgt)
-                edges_removed.append((s, t))
+            edges_removed = self._removed_since(before)
             if edges_removed:
                 code = f"G.remove_selfloops()  # {len(edges_removed)} removed"
                 self._record_step(
@@ -6144,18 +6146,18 @@ class Graph:
         [Building graphs](../user-guide/building-graphs.qmd#cleaning-up) compares the three ways of
         making a graph simple.
         """
-        before_count = self.count_edges() if self._recording_depth == 0 else 0
+        before = self._edges_by_id() if self._recording_depth == 0 else None
         self._graph.remove_duplicate_edges(keep_distinct_attributes)
 
-        if self._recording_depth == 0:
-            n_removed = before_count - self.count_edges()
-            if n_removed > 0:
-                code = f"G.remove_duplicate_edges()  # {n_removed} removed"
+        if before is not None:
+            edges_removed = self._removed_since(before)
+            if edges_removed:
+                code = f"G.remove_duplicate_edges()  # {len(edges_removed)} removed"
                 self._record_step(
                     KIND_REMOVE,
                     "remove_duplicate_edges",
                     code,
-                    delta=StepDelta(),
+                    delta=StepDelta(edges_removed=edges_removed),
                 )
 
         return self
@@ -6252,28 +6254,13 @@ class Graph:
         [Building graphs](../user-guide/building-graphs.qmd#cleaning-up) inspects a messy graph's
         self-loops and parallel edges, then removes both.
         """
-        if self._recording_depth == 0:
-            before_snap = self._snapshot_state()
-            before_count = self.count_edges()
-        else:
-            before_snap = None
-
+        before = self._edges_by_id() if self._recording_depth == 0 else None
         self._graph.simplify()
 
-        if before_snap is not None:
-            _, old_edges = before_snap
-            _, new_edges = self._snapshot_state()
-            removed = old_edges - new_edges
-            edges_removed = []
-            for src, tgt in sorted(removed):
-                src_obj = self.get_node(src)
-                tgt_obj = self.get_node(tgt)
-                s = str(src_obj.label) if src_obj and src_obj.label else str(src)
-                t = str(tgt_obj.label) if tgt_obj and tgt_obj.label else str(tgt)
-                edges_removed.append((s, t))
-            n_total = before_count - self.count_edges()
-            if n_total > 0:
-                code = f"G.simplify()  # {n_total} edge(s) removed"
+        if before is not None:
+            edges_removed = self._removed_since(before)
+            if edges_removed:
+                code = f"G.simplify()  # {len(edges_removed)} edge(s) removed"
                 self._record_step(
                     KIND_REMOVE,
                     "simplify",
@@ -40900,21 +40887,20 @@ class Graph:
                 resolved_key = self._resolve_node_id(key) if isinstance(key, (int, str)) else key
                 resolved_values[resolved_key] = value
 
-            for node_id in nodes:
-                if node_id in resolved_values:
-                    self._graph.set_node_attr(node_id, node_attr, resolved_values[node_id])
+            ids = [node_id for node_id in nodes if node_id in resolved_values]
+            new_values = [resolved_values[node_id] for node_id in ids]
         elif isinstance(values, list):
             # List of values (must match length of nodes)
             if len(values) != len(nodes):
                 raise ValueError(
                     f"Length of values ({len(values)}) must match length of nodes ({len(nodes)})"
                 )
-            for node_id, value in zip(nodes, values):
-                self._graph.set_node_attr(node_id, node_attr, value)
+            ids, new_values = nodes, values
         else:
             # Single value applied to all nodes
-            for node_id in nodes:
-                self._graph.set_node_attr(node_id, node_attr, values)
+            ids, new_values = nodes, [values] * len(nodes)
+        # All checked before any is set, so a bad value changes nothing
+        self._graph.set_node_attr_many(node_attr, ids, new_values)
 
         if self._recording_depth == 0:
             n = len(nodes)
@@ -41020,10 +41006,9 @@ class Graph:
         """
         selected = self.get_selected_node_ids()
 
-        for node_id in selected:
-            for key, value in attributes.items():
-                # Use Rust set_node_attr for persistence
-                self._graph.set_node_attr(node_id, key, value)
+        for key, value in attributes.items():
+            # Each attribute's values are all checked before any is set
+            self._graph.set_node_attr_many(key, selected, [value] * len(selected))
 
         if self._recording_depth == 0 and selected:
             attrs = ", ".join(f"{k}={v!r}" for k, v in attributes.items())
@@ -41212,9 +41197,8 @@ class Graph:
         # Handle different value types
         if isinstance(values, dict):
             # Dict mapping edge IDs to values
-            for edge_id in target_edge_ids:
-                if edge_id in values:
-                    self._graph.set_edge_attr(edge_id, edge_attr, values[edge_id])
+            ids = [edge_id for edge_id in target_edge_ids if edge_id in values]
+            new_values = [values[edge_id] for edge_id in ids]
         elif isinstance(values, list):
             # List of values (must match length of target edges)
             if len(values) != len(target_edge_ids):
@@ -41222,12 +41206,12 @@ class Graph:
                     f"Length of values ({len(values)}) must match length of target edges "
                     f"({len(target_edge_ids)})"
                 )
-            for edge_id, value in zip(target_edge_ids, values):
-                self._graph.set_edge_attr(edge_id, edge_attr, value)
+            ids, new_values = list(target_edge_ids), values
         else:
             # Single value applied to all target edges
-            for edge_id in target_edge_ids:
-                self._graph.set_edge_attr(edge_id, edge_attr, values)
+            ids, new_values = list(target_edge_ids), [values] * len(target_edge_ids)
+        # All checked before any is set, so a bad value changes nothing
+        self._graph.set_edge_attr_many(edge_attr, ids, new_values)
 
         if self._recording_depth == 0:
             n = len(target_edge_ids)
@@ -41333,10 +41317,9 @@ class Graph:
         """
         selected = self.get_selected_edge_ids()
 
-        for edge_id in selected:
-            for key, value in attributes.items():
-                # Use Rust set_edge_attr for persistence (handles weight specially)
-                self._graph.set_edge_attr(edge_id, key, value)
+        for key, value in attributes.items():
+            # Each attribute's values are all checked before any is set (the weight's too)
+            self._graph.set_edge_attr_many(key, selected, [value] * len(selected))
 
         if self._recording_depth == 0 and selected:
             attrs = ", ".join(f"{k}={v!r}" for k, v in attributes.items())
@@ -42258,14 +42241,15 @@ class Graph:
         """
         selected = self.get_selected_node_ids()
 
-        mutated = 0
+        ids, new_values = [], []
         for node_id in selected:
             node = self.get_node(node_id)
             if node and node.attributes and node_attr in node.attributes:
-                old_value = node.attributes[node_attr]
-                new_value = func(old_value)
-                self._graph.set_node_attr(node_id, node_attr, new_value)
-                mutated += 1
+                ids.append(node_id)
+                new_values.append(func(node.attributes[node_attr]))
+        # Set once all are worked out and checked, so a failure changes nothing
+        self._graph.set_node_attr_many(node_attr, ids, new_values)
+        mutated = len(ids)
 
         if self._recording_depth == 0 and mutated:
             code = f"G.mutate_node_attrs_ws({node_attr!r}, func)  # {mutated} node(s)"
@@ -42391,19 +42375,19 @@ class Graph:
         """
         selected = self.get_selected_edge_ids()
 
-        mutated = 0
+        ids, new_values = [], []
         for edge_id in selected:
             edge = self.get_edge(edge_id)
             if edge:
                 if edge_attr == "weight" and edge.weight is not None:
-                    new_value = func(edge.weight)
-                    self._graph.set_edge_attr(edge_id, "weight", new_value)
-                    mutated += 1
+                    ids.append(edge_id)
+                    new_values.append(func(edge.weight))
                 elif edge.attributes and edge_attr in edge.attributes:
-                    old_value = edge.attributes[edge_attr]
-                    new_value = func(old_value)
-                    self._graph.set_edge_attr(edge_id, edge_attr, new_value)
-                    mutated += 1
+                    ids.append(edge_id)
+                    new_values.append(func(edge.attributes[edge_attr]))
+        # Set once all are worked out and checked, so a failure changes nothing
+        self._graph.set_edge_attr_many(edge_attr, ids, new_values)
+        mutated = len(ids)
 
         if self._recording_depth == 0 and mutated:
             code = f"G.mutate_edge_attrs_ws({edge_attr!r}, func)  # {mutated} edge(s)"
