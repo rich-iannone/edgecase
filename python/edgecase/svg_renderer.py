@@ -40,6 +40,9 @@ from typing import (
     Union,
 )
 
+from edgecase._arguments import check_arguments, check_module
+from edgecase._arguments import user_stacklevel as _user_stacklevel
+
 if TYPE_CHECKING:
     from edgecase._core import Scene
 
@@ -1079,7 +1082,7 @@ class StepPlayer:
         """
         self._check_viewer("on_change()")
         if not callable(callback):
-            raise TypeError(f"on_change() takes a function, got {callback!r}")
+            raise TypeError(f"callback= must be a function; got {type(callback).__name__}")
         self._callbacks.append(callback)
         return callback
 
@@ -1097,7 +1100,7 @@ class StepPlayer:
         width, height = struct.unpack(">II", png[16:24])
         return png, {"width": round(width / RASTER_SCALE), "height": round(height / RASTER_SCALE)}
 
-    def save(self, path: str) -> None:
+    def save(self, path: Union[str, os.PathLike]) -> None:
         """Write the rendering to the file `path`, in the format of its extension.
 
         `.html` (or `.htm`) is for the HTML with its tooltips and controls, `.svg` for the SVG
@@ -1179,7 +1182,10 @@ class StepPlayer:
         html_str = self._with_levels(self._marked, path)
         path.write_text(_page(self._html_at(html_str, path), self._scheme), encoding="utf-8")
         if not webbrowser.open(path.as_uri()):
-            warnings.warn(f"No web browser could be opened; the plot is at {path}", stacklevel=2)
+            warnings.warn(
+                f"No web browser could be opened; the plot is at {path}",
+                stacklevel=_user_stacklevel(),
+            )
 
     def __repr__(self) -> str:
         return f"StepPlayer({len(self._svg)} chars)"
@@ -2635,19 +2641,6 @@ _CSS_LENGTH_RE = re.compile(r"(\d+(\.\d+)?|\.\d+)(px|%|em|rem|vw|vh|ch)")
 _DEFAULT_ASPECT = 700 / 500
 
 
-_PACKAGE_DIR = str(Path(__file__).parent) + os.sep
-
-
-def _user_stacklevel() -> int:
-    """The `stacklevel` that points the caller's warning at the code that called into edgecase,
-    however deep in it the warning comes from."""
-    level, frame = 1, sys._getframe(1)
-    while frame is not None and frame.f_code.co_filename.startswith(_PACKAGE_DIR):
-        level += 1
-        frame = frame.f_back
-    return level
-
-
 def _least_svg_bytes(n: int, n_edges: int) -> int:
     """The fewest bytes that the SVG of `n` nodes and `n_edges` edges takes."""
     return n * _LEAN_NODE_BYTES + n_edges * _LEAN_EDGE_BYTES
@@ -2857,7 +2850,7 @@ def render_plot(
                 f"{NOTEBOOK_BYTES_MAX / 1e6:.0f} MB a notebook output should stay within. "
                 "backend='png' makes it smaller, as does plotting less of the graph with "
                 "reduce=, such as reduce='communities' or reduce='sample'",
-                stacklevel=3,
+                stacklevel=_user_stacklevel(),
             )
         # The SVG is drawn when it's first wanted. The image's edges are in the viewer's tone
         size = f'width="{scene.width}" height="{scene.height}"'
@@ -2900,7 +2893,7 @@ def render_plot(
             f"The plot is {len(html_str) / 1e6:,.0f} MB, past the "
             f"{NOTEBOOK_BYTES_MAX / 1e6:.0f} MB a notebook output should stay within. "
             f"{smaller}, such as reduce='communities' or reduce='sample'",
-            stacklevel=3,
+            stacklevel=_user_stacklevel(),
         )
     file = None
     if explore and scene.node_count:
@@ -3834,7 +3827,7 @@ def runtime_tags(nonce: Optional[str] = None, src: Optional[str] = None) -> str:
     return f'<script type="module"{attrs}>\n{_runtime_js()}</script>'
 
 
-def write_runtime(path: str) -> None:
+def write_runtime(path: Union[str, os.PathLike]) -> None:
     """Write the viewer's runtime to `path`, as a JavaScript module for a site or a CDN to serve.
 
     Pages then load it with `runtime_tags(src=...)`, from the URL that it is served at, and
@@ -8671,3 +8664,7 @@ def render_steps(
 </div>"""
 
     return colors.finish(svg_str, html, output)
+
+
+check_arguments(StepPlayer)
+check_module(__name__, ["runtime_tags", "set_runtime", "write_runtime"])
