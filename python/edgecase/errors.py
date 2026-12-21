@@ -179,7 +179,7 @@ class CypherSchemaWarning(UserWarning):
 class CypherTypeWarning(UserWarning):
     """
     A Cypher query compared a date or time with a string, or with a date or time of another
-    kind.
+    kind, or a stage of ordinal time with a string that isn't one of the stages.
 
     Cypher never finds values of different types equal, and gives them no order, so
     `n.born = '1990-05-01'` is false, and `n.born < '2000-01-01'` is `null`, for every date
@@ -189,6 +189,11 @@ class CypherTypeWarning(UserWarning):
     the first such comparison the query makes. The message gives the line and column of the
     comparison, and how to compare the two, such as reading the string with `date()`.
     `strict=True` doesn't make it an error, since it depends on the values, not the query.
+
+    On a graph with ordinal time (`set_time(order=)`), the stages compare in their order, and
+    a string compares with them as the stage it names, so `r.t < 'pupa'` keeps the stages
+    before `pupa`. A string that names no stage, a misspelled one say, is never equal to a stage
+    and has no order with one, so that comparison warns too, with the closest stage.
 
     Attributes
     ----------
