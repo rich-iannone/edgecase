@@ -217,7 +217,7 @@ class TestModularity:
         with pytest.raises(ec.NodeNotFoundError, match="nope"):
             g.modularity([["A", "B", "C", "nope", "A"], ["D", "E", "F"]])
         for bad in (True, 1.5):
-            with pytest.raises(TypeError, match="must be int or str"):
+            with pytest.raises(TypeError, match="an integer ID or a string label"):
                 g.modularity([["A", "B", "C", bad], ["D", "E", "F"]])
         with pytest.raises(ec.NodeNotFoundError):
             g.modularity([[-1, "A", "B", "C"], ["D", "E", "F"]])
