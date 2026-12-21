@@ -1,3 +1,5 @@
+import random
+
 import pytest
 from edgecase import Graph
 from edgecase.errors import NodeNotFoundError
@@ -40,6 +42,34 @@ class TestIsDominatingSet:
             graph.is_dominating_set(["B", 9999])
         with pytest.raises(NodeNotFoundError):
             graph.is_dominating_set(["B", "Z"])
+
+    def test_directed_edges_count_from_the_set(self):
+        """On a directed graph a node is covered by an edge from a member, as in NetworkX."""
+        graph = Graph.from_edges([("A", "B"), ("A", "C")], directed=True)
+
+        assert graph.is_dominating_set(["A"])
+        assert not graph.is_dominating_set(["B", "C"])
+        assert graph.is_dominating_set(graph.dominating_set())
+        assert graph.is_dominating_set(graph.minimum_weighted_dominating_set())
+
+    def test_directed_matches_networkx(self):
+        """Random directed graphs and candidate sets agree with NetworkX."""
+        nx = pytest.importorskip("networkx")
+        rng = random.Random(7)
+        for _ in range(50):
+            n = rng.randrange(1, 9)
+            pairs = [(str(a), str(b)) for a in range(n) for b in range(n) if rng.random() < 0.25]
+            graph = Graph(directed=True)
+            G = nx.DiGraph(pairs)
+            for v in range(n):
+                graph.add_node(label=str(v))
+                G.add_node(str(v))
+            for a, b in pairs:
+                graph.add_edge(a, b)
+            candidate = [str(v) for v in range(n) if rng.random() < 0.4] or ["0"]
+            assert graph.is_dominating_set(candidate) == nx.is_dominating_set(G, candidate)
+            assert graph.is_dominating_set(graph.dominating_set())
+            assert graph.is_dominating_set(graph.minimum_weighted_dominating_set())
 
     def test_path_graph(self):
         """Path graph: test various dominating sets."""
