@@ -827,6 +827,44 @@ impl Graph {
             .collect()
     }
 
+    /// Replace the edge selection with the nodes at the selected edges' targets (`heads`) or
+    /// sources; an undirected edge has no direction, so both of its ends count. The edges are
+    /// found through the edge index if it's built, and otherwise by one scan, which costs less
+    /// than building it
+    fn select_edge_ends(&mut self, heads: bool) {
+        if self.selected_edges.is_empty() {
+            return; // No selection, nothing to do
+        }
+        let mut ends =
+            FxHashSet::with_capacity_and_hasher(self.selected_edges.len(), Default::default());
+        let mut add = |edge: &Edge| {
+            if heads || !self.directed {
+                ends.insert(edge.target);
+            }
+            if !heads || !self.directed {
+                ends.insert(edge.source);
+            }
+        };
+        match self.edge_index.get() {
+            Some(index) => {
+                for id in &self.selected_edges {
+                    if let Some(&position) = index.position_by_id.get(id) {
+                        add(&self.edges[position]);
+                    }
+                }
+            }
+            None => {
+                for edge in &self.edges {
+                    if self.selected_edges.contains(&edge.id) {
+                        add(edge);
+                    }
+                }
+            }
+        }
+        self.selected_edges.clear();
+        self.selected_nodes = ends;
+    }
+
     /// The position of an edge in `edges`, from the edge index if it's built and by a scan if
     /// not: building the index costs far more than one scan, and a lookup between two deletions
     /// (as in a loop deleting edges by ID) would only build it to throw it away again. Once a
@@ -7648,6 +7686,22 @@ impl Graph {
 
         // Replace selection with edges
         self.selected_edges = new_edge_selection;
+        Ok(())
+    }
+
+    /// Traverse from selected edges to the nodes they point to.
+    /// Replaces the current edge selection with a node selection of the edges' targets.
+    #[inline]
+    pub fn trav_out_node(&mut self) -> PyResult<()> {
+        self.select_edge_ends(true);
+        Ok(())
+    }
+
+    /// Traverse from selected edges to the nodes they leave.
+    /// Replaces the current edge selection with a node selection of the edges' sources.
+    #[inline]
+    pub fn trav_in_node(&mut self) -> PyResult<()> {
+        self.select_edge_ends(false);
         Ok(())
     }
 
