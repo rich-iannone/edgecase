@@ -2447,6 +2447,81 @@ impl Graph {
         Ok(())
     }
 
+    /// Check the edges at `positions` can be given the attributes `merged` (each edge's
+    /// attributes with its edits in place), as `check_edge_times()` checks one attribute, but
+    /// reading each edge's time from all its new values at once, so that an edit can move a
+    /// span (its start past its old end, say). `changed` holds the names each edit writes.
+    pub(crate) fn check_edge_edits(
+        &self,
+        py: Python<'_>,
+        positions: &[usize],
+        merged: &[Bound<'_, PyDict>],
+        changed: &[Vec<String>],
+    ) -> PyResult<()> {
+        let Some(config) = self.time.as_ref() else {
+            return Ok(());
+        };
+        let mut scan = Scan::for_config(py, config);
+        let mut edges = FxHashMap::default();
+        for ((&position, attrs), keys) in positions.iter().zip(merged).zip(changed) {
+            if !keys.iter().any(|k| config.is_edge_attr(k)) {
+                continue;
+            }
+            let edge = &self.edges[position];
+            if config.derive.is_some() {
+                for key in keys.iter().filter(|k| config.is_edge_attr(k)) {
+                    let value = attrs.get_item(key)?.expect("an edited attribute");
+                    self.check_dated_write(py, config, edge, &value)?;
+                }
+                continue;
+            }
+            let read = read_edge(&mut scan, config, edge.id, Some(attrs), None)?;
+            edges.insert(position, read);
+        }
+        check_floats(config, &scan)?;
+        if config.raise_violations && !edges.is_empty() {
+            let floats = config.kind == TimeKind::Int && scan.kind() == Some(TimeKind::Float);
+            let kind = if floats { TimeKind::Float } else { config.kind };
+            let edges = edges
+                .into_iter()
+                .map(|(position, read)| (position, edge_keys(kind, read)))
+                .collect();
+            self.check_changes(py, &Overlay::default(), &edges, floats)?;
+        }
+        Ok(())
+    }
+
+    /// `check_edge_edits()` for the nodes `ids`
+    pub(crate) fn check_node_edits(
+        &self,
+        py: Python<'_>,
+        ids: &[u64],
+        merged: &[Bound<'_, PyDict>],
+        changed: &[Vec<String>],
+    ) -> PyResult<()> {
+        let Some(config) = self.time.as_ref() else {
+            return Ok(());
+        };
+        let mut scan = Scan::for_config(py, config);
+        let mut reads = Vec::new();
+        for ((&id, attrs), keys) in ids.iter().zip(merged).zip(changed) {
+            if keys.iter().any(|k| config.is_node_attr(k)) {
+                reads.push((id, read_node(&mut scan, config, id, Some(attrs), None)?));
+            }
+        }
+        check_floats(config, &scan)?;
+        if config.raise_violations && !reads.is_empty() {
+            let floats = config.kind == TimeKind::Int && scan.kind() == Some(TimeKind::Float);
+            let kind = if floats { TimeKind::Float } else { config.kind };
+            let nodes = reads
+                .into_iter()
+                .map(|(id, (s, e))| (id, (s.map(|v| v.key(kind)), e.map(|v| v.key(kind)))))
+                .collect();
+            self.check_changes(py, &nodes, &FxHashMap::default(), floats)?;
+        }
+        Ok(())
+    }
+
     /// After the attribute `key` of node `id` is written, give its edges the times
     /// `edge_time_from=` dates them with, if `key` is its start
     pub(crate) fn after_node_write(&mut self, py: Python<'_>, id: u64, key: &str) -> PyResult<()> {
