@@ -12,6 +12,7 @@ use pyo3::types::PyDict;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::{Edge, Graph, Node};
+use crate::temporal::{merged_edge_time, merged_node_time, EdgeTime, NodeTime};
 
 /// Helper to create a normalized edge key for comparison.
 /// For undirected graphs, ensures (min, max) ordering.
@@ -58,13 +59,24 @@ fn merge_attrs(
     }
 }
 
-/// (source, target, weight, attributes) of an edge being merged by `merge_graphs`.
-/// (id, source, target, weight, attributes); id is the first g1 edge's ID, or 0 for a pair only
-/// g2 has (numbered from g1's next edge ID when added)
-type MergedEdge = (u64, u64, u64, Option<f64>, Option<Py<PyDict>>);
+/// (id, source, target, weight, attributes, times) of an edge being merged by `merge_graphs`;
+/// id is the first g1 edge's ID, or 0 for a pair only g2 has (numbered from g1's next edge ID
+/// when added), and times are the merged edges' times, the one whose values win first
+type MergedEdge<'a> = (
+    u64,
+    u64,
+    u64,
+    Option<f64>,
+    Option<Py<PyDict>>,
+    Vec<Option<&'a EdgeTime>>,
+);
 
 fn node_attrs(g: &Graph, id: u64) -> Option<Py<PyDict>> {
     g.get_node(id).and_then(|n| n.attributes)
+}
+
+fn node_time(g: &Graph, id: u64) -> Option<&NodeTime> {
+    g.get_nodes().get(&id).and_then(|n| n.time.as_deref())
 }
 
 /// Build a result node from `primary` (falling back to `secondary` for nodes it
@@ -86,10 +98,13 @@ fn merged_node(
     .or_else(|| sec.and_then(|g| g.label_from_id(id).ok().flatten()));
     let high = if in_p { node_attrs(primary, id) } else { None };
     let low = sec.and_then(|g| node_attrs(g, id));
+    let attributes = merge_attrs(py, &low, &high)?;
+    let times = [node_time(primary, id), sec.and_then(|g| node_time(g, id))];
     Ok(Node {
         id,
         label,
-        attributes: merge_attrs(py, &low, &high)?,
+        time: merged_node_time(py, id, &attributes, &times),
+        attributes,
     })
 }
 
@@ -135,10 +150,13 @@ fn merge_graphs(py: Python<'_>, g1: &Graph, g2: &Graph, prefer_g2: bool) -> PyRe
         } else {
             None
         };
+        let attributes = merge_attrs(py, &low, &high)?;
+        let times = [node_time(hi, node_id), node_time(lo, node_id)];
         result.add_node_rust(Node {
             id: node_id,
             label,
-            attributes: merge_attrs(py, &low, &high)?,
+            time: merged_node_time(py, node_id, &attributes, &times),
+            attributes,
         })?;
     }
 
@@ -167,6 +185,7 @@ fn merge_graphs(py: Python<'_>, g1: &Graph, g2: &Graph, prefer_g2: bool) -> PyRe
                             edge.target,
                             edge.weight,
                             copy_attrs(py, &edge.attributes)?,
+                            vec![edge.time.as_deref()],
                         ),
                     );
                 }
@@ -174,9 +193,11 @@ fn merge_graphs(py: Python<'_>, g1: &Graph, g2: &Graph, prefer_g2: bool) -> PyRe
                     if is_hi {
                         entry.3 = edge.weight.or(entry.3);
                         entry.4 = merge_attrs(py, &entry.4, &edge.attributes)?;
+                        entry.5.insert(0, edge.time.as_deref());
                     } else {
                         entry.3 = entry.3.or(edge.weight);
                         entry.4 = merge_attrs(py, &edge.attributes, &entry.4)?;
+                        entry.5.push(edge.time.as_deref());
                     }
                 }
             }
@@ -184,7 +205,7 @@ fn merge_graphs(py: Python<'_>, g1: &Graph, g2: &Graph, prefer_g2: bool) -> PyRe
     }
     let mut fresh_id = g1.next_edge_id_internal();
     for key in order {
-        let (mut id, source, target, weight, attributes) = merged.remove(&key).unwrap();
+        let (mut id, source, target, weight, attributes, times) = merged.remove(&key).unwrap();
         if id == 0 {
             id = fresh_id;
             fresh_id += 1;
@@ -194,6 +215,7 @@ fn merge_graphs(py: Python<'_>, g1: &Graph, g2: &Graph, prefer_g2: bool) -> PyRe
             source,
             target,
             weight,
+            time: merged_edge_time(py, id, &attributes, &times),
             attributes,
         })?;
     }
@@ -272,12 +294,15 @@ pub fn graph_intersection(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<Gr
         if let Some(other) = g2_edges.get(&edge_key(edge.source, edge.target, directed)) {
             nodes_to_add.insert(edge.source);
             nodes_to_add.insert(edge.target);
+            let attributes = merge_attrs(py, &other.attributes, &edge.attributes)?;
+            let times = [edge.time.as_deref(), other.time.as_deref()];
             edges_to_add.push(Edge {
                 id: edge.id,
                 source: edge.source,
                 target: edge.target,
                 weight: edge.weight.or(other.weight),
-                attributes: merge_attrs(py, &other.attributes, &edge.attributes)?,
+                time: merged_edge_time(py, edge.id, &attributes, &times),
+                attributes,
             });
         }
     }
@@ -341,6 +366,7 @@ pub fn graph_difference(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<Grap
                 target: edge.target,
                 weight: edge.weight,
                 attributes: copy_attrs(py, &edge.attributes)?,
+                time: edge.time.clone(),
             });
         }
     }
@@ -421,6 +447,7 @@ pub fn graph_symmetric_difference(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyR
                     target: edge.target,
                     weight: edge.weight,
                     attributes: copy_attrs(py, &edge.attributes)?,
+                    time: edge.time.clone(),
                 });
             }
         }
@@ -509,6 +536,7 @@ pub fn graph_disjoint_union(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<
             id: node_id,
             label,
             attributes: copy_attrs(py, &node_attrs(g1, node_id))?,
+            time: node_time(g1, node_id).cloned().map(Box::new),
         };
         result.add_node_rust(node)?;
     }
@@ -548,6 +576,7 @@ pub fn graph_disjoint_union(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<
             id: new_id,
             label,
             attributes: copy_attrs(py, &node_attrs(g2, old_id))?,
+            time: node_time(g2, old_id).cloned().map(Box::new),
         };
         result.add_node_rust(node)?;
     }
@@ -560,6 +589,7 @@ pub fn graph_disjoint_union(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<
             target: edge.target,
             weight: edge.weight,
             attributes: copy_attrs(py, &edge.attributes)?,
+            time: edge.time.clone(),
         };
         result.add_edge_rust(new_edge)?;
     }
@@ -574,6 +604,7 @@ pub fn graph_disjoint_union(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<
             target: new_target,
             weight: edge.weight,
             attributes: copy_attrs(py, &edge.attributes)?,
+            time: edge.time.clone(),
         };
         result.add_edge_rust(new_edge)?;
     }
@@ -622,6 +653,7 @@ pub fn transitive_closure(graph: &Graph) -> PyResult<Graph> {
             id: 0, // Auto-assign
             label: node.label.clone(),
             attributes: copy_attrs_gil(&node.attributes)?,
+            time: node.time.clone(),
         };
         let new_id = result.add_node_rust(new_node)?;
         node_map.insert(node.id, new_id);
@@ -677,6 +709,7 @@ pub fn transitive_closure(graph: &Graph) -> PyResult<Graph> {
                     Some(e) => copy_attrs_gil(&e.attributes)?,
                     None => None,
                 },
+                time: original.and_then(|e| e.time.clone()),
             };
             result.add_edge_rust(edge)?;
         }
@@ -734,6 +767,7 @@ pub fn transitive_reduction(graph: &Graph) -> PyResult<Graph> {
             id: 0, // Auto-assign
             label: node.label.clone(),
             attributes: copy_attrs_gil(&node.attributes)?,
+            time: node.time.clone(),
         };
         let new_id = result.add_node_rust(new_node)?;
         node_map.insert(node.id, new_id);
@@ -797,6 +831,7 @@ pub fn transitive_reduction(graph: &Graph) -> PyResult<Graph> {
                 target: node_map[&v],
                 weight: edge.weight,
                 attributes: copy_attrs_gil(&edge.attributes)?,
+                time: edge.time.clone(),
             };
             result.add_edge_rust(new_edge)?;
         }
@@ -852,6 +887,7 @@ pub fn subgraph(graph: &Graph, nodes: Vec<u64>) -> PyResult<Graph> {
                 id: node_id, // original ID kept
                 label: node.label.clone(),
                 attributes: copy_attrs_gil(&node.attributes)?,
+                time: node.time.clone(),
             };
             let new_id = result.add_node_rust(new_node)?;
             node_map.insert(node_id, new_id);
@@ -870,6 +906,7 @@ pub fn subgraph(graph: &Graph, nodes: Vec<u64>) -> PyResult<Graph> {
                     target: new_target,
                     weight: edge.weight,
                     attributes: copy_attrs_gil(&edge.attributes)?,
+                    time: edge.time.clone(),
                 };
                 result.add_edge_rust(new_edge)?;
             }
@@ -936,6 +973,7 @@ pub fn edge_subgraph(graph: &Graph, edges: Vec<u64>) -> PyResult<Graph> {
                 id: node_id, // original ID kept
                 label: node.label.clone(),
                 attributes: copy_attrs_gil(&node.attributes)?,
+                time: node.time.clone(),
             };
             let new_id = result.add_node_rust(new_node)?;
             node_map.insert(node_id, new_id);
@@ -954,6 +992,7 @@ pub fn edge_subgraph(graph: &Graph, edges: Vec<u64>) -> PyResult<Graph> {
                     target: new_target,
                     weight: edge.weight,
                     attributes: copy_attrs_gil(&edge.attributes)?,
+                    time: edge.time.clone(),
                 };
                 result.add_edge_rust(new_edge)?;
             }
@@ -1100,6 +1139,7 @@ pub fn from_adjacency_matrix(
             id: 0,
             label,
             attributes: None,
+            time: None,
         };
         let node_id = graph.add_node_rust(node)?;
         node_ids.push(node_id);
@@ -1131,6 +1171,7 @@ pub fn from_adjacency_matrix(
                 target: node_ids[j],
                 weight,
                 attributes: None,
+                time: None,
             };
             graph.add_edge_rust(edge)?;
         }
@@ -1149,18 +1190,21 @@ mod tests {
             id: 1,
             label: Some("A".to_string()),
             attributes: None,
+            time: None,
         })
         .unwrap();
         g.add_node_rust(Node {
             id: 2,
             label: Some("B".to_string()),
             attributes: None,
+            time: None,
         })
         .unwrap();
         g.add_node_rust(Node {
             id: 3,
             label: Some("C".to_string()),
             attributes: None,
+            time: None,
         })
         .unwrap();
         g.add_edge_rust(Edge {
@@ -1169,6 +1213,7 @@ mod tests {
             target: 2,
             weight: None,
             attributes: None,
+            time: None,
         })
         .unwrap();
         g.add_edge_rust(Edge {
@@ -1177,6 +1222,7 @@ mod tests {
             target: 3,
             weight: None,
             attributes: None,
+            time: None,
         })
         .unwrap();
         g.add_edge_rust(Edge {
@@ -1185,6 +1231,7 @@ mod tests {
             target: 1,
             weight: None,
             attributes: None,
+            time: None,
         })
         .unwrap();
         g
@@ -1196,24 +1243,28 @@ mod tests {
             id: 1,
             label: Some("A".to_string()),
             attributes: None,
+            time: None,
         })
         .unwrap();
         g.add_node_rust(Node {
             id: 2,
             label: Some("B".to_string()),
             attributes: None,
+            time: None,
         })
         .unwrap();
         g.add_node_rust(Node {
             id: 3,
             label: Some("C".to_string()),
             attributes: None,
+            time: None,
         })
         .unwrap();
         g.add_node_rust(Node {
             id: 4,
             label: Some("D".to_string()),
             attributes: None,
+            time: None,
         })
         .unwrap();
         g.add_edge_rust(Edge {
@@ -1222,6 +1273,7 @@ mod tests {
             target: 2,
             weight: None,
             attributes: None,
+            time: None,
         })
         .unwrap();
         g.add_edge_rust(Edge {
@@ -1230,6 +1282,7 @@ mod tests {
             target: 3,
             weight: None,
             attributes: None,
+            time: None,
         })
         .unwrap();
         g.add_edge_rust(Edge {
@@ -1238,6 +1291,7 @@ mod tests {
             target: 4,
             weight: None,
             attributes: None,
+            time: None,
         })
         .unwrap();
         g.add_edge_rust(Edge {
@@ -1246,6 +1300,7 @@ mod tests {
             target: 1,
             weight: None,
             attributes: None,
+            time: None,
         })
         .unwrap();
         g
@@ -1341,12 +1396,14 @@ mod tests {
                 id: 1,
                 label: None,
                 attributes: None,
+                time: None,
             })
             .unwrap();
             g1.add_node_rust(Node {
                 id: 2,
                 label: None,
                 attributes: None,
+                time: None,
             })
             .unwrap();
             g1.add_edge_rust(Edge {
@@ -1355,6 +1412,7 @@ mod tests {
                 target: 2,
                 weight: None,
                 attributes: None,
+                time: None,
             })
             .unwrap();
 
@@ -1363,12 +1421,14 @@ mod tests {
                 id: 1,
                 label: None,
                 attributes: None,
+                time: None,
             })
             .unwrap();
             g2.add_node_rust(Node {
                 id: 2,
                 label: None,
                 attributes: None,
+                time: None,
             })
             .unwrap();
             g2.add_edge_rust(Edge {
@@ -1377,6 +1437,7 @@ mod tests {
                 target: 1,
                 weight: None,
                 attributes: None,
+                time: None,
             })
             .unwrap();
 
