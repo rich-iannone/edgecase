@@ -1179,6 +1179,7 @@ class Graph:
         self._computations = []  # List of (method_name, params, attr_name) tuples
         self._aesthetics = []  # List of (attr_name, source_attr, operation) tuples
         self._display_attr: str | None = None  # set_node_attr_to_display(); plot() label default
+        self._time_config = None  # set_time()
 
         # Step recording (always on)
         import weakref
@@ -1800,6 +1801,138 @@ class Graph:
             result=visited_order,
             narration=narration,
         )
+
+    def set_time(
+        self,
+        start: Optional[str],
+        end: Optional[str] = None,
+        span: str = "presence",
+        node_time: Optional[str] = None,
+        node_end: Optional[str] = None,
+    ) -> "Graph":
+        """
+        Say which attributes hold the graph's time, making it a temporal graph.
+
+        Each edge's time is read from its attributes: `start=` names the one that holds an
+        event's time, or a span's start, and `end=` the one that holds a span's end. Spans are
+        half-open, `[start, end)`, so a job that ends on 1 March isn't held on 1 March. A null
+        end leaves a span open (a current job), and an end equal to the start makes the edge an
+        event at that time. An edge with no start is untimed: it stays in the graph, but no
+        window, view or journey includes it.
+
+        The times can be datetimes (with or without a time zone), dates, durations or numbers,
+        but all of one kind. Once they're set, the methods of `Graph.time` read them: views of
+        a window of time, metrics over a sequence of windows, and journeys that respect time.
+
+        Parameters
+        ----------
+        start
+            The attribute that holds each edge's time (or its span's start). `None` removes the
+            time configuration, leaving a static graph.
+        end
+            The attribute that holds each span's end. Without it, every edge is an event.
+        span
+            What a span means for journeys: `"presence"` (the default), an edge that exists
+            throughout its span, such as a contact or an employment; or `"transit"`, an edge
+            that takes the whole span to cross, leaving at its start and arriving at its end,
+            such as a flight. Windows treat both the same.
+        node_time
+            The attribute that holds each node's start, its lifetime's beginning. A node without
+            one starts at its first edge's start.
+        node_end
+            The attribute that holds each node's end. A node without one still exists.
+
+        Returns
+        -------
+        Graph
+            The graph itself, so calls can be chained.
+
+        Raises
+        ------
+        ValueError
+            If no edge has the `start=` attribute, if the times mix kinds (dates and datetimes,
+            say, or naive and time-zone-aware datetimes), or if a span ends before it starts.
+        TypeError
+            If a time isn't a datetime, date, duration or number.
+
+        Warns
+        -----
+        UserWarning
+            If some edges have no time, or if no edge has the `end=` attribute.
+
+        Notes
+        -----
+        The configuration is kept by the graph and by the views that `Graph.time` returns, but
+        not (for now) by graphs that other methods return, such as `subgraph()` or `k_core()`.
+        Setting it records no step.
+
+        Examples
+        --------
+        Four calls on four days:
+
+        ```{python}
+        import datetime as dt
+        import polars as pl
+        import edgecase as ec
+
+        calls = pl.DataFrame({
+            "from": ["A", "B", "B", "C"],
+            "to": ["B", "C", "D", "D"],
+            "day": [dt.date(2024, 1, 2), dt.date(2024, 1, 1), dt.date(2024, 1, 3),
+                    dt.date(2024, 1, 4)],
+        })
+        g = ec.Graph(edges_df=calls, directed=True).set_time("day")
+        g.time
+        ```
+
+        The calls in the first three days:
+
+        ```{python}
+        g.time.until("2024-01-03").get_edge_df(labels=True)
+        ```
+        """
+        from edgecase.temporal import set_time
+
+        return set_time(self, start, end=end, span=span, node_time=node_time, node_end=node_end)
+
+    @property
+    def time(self) -> "TimeAccessor":  # noqa: F821
+        """
+        The graph seen through time: views of windows of time, metrics over them, and journeys.
+
+        The methods of this accessor read the times that `set_time()` configured:
+        `window()`, `until()` and `at()` give the graph in a window of time, `windows()` a
+        sequence of windows for a metric of each, and `earliest_arrival()` and `path()` the
+        journeys that respect time. Printing it gives a summary of the configuration, the range
+        of times and the counts. On a graph without time, its methods raise `ValueError: no
+        time is set; call set_time() first`.
+
+        Returns
+        -------
+        TimeAccessor
+            The accessor.
+
+        Examples
+        --------
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        edges = pl.DataFrame({"from": ["A", "B", "C"], "to": ["B", "C", "D"], "t": [3, 1, 4]})
+        g = ec.Graph(edges_df=edges, directed=True).set_time("t")
+        g.time
+        ```
+
+        A path that respects time can't use the edge from B to C, which came before the one
+        from A to B:
+
+        ```{python}
+        g.time.earliest_arrival("A")
+        ```
+        """
+        from edgecase.temporal import TimeAccessor
+
+        return TimeAccessor(self)
 
     @property
     def steps(self) -> StepList:
@@ -41074,7 +41207,7 @@ class Graph:
             target_edge_ids = self._edge_ids_by_endpoints(sources, targets, strict=False)
         else:
             # All edges
-            target_edge_ids = self.get_edge_ids()
+            target_edge_ids = self.get_edge_ids(limit=None)
 
         # Handle different value types
         if isinstance(values, dict):
@@ -41443,7 +41576,7 @@ class Graph:
         if sources is not None or targets is not None:
             edge_ids = self._edge_ids_by_endpoints(sources, targets)
         else:
-            edge_ids = self.get_edge_ids()
+            edge_ids = self.get_edge_ids(limit=None)
 
         for edge_id in edge_ids:
             edge = self.get_edge(edge_id)
@@ -41536,7 +41669,7 @@ class Graph:
         ways of reading node and edge attributes.
         """
         if edges is None:
-            edges = self.get_edge_ids()
+            edges = self.get_edge_ids(limit=None)
 
         result = {}
         for edge_id in edges:
@@ -56634,7 +56767,7 @@ class Graph:
         if attr_name is None:
             attr_name = "sbm_block"
 
-        node_ids = self.get_node_ids()
+        node_ids = self.get_node_ids(limit=None)
         n = len(node_ids)
         if n == 0:
             if return_dict:
