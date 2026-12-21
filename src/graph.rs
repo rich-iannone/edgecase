@@ -1,6 +1,9 @@
 //! Graph data structure and core operations
 
 use crate::algorithms::sparse_eigen::{CsrMatrix, RankOneUpdate, SymmetricOperator};
+use crate::temporal::{
+    EdgeTime, Lifetimes, NodeTime, TimeConfig, TimeCounts, TimeIndex, TimedEdges,
+};
 use crate::utils::Seed;
 use nalgebra as na;
 use pyo3::prelude::*;
@@ -9,6 +12,7 @@ use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::Arc;
 
 /// (blocks, cohesion of each block, parent index of each block) from cohesive blocking.
 type CohesiveBlocks = (Vec<Vec<u64>>, Vec<usize>, Vec<Option<usize>>);
@@ -23,6 +27,8 @@ pub struct Node {
     pub label: Option<String>,
     #[pyo3(get, set)]
     pub attributes: Option<Py<PyDict>>,
+    /// The node's declared lifetime, on a graph with time (see `crate::temporal`)
+    pub time: Option<Box<NodeTime>>,
 }
 
 impl Node {
@@ -52,6 +58,7 @@ impl Clone for Node {
             id: self.id,
             label: self.label.clone(),
             attributes: copy_attrs(py, &self.attributes),
+            time: self.time.clone(),
         })
     }
 }
@@ -65,6 +72,7 @@ impl Node {
             id,
             label,
             attributes,
+            time: None,
         }
     }
 
@@ -95,6 +103,8 @@ pub struct Edge {
     pub weight: Option<f64>,
     #[pyo3(get, set)]
     pub attributes: Option<Py<PyDict>>,
+    /// The edge's time, on a graph with time (see `crate::temporal`)
+    pub time: Option<Box<EdgeTime>>,
 }
 
 impl Clone for Edge {
@@ -105,6 +115,7 @@ impl Clone for Edge {
             target: self.target,
             weight: self.weight,
             attributes: copy_attrs(py, &self.attributes),
+            time: self.time.clone(),
         })
     }
 }
@@ -118,6 +129,20 @@ fn check_edge_weight(weight: Option<f64>) -> PyResult<()> {
             "Edge weight must not be NaN",
         )),
         _ => Ok(()),
+    }
+}
+
+/// A value given to an edge's weight: a number (not NaN) or `None`
+fn weight_value(value: &Bound<'_, PyAny>) -> PyResult<Option<f64>> {
+    if let Ok(weight) = value.extract::<f64>() {
+        check_edge_weight(Some(weight))?;
+        Ok(Some(weight))
+    } else if value.is_none() {
+        Ok(None)
+    } else {
+        Err(pyo3::exceptions::PyTypeError::new_err(
+            "Weight must be a float or None",
+        ))
     }
 }
 
@@ -184,6 +209,7 @@ impl Edge {
             target,
             weight,
             attributes,
+            time: None,
         }
     }
 
@@ -433,18 +459,18 @@ pub(crate) fn bridgeless_edge_connectivity(
 pub struct Graph {
     // Node system
     next_node_id: u64,
-    nodes: FxHashMap<u64, Node>,
+    pub(crate) nodes: FxHashMap<u64, Node>,
     node_labels: FxHashMap<String, u64>,
     deleted_node_ids: FxHashSet<u64>,
     // Edge system
-    edges: Vec<Edge>,
+    pub(crate) edges: Vec<Edge>,
     next_edge_id: u64,
     deleted_edge_ids: FxHashSet<u64>,
     // Adjacency
     adjacency_list: FxHashMap<u64, Vec<u64>>,
     // Graph properties
-    directed: bool,
-    weighted: bool,
+    pub(crate) directed: bool,
+    pub(crate) weighted: bool,
     // Selection state
     selected_nodes: FxHashSet<u64>,
     selected_edges: FxHashSet<u64>,
@@ -457,6 +483,14 @@ pub struct Graph {
     // Lookups by edge ID that scanned `edges` since the index was last reset (see
     // `edge_position()`)
     edge_scans: std::sync::atomic::AtomicU32,
+    // What `set_time()` recorded, shared by every edge's and node's time (see
+    // `crate::temporal`)
+    pub(crate) time: Option<Arc<TimeConfig>>,
+    // Set when a method building this graph found edges or nodes whose times couldn't be
+    // read under one configuration, so the graph stays without time
+    pub(crate) time_off: bool,
+    // The timed edges sorted by time, built on first use; reset with `edge_index`
+    pub(crate) time_index: std::sync::OnceLock<TimeIndex>,
 }
 
 /// O(1) lookups over `Graph::edges`, built on first use.
@@ -769,6 +803,7 @@ impl Graph {
     /// Drop the edge lookup index after edges are removed or edited
     fn invalidate_edge_index(&mut self) {
         self.edge_index.take();
+        self.time_index.take();
         *self.edge_scans.get_mut() = 0;
     }
 
@@ -818,15 +853,26 @@ impl Graph {
         if let Some(index) = self.edge_index.get_mut() {
             index.add(&edge, position, directed);
         }
+        if let Some(index) = self.time_index.get_mut() {
+            if !index.push(&edge, position) {
+                self.time_index.take();
+            }
+        }
         self.edges.push(edge);
     }
 
     /// Store a node that has been checked (its label and ID are free), giving it the next ID if
-    /// its ID is 0, and return its ID
-    fn insert_node(&mut self, mut node: Node) -> u64 {
+    /// its ID is 0, and its time on a graph with time, and return its ID
+    fn insert_node(&mut self, mut node: Node) -> PyResult<u64> {
         if node.id == 0 {
             node.id = self.next_node_id;
         }
+        self.time_node(&mut node)?;
+        Ok(self.store_node(node))
+    }
+
+    /// Store a node as `insert_node()` does, with its ID and time already given
+    fn store_node(&mut self, node: Node) -> u64 {
         let node_id = node.id;
         self.next_node_id = self.next_node_id.max(node_id + 1);
         if let Some(ref label) = node.label {
@@ -839,11 +885,26 @@ impl Graph {
     }
 
     /// Store an edge that has been checked (both ends exist, its weight isn't NaN), giving it
-    /// the next ID if its ID is 0, and return its ID. Parallel edges are allowed.
-    fn insert_edge(&mut self, mut edge: Edge) -> u64 {
+    /// the next ID if its ID is 0, and its time on a graph with time, and return its ID.
+    /// Parallel edges are allowed.
+    fn insert_edge(&mut self, mut edge: Edge) -> PyResult<u64> {
         if edge.id == 0 {
             edge.id = self.next_edge_id;
         }
+        self.time_edge(&mut edge)?;
+        Ok(self.store_edge(edge))
+    }
+
+    /// Store an edge without weight or attributes (which can't hold a time), as
+    /// `insert_edge()` does, and return its ID
+    fn insert_plain_edge(&mut self, source: u64, target: u64) -> u64 {
+        let mut edge = Edge::new(self.next_edge_id, source, target, None, None);
+        edge.time = self.untimed_edge();
+        self.store_edge(edge)
+    }
+
+    /// Store an edge as `insert_edge()` does, with its ID and time already given
+    fn store_edge(&mut self, edge: Edge) -> u64 {
         let edge_id = edge.id;
         self.next_edge_id = self.next_edge_id.max(edge_id + 1);
         self.adjacency_list
@@ -869,22 +930,34 @@ impl Graph {
         &mut self,
         ends: &[(u64, u64)],
         mut attributes: impl Iterator<Item = Option<Py<PyDict>>>,
-    ) {
+    ) -> PyResult<()> {
+        // On a graph with time, the edges are made and given their times first
+        let mut timed = None;
+        if self.time.is_some() {
+            let mut edges: Vec<Edge> = ends
+                .iter()
+                .zip(self.next_edge_id..)
+                .map(|(&(source, target), id)| {
+                    Edge::new(id, source, target, None, attributes.next().flatten())
+                })
+                .collect();
+            self.time_edges(&mut edges)?;
+            timed = Some(edges.into_iter());
+        }
+        let mut next_edge = |id: u64, (source, target): (u64, u64)| match &mut timed {
+            Some(edges) => edges.next().expect("an edge for each pair"),
+            None => Edge::new(id, source, target, None, attributes.next().flatten()),
+        };
         let (low, high) = ends.iter().fold((u64::MAX, 0), |(low, high), &(s, t)| {
             (low.min(s).min(t), high.max(s).max(t))
         });
         let span = (high.saturating_sub(low) as usize).saturating_add(1);
         if ends.len() < 64 || span > 2 * ends.len() + 64 {
-            for &(source, target) in ends {
-                self.insert_edge(Edge::new(
-                    0,
-                    source,
-                    target,
-                    None,
-                    attributes.next().flatten(),
-                ));
+            for &pair in ends {
+                let edge = next_edge(self.next_edge_id, pair);
+                self.store_edge(edge);
             }
-            return;
+            return Ok(());
         }
         // Neighbor lists of the nodes in `low..=high`, laid end to end in edge order
         let slot = |id: u64| (id - low) as usize;
@@ -918,13 +991,13 @@ impl Graph {
         }
         self.edges.reserve(ends.len());
         self.edge_creation_order.reserve(ends.len());
-        for &(source, target) in ends {
-            let edge_id = self.next_edge_id;
+        for &pair in ends {
+            let edge = next_edge(self.next_edge_id, pair);
             self.next_edge_id += 1;
-            self.edge_creation_order.push(edge_id);
-            let attributes = attributes.next().flatten();
-            self.push_edge(Edge::new(edge_id, source, target, None, attributes));
+            self.edge_creation_order.push(edge.id);
+            self.push_edge(edge);
         }
+        Ok(())
     }
 
     /// The nodes of `groups` (node IDs or labels) in the order listed, with the nonempty
@@ -1100,6 +1173,9 @@ impl Graph {
             edge_creation_order: Vec::new(),
             edge_index: std::sync::OnceLock::new(),
             edge_scans: std::sync::atomic::AtomicU32::new(0),
+            time: None,
+            time_off: false,
+            time_index: std::sync::OnceLock::new(),
         }
     }
 
@@ -1231,6 +1307,7 @@ impl Graph {
                 target,
                 weight,
                 attributes: None,
+                time: None,
             });
             graph.edge_creation_order.push(edge_id);
             edge_id += 1;
@@ -1244,6 +1321,7 @@ impl Graph {
                     id,
                     label: None,
                     attributes: None,
+                    time: None,
                 },
             );
             graph.adjacency_list.insert(id, neighbors);
@@ -1271,7 +1349,7 @@ impl Graph {
                 )));
             }
         }
-        Ok(self.insert_node(node))
+        self.insert_node(node)
     }
 
     /// Add many nodes at once, in order, with each node's attributes (or `None`) and ID (0 for
@@ -1324,12 +1402,22 @@ impl Graph {
         self.adjacency_list.reserve(n);
         self.node_creation_order.reserve(n);
         let mut attributes = attributes.map(|a| a.into_iter());
+        let mut next = self.next_node_id;
+        let mut nodes: Vec<Node> = Vec::with_capacity(n);
         for (i, label) in labels.into_iter().enumerate() {
-            self.insert_node(Node {
-                id: ids.as_ref().map_or(0, |ids| ids[i]),
+            let id = ids.as_ref().map_or(0, |ids| ids[i]);
+            let id = if id == 0 { next } else { id };
+            next = next.max(id + 1);
+            nodes.push(Node {
+                id,
                 label,
                 attributes: attributes.as_mut().and_then(|a| a.next().flatten()),
+                time: None,
             });
+        }
+        self.time_nodes(&mut nodes)?;
+        for node in nodes {
+            self.store_node(node);
         }
         Ok(())
     }
@@ -1354,6 +1442,16 @@ impl Graph {
             ));
         }
         let start = self.next_node_id;
+        let mut attributes = attributes.map(|a| a.into_iter());
+        let mut nodes: Vec<Node> = (start..start + n as u64)
+            .map(|id| Node {
+                id,
+                label: None,
+                attributes: attributes.as_mut().and_then(|a| a.next().flatten()),
+                time: None,
+            })
+            .collect();
+        self.time_nodes(&mut nodes)?;
         let labels = labels.or_else(|| {
             numbered.then(|| (start..start + n as u64).map(|id| id.to_string()).collect())
         });
@@ -1391,13 +1489,9 @@ impl Graph {
         self.adjacency_list.reserve(n);
         self.node_creation_order.reserve(n);
         let mut labels = labels.map(|l| l.into_iter());
-        let mut attributes = attributes.map(|a| a.into_iter());
-        for id in start..start + n as u64 {
-            let node = Node {
-                id,
-                label: labels.as_mut().and_then(|l| l.next()),
-                attributes: attributes.as_mut().and_then(|a| a.next().flatten()),
-            };
+        for mut node in nodes {
+            let id = node.id;
+            node.label = labels.as_mut().and_then(|l| l.next());
             self.node_creation_order.push(id);
             self.nodes.insert(id, node);
             self.adjacency_list.entry(id).or_default();
@@ -1461,7 +1555,7 @@ impl Graph {
                 attributes.push(Some(dict.unbind()));
             }
         }
-        self.insert_edges(&ends, attributes.into_iter());
+        self.insert_edges(&ends, attributes.into_iter())?;
         Ok(true)
     }
 
@@ -1564,18 +1658,24 @@ impl Graph {
         self.adjacency_list.reserve(n);
         self.node_creation_order.reserve(n);
         let mut attributes = attributes.map(|a| a.into_iter());
-        for label in &labels {
-            self.insert_node(Node {
-                id: 0,
+        let mut nodes: Vec<Node> = Vec::with_capacity(n);
+        for (label, id) in labels.iter().zip(first..) {
+            nodes.push(Node {
+                id,
                 label: Some(label.to_str()?.to_owned()),
                 attributes: attributes.as_mut().and_then(|a| a.next().flatten()),
+                time: None,
             });
+        }
+        self.time_nodes(&mut nodes)?;
+        for node in nodes {
+            self.store_node(node);
         }
         let pairs: Vec<(u64, u64)> = ends
             .chunks_exact(2)
             .map(|pair| (first + pair[0] as u64, first + pair[1] as u64))
             .collect();
-        self.insert_edges(&pairs, std::iter::empty());
+        self.insert_edges(&pairs, std::iter::empty())?;
 
         let wide = n > 1 << 32;
         let width = if wide { 8 } else { 4 };
@@ -1616,7 +1716,7 @@ impl Graph {
                 edge.target
             )));
         }
-        Ok(self.insert_edge(edge))
+        self.insert_edge(edge)
     }
 
     /// Add many edges at once, in order: edge i joins the nodes with IDs `sources[i]` and
@@ -1663,14 +1763,32 @@ impl Graph {
         self.edge_creation_order.reserve(m);
         let mut weights = weights.map(|w| w.into_iter());
         let mut attributes = attributes.map(|a| a.into_iter());
-        for i in 0..m {
-            self.insert_edge(Edge {
-                id: ids.as_ref().map_or(0, |ids| ids[i]),
+        let mut next = self.next_edge_id;
+        let mut make = |i: usize| {
+            let id = ids.as_ref().map_or(0, |ids| ids[i]);
+            let id = if id == 0 { next } else { id };
+            next = next.max(id + 1);
+            Edge {
+                id,
                 source: sources[i],
                 target: targets[i],
                 weight: weights.as_mut().and_then(|w| w.next().flatten()),
                 attributes: attributes.as_mut().and_then(|a| a.next().flatten()),
-            });
+                time: None,
+            }
+        };
+        if self.time.is_some() {
+            // Every edge's time is read before any edge is stored
+            let mut edges: Vec<Edge> = (0..m).map(&mut make).collect();
+            self.time_edges(&mut edges)?;
+            for edge in edges {
+                self.store_edge(edge);
+            }
+        } else {
+            for i in 0..m {
+                let edge = make(i);
+                self.store_edge(edge);
+            }
         }
         Ok(())
     }
@@ -1746,7 +1864,8 @@ impl Graph {
                 id: 0,
                 label: Some(label.clone()),
                 attributes: None,
-            });
+                time: None,
+            })?;
         }
 
         let wide = self.next_node_id > 1 << 32;
@@ -1770,7 +1889,8 @@ impl Graph {
                 target,
                 weight: entries.values.as_ref().map(|values| values[i]),
                 attributes: None,
-            });
+                time: None,
+            })?;
         }
         Ok((
             labels,
@@ -2302,6 +2422,67 @@ impl Graph {
         self.weighted
     }
 
+    /// Record the attributes that hold the graph's time, for `Graph.set_time()`, reading and
+    /// checking every edge's and node's time. Returns the untimed edges' IDs (in increasing
+    /// order), the number of edges with an end and the number of nodes with a declared start.
+    #[pyo3(name = "_set_time", signature = (start, end=None, transit=false, node_time=None,
+        node_end=None))]
+    fn py_set_time(
+        &mut self,
+        py: Python,
+        start: String,
+        end: Option<String>,
+        transit: bool,
+        node_time: Option<String>,
+        node_end: Option<String>,
+    ) -> PyResult<TimeCounts> {
+        self.set_time_config(py, start, end, transit, node_time, node_end)
+    }
+
+    /// Remove the graph's time
+    #[pyo3(name = "_clear_time")]
+    fn py_clear_time(&mut self) {
+        self.remove_time();
+    }
+
+    /// The graph's time configuration as a dict, or `None` (see `time_config_dict()`)
+    #[pyo3(name = "_time_config")]
+    fn py_time_config<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        self.time_config_dict(py)
+    }
+
+    /// The timed edges' IDs, sources, targets, starts and ends (see `timed_edges()`)
+    #[pyo3(name = "_time_edges")]
+    fn py_time_edges(&self, py: Python) -> PyResult<TimedEdges> {
+        self.timed_edges(py)
+    }
+
+    /// The IDs of the edges without time, in increasing order
+    #[pyo3(name = "_untimed_edges")]
+    fn py_untimed_edges(&self) -> PyResult<Vec<u64>> {
+        self.untimed_edges()
+    }
+
+    /// The nodes' IDs, starts and ends, and the number with a declared start (see
+    /// `lifetime_values()`)
+    #[pyo3(name = "_node_lifetimes")]
+    fn py_node_lifetimes(&self, py: Python) -> PyResult<Lifetimes> {
+        self.lifetime_values(py)
+    }
+
+    /// The graph in a window of time (see `view_in_time()`)
+    #[pyo3(name = "_time_view", signature = (lo=None, hi=None, closed="left", nodes="active"))]
+    fn py_time_view(
+        &self,
+        py: Python,
+        lo: Option<&Bound<'_, PyAny>>,
+        hi: Option<&Bound<'_, PyAny>>,
+        closed: &str,
+        nodes: &str,
+    ) -> PyResult<Graph> {
+        self.view_in_time(py, lo, hi, closed, nodes)
+    }
+
     /// Get all node IDs
     pub fn get_node_ids(&self) -> Vec<u64> {
         self.nodes.keys().copied().collect()
@@ -2578,9 +2759,15 @@ impl Graph {
         key: &str,
         value: PyObject,
     ) -> PyResult<()> {
-        let node = self.nodes.get_mut(&node_id).ok_or_else(|| {
-            pyo3::exceptions::PyKeyError::new_err(format!("Node '{}' does not exist", node_id))
-        })?;
+        if !self.nodes.contains_key(&node_id) {
+            return Err(pyo3::exceptions::PyKeyError::new_err(format!(
+                "Node '{}' does not exist",
+                node_id
+            )));
+        }
+        // A new lifetime is checked before anything changes
+        let time = self.node_time_for_set(py, node_id, key, value.bind(py))?;
+        let node = self.nodes.get_mut(&node_id).expect("a node's ID");
 
         // Get or create attributes dict
         if node.attributes.is_none() {
@@ -2592,7 +2779,40 @@ impl Graph {
         if let Some(ref attrs) = node.attributes {
             attrs.bind(py).set_item(key, value)?;
         }
+        if let Some(time) = time {
+            node.time = time;
+        }
 
+        Ok(())
+    }
+
+    /// Set the attribute `key` of each of `node_ids` to the matching value of `values`, all
+    /// checked first, so that a missing node or a value that isn't a time (where `key` holds
+    /// one) leaves every node as it was
+    pub fn set_node_attr_many(
+        &mut self,
+        py: Python,
+        key: &str,
+        node_ids: Vec<u64>,
+        values: Vec<PyObject>,
+    ) -> PyResult<()> {
+        if node_ids.len() != values.len() {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "{} node IDs but {} values",
+                node_ids.len(),
+                values.len()
+            )));
+        }
+        if let Some(id) = node_ids.iter().find(|id| !self.nodes.contains_key(id)) {
+            return Err(pyo3::exceptions::PyKeyError::new_err(format!(
+                "Node '{}' does not exist",
+                id
+            )));
+        }
+        self.check_node_times(py, key, &node_ids, &values)?;
+        for (id, value) in node_ids.into_iter().zip(values) {
+            self.set_node_attr(py, id, key, value)?;
+        }
         Ok(())
     }
 
@@ -2633,21 +2853,16 @@ impl Graph {
                     edge_id
                 ))
             })?;
+        // A new time is checked before anything changes
+        let time = match key {
+            "weight" => None,
+            _ => self.edge_time_for_set(py, position, key, value.bind(py))?,
+        };
         let edge = &mut self.edges[position];
 
         // Special handling for weight
         if key == "weight" {
-            // Try to extract as f64
-            let weight = if let Ok(weight_val) = value.extract::<f64>(py) {
-                check_edge_weight(Some(weight_val))?;
-                Some(weight_val)
-            } else if value.is_none(py) {
-                None
-            } else {
-                return Err(pyo3::exceptions::PyTypeError::new_err(
-                    "Weight must be a float or None",
-                ));
-            };
+            let weight = weight_value(value.bind(py))?;
             if edge.weight != weight {
                 edge.weight = weight;
                 let (source, target) = (edge.source, edge.target);
@@ -2666,8 +2881,54 @@ impl Graph {
             if let Some(ref attrs) = edge.attributes {
                 attrs.bind(py).set_item(key, value)?;
             }
+            if let Some(time) = time {
+                edge.time = time;
+                self.time_index.take();
+            }
         }
 
+        Ok(())
+    }
+
+    /// Set the attribute `key` of each of `edge_ids` to the matching value of `values`, all
+    /// checked first, so that a missing edge, a bad weight or a value that isn't a time (where
+    /// `key` holds one) leaves every edge as it was
+    pub fn set_edge_attr_many(
+        &mut self,
+        py: Python,
+        key: &str,
+        edge_ids: Vec<u64>,
+        values: Vec<PyObject>,
+    ) -> PyResult<()> {
+        if edge_ids.len() != values.len() {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "{} edge IDs but {} values",
+                edge_ids.len(),
+                values.len()
+            )));
+        }
+        let index = self.edge_index();
+        let positions = edge_ids
+            .iter()
+            .map(|id| {
+                index.position_by_id.get(id).copied().ok_or_else(|| {
+                    pyo3::exceptions::PyKeyError::new_err(format!(
+                        "Edge with ID {} does not exist",
+                        id
+                    ))
+                })
+            })
+            .collect::<PyResult<Vec<usize>>>()?;
+        if key == "weight" {
+            for value in &values {
+                weight_value(value.bind(py))?;
+            }
+        } else {
+            self.check_edge_times(py, key, &positions, &values)?;
+        }
+        for (id, value) in edge_ids.into_iter().zip(values) {
+            self.set_edge_attr(py, id, key, value)?;
+        }
         Ok(())
     }
 
@@ -3212,7 +3473,7 @@ impl Graph {
                 true => c + 1,
                 false => i + 1 + c,
             };
-            self.insert_edge(Edge::new(0, node_ids[i], node_ids[j], None, None));
+            self.insert_plain_edge(node_ids[i], node_ids[j]);
             k += 1;
         }
 
@@ -3368,7 +3629,7 @@ impl Graph {
 
             // Add edges to selected targets
             for &target in &targets {
-                self.insert_edge(Edge::new(0, new_id, node_ids[target], None, None));
+                self.insert_plain_edge(new_id, node_ids[target]);
                 ends.push(target);
                 ends.push(i);
             }
@@ -5901,7 +6162,8 @@ impl Graph {
         for (node_id, node) in &self.nodes {
             let label = node.label.clone();
             let attrs = copy_attrs(py, &node.attributes);
-            let node_obj = Node::new(*node_id, label, attrs);
+            let mut node_obj = Node::new(*node_id, label, attrs);
+            node_obj.time = node.time.clone();
             result.add_node(node_obj)?;
         }
 
@@ -5925,8 +6187,9 @@ impl Graph {
 
             let weight = edge.weight;
             let attrs = copy_attrs(py, &edge.attributes);
-            // The kept edge keeps its ID
-            let edge_obj = Edge::new(edge.id, edge.source, edge.target, weight, attrs);
+            // The kept edge keeps its ID and time
+            let mut edge_obj = Edge::new(edge.id, edge.source, edge.target, weight, attrs);
+            edge_obj.time = edge.time.clone();
             result.add_edge(edge_obj)?;
         }
 
@@ -5948,28 +6211,28 @@ impl Graph {
         for (node_id, node) in &self.nodes {
             let label = node.label.clone();
             let attrs = copy_attrs(py, &node.attributes);
-            let node_obj = Node::new(*node_id, label, attrs);
+            let mut node_obj = Node::new(*node_id, label, attrs);
+            node_obj.time = node.time.clone();
             result.add_node(node_obj)?;
         }
 
-        // Copy all edges in their stored direction, keeping their IDs
+        // Copy all edges in their stored direction, keeping their IDs and times
         for edge in &self.edges {
             let attrs = copy_attrs(py, &edge.attributes);
-            result.add_edge(Edge::new(
-                edge.id,
-                edge.source,
-                edge.target,
-                edge.weight,
-                attrs,
-            ))?;
+            let mut copy = Edge::new(edge.id, edge.source, edge.target, edge.weight, attrs);
+            copy.time = edge.time.clone();
+            result.add_edge(copy)?;
         }
 
-        // If originally undirected, add the reverse direction too. These are new edges, added
-        // after all the originals so their fresh IDs can't collide with a kept one
+        // If originally undirected, add the reverse direction too, at the same time. These are
+        // new edges, added after all the originals so their fresh IDs can't collide with a kept
+        // one
         if !self.directed {
             for edge in &self.edges {
                 let attrs = copy_attrs(py, &edge.attributes);
-                result.add_edge(Edge::new(0, edge.target, edge.source, edge.weight, attrs))?;
+                let mut back = Edge::new(0, edge.target, edge.source, edge.weight, attrs);
+                back.time = edge.time.clone();
+                result.add_edge(back)?;
             }
         }
 
@@ -5990,24 +6253,23 @@ impl Graph {
         for (node_id, node) in &self.nodes {
             let label = node.label.clone();
             let attrs = copy_attrs(py, &node.attributes);
-            let node_obj = Node::new(*node_id, label, attrs);
+            let mut node_obj = Node::new(*node_id, label, attrs);
+            node_obj.time = node.time.clone();
             result.add_node(node_obj)?;
         }
 
-        // Copy edges with reversed direction (if directed)
+        // Copy edges with reversed direction (if directed), keeping their IDs and times
         for edge in &self.edges {
             let weight = edge.weight;
             let attrs = copy_attrs(py, &edge.attributes);
-
-            if self.directed {
-                // Swap source and target, keeping the edge's ID
-                let edge_obj = Edge::new(edge.id, edge.target, edge.source, weight, attrs);
-                result.add_edge(edge_obj)?;
+            let (source, target) = if self.directed {
+                (edge.target, edge.source)
             } else {
-                // For undirected, keep as is
-                let edge_obj = Edge::new(edge.id, edge.source, edge.target, weight, attrs);
-                result.add_edge(edge_obj)?;
-            }
+                (edge.source, edge.target)
+            };
+            let mut edge_obj = Edge::new(edge.id, source, target, weight, attrs);
+            edge_obj.time = edge.time.clone();
+            result.add_edge(edge_obj)?;
         }
 
         Ok(result)
@@ -6128,7 +6390,8 @@ impl Graph {
             index.insert(*node_id, index.len());
             let label = node.label.clone();
             let attrs = copy_attrs(py, &node.attributes);
-            let node_obj = Node::new(*node_id, label, attrs);
+            let mut node_obj = Node::new(*node_id, label, attrs);
+            node_obj.time = node.time.clone();
             spanner.add_node(node_obj)?;
         }
 
@@ -6197,7 +6460,8 @@ impl Graph {
 
             if current_dist > limit {
                 let attrs = copy_attrs(py, &edge.attributes);
-                let edge_obj = Edge::new(0, edge.source, edge.target, Some(edge_weight), attrs);
+                let mut edge_obj = Edge::new(0, edge.source, edge.target, Some(edge_weight), attrs);
+                edge_obj.time = edge.time.clone();
                 spanner.add_edge(edge_obj)?;
                 adj[u].push((v, edge_weight));
                 adj[v].push((u, edge_weight));
@@ -9641,6 +9905,9 @@ impl Graph {
             edge_creation_order: Vec::new(),
             edge_index: std::sync::OnceLock::new(),
             edge_scans: std::sync::atomic::AtomicU32::new(0),
+            time: None,
+            time_off: false,
+            time_index: std::sync::OnceLock::new(),
         }
     }
 
@@ -9673,6 +9940,9 @@ impl Graph {
                     label
                 )));
             }
+        }
+        self.time_derived_node(&mut node)?;
+        if let Some(ref label) = node.label {
             self.node_labels.insert(label.clone(), node_id);
         }
 
@@ -9709,6 +9979,7 @@ impl Graph {
                 edge.target
             )));
         }
+        self.time_derived_edge(&mut edge)?;
 
         self.adjacency_list
             .entry(edge.source)
@@ -9757,12 +10028,14 @@ impl Graph {
             }
             let id = self.next_edge_id;
             self.next_edge_id += 1;
+            let time = self.untimed_edge();
             self.push_edge(Edge {
                 id,
                 source,
                 target,
                 weight: None,
                 attributes: None,
+                time,
             });
             self.edge_creation_order.push(id);
         }
@@ -11351,6 +11624,7 @@ impl Graph {
             id: 0,
             label: Some(label.into()),
             attributes: None,
+            time: None,
         })
         .expect("add_test_node failed")
     }
@@ -11362,6 +11636,7 @@ impl Graph {
             id,
             label: None,
             attributes: None,
+            time: None,
         })
         .expect("add_test_node_with_id failed")
     }
@@ -11374,6 +11649,7 @@ impl Graph {
             target,
             weight,
             attributes: None,
+            time: None,
         })
         .expect("add_test_edge failed")
     }
@@ -11423,6 +11699,7 @@ impl Graph {
             id: 0,
             label: None,
             attributes: None,
+            time: None,
         })
         .expect("add_test_unlabeled_node failed")
     }
