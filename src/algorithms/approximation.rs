@@ -1197,6 +1197,19 @@ impl Dinic {
         self.to.push(u);
         self.cap.push(back);
     }
+    /// The capacities left on the arcs, in the order they were added (each arc then its reverse)
+    pub(crate) fn caps(&self) -> &[i64] {
+        &self.cap
+    }
+    /// Set the capacities of all arcs (as from `caps()`), undoing any flow
+    pub(crate) fn set_caps(&mut self, caps: &[i64]) {
+        self.cap.copy_from_slice(caps);
+    }
+    /// Set the capacity of the `i`th arc added (and none back), for a network reused with
+    /// `set_caps()`
+    pub(crate) fn set_cap(&mut self, i: usize, c: i64) {
+        self.cap[2 * i] = c;
+    }
     pub(crate) fn max_flow(&mut self, s: usize, t: usize) -> i64 {
         self.max_flow_up_to(s, t, i64::MAX)
     }
