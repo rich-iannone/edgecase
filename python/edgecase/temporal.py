@@ -61,132 +61,51 @@ class TimeConfig:
 # --- Reading times ----------------------------------------------------------------------------
 
 
-def _kind(value) -> Optional[str]:
-    """The kind of time a value is (`"datetime"`, `"date"`, `"duration"`, `"number"`), or `None`."""
-    if isinstance(value, dt.datetime):  # before `date`, which it subclasses
-        return "datetime"
-    if isinstance(value, dt.date):
-        return "date"
-    if isinstance(value, dt.timedelta):
-        return "duration"
-    if isinstance(value, numbers.Real) and not isinstance(value, bool):
-        return "number"
-    return None
-
-
 def _aware(value: dt.datetime) -> bool:
     return value.tzinfo is not None and value.utcoffset() is not None
 
 
 class _Times:
     """
-    A graph's times, read from its attributes and checked: one pass over the edges.
+    A graph's time configuration and times, as the Rust graph holds them.
 
-    `edges` holds `(edge ID, source, target, start, end)` for each timed edge, where `end` equals
-    `start` for an event and is `None` for an open span.
+    `edges` holds `(edge ID, source, target, start, end)` for each timed edge, in the order the
+    edges are stored, where `end` equals `start` for an event and is `None` for an open span. It's
+    read when it's first used.
     """
 
-    def __init__(self, graph: "Graph", config: TimeConfig):
+    def __init__(self, graph: "Graph", config: dict):
         self.graph = graph
-        self.config = config
-        self.kind: Optional[str] = None
-        self.tzinfo = None  # of the first datetime, which strings and dates are read in
-        self.aware = False
-        self.has_float = False
-        self.edges: list[tuple] = []
-        self.untimed: list[int] = []
-        self.n_with_end = 0
-        rg = graph._graph
-        for eid, u, v in rg.edges():
-            attrs = rg.get_edge(eid).attributes or {}
-            s = attrs.get(config.start)
-            if s is None:
-                self.untimed.append(eid)
-                continue
-            self._check(s, f"edge {eid}", config.start)
-            if config.end is None:
-                e = s
-            else:
-                e = attrs.get(config.end)
-                if e is not None:
-                    self.n_with_end += 1
-                    self._check(e, f"edge {eid}", config.end)
-                    if e < s:
-                        raise ValueError(f"edge {eid} ends ({e!r}) before it starts ({s!r})")
-                elif config.span == "transit":
-                    raise ValueError(
-                        f"edge {eid} has no {config.end!r}; a transit span needs an end"
-                    )
-            self.edges.append((eid, u, v, s, e))
-        self.untimed.sort()
-        self._lifetimes = None
-        self._n_declared = 0
+        self.config = TimeConfig(
+            config["start"], config["end"], config["span"], config["node_time"], config["node_end"]
+        )
+        kind = config["kind"]
+        self.kind: str = "number" if kind in ("int", "float") else kind
+        self.has_float = kind == "float"
+        self.tzinfo = config["tzinfo"]  # of time-zone-aware datetimes
+        self.aware = self.tzinfo is not None
+        self._edges: Optional[list[tuple]] = None
 
-    def _check(self, value, where: str, attr: str) -> None:
-        kind = _kind(value)
-        if kind is None:
-            raise TypeError(
-                f"{where}'s {attr!r} is {value!r}, which isn't a time (a datetime, date, "
-                "duration or number)"
-            )
-        if kind == "number":
-            if isinstance(value, float) and math.isnan(value):
-                raise ValueError(f"{where}'s {attr!r} is NaN")
-            if not isinstance(value, numbers.Integral):
-                self.has_float = True
-        if self.kind is None:
-            self.kind = kind
-            if kind == "datetime":
-                self.aware = _aware(value)
-                self.tzinfo = value.tzinfo if self.aware else None
-            return
-        if kind != self.kind:
-            raise ValueError(
-                f"{where}'s {attr!r} is a {kind}, but the times before it are {self.kind}s"
-            )
-        if kind == "datetime" and _aware(value) != self.aware:
-            raise ValueError(
-                f"{where}'s {attr!r} mixes naive and time-zone-aware datetimes with the times "
-                "before it"
-            )
+    @property
+    def edges(self) -> list[tuple]:
+        if self._edges is None:
+            ids, sources, targets, starts, ends = self.graph._graph._time_edges()
+            starts, ends = self._decode(starts), self._decode(ends)
+            self._edges = list(zip(ids, sources, targets, starts, ends))
+        return self._edges
 
-    # Node lifetimes
+    def _decode(self, keys: list) -> list:
+        """Times as the Rust graph gives them (as microseconds, days or numbers) as values."""
+        if self.kind == "number":
+            return keys
+        series = pl.Series(keys, dtype=pl.Int64)
+        if self.kind == "date":
+            series = series.cast(pl.Int32)
+        return series.cast(self.dtype).to_list()
 
-    def lifetimes(self) -> dict[int, tuple]:
-        """Each node's `(start, end)`: declared, or else its first edge's start and no end.
-
-        A start of `None` (a node with neither a declared start nor a timed edge) means it
-        has always existed, and an end of `None` that it still exists.
-        """
-        if self._lifetimes is not None:
-            return self._lifetimes
-        first: dict[int, Any] = {}
-        for _, u, v, s, _ in self.edges:
-            for n in (u, v):
-                if n not in first or s < first[n]:
-                    first[n] = s
-        rg = self.graph._graph
-        starts, ends = {}, {}
-        if self.config.node_time is not None:
-            for nid, value in rg.node_attr_values(self.config.node_time):
-                if value is not None:
-                    self._check(value, f"node {nid}", self.config.node_time)
-                    starts[nid] = value
-        if self.config.node_end is not None:
-            for nid, value in rg.node_attr_values(self.config.node_end):
-                if value is not None:
-                    self._check(value, f"node {nid}", self.config.node_end)
-                    ends[nid] = value
-        lifetimes = {}
-        for nid in rg.get_node_ids():
-            s = starts.get(nid, first.get(nid))
-            e = ends.get(nid)
-            if e is not None and s is not None and e < s:
-                raise ValueError(f"node {nid} ends ({e!r}) before it starts ({s!r})")
-            lifetimes[nid] = (s, e)
-        self._n_declared = len(starts)
-        self._lifetimes = lifetimes
-        return lifetimes
+    @property
+    def untimed(self) -> list[int]:
+        return self.graph._graph._untimed_edges()
 
     # Types
 
@@ -194,7 +113,9 @@ class _Times:
     def dtype(self):
         """The Polars type of the times (for numbers, `Float64` if any is a float)."""
         if self.kind == "datetime":
-            return pl.Series([self.edges[0][3]]).dtype if self.edges else pl.Datetime("us")
+            if self.aware:
+                return pl.Series([dt.datetime(2000, 1, 1, tzinfo=self.tzinfo)]).dtype
+            return pl.Datetime("us")
         if self.kind == "date":
             return pl.Date
         if self.kind == "duration":
@@ -378,51 +299,14 @@ def _shifts(first, length: str, start: int, count: int, dtype) -> list:
 # --- Windows ---------------------------------------------------------------------------------
 
 
-def _meets(s, e, lo, hi, closed: str) -> bool:
-    """Whether the time `[s, e)` (an event at `s` if `e == s`) meets the window from lo to hi.
-
-    `s=None` means "always" (since the beginning) and `e=None` means "still open"; a bound of
-    `None` is unbounded.
-    """
-    hi_closed = closed in ("right", "both")
-    if s is not None and e is not None and e == s:  # an event
-        if lo is not None and (s < lo or (s == lo and closed in ("right", "none"))):
-            return False
-        return hi is None or s < hi or (s == hi and hi_closed)
-    if hi is not None and s is not None and (s > hi or (s == hi and not hi_closed)):
-        return False
-    return lo is None or e is None or e > lo
-
-
 def _view(times: _Times, lo, hi, closed: str, nodes: Optional[str]) -> "Graph":
     """The graph of the edges whose times meet the window, with the nodes `nodes=` picks."""
-    from edgecase import _core
-
-    graph, config = times.graph, times.config
+    graph = times.graph
     if nodes is None:
-        nodes = "existing" if config.node_time is not None else "active"
+        nodes = "existing" if times.config.node_time is not None else "active"
     elif nodes not in _NODES:
         raise ValueError(f"nodes= must be one of {', '.join(map(repr, _NODES))}, not {nodes!r}")
-    kept = [eid for eid, _, _, s, e in times.edges if _meets(s, e, lo, hi, closed)]
-    rg = graph._graph
-    if nodes == "active":
-        sub = _core.edge_subgraph(rg, kept)
-    else:
-        if nodes == "all":
-            keep = set(rg.get_node_ids())
-        else:
-            keep = {n for n, (s, e) in times.lifetimes().items() if _meets(s, e, lo, hi, closed)}
-            ends = {eid: (u, v) for eid, u, v, _, _ in times.edges}
-            for eid in kept:
-                keep.update(ends[eid])
-        sub = _core.subgraph(rg, sorted(keep))
-        kept_set = set(kept)
-        drop = [eid for eid in sub.edge_ids() if eid not in kept_set]
-        if drop:
-            sub.delete_edges_by_ids(drop)
-    view = type(graph)._from_rust(sub)
-    view._time_config = config
-    return view
+    return type(graph)._from_rust(graph._graph._time_view(lo, hi, closed, nodes))
 
 
 # --- Journeys --------------------------------------------------------------------------------
@@ -582,7 +466,7 @@ def set_time(
     if start is None:
         if end is not None or node_time is not None or node_end is not None:
             raise ValueError("set_time() needs start=, the attribute that holds the edges' time")
-        graph._time_config = None
+        graph._graph._clear_time()
         return graph
     for name, value in (
         ("start", start),
@@ -598,28 +482,24 @@ def set_time(
         raise ValueError("span='transit' needs end=, the attribute that holds each trip's end")
     if node_end is not None and node_time is None:
         raise ValueError("node_end= needs node_time=")
-    config = TimeConfig(start, end, span, node_time, node_end)
-    times = _Times(graph, config)
-    if not times.edges:
-        raise ValueError(f"no edge has the attribute {start!r}")
-    if end is not None and times.n_with_end == 0:
+    untimed, n_with_end, n_declared = graph._graph._set_time(
+        start, end, transit=span == "transit", node_time=node_time, node_end=node_end
+    )
+    if end is not None and n_with_end == 0:
         warnings.warn(f"no edge has the attribute {end!r}, so every span is open", stacklevel=3)
-    if times.untimed:
-        n = len(times.untimed)
+    if untimed:
+        n = len(untimed)
         warnings.warn(
             f"{n} edge{'s have' if n != 1 else ' has'} no {start!r} and {'are' if n != 1 else 'is'}"
             " left out of every view and journey (g.time.untimed() lists them)",
             stacklevel=3,
         )
-    if node_time is not None:
-        times.lifetimes()  # checks the node times
-        if times._n_declared == 0:
-            warnings.warn(
-                f"no node has the attribute {node_time!r}, so every lifetime is inferred from the "
-                "edges",
-                stacklevel=3,
-            )
-    graph._time_config = config
+    if node_time is not None and n_declared == 0:
+        warnings.warn(
+            f"no node has the attribute {node_time!r}, so every lifetime is inferred from the "
+            "edges",
+            stacklevel=3,
+        )
     return graph
 
 
@@ -669,16 +549,16 @@ class TimeAccessor:
         self._g = graph
 
     def _times(self) -> _Times:
-        config = getattr(self._g, "_time_config", None)
+        config = self._g._graph._time_config()
         if config is None:
             raise ValueError(NO_TIME)
         return _Times(self._g, config)
 
     def __repr__(self) -> str:
-        config = getattr(self._g, "_time_config", None)
-        if config is None:
+        if self._g._graph._time_config() is None:
             return f"<TimeAccessor: {NO_TIME}>"
-        times = _Times(self._g, config)
+        times = self._times()
+        config = times.config
         if config.end is None:
             what = f"{config.start!r}, events"
         else:
@@ -704,8 +584,7 @@ class TimeAccessor:
             timed += f" ({n_open} open)"
         lines.append(f"  counts: {timed}, {len(times.untimed)} untimed")
         if config.node_time is not None:
-            lifetimes = times.lifetimes()
-            declared = times._n_declared
+            lifetimes, _, _, declared = self._g._graph._node_lifetimes()
             node_what = repr(config.node_time)
             if config.node_end is not None:
                 node_what += f" to {config.node_end!r}"
