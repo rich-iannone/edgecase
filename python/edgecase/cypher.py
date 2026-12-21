@@ -2763,6 +2763,49 @@ class PathRef:
     rels: tuple[int, ...]
 
 
+class TimeStage(str):
+    """A stage of ordinal time (`set_time(order=)`) as a query reads it: its label, which is a
+    string, ordered by its place in `stages`, the labels in order. It compares with another
+    stage, or with a string that is one of the labels, by place, so that `r.t < 'pupa'` holds
+    for the stages before the pupal one, and has no order with any other string."""
+
+    stages: tuple[str, ...]
+    rank: int
+    _places: dict[str, int]
+
+    def _place(self, other: Any) -> int:
+        if isinstance(other, TimeStage) and other.stages != self.stages:
+            raise TypeError("stages of different orders have no order")
+        place = self._places.get(other) if isinstance(other, str) else None
+        if place is None:
+            raise TypeError(f"{other!r} isn't one of the stages {self.stages}")
+        return place
+
+    # (and so `str`'s comparisons, for a string on the left, give way to these)
+    def __lt__(self, other: Any) -> bool:
+        return self.rank < self._place(other)
+
+    def __le__(self, other: Any) -> bool:
+        return self.rank <= self._place(other)
+
+    def __gt__(self, other: Any) -> bool:
+        return self.rank > self._place(other)
+
+    def __ge__(self, other: Any) -> bool:
+        return self.rank >= self._place(other)
+
+
+def _time_stages(order: list[str]) -> dict[str, TimeStage]:
+    """The `TimeStage` of each label of `order`."""
+    order = tuple(order)
+    places = {label: rank for rank, label in enumerate(order)}
+    found = {}
+    for label, rank in places.items():
+        stage = found[label] = TimeStage(label)
+        stage.stages, stage.rank, stage._places = order, rank, places
+    return found
+
+
 class GraphView:
     """The node and edge data of a Rust graph as the query evaluator sees it.
 
@@ -2772,6 +2815,10 @@ class GraphView:
     - Missing attributes are `None` (Cypher's `null`).
     - The labels of a node come from its `type` attribute (see `labels_of()`), and the type of
       a relationship is its `rel` attribute when that's a string.
+    - With ordinal time, a time attribute (an edge's start or end, or a node's) that holds one
+      of the stages is read as its `TimeStage`. `time_stages` gives the `TimeStage` of each
+      label for each of these attributes, as `({key: {label: stage}}, {key: {label: stage}})`
+      for nodes and for edges.
 
     Nodes and edges are read once and cached, so a view belongs to one query run, and it keeps
     what's shared by the whole run: its clock, `now()`, `clash`, the first comparison of a
@@ -2790,6 +2837,14 @@ class GraphView:
         self.similarity_values: dict[int, tuple[list, Any]] = {}
         self._now: Optional[datetime.datetime] = None
         self.clash: Optional[tuple[int, str]] = None
+        self.time_stages: tuple[dict, dict] = ({}, {})
+        config = graph._time_config() if hasattr(graph, "_time_config") else None
+        if config is not None and config["order"] is not None:
+            stages = _time_stages(config["order"])
+            self.time_stages = tuple(
+                {key: stages for key in keys if key is not None}
+                for keys in ((config["node_time"], config["node_end"]),
+                             (config["start"], config["end"])))
 
     def now(self) -> datetime.datetime:
         """The time the query runs, in UTC, the same for all of it (as for `date()`)."""
@@ -2802,7 +2857,8 @@ class GraphView:
         found = self._nodes.get(node_id)
         if found is None:
             node = self._graph.get_node(node_id)
-            found = self._nodes[node_id] = (node.label, dict(node.attributes or {}))
+            found = self._nodes[node_id] = (node.label,
+                                            self._staged(node.attributes, self.time_stages[0]))
         return found
 
     def edge(self, edge_id: int) -> tuple[int, int, Optional[float], dict]:
@@ -2811,8 +2867,19 @@ class GraphView:
         if found is None:
             edge = self._graph.get_edge(edge_id)
             found = self._edges[edge_id] = (edge.source, edge.target, edge.weight,
-                                            dict(edge.attributes or {}))
+                                            self._staged(edge.attributes, self.time_stages[1]))
         return found
+
+    @staticmethod
+    def _staged(attrs: Optional[dict], stages: dict) -> dict:
+        """A copy of `attrs`, with the labels in the attributes of `stages` as their
+        `TimeStage`s."""
+        attrs = dict(attrs or {})
+        for key, found in stages.items():
+            value = attrs.get(key)
+            if type(value) is str and value in found:
+                attrs[key] = found[value]
+        return attrs
 
     def node_prop(self, node_id: int, key: str) -> Any:
         label, attrs = self.node(node_id)
@@ -2902,7 +2969,7 @@ _KINDS = {
     type(None): "null", bool: "boolean", int: "number", float: "number", str: "string",
     list: "list", tuple: "list", Vector: "list", dict: "map", NodeRef: "node",
     RelRef: "relationship", PathRef: "path", datetime.date: "date", datetime.timedelta: "duration",
-    temporal.Duration: "duration",
+    temporal.Duration: "duration", TimeStage: "string",
 }
 
 
@@ -3562,8 +3629,9 @@ class Evaluator:
 
     def _note_clash(self, expr: Compare, a: Any, b: Any) -> None:
         """Keep the comparison for a warning (the first of the run, in `view.clash`) when it
-        meets a date or time and a string, or two dates or times of different kinds, which are
-        never equal and have no order. Such a comparison is likely a mistake."""
+        meets a date or time and a string, two dates or times of different kinds, or a stage
+        and a string that isn't one of the stages, which are never equal and have no order.
+        Such a comparison is likely a mistake."""
         message = _clash(a, b, expr.left, expr.right)
         if message is not None:
             self.view.clash = (expr.pos, f"this {expr.op} {message}")
@@ -3598,7 +3666,16 @@ def _written(expr: Expr) -> Optional[str]:
 
 def _clash(a: Any, b: Any, left: Expr, right: Expr) -> Optional[str]:
     """What's wrong with comparing `a` (of `left`) with `b` (of `right`), and how to compare
-    them, when one is a date or time and the other a string or a date or time of another kind."""
+    them, when one is a date or time and the other a string or a date or time of another kind,
+    or one is a stage of ordinal time and the other a string that isn't one of the stages."""
+    for stage, other in ((a, b), (b, a)):
+        if (type(stage) is TimeStage and isinstance(other, str)
+                and type(other) is not TimeStage and other not in stage.stages):
+            close = _close_names(other, stage.stages)
+            hint = f"; did you mean {close[0]!r}?" if close else ""
+            return (f"compares a stage with {_describe(other)}, which isn't one of the stages "
+                    f"({', '.join(stage.stages)}), so they're never equal and have no "
+                    f"order{hint}")
     ka, kb = _kind(a), _kind(b)
     temporal_a, temporal_b = ka in temporal.NAMES, kb in temporal.NAMES
     if not (temporal_a and (temporal_b or kb == "string")
@@ -4625,12 +4702,23 @@ def _native(expr: Expr, kinds: dict[str, str], index: dict[str, int],
     `CONTAINS` on properties, IDs and constants, and `AND` and `OR` of native forms. A constant
     is a literal or parameter, or arithmetic of them, whose value is exactly `None`, a `bool`,
     an `int`, a `float` or a `str`, so that Rust reads it as Python does.
+
+    A time property of ordinal time is read as a `TimeStage` in Rust too (see `_compile()`),
+    which orders by its stage. Comparing one with a string that isn't a stage, or with another
+    property, has no native form, so that Python notes it for a warning (see `_clash()`).
     """
 
     def single(e: Expr) -> Optional[int]:
         # a node or relationship variable (not a variable-length one)
         if isinstance(e, Var) and kinds[e.name] in ("node", "relationship"):
             return index[e.name]
+        return None
+
+    def stages(e: Expr) -> Optional[dict]:
+        # the `TimeStage`s of a time property of ordinal time
+        if isinstance(e, Prop) and single(e.subject) is not None:
+            nodes, edges = evaluator.view.time_stages
+            return (nodes if kinds[e.subject.name] == "node" else edges).get(e.key)
         return None
 
     def operand(e: Expr) -> Optional[tuple]:
@@ -4700,10 +4788,15 @@ def _native(expr: Expr, kinds: dict[str, str], index: dict[str, int],
     if lhs is not None and rhs is not None:
         if lhs[0] == rhs[0] == "id":
             return ("ids", lhs[1], rhs[1], op)
+        if (stages(left) is None) != (stages(right) is None):
+            return None
         return ("cmp2", lhs, op, rhs)
     if lhs is not None or rhs is not None:
         ok, value = constant(right if lhs is not None else left)
         if not ok:
+            return None
+        found = stages(left if lhs is not None else right)
+        if found is not None and isinstance(value, str) and value not in found:
             return None
         return ("cmp", lhs, op, value) if lhs is not None else ("cmp", rhs, _MIRROR[op], value)
     a, b = single(left), single(right)
@@ -4939,7 +5032,9 @@ class Matcher:
         """The plan as a program for the Rust search (`src/cypher.rs`), with slots given by
         their position in `kinds` (the plan's slots, then its `edge_slot`):
 
-        - program: `(names, kinds, label_key, distinct_nodes, stages)`;
+        - program: `(names, kinds, label_key, distinct_nodes, stages, time_stages)`, with the
+          `TimeStage`s of the view (`GraphView.time_stages`), which Rust reads the time
+          properties of ordinal time as;
         - stage: `(optional, entry, new, joined, steps, paths)`;
         - step: `(kind, node, rel, start, direction, seed, conditions, hops, edge_conditions,
           reverse, fixed, paths)`, where `kind` is `"scan"`, `"expand"`, `"connect"`,
@@ -4975,7 +5070,8 @@ class Matcher:
             stages.append((stage.optional, conds(stage.entry, entry),
                            [index[s] for s in stage.new], [index[s] for s in stage.joined],
                            steps, paths(stage.paths)))
-        return (list(kinds), list(kinds.values()), label_key, self.distinct_nodes, stages)
+        return (list(kinds), list(kinds.values()), label_key, self.distinct_nodes, stages,
+                self.view.time_stages)
 
     def _candidates(self, seed) -> list[int]:
         """The nodes a scan tries: all of them, or those an `id()` condition names."""
@@ -5787,7 +5883,8 @@ def record_value(view: GraphView, value: Any) -> Any:
     graph stores return from a query: a node as the dict of its properties (as `properties()`
     gives them), a relationship as a tuple `(start, type, end)` with the properties of its
     ends, a path as a list of the properties of its nodes with the types of its relationships
-    between them, a `Vector` as a list of its floats, and lists and maps item by item."""
+    between them, a `Vector` as a list of its floats, a `TimeStage` as its label, and lists and
+    maps item by item."""
     if isinstance(value, NodeRef):
         return {k: record_value(view, v) for k, v in view.node_properties(value.id).items()}
     if isinstance(value, RelRef):
@@ -5805,6 +5902,8 @@ def record_value(view: GraphView, value: Any) -> Any:
         return {k: record_value(view, v) for k, v in value.items()}
     if type(value) is Vector:
         return value.tolist()
+    if type(value) is TimeStage:
+        return str(value)
     return value
 
 
@@ -5856,22 +5955,23 @@ def hashable(value: Any) -> Any:
 
 def sort_key(value: Any) -> tuple:
     """A key that sorts values in Cypher's order for `ORDER BY`: maps, nodes, relationships,
-    lists, paths, temporal values, strings, booleans, numbers, then `null`. Nodes and
-    relationships sort by ID, lists item by item (a list before the longer lists it starts),
-    paths as the alternating list of their nodes and relationships, `false` before `true`, and
-    NaN after every other number. Temporal values sort by kind (date-times with time zones,
-    local date-times, dates, times with time zones, local times, then durations), and then in
-    time, durations by their length with a month of 30.436875 days. Values of other types (odd
-    attribute values) sort after them, by type name and then as text."""
+    lists, paths, temporal values, stages, strings, booleans, numbers, then `null`. Nodes and
+    relationships sort by ID, the stages of ordinal time (`TimeStage`s) in their order, lists item
+    by item (a list before the longer lists it starts), paths as the alternating list of their
+    nodes and relationships, `false` before `true`, and NaN after every other number. Temporal
+    values sort by kind (date-times with time zones, local date-times, dates, times with time
+    zones, local times, then durations), and then in time, durations by their length with a month
+    of 30.436875 days. Values of other types (odd attribute values) sort after them, by type name
+    and then as text."""
     kind = _kind(value)
     if kind == "null":
-        return (9,)
+        return (10,)
     if kind == "number":
-        return (8, (1, 0) if value != value else (0, value))
+        return (9, (1, 0) if value != value else (0, value))
     if kind == "boolean":
-        return (7, value)
+        return (8, value)
     if kind == "string":
-        return (6, value)
+        return (6, value.stages, value.rank) if type(value) is TimeStage else (7, value)
     if kind == "node":
         return (1, value.id)
     if kind == "relationship":
