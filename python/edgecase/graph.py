@@ -1502,6 +1502,21 @@ class Graph:
         delta = StepDelta(nodes_added=labels[:added], edges_added=pairs)
         self._record_step(kind, method, code, delta=delta)
 
+    def _warn_times(self, mark: tuple, range: bool = False) -> None:
+        """Warn about the times of the nodes and edges added since `_addition_mark()` gave `mark`.
+
+        On a graph with time, these are ends in the year 9000 or later, and with `range`, new
+        edges' numbers far outside the range of the rest. Only a call made by the user warns
+        (not one made inside another method), and the warning points at that call.
+        """
+        if self._recording_depth == 0:
+            notes = self._graph._time_notes(mark, range)
+            if notes:
+                import warnings
+
+                for note in notes:
+                    warnings.warn(note, stacklevel=3)
+
     def _snapshot_selection(self, delta: StepDelta) -> None:
         """Capture the current node/edge selection into a StepDelta."""
         for nid in self.get_selected_node_ids():
