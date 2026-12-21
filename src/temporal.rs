@@ -2305,8 +2305,8 @@ impl Graph {
                 err.value(py)
             );
             let message = CString::new(message).unwrap_or_default();
-            // Level 2 is the caller of the method, which calls the Rust side directly
-            PyErr::warn(py, &py.get_type::<PyUserWarning>(), &message, 2)
+            let level = crate::utils::user_stacklevel(py);
+            PyErr::warn(py, &py.get_type::<PyUserWarning>(), &message, level)
         })
     }
 
