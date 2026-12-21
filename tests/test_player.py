@@ -432,6 +432,95 @@ class TestSteps:
         assert sources == sorted(sources)
         assert [s for f, s in zip(frames, sources) if f["kind"] == "traverse"] == [2] * 3
 
+    @pytest.mark.parametrize("directed", [True, False])
+    def test_parallel_edges_one_line_kept_while_any_is(self, capture, directed):
+        g = ec.Graph(directed=directed).add_nodes(list("abc"))
+        g.add_edges([("a", "b"), ("a", "b"), ("b", "c")])
+        if not directed:
+            g.add_edge("b", "a")  # the same pair, the other way round
+        g.delete_edge_by_id(1)
+        p = capture.play(g)
+        assert edge_list(p) == [("a", "b"), ("b", "c")]
+        _, edges = by_key(p, pl.decode_states(p)[-1])
+        assert edges == {("a", "b"): pl.E_DEFAULT, ("b", "c"): pl.E_DEFAULT}
+        for eid in g.find_edge_ids(g.get_id_from_label("a"), g.get_id_from_label("b")):
+            g.delete_edge_by_id(eid)
+        _, edges = by_key(p := capture.play(g), pl.decode_states(p)[-1])
+        assert edges == {("a", "b"): pl.E_HIDDEN, ("b", "c"): pl.E_DEFAULT}
+
+    def test_parallel_edges_before_clear_steps(self, capture):
+        g = ec.Graph(directed=True).add_nodes(list("ab")).add_edges([("a", "b"), ("a", "b")])
+        g.clear_steps()
+        assert g.steps.baseline == (["a", "b"], [("a", "b"), ("a", "b")])
+        p = capture.play(g.delete_edge("a", "b"))
+        assert "2 edges" in p["frames"][0]["narration"]
+        _, edges = by_key(p, pl.decode_states(p)[-1])
+        assert edges == {("a", "b"): pl.E_DEFAULT}
+
+
+def multigraph(directed):
+    g = ec.Graph(directed=directed).add_nodes(list("ABCD"))
+    return g.add_edges(
+        [("A", "B"), ("A", "B"), ("B", "A"), ("B", "C"), ("C", "C"), ("C", "C"), ("C", "D")]
+    )
+
+
+def replayed_pairs(g):
+    rp = sr._replay(g, list(g.steps), None, g.steps.baseline)
+    edges = rp.step_states[-1]["edges"] if rp.step_states else rp.base_pairs
+    return {e if g.is_directed() else tuple(sorted(e)) for e in edges}
+
+
+def graph_pairs(g):
+    pairs = {(g._node_label(s), g._node_label(t)) for _, s, t in g.get_edges_as_tuples()}
+    return {e if g.is_directed() else tuple(sorted(e)) for e in pairs}
+
+
+@pytest.mark.parametrize("directed", [True, False])
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda g: g,
+        lambda g: g.add_edge("D", "A").add_edge("D", "A"),
+        lambda g: g.add_edge_by_id(1, 2).add_edge_by_id(1, 2),
+        lambda g: g.add_edges_by_id([(1, 2), (1, 2)]),
+        lambda g: g.delete_edge("A", "B"),
+        lambda g: g.delete_edge("B", "A"),
+        lambda g: g.delete_edge(id=1),
+        lambda g: g.delete_node("B"),
+        lambda g: g.remove_selfloops(),
+        lambda g: g.remove_duplicate_edges(),
+        lambda g: g.remove_duplicate_edges(keep_distinct_attributes=True),
+        lambda g: g.simplify(),
+        lambda g: g.merge_nodes(["A", "B"]),
+        lambda g: g.merge_nodes(["C", "D"]),
+        lambda g: g.relabel_nodes({"A": "Z"}),
+        lambda g: g.clear_steps(),
+        lambda g: g.clear_steps().delete_edge("A", "B"),
+    ],
+)
+def test_replay_counts_parallel_edges(change, directed):
+    """After a change to a graph with parallel edges, the replay has the graph's pairs, and keeps
+    having them as its edges are deleted one at a time (so it counts each pair's edges right)."""
+    g = change(multigraph(directed))
+    assert replayed_pairs(g) == graph_pairs(g)
+    for eid in g.get_edge_ids(limit=None):
+        g.delete_edge_by_id(eid)
+        assert replayed_pairs(g) == graph_pairs(g)
+
+
+def test_removals_listed_once_per_edge():
+    g = multigraph(True)
+    assert g.delete_edge(id=1).steps[-1].delta.edges_removed == [("A", "B")]
+    g.remove_duplicate_edges()
+    assert g.steps[-1].delta.edges_removed == [("C", "C")]
+    assert g.steps[-1].code == "G.remove_duplicate_edges()  # 1 removed"
+    g = multigraph(True).remove_selfloops()
+    assert g.steps[-1].delta.edges_removed == [("C", "C"), ("C", "C")]
+    assert g.steps[-1].code == "G.remove_selfloops()  # 2 removed"
+    g = multigraph(False).simplify()
+    assert g.steps[-1].delta.edges_removed == [("A", "B"), ("B", "A"), ("C", "C"), ("C", "C")]
+
 
 # --- plot_traversal() ----------------------------------------------------------------------------
 
