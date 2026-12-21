@@ -29,6 +29,8 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
 
 import polars as pl
 
+from edgecase._arguments import check_arguments, user_stacklevel
+
 if TYPE_CHECKING:
     from edgecase.graph import Graph
 
@@ -566,7 +568,10 @@ def set_time(
         open_end=open_end,
     )
     if end is not None and n_with_end == 0 and warn_open:
-        warnings.warn(f"no edge has the attribute {end!r}, so every span is open", stacklevel=3)
+        warnings.warn(
+            f"no edge has the attribute {end!r}, so every span is open",
+            stacklevel=user_stacklevel(),
+        )
     if untimed:
         n = len(untimed)
         one = n == 1
@@ -582,23 +587,23 @@ def set_time(
         warnings.warn(
             f"{n} edge{'' if one else 's'} {why} and {'is' if one else 'are'} left out of every "
             "view and journey (g.time.untimed() lists them)",
-            stacklevel=3,
+            stacklevel=user_stacklevel(),
         )
     if node_time is not None and n_declared == 0:
         warnings.warn(
             f"no node has the attribute {node_time!r}, so every lifetime is inferred from the "
             "edges",
-            stacklevel=3,
+            stacklevel=user_stacklevel(),
         )
     if n_violations:
         n = n_violations
         warnings.warn(
             f"{n} edge{'s are' if n != 1 else ' is'} outside the lifetime of an end "
             "(g.time.violations() lists them)",
-            stacklevel=3,
+            stacklevel=user_stacklevel(),
         )
     for note in notes:
-        warnings.warn(note, stacklevel=3)
+        warnings.warn(note, stacklevel=user_stacklevel())
     return graph
 
 
@@ -819,7 +824,7 @@ def from_events(
                 warnings.simplefilter("always")
                 graph, mark = build(frame)
     for warning in caught:
-        warnings.warn(warning.message, stacklevel=3)
+        warnings.warn(warning.message, stacklevel=user_stacklevel())
 
     n = frame.height
     args = [
@@ -1480,7 +1485,7 @@ class TimeAccessor:
         C heard it in 2014, the year C's friendship with D ended, so D heard it from A, in 2020.
         """
         times = self._times()
-        src = self._g._resolve_node_id(source)
+        src = self._g._resolve_node_id(source, arg="source")
         options = _journey_options(times, start, deadline, strict, min_wait, max_wait)
         found = self._g._graph._time_journeys(src, True, respect_nodes=respect_nodes, **options)
         return _journey_frame(self._g, times, src, options["start"], "arrival", found)
@@ -1562,7 +1567,7 @@ class TimeAccessor:
         The train from U at 5 arrives at 30, too late, so U has to leave at 0 and change at V.
         """
         times = self._times()
-        dst = self._g._resolve_node_id(target)
+        dst = self._g._resolve_node_id(target, arg="target")
         options = _journey_options(times, start, deadline, strict, min_wait, max_wait)
         found = self._g._graph._time_journeys(dst, False, respect_nodes=respect_nodes, **options)
         return _journey_frame(self._g, times, dst, options["deadline"], "departure", found)
@@ -1665,8 +1670,8 @@ class TimeAccessor:
         times = self._times()
         if objective == "fastest" and times.kind == "ordinal":
             raise ValueError(f"objective='fastest' needs durations: {_NO_DURATIONS}")
-        src = self._g._resolve_node_id(source)
-        dst = self._g._resolve_node_id(target)
+        src = self._g._resolve_node_id(source, arg="source")
+        dst = self._g._resolve_node_id(target, arg="target")
         options = _journey_options(times, start, deadline, strict, min_wait, max_wait)
         edges, tails, heads, departures, arrivals = self._g._graph._time_journey(
             src, dst, objective, respect_nodes=respect_nodes, **options
@@ -1930,3 +1935,7 @@ def _method(name: str) -> Callable:
         return getattr(sub, name)()
 
     return call
+
+
+check_arguments(TimeAccessor)
+check_arguments(TimeWindows)
