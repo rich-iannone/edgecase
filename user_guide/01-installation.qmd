@@ -66,7 +66,7 @@ that needs it, and raises an `ImportError` naming the package if it isn't instal
 
 | Package | Needed for |
 |---|---|
-| [NetworkX](https://networkx.org) | `to_networkx()` and `from_networkx()` |
+| [NetworkX](https://networkx.org) | `to_networkx()` and `from_networkx()`, and the [NetworkX backend](networkx-backend.qmd) (NetworkX 3.7 or later) |
 | [python-igraph](https://python.igraph.org) | `to_igraph()` and `from_igraph()` |
 | [SciPy](https://scipy.org) | sparse matrix conversion and Matrix Market files |
 | [pandas](https://pandas.pydata.org) | pandas edge lists and adjacency frames, and `steps.to_pandas()` |
