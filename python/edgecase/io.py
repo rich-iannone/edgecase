@@ -18,6 +18,7 @@ import polars as pl
 
 from edgecase import cypher_temporal
 from edgecase import vectors as _vectors
+from edgecase._arguments import check_module, user_stacklevel
 from edgecase.cypher import _TokenParser, cypher_error, labels_of, parse_create
 from edgecase.graph import (
     Graph,
@@ -308,7 +309,7 @@ def _build_columns(
         warnings.warn(
             f"Node label {dupe!r} is used by more than one node, so the file's node ids are used "
             f"as labels instead; the labels from the file are kept in the {attr!r} attribute",
-            stacklevel=3,
+            stacklevel=user_stacklevel(),
         )
         node_attrs = [None] * given if node_attrs is None else list(node_attrs)
         for i, label in enumerate(labels):
@@ -2296,11 +2297,15 @@ def from_cytoscape(
     elif isinstance(elements, list):
         node_elements, edge_elements = [], []
         for element in elements:
+            if not isinstance(element, dict):
+                raise ValueError("Every Cytoscape element must be an object with a 'data' object")
             group = element.get("group")
             is_edge = group == "edges" or (group is None and "source" in element.get("data", {}))
             (edge_elements if is_edge else node_elements).append(element)
     else:
         raise ValueError("Cytoscape data must have an 'elements' object or list")
+    if not all(isinstance(element, dict) for element in (*node_elements, *edge_elements)):
+        raise ValueError("Every Cytoscape element must be an object with a 'data' object")
 
     info = data.get("data", {}) if isinstance(data, dict) else {}
     if isinstance(info, list):
@@ -2587,7 +2592,7 @@ def to_parquet(
             f"Polars {pl.__version__} can't write Parquet metadata (that needs Polars 1.30 or "
             "later), so the graph's direction, weighting and name aren't saved, and attributes "
             "written as JSON will read back as strings",
-            stacklevel=2,
+            stacklevel=user_stacklevel(),
         )
     node_table, edge_table = pl.DataFrame(node_columns), pl.DataFrame(edge_columns)
     node_settings = {**settings, "json": node_json, "vectors": _vector_names(node_attrs)}
@@ -3470,7 +3475,7 @@ def to_pajek(
         warnings.warn(
             "Pajek parameters hold single values, so these attributes weren't written: "
             + ", ".join(sorted(skipped)),
-            stacklevel=2,
+            stacklevel=user_stacklevel(),
         )
 
     with open(Path(filepath), "w", encoding="utf-8") as f:
@@ -4217,8 +4222,10 @@ def _six_bit_lines(source: Union[str, bytes, Path], header: bytes) -> list[bytes
         raw = Path(source).read_bytes()
     elif isinstance(source, str):
         raw = source.encode("ascii", errors="replace")
-    else:
+    elif isinstance(source, (bytes, bytearray, memoryview)):
         raw = bytes(source)
+    else:
+        raise TypeError(f"source= must be a string, bytes or a path; got {type(source).__name__}")
     lines = []
     for line in raw.splitlines():
         line = line.strip()
@@ -5462,6 +5469,8 @@ def from_pandas_adjacency(
     copy.get_node_df().columns
     ```
     """
+    if not all(hasattr(df, name) for name in ("index", "columns", "reindex")):
+        raise TypeError(f"df= must be a pandas DataFrame; got {type(df).__name__}")
     names = list(df.index)
     if len(set(names)) < len(names) or set(names) != set(df.columns) or df.shape[1] != len(names):
         raise ValueError("The index and the columns must hold the same node names, once each")
@@ -5648,6 +5657,8 @@ def from_pandas_edgelist(
     payments.get_edge_df().columns
     ```
     """
+    if not hasattr(df, "columns"):
+        raise TypeError(f"df= must be a pandas or Polars DataFrame; got {type(df).__name__}")
     if edge_attr is True:
         attr_cols = [c for c in df.columns if c not in (source, target)]
     elif edge_attr is None or edge_attr is False:
@@ -6536,7 +6547,7 @@ def to_tree_data(
     """
     if ident == children:
         raise ValueError("ident and children must be different fields")
-    root_id = graph._node_id_or_raise(root)
+    root_id = graph._node_id_or_raise(root, "root")
     node_rows = _nodes_of(graph)
     keys = _node_keys(node_rows)
     edges = sorted(graph._graph.edges())
@@ -9914,6 +9925,7 @@ __all__ = [
     "to_sparse6",
     "to_numpy_array",
     "from_numpy_array",
+    "from_biadjacency_matrix",
     "to_scipy_sparse_array",
     "from_scipy_sparse_array",
     "to_pandas_adjacency",
@@ -9943,3 +9955,5 @@ __all__ = [
     "save_kg",
     "load_kg",
 ]
+
+check_module(__name__)
