@@ -145,9 +145,13 @@ fn weight_value(value: &Bound<'_, PyAny>) -> PyResult<Option<f64>> {
     } else if value.is_none() {
         Ok(None)
     } else {
-        Err(pyo3::exceptions::PyTypeError::new_err(
-            "Weight must be a float or None",
-        ))
+        let kind = value
+            .get_type()
+            .name()
+            .map_or("value".into(), |n| n.to_string());
+        Err(pyo3::exceptions::PyTypeError::new_err(format!(
+            "an edge's weight must be a number or None; got {kind}"
+        )))
     }
 }
 
@@ -230,7 +234,7 @@ impl Edge {
 
 /// Unit-capacity max flow on nodes `0..n`, set up once for many flows over the same graph.
 /// Each edge is a pair of arcs `2k` and `2k + 1`, so `arc ^ 1` is the reverse of `arc`.
-struct UnitFlow {
+pub(crate) struct UnitFlow {
     arcs_at: Vec<Vec<usize>>,
     head: Vec<usize>,
     capacity: Vec<u32>,
@@ -239,13 +243,14 @@ struct UnitFlow {
     via: Vec<usize>,
     seen: Vec<usize>,
     stamp: usize,
-    queue: std::collections::VecDeque<usize>,
+    // Every node the last search reached, in the order it reached them
+    queue: Vec<usize>,
     // The edges (`arc >> 1`) whose arcs a flow into a set changed, to reset after it
     touched: Vec<usize>,
 }
 
 impl UnitFlow {
-    fn new(n: usize) -> Self {
+    pub(crate) fn new(n: usize) -> Self {
         UnitFlow {
             arcs_at: vec![Vec::new(); n],
             head: Vec::new(),
@@ -254,13 +259,13 @@ impl UnitFlow {
             via: vec![0; n],
             seen: vec![0; n],
             stamp: 0,
-            queue: std::collections::VecDeque::new(),
+            queue: Vec::new(),
             touched: Vec::new(),
         }
     }
 
     /// Add an edge from `a` to `b` with capacity 1, usable both ways if `both_ways`
-    fn add_edge(&mut self, a: usize, b: usize, both_ways: bool) {
+    pub(crate) fn add_edge(&mut self, a: usize, b: usize, both_ways: bool) {
         for (from, to, cap) in [(a, b, 1), (b, a, u32::from(both_ways))] {
             self.arcs_at[from].push(self.head.len());
             self.head.push(to);
@@ -268,51 +273,16 @@ impl UnitFlow {
         }
     }
 
-    /// The max flow from `source` to `sink`, or `limit` if the max flow is at least that
-    fn up_to(&mut self, source: usize, sink: usize, limit: usize) -> usize {
-        self.residual.clone_from(&self.capacity);
-        let mut flow = 0;
-        while flow < limit && self.augment(source, sink) {
-            flow += 1;
-        }
-        flow
-    }
-
-    /// Push one unit along a shortest path with capacity left, if there is one
-    fn augment(&mut self, source: usize, sink: usize) -> bool {
-        self.stamp += 1;
-        self.seen[source] = self.stamp;
-        self.queue.clear();
-        self.queue.push_back(source);
-        while let Some(node) = self.queue.pop_front() {
-            for &arc in &self.arcs_at[node] {
-                let next = self.head[arc];
-                if self.residual[arc] == 0 || self.seen[next] == self.stamp {
-                    continue;
-                }
-                self.seen[next] = self.stamp;
-                self.via[next] = arc;
-                if next == sink {
-                    let mut at = sink;
-                    while at != source {
-                        let arc = self.via[at];
-                        self.residual[arc] -= 1;
-                        self.residual[arc ^ 1] += 1;
-                        at = self.head[arc ^ 1];
-                    }
-                    return true;
-                }
-                self.queue.push_back(next);
-            }
-        }
-        false
-    }
-
     /// The max flow into `sink` from the nodes marked in `sources` taken together, or `limit`
     /// if it is at least that. Each path is searched for backwards from `sink`, stopping at the
     /// first source reached, and afterwards only the arcs the paths used are reset, so a flow
     /// whose paths are short costs little more than they do.
-    fn set_to_sink_up_to(&mut self, sources: &[bool], sink: usize, limit: usize) -> usize {
+    pub(crate) fn set_to_sink_up_to(
+        &mut self,
+        sources: &[bool],
+        sink: usize,
+        limit: usize,
+    ) -> usize {
         if self.residual.len() != self.capacity.len() {
             self.residual.clone_from(&self.capacity);
         }
@@ -334,8 +304,10 @@ impl UnitFlow {
         self.stamp += 1;
         self.seen[sink] = self.stamp;
         self.queue.clear();
-        self.queue.push_back(sink);
-        while let Some(node) = self.queue.pop_front() {
+        self.queue.push(sink);
+        let mut next = 0;
+        while let Some(&node) = self.queue.get(next) {
+            next += 1;
             for &out in &self.arcs_at[node] {
                 // `out ^ 1` is the arc into `node` from the far end of `out`
                 let (arc, prev) = (out ^ 1, self.head[out]);
@@ -355,10 +327,41 @@ impl UnitFlow {
                     }
                     return true;
                 }
-                self.queue.push_back(prev);
+                self.queue.push(prev);
             }
         }
         false
+    }
+
+    /// After a flow into `sink` that came out below its limit, the nodes from which `sink` can
+    /// still be reached: a side of a smallest cut between the sources and `sink`, holding `sink`
+    pub(crate) fn sink_side(&self) -> &[usize] {
+        &self.queue
+    }
+
+    /// The nodes reachable from `from` along arcs with capacity, in breadth-first order
+    pub(crate) fn order_from(&self, from: usize) -> Vec<usize> {
+        let mut reached = vec![false; self.arcs_at.len()];
+        reached[from] = true;
+        let mut order = vec![from];
+        let mut next = 0;
+        while let Some(&node) = order.get(next) {
+            next += 1;
+            for &arc in &self.arcs_at[node] {
+                let head = self.head[arc];
+                if self.usable(arc) && !reached[head] {
+                    reached[head] = true;
+                    order.push(head);
+                }
+            }
+        }
+        order
+    }
+
+    /// Whether `arc` has capacity: both arcs of an edge added both ways, only the first arc of
+    /// one added one way
+    fn usable(&self, arc: usize) -> bool {
+        self.capacity[arc] > 0
     }
 }
 
@@ -366,28 +369,39 @@ impl UnitFlow {
 /// it is at least that, for a graph already known to be connected and bridgeless (strongly
 /// connected if `directed`).
 ///
-/// On a directed graph, any smallest cut separates a fixed node `s` from some other node `v`,
-/// so this is the minimum over every `v` of the max flows from `s` to `v` and from `v` to `s`.
-/// `s` is a node with the fewest edges in or out, which bounds the answer, and each flow stops
-/// once it reaches the smallest cut found so far. An undirected graph with parallel edges goes
-/// to `multigraph_edge_connectivity`.
+/// `s` is a node with the fewest edges in or out, which bounds the answer, and nodes join a
+/// set of members one at a time, starting with `s`, each after a flow into it from the members
+/// before it (taken together) that stops once it reaches the smallest cut found so far. The
+/// first member on the far side of a smallest cut that leaves `s` on the near side gets a flow
+/// no larger than the cut, and on a directed graph a second pass over the reversed arcs finds
+/// the cuts the other way.
 ///
-/// An undirected graph without parallel edges needs few flows (Matula's dominating-set
-/// method). A side of a cut smaller than the minimum degree has more nodes than the cut has
-/// edges, so it has a node with every neighbor on its own side, and any dominating set has a
-/// member on both sides. Members are added one at a time, each node not yet dominated in turn,
-/// with a flow into it from the members before it (taken together): the first member on the
-/// far side of a smallest cut gets a flow no larger than the cut.
+/// Few nodes need to be members (Matula's dominating-set method; the argument works one way at
+/// a time on a directed graph). With `d` the fewest distinct neighbors any node has (the
+/// fewest it has edges from, for one way), a side of a cut smaller than `d` has more than `d`
+/// nodes, as `t` nodes with `d` neighbors each have at least `t * (d + 1 - t)` edges leaving
+/// them. So the far side has more nodes than the cut has edges, and a node with every edge into
+/// it from its own side, and with each new member a node not yet joined by an edge from one, a
+/// member lands on that side. That finds any cut smaller than `d`, so it settles the answer
+/// when `s` has no more than `d` edges, as in any graph without parallel edges; otherwise
+/// `multigraph_edge_connectivity` (undirected) or every node a member (directed) does.
 pub(crate) fn bridgeless_edge_connectivity(
     n: usize,
     edges: &[(usize, usize)],
     directed: bool,
     limit: usize,
 ) -> usize {
-    let mut flows = UnitFlow::new(n);
+    let ways = 1 + usize::from(directed);
+    let mut nets = [
+        UnitFlow::new(n),
+        UnitFlow::new(if directed { n } else { 0 }),
+    ];
     let (mut out_edges, mut in_edges) = (vec![0; n], vec![0; n]);
     for &(a, b) in edges {
-        flows.add_edge(a, b, !directed);
+        nets[0].add_edge(a, b, !directed);
+        if directed {
+            nets[1].add_edge(b, a, false);
+        }
         out_edges[a] += 1;
         in_edges[b] += 1;
     }
@@ -405,55 +419,70 @@ pub(crate) fn bridgeless_edge_connectivity(
     };
     // Connected and bridgeless (or strongly connected) rules out anything below this
     let floor = if directed { 1 } else { 2 };
-    let mut best = edges_at(source).min(limit);
+    let best = edges_at(source).min(limit);
     if best <= floor {
         return best;
     }
 
-    // No node meets the same neighbor twice
-    let simple = !directed && {
+    let mut fewest_neighbors = usize::MAX;
+    for net in &nets[..ways] {
         let mut last_seen_from = vec![usize::MAX; n];
-        (0..n).all(|x| {
-            flows.arcs_at[x].iter().all(|&arc| {
-                let y = flows.head[arc];
-                let fresh = last_seen_from[y] != x;
-                last_seen_from[y] = x;
-                fresh
-            })
-        })
-    };
-    if simple {
+        for x in 0..n {
+            let mut neighbors = 0;
+            for &arc in net.arcs_at[x].iter().filter(|&&arc| net.usable(arc)) {
+                let y = net.head[arc];
+                if last_seen_from[y] != x {
+                    last_seen_from[y] = x;
+                    neighbors += 1;
+                }
+            }
+            fewest_neighbors = fewest_neighbors.min(neighbors);
+        }
+    }
+    if best <= fewest_neighbors {
+        return member_flows(&mut nets[..ways], source, best, floor, true);
+    }
+    if directed {
+        return member_flows(&mut nets, source, best, floor, false);
+    }
+    let limit = i64::try_from(best).unwrap_or(i64::MAX);
+    let found =
+        crate::algorithms::connectivity_extras::multigraph_edge_connectivity(n, edges, limit);
+    usize::try_from(found).unwrap_or(best)
+}
+
+/// The least of `best` and, in each of `nets`, the flows into each member from the members
+/// before it (taken together), with members taken from `source` on in breadth-first order (so
+/// that each is close to the ones before) and, if `dominate`, only those no member has an arc
+/// into yet. Stops at `floor`.
+fn member_flows(
+    nets: &mut [UnitFlow],
+    source: usize,
+    mut best: usize,
+    floor: usize,
+    dominate: bool,
+) -> usize {
+    for net in nets {
+        let n = net.arcs_at.len();
         let (mut members, mut dominated) = (vec![false; n], vec![false; n]);
-        for v in std::iter::once(source).chain(0..n) {
+        for v in net.order_from(source) {
             if dominated[v] {
                 continue;
             }
             if v != source {
-                best = best.min(flows.set_to_sink_up_to(&members, v, best));
-                if best == floor {
+                best = best.min(net.set_to_sink_up_to(&members, v, best));
+                if best <= floor {
                     return best;
                 }
             }
             members[v] = true;
             dominated[v] = true;
-            for &arc in &flows.arcs_at[v] {
-                dominated[flows.head[arc]] = true;
-            }
-        }
-        return best;
-    }
-    if !directed {
-        let limit = i64::try_from(best).unwrap_or(i64::MAX);
-        let found =
-            crate::algorithms::connectivity_extras::multigraph_edge_connectivity(n, edges, limit);
-        return usize::try_from(found).unwrap_or(best);
-    }
-
-    for other in (0..n).filter(|&i| i != source) {
-        for (from, to) in [(source, other), (other, source)] {
-            best = best.min(flows.up_to(from, to, best));
-            if best == floor {
-                return best;
+            if dominate {
+                for &arc in &net.arcs_at[v] {
+                    if net.usable(arc) {
+                        dominated[net.head[arc]] = true;
+                    }
+                }
             }
         }
     }
@@ -5432,26 +5461,48 @@ impl Graph {
             return Ok(min_connectivity);
         }
 
-        // Only the first k + 1 nodes need to be sources (Even 1975): a minimum cut of size
-        // k misses one of them, which it separates from some other node. On a digraph that
-        // node may be cut off in either direction, so both orders are checked.
+        // One split network serves every pair, and its flows stop at the smallest
+        // connectivity found so far, since only a smaller one matters.
+        let index: FxHashMap<u64, usize> = nodes.iter().enumerate().map(|(i, &v)| (v, i)).collect();
+        let arcs: Vec<(usize, usize)> = nodes
+            .iter()
+            .enumerate()
+            .flat_map(|(i, v)| succ[v].iter().map(move |w| (i, w)))
+            .map(|(i, w)| (i, index[w]))
+            .collect();
+        let mut network =
+            crate::algorithms::connectivity_extras::SplitNetwork::new(nodes.len(), &arcs);
+        if !self.directed {
+            let mut adj = vec![Vec::new(); nodes.len()];
+            for &(a, b) in &arcs {
+                adj[a].push(b);
+            }
+            for list in &mut adj {
+                list.sort_unstable();
+            }
+            let k = crate::algorithms::connectivity_extras::undirected_node_connectivity(
+                &adj,
+                &mut network,
+            );
+            return Ok(k as usize);
+        }
+
+        // On a digraph, only the first k + 1 nodes need to be sources (Even 1975): a minimum
+        // cut of size k misses one of them, which it separates from some other node, in one
+        // direction or the other, so both orders are checked.
         for (i, &u) in nodes.iter().enumerate() {
             if i > min_connectivity {
                 break;
             }
             for (j, &v) in nodes.iter().enumerate() {
-                if i == j || (!self.directed && j < i) {
+                if i == j {
                     continue;
                 }
-                let mut pairs = vec![(u, v)];
-                if self.directed {
-                    pairs.push((v, u));
-                }
-                for (a, b) in pairs {
+                for ((a, ai), (b, bi)) in [((u, i), (v, j)), ((v, j), (u, i))] {
                     if succ[&a].contains(&b) {
                         continue;
                     }
-                    let conn = self.node_connectivity_between(a, b)?;
+                    let conn = network.connectivity(ai, bi, min_connectivity as i64) as usize;
                     min_connectivity = min_connectivity.min(conn);
 
                     // A connected graph can't do better than 1
