@@ -346,6 +346,16 @@ reference:
         - Graph.clear_steps
         - Graph.print_steps
 
+    - title: Time
+      desc: Temporal graphs, whose edges have times, seen through time with the Graph.time accessor, which gives views of windows of time, metrics over a sequence of windows, and journeys that respect time
+      contents:
+        - Graph.set_time
+        - Graph.time
+        - name: temporal.TimeAccessor
+          members: true
+        - name: temporal.TimeWindows
+          members: true
+
     #- title: Graph Rendering
     #  desc: Methods for displaying and visualizing the graph
     #  contents:
