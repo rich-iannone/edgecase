@@ -1843,6 +1843,8 @@ class Graph:
         edge_time_from: Optional[str] = None,
         violations: str = "allow",
         order: Optional[Union[Sequence[str], "pl.Enum"]] = None,
+        end_inclusive: Optional[Union[bool, str, dt.timedelta]] = None,
+        open_end: Any = None,
     ) -> "Graph":
         """
         Say which attributes hold the graph's time, making it a temporal graph.
@@ -1862,6 +1864,10 @@ class Graph:
         the stages of development of an organism, say, or the rounds of an experiment, which
         have an order but no durations. A span's end is then its last stage, so an edge from
         `"larva"` to `"pupa"` is present at both.
+
+        Data often gives ends that are inclusive (a contract valid through 31 December) or a
+        placeholder for an end not yet known (9999-12-31). `end_inclusive=` reads the ends as
+        the last time of their spans, and `open_end=` reads the placeholder as no end at all.
 
         Nodes can have lifetimes too, from `node_time=` and `node_end=`. An edge outside the
         lifetime of one of its ends, such as a citation of a paper not yet published, is a
@@ -1907,6 +1913,18 @@ class Graph:
             The stages, for ordinal time: their labels in order, as a list or tuple, or a
             `pl.Enum` (whose categories are the stages, as for an `Enum` column). Every time is
             then one of the labels.
+        end_inclusive
+            Whether the ends of spans and lifetimes are their last times, rather than the first
+            times after them. `True` suits dates (a span through 31 January is present on that
+            day), integers and stages; datetimes and durations take the length of time that an
+            end covers instead, as a duration string or a timedelta (`"1s"` for an end such as
+            23:59:59). Float times can't have inclusive ends. Default is `None`, which is `True`
+            for stages and `False` otherwise. An edge whose end equals its start is then
+            present for that time, rather than an event.
+        open_end
+            A placeholder end that means the span or lifetime is still open, such as
+            `dt.date(9999, 12, 31)`: an end equal to it is read as no end. The attribute keeps
+            its value. It must be a time of the graph's kind (or a stage). Default is `None`.
 
         Returns
         -------
@@ -1920,15 +1938,19 @@ class Graph:
             say, or naive and time-zone-aware datetimes), if a span ends before it starts, if
             a time isn't one of the stages of `order=`, if an edge's `start=` attribute isn't
             the time `edge_time_from=` dates it with, or with `violations="raise"`, if an edge is
-            outside the lifetime of one of its ends.
+            outside the lifetime of one of its ends. Also if `end_inclusive=` doesn't suit the
+            times (`True` for datetimes, or anything but `False` for floats), if an inclusive end
+            is the last date or datetime there is, if `open_end=` isn't a time of the graph's
+            kind, or if a transit span's end is `open_end=`.
         TypeError
             If a time isn't a datetime, date, duration or number (or with `order=`, a label).
 
         Warns
         -----
         UserWarning
-            If some edges have no time, if no edge has the `end=` attribute, or if some edges
-            are outside the lifetimes of their ends (and `violations="allow"`).
+            If some edges have no time, if no edge has the `end=` attribute, if some edges are
+            outside the lifetimes of their ends (and `violations="allow"`), or if some ends are
+            in the year 9000 or later, which are almost always placeholders for `open_end=`.
 
         Notes
         -----
@@ -1943,7 +1965,12 @@ class Graph:
         Later writes to the time attributes, through `set_edge_attrs()`, `set_node_attrs()`,
         `add_edge()` and the like, are read as they're made, and checked: a value that isn't a
         time of the graph's kind raises, leaving the graph as it was. A float written to a graph
-        of integer times makes all its times floats.
+        of integer times makes all its times floats. The methods that add edges and nodes warn
+        about ends in the year 9000 or later as `set_time()` does, and those that add many
+        edges (`add_edges()` and `upsert_edges()`) about numbers far outside the range of the
+        graph's, by more than 100 times its length, as numbers in another unit would be
+        (milliseconds on a graph of seconds). A DataFrame given to `upsert_edges()` or
+        `upsert_nodes()` must have the `end=` or `node_end=` column, null for an open end.
 
         Over stages, `Graph.time` counts stages where other time has lengths: `windows(every=1)`
         gives a window per stage, and `max_wait=1` allows a journey to wait until the next stage.
@@ -2006,6 +2033,31 @@ class Graph:
         g.time.window("larva", "pupa").get_edge_df(labels=True)
         ```
 
+        ### Inclusive ends and open spans
+
+        Contracts are often given from their first day through their last, with 9999-12-31 for
+        one that hasn't ended:
+
+        ```{python}
+        contracts = pl.DataFrame({
+            "from": ["Ana", "Ben", "Cy"],
+            "to": ["Acme", "Acme", "Bolt"],
+            "valid_from": [dt.date(2023, 1, 1), dt.date(2024, 1, 1), dt.date(2024, 3, 1)],
+            "valid_to": [dt.date(2023, 12, 31), dt.date(9999, 12, 31), dt.date(2024, 6, 30)],
+        })
+        g = ec.Graph(edges_df=contracts).set_time(
+            "valid_from", end="valid_to",
+            end_inclusive=True, open_end=dt.date(9999, 12, 31),
+        )
+        g.time
+        ```
+
+        Ana's contract still holds on its last day, the day before Ben's starts:
+
+        ```{python}
+        g.time.at("2023-12-31").get_edge_df(labels=True)
+        ```
+
         ### Citations dated by the citing paper
 
         Each paper has the year it was published, and a citation dates from the citing paper:
@@ -2041,6 +2093,8 @@ class Graph:
             edge_time_from=edge_time_from,
             violations=violations,
             order=order,
+            end_inclusive=end_inclusive,
+            open_end=open_end,
         )
 
     @property
@@ -2606,6 +2660,7 @@ class Graph:
         to_id = self._resolve_node_id(to_node) if to_node is not None else None
 
         # The node and its edges go in together or not at all
+        mark = self._graph._addition_mark()
         with self._atomic():
             # Handle direct Rust Node object (for backward compatibility)
             if isinstance(label, rust.Node):
@@ -2644,6 +2699,7 @@ class Graph:
             if to_node is not None:
                 delta.edges_added.append((str(to_node), str(str_label)))
             self._record_step(KIND_BUILD_NODES, "add_node", code, delta=delta)
+        self._warn_times(mark)
 
         return self
 
@@ -2825,6 +2881,7 @@ class Graph:
             seen.add(label)
 
         labels_added = []
+        mark = self._graph._addition_mark()
         with self._atomic(), self._no_recording():
             for label, overrides in items:
                 merged = {**shared_attrs, **overrides}
@@ -2843,6 +2900,7 @@ class Graph:
                 code,
                 delta=StepDelta(nodes_added=labels_added),
             )
+        self._warn_times(mark)
 
         return self
 
@@ -3014,6 +3072,7 @@ class Graph:
             return self
 
         # Nodes auto-created for an edge that then fails are taken out again
+        mark = self._graph._addition_mark()
         with self._atomic() if auto_create_nodes else nullcontext():
             # Resolve source and target to u64 IDs
             source_id = self._resolve_node_id(source, auto_create=auto_create_nodes)
@@ -3059,6 +3118,7 @@ class Graph:
                 code,
                 delta=StepDelta(edges_added=[(s, t)]),
             )
+        self._warn_times(mark)
 
         return self
 
@@ -3251,6 +3311,7 @@ class Graph:
         parsed = [_parse_edge_item(item) for item in edges]
 
         edges_added = []
+        mark = self._graph._addition_mark()
         # All the edges go in or none do (a missing endpoint partway used to keep the edges
         # before it, unrecorded)
         with self._atomic(), self._no_recording():
@@ -3282,6 +3343,7 @@ class Graph:
                 code,
                 delta=StepDelta(edges_added=edges_added),
             )
+        self._warn_times(mark, range=True)
 
         return self
 
@@ -3428,6 +3490,7 @@ class Graph:
             weight=weight,
             attributes=attributes if attributes else None,
         )
+        mark = self._graph._addition_mark()
         self._graph.add_edge(edge)
 
         if self._recording_depth == 0:
@@ -3438,6 +3501,7 @@ class Graph:
                 code,
                 delta=StepDelta(edges_added=[(self._node_label(source), self._node_label(target))]),
             )
+        self._warn_times(mark)
 
         return self
 
@@ -3573,6 +3637,7 @@ class Graph:
         into a ring by their IDs.
         """
         edges_added = []
+        mark = self._graph._addition_mark()
         # All the edges go in or none do
         with self._atomic(), self._no_recording():
             for item in edges:
@@ -3613,6 +3678,7 @@ class Graph:
                 code,
                 delta=StepDelta(edges_added=labeled),
             )
+        self._warn_times(mark, range=True)
 
         return self
 
@@ -3683,7 +3749,8 @@ class Graph:
         ------
         ValueError
             If a node has no label, an attribute is named `label`, or `combine=` names an
-            unknown policy.
+            unknown policy, or on a graph whose nodes have ends (see `set_time()`), if a
+            DataFrame lacks the `node_end=` column.
         TypeError
             If an item isn't one of the accepted shapes, or `"sum"`, `"max"` or `"min"` meets a
             value that isn't a number.
@@ -3815,6 +3882,7 @@ class Graph:
         if isinstance(nodes, pl.DataFrame):
             if "label" not in nodes.columns:
                 raise ValueError("a DataFrame of nodes needs a 'label' column")
+            self._check_end_column(nodes, "node_end", shared_attrs)
             items = []
             vector_columns = _vectors.frame_vectors(nodes)
             for i, row in enumerate(nodes.iter_rows(named=True)):
@@ -3833,6 +3901,7 @@ class Graph:
         # Work out every node's attributes before changing anything, so that an error (a bad
         # item, or a policy that can't combine two values) leaves the graph as it was
         added, merged, labels = self._plan_upsert_nodes(items, shared, policy)
+        mark = self._graph._addition_mark()
         with self._atomic():
             self._apply_upsert_nodes(added, merged)
 
@@ -3856,6 +3925,7 @@ class Graph:
                 ),
                 narration=_upsert_narration("node", len(added), len(merged)),
             )
+        self._warn_times(mark)
 
         return self
 
@@ -3991,7 +4061,8 @@ class Graph:
             If an endpoint doesn't exist (and `auto_create_nodes=` is `False`).
         ValueError
             If `key=` lacks `"source"` or `"target"`, `combine=` names an unknown policy, an
-            attribute is named `source` or `target`, or a weight is NaN.
+            attribute is named `source` or `target`, or a weight is NaN, or on a graph of spans
+            (see `set_time()`), if a DataFrame lacks the `end=` column.
         TypeError
             If an item isn't one of the accepted shapes, `"sum"`, `"max"` or `"min"` meets a
             value that isn't a number, or a weight isn't a number.
@@ -4128,6 +4199,7 @@ class Graph:
         if isinstance(edges, pl.DataFrame):
             if "source" not in edges.columns or "target" not in edges.columns:
                 raise ValueError("a DataFrame of edges needs 'source' and 'target' columns")
+            self._check_end_column(edges, "end", shared_attrs)
             parsed = []
             for row in edges.iter_rows(named=True):
                 source, target = row.pop("source"), row.pop("target")
@@ -4145,6 +4217,7 @@ class Graph:
         new_nodes, added, merged, pairs = self._plan_upsert_edges(
             parsed, shared, key_attrs, policy, auto_create_nodes
         )
+        mark = self._graph._addition_mark()
         with self._atomic():
             self._apply_upsert_edges(new_nodes, added, merged)
 
@@ -4178,6 +4251,7 @@ class Graph:
                 ),
                 narration=_upsert_narration("edge", len(added), len(merged)),
             )
+        self._warn_times(mark, range=True)
 
         return self
 
