@@ -7,6 +7,7 @@ use pyo3::prelude::*;
 
 pub mod algorithms;
 pub mod cypher;
+mod edge_key;
 pub mod graph;
 pub mod layout;
 mod matrix_market;
