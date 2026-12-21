@@ -10,6 +10,14 @@ pub fn validate_graph() -> PyResult<bool> {
     Ok(true)
 }
 
+/// The `stacklevel` that points a warning from the Rust side at the code that called into
+/// edgecase, past the Python methods (and their wrappers) between it and the Rust call
+pub(crate) fn user_stacklevel(py: Python<'_>) -> i32 {
+    py.import("edgecase._arguments")
+        .and_then(|module| module.getattr("user_stacklevel")?.call0()?.extract())
+        .unwrap_or(2)
+}
+
 /// A `seed=` argument. Any integer is accepted, taken modulo 2^64, so negative and very large
 /// seeds work as they do with Python's `random` instead of raising `OverflowError`.
 #[derive(Clone, Copy, Debug)]
