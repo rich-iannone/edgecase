@@ -6551,6 +6551,7 @@ class _Replay(NamedTuple):
     visible_state_idx: List[int]
     base_nodes: list
     base_edges: list
+    base_pairs: list
     all_nodes: set
     all_edges: set
     id_to_label: Dict[str, str]
@@ -6573,27 +6574,50 @@ def _replay(graph, steps: list, full_steps: Optional[list] = None, baseline=None
     # Start from what existed when the log was last cleared (empty if it never was)
     base_nodes, base_edges = baseline if baseline is not None else ([], [])
     cum_nodes: set = set(base_nodes)
-    cum_edges: set = set(base_edges)
+    # Each pair's edge (on undirected graphs, either way round, drawn the way it was first added)
+    # with the number of parallel edges it stands for, so that deleting one of two parallel edges
+    # keeps the edge drawn
+    undirected = not graph.is_directed()
+    cum_edges: Dict[tuple, list] = {}
+
+    def add_edge(src, tgt) -> None:
+        key = (min(src, tgt), max(src, tgt)) if undirected else (src, tgt)
+        if key in cum_edges:
+            cum_edges[key][1] += 1
+        else:
+            cum_edges[key] = [(src, tgt), 1]
+
+    for src, tgt in base_edges:
+        add_edge(src, tgt)
+    base_pairs = sorted(pair for pair, _ in cum_edges.values())
     all_nodes: set = set(cum_nodes)
-    all_edges: set = set(cum_edges)
+    all_edges: set = set(base_pairs)
 
     for step in state_source:
         delta = step.delta
         for label in delta.nodes_added:
             cum_nodes.add(label)
         for src, tgt in delta.edges_added:
-            cum_edges.add((src, tgt))
-        for label in delta.nodes_removed:
-            cum_nodes.discard(label)
-            cum_edges = {(s, t) for s, t in cum_edges if s != label and t != label}
-        for pair in delta.edges_removed:
-            cum_edges.discard(pair)
+            add_edge(src, tgt)
+        if delta.nodes_removed:
+            gone = set(delta.nodes_removed)
+            cum_nodes -= gone
+            cum_edges = {
+                key: entry
+                for key, entry in cum_edges.items()
+                if key[0] not in gone and key[1] not in gone
+            }
+        for src, tgt in delta.edges_removed:
+            key = (min(src, tgt), max(src, tgt)) if undirected else (src, tgt)
+            entry = cum_edges.get(key)
+            if entry is not None:
+                entry[1] -= 1
+                if entry[1] == 0:
+                    del cum_edges[key]
+        pairs = sorted(pair for pair, _ in cum_edges.values())
         all_nodes.update(cum_nodes)
-        all_edges.update(cum_edges)
-        state = {
-            "nodes": sorted(cum_nodes),
-            "edges": [(s, t) for s, t in sorted(cum_edges)],
-        }
+        all_edges.update(pairs)
+        state = {"nodes": sorted(cum_nodes), "edges": pairs}
         all_states.append(state)
         if visible_indices is None or id(step) in visible_indices:
             visible_state_idx.append(len(all_states) - 1)
@@ -6623,6 +6647,7 @@ def _replay(graph, steps: list, full_steps: Optional[list] = None, baseline=None
         visible_state_idx,
         base_nodes,
         base_edges,
+        base_pairs,
         all_nodes,
         all_edges,
         id_to_label,
@@ -6658,7 +6683,7 @@ def _step_frames(graph, steps: list, rp: _Replay, highlight=None, highlight_edge
             "code": init_code,
             "narration": init_narration,
             "nodes": sorted(base_nodes),
-            "edges": [list(e) for e in sorted(base_edges)],
+            "edges": [list(e) for e in rp.base_pairs],
             "delta": {"na": [], "nr": [], "ea": [], "er": []},
         }
     ]
