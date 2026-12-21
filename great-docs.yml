@@ -493,6 +493,8 @@ reference:
         - Graph.trav_both
         - Graph.trav_out_edge
         - Graph.trav_in_edge
+        - Graph.trav_out_node
+        - Graph.trav_in_node
         - Graph.trav_reverse_edge
         - Graph.trav_out_until
         - Graph.trav_in_until
