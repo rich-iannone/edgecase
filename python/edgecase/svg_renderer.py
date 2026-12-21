@@ -5256,6 +5256,8 @@ class TraversalRecorder:
             "trav_both",
             "trav_out_until",
             "trav_in_until",
+            "trav_out_node",
+            "trav_in_node",
             "select_nodes",
             "select_nodes_by_id",
             "select_nodes_by_degree",
@@ -5344,6 +5346,13 @@ class TraversalRecorder:
     def trav_reverse_edge(self, add_to_selection=False):
         args = "add_to_selection=True" if add_to_selection else ""
         return self._delegate("trav_reverse_edge", args, add_to_selection=add_to_selection)
+
+    # --- Edge-to-node traversals ---
+    def trav_out_node(self):
+        return self._delegate("trav_out_node", "")
+
+    def trav_in_node(self):
+        return self._delegate("trav_in_node", "")
 
     # --- Node selections ---
     def select_nodes(self, predicate):
