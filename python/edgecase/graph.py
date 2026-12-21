@@ -5775,6 +5775,10 @@ class Graph:
         mutated_ends = self._edges_ends(updates)
 
         with self._atomic():
+            # The moved edges go before their copies come, so that an edge key they share
+            # isn't taken twice
+            for edge_id in gone_with_nodes:
+                self._graph.delete_edge_by_id(edge_id)
             for (source, target), attrs in new_edges:
                 attrs = dict(attrs)
                 weight = attrs.pop("weight", None)
