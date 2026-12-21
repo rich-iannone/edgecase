@@ -62,6 +62,19 @@ class TestNodeConnectivity:
         conn = G._graph.node_connectivity()
         assert conn == 0
 
+    def test_node_connectivity_matches_networkx(self):
+        """Larger graphs, dense ones among them, both undirected and directed."""
+        for seed in range(12):
+            rnd = random.Random(seed)
+            n, p = rnd.randint(15, 40), rnd.choice([0.15, 0.3, 0.6, 0.85])
+            for G in (
+                nx.gnp_random_graph(n, p, seed=seed),
+                nx.gnp_random_graph(n, p / 2, seed=seed, directed=True),
+            ):
+                g = ec.Graph(directed=G.is_directed()).add_nodes([str(v) for v in G])
+                g.add_edges([(str(u), str(v)) for u, v in G.edges])
+                assert g.node_connectivity() == nx.node_connectivity(G)
+
 
 class TestEdgeConnectivity:
     """Test edge connectivity functions."""
@@ -631,6 +644,17 @@ class TestNodeConnectivityTables:
             assert ours == sorted(sorted(c) for c in nx.all_node_cuts(G))
             checked += 1
         assert checked > 100
+
+    def test_all_node_cuts_of_larger_graphs(self):
+        # Any two nodes of a cycle that aren't neighbors cut it, and finding each cut once (not
+        # once for every pair of nodes it separates) keeps this to a fraction of a second
+        assert len(ec.Graph().add_cycle_graph(150).all_node_cuts()) == 150 * 147 // 2
+        for seed in range(6):
+            G = nx.random_regular_graph(3 + seed % 3, 30, seed=seed)
+            g = ec.Graph().add_nodes([str(n) for n in G])
+            g.add_edges([(str(u), str(v)) for u, v in G.edges])
+            ours = sorted(sorted(_lab(g, x) for x in c) for c in g.all_node_cuts())
+            assert ours == sorted(sorted(c) for c in nx.all_node_cuts(G))
 
     def test_all_node_cuts_examples_and_errors(self):
         ring = ec.Graph().add_cycle_graph(6)
