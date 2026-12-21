@@ -651,6 +651,44 @@ def set_time(
     return graph
 
 
+def _ends_shown(times: _Times) -> Optional[str]:
+    """The summary's line on how ends are read, when that isn't the default for the kind."""
+    config = times.config
+    if config.end is None and config.node_end is None:
+        return None
+    inclusive = config.end_inclusive
+    parts = []
+    if inclusive != (times.kind == "ordinal"):
+        if inclusive is False:
+            parts.append("exclusive")
+        elif inclusive is True:
+            parts.append("inclusive")
+        else:
+            parts.append(f"inclusive of the last {_length_text(inclusive)}")
+    if config.open_end is not None:
+        shown = config.open_end
+        parts.append(f"open at {shown!r}" if isinstance(shown, str) else f"open at {shown}")
+    return ", ".join(parts) or None
+
+
+def _length_text(length: dt.timedelta) -> str:
+    """A positive length of time as a duration string, such as `"1s"` or `"1d12h"`."""
+    micros = length // dt.timedelta(microseconds=1)
+    parts = []
+    for unit, size in (
+        ("d", 86_400_000_000),
+        ("h", 3_600_000_000),
+        ("m", 60_000_000),
+        ("s", 1_000_000),
+        ("ms", 1000),
+        ("us", 1),
+    ):
+        count, micros = divmod(micros, size)
+        if count:
+            parts.append(f"{count}{unit}")
+    return "".join(parts)
+
+
 def _stages(order) -> list[str]:
     """`set_time()`'s `order=`, the stages' labels in order: a list or tuple, or a `pl.Enum`."""
     if isinstance(order, pl.Enum):
