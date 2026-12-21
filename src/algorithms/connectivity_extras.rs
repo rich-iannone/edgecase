@@ -1993,6 +1993,7 @@ pub fn reference_graph(
             id,
             label: node.label.clone(),
             attributes,
+            time: None,
         })?;
     }
     let mut pairs: Vec<(usize, usize)> = (0..ids.len())
@@ -2011,6 +2012,7 @@ pub fn reference_graph(
             target: ids[b],
             weight: None,
             attributes: None,
+            time: None,
         })?;
     }
     Ok(result)

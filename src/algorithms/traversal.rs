@@ -375,6 +375,7 @@ pub fn tree_graph(
             id,
             label: node.label.clone(),
             attributes: copy(&node.attributes)?,
+            time: node.time.clone(),
         })?;
     }
     let mut by_pair: FxHashMap<(u64, u64), &Edge> = FxHashMap::default();
@@ -393,6 +394,7 @@ pub fn tree_graph(
             target: c,
             weight,
             attributes,
+            time: orig.and_then(|e| e.time.clone()),
         })?;
     }
     Ok(result)

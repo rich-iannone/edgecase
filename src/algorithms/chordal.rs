@@ -699,6 +699,7 @@ pub fn with_extra_edges(py: Python, graph: &Graph, edges: Vec<(u64, u64)>) -> Py
             id,
             label: node.label.clone(),
             attributes,
+            time: node.time.clone(),
         })?;
     }
     let mut all: Vec<&Edge> = graph.get_edges_internal().iter().collect();
@@ -714,6 +715,7 @@ pub fn with_extra_edges(py: Python, graph: &Graph, edges: Vec<(u64, u64)>) -> Py
             target: e.target,
             weight: e.weight,
             attributes,
+            time: e.time.clone(),
         })?;
     }
     for (a, b) in edges {
@@ -724,6 +726,7 @@ pub fn with_extra_edges(py: Python, graph: &Graph, edges: Vec<(u64, u64)>) -> Py
             target: b,
             weight,
             attributes: None,
+            time: None,
         })?;
     }
     Ok(result)

@@ -52,6 +52,7 @@ pub fn configuration_model(
             id: 0,
             label: Some(format!("{}", i)),
             attributes: None,
+            time: None,
         };
         let id = result.add_node_rust(node)?;
         node_ids.push(id);
@@ -81,6 +82,7 @@ pub fn configuration_model(
                 target: *t,
                 weight: None,
                 attributes: None,
+                time: None,
             };
             let _ = result.add_edge_rust(edge);
         }
@@ -100,6 +102,7 @@ pub fn configuration_model(
                 target: pair[1],
                 weight: None,
                 attributes: None,
+                time: None,
             };
             let _ = result.add_edge_rust(edge);
         }
@@ -142,6 +145,7 @@ pub fn degree_preserving_rewire(
                 id: 0,
                 label,
                 attributes: None,
+                time: None,
             };
             result.add_node_rust(node)?;
         }
@@ -152,6 +156,7 @@ pub fn degree_preserving_rewire(
                 target: t,
                 weight: None,
                 attributes: None,
+                time: None,
             };
             let _ = result.add_edge_rust(edge);
         }
@@ -222,6 +227,7 @@ pub fn degree_preserving_rewire(
             id: node_id,
             label,
             attributes: None,
+            time: None,
         };
         result.add_node_rust(node)?;
     }
@@ -233,6 +239,7 @@ pub fn degree_preserving_rewire(
             target: t,
             weight: None,
             attributes: None,
+            time: None,
         };
         let _ = result.add_edge_rust(edge);
     }
@@ -282,6 +289,7 @@ pub fn expected_degree_graph(weights: Vec<f64>, seed: Option<Seed>) -> PyResult<
             id: 0,
             label: Some(format!("{}", i)),
             attributes: None,
+            time: None,
         };
         let id = result.add_node_rust(node)?;
         node_ids.push(id);
@@ -325,6 +333,7 @@ pub fn expected_degree_graph(weights: Vec<f64>, seed: Option<Seed>) -> PyResult<
             target: node_ids[j],
             weight: None,
             attributes: None,
+            time: None,
         };
         let _ = result.add_edge_rust(edge);
     }
@@ -385,6 +394,7 @@ pub fn generate_stochastic_block_model(
                 id: 0,
                 label: Some(format!("{}", node_idx)),
                 attributes: None,
+                time: None,
             };
             let id = result.add_node_rust(node)?;
             block_nodes.push(id);
@@ -436,6 +446,7 @@ pub fn generate_stochastic_block_model(
             target,
             weight: None,
             attributes: None,
+            time: None,
         };
         let _ = result.add_edge_rust(edge);
     }

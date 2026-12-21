@@ -323,6 +323,7 @@ mod tests {
                     id: i + 1,
                     label: Some((i + 1).to_string()),
                     attributes: None,
+                    time: None,
                 })
                 .unwrap();
         }
@@ -334,6 +335,7 @@ mod tests {
                     target: i + 1,
                     weight: None,
                     attributes: None,
+                    time: None,
                 })
                 .unwrap();
         }
@@ -349,6 +351,7 @@ mod tests {
                     id: i + 1,
                     label: Some((i + 1).to_string()),
                     attributes: None,
+                    time: None,
                 })
                 .unwrap();
         }
@@ -361,6 +364,7 @@ mod tests {
                     target: i,
                     weight: None,
                     attributes: None,
+                    time: None,
                 })
                 .unwrap();
         }
@@ -382,6 +386,7 @@ mod tests {
                 id: 1,
                 label: Some("1".to_string()),
                 attributes: None,
+                time: None,
             })
             .unwrap();
 
@@ -400,6 +405,7 @@ mod tests {
                 id: 1,
                 label: Some("1".to_string()),
                 attributes: None,
+                time: None,
             })
             .unwrap();
         graph
@@ -407,6 +413,7 @@ mod tests {
                 id: 2,
                 label: Some("2".to_string()),
                 attributes: None,
+                time: None,
             })
             .unwrap();
         graph
@@ -416,6 +423,7 @@ mod tests {
                 target: 2,
                 weight: None,
                 attributes: None,
+                time: None,
             })
             .unwrap();
 
@@ -468,6 +476,7 @@ mod tests {
                 id: 1,
                 label: Some("1".to_string()),
                 attributes: None,
+                time: None,
             })
             .unwrap();
 
@@ -526,6 +535,7 @@ mod tests {
                     id,
                     label: Some(id.to_string()),
                     attributes: None,
+                    time: None,
                 })
                 .unwrap();
         }
@@ -536,6 +546,7 @@ mod tests {
                 target: 5,
                 weight: None,
                 attributes: None,
+                time: None,
             })
             .unwrap();
 

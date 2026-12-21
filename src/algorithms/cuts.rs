@@ -259,6 +259,7 @@ pub fn weighted_tree_graph(
             id,
             label: node.label.clone(),
             attributes,
+            time: None,
         })?;
     }
     for (a, b, w) in edges {
@@ -268,6 +269,7 @@ pub fn weighted_tree_graph(
             target: b,
             weight: Some(w),
             attributes: None,
+            time: None,
         })?;
     }
     Ok(result)

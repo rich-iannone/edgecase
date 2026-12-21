@@ -167,6 +167,7 @@ impl Builder {
             id,
             label,
             attributes,
+            time: None,
         })?;
         Ok(())
     }
@@ -187,6 +188,7 @@ impl Builder {
             target: b,
             weight,
             attributes,
+            time: None,
         })?;
         Ok(())
     }
@@ -207,6 +209,7 @@ impl Builder {
             target: b,
             weight,
             attributes,
+            time: None,
         })?;
         Ok(())
     }
@@ -222,6 +225,7 @@ impl Builder {
             target: b,
             weight,
             attributes: None,
+            time: None,
         })?;
         Ok(())
     }
@@ -410,6 +414,7 @@ pub fn graph_power(py: Python, graph: &Graph, k: usize) -> PyResult<Graph> {
             id: g.ids[i],
             label: g.nodes[i].label.clone(),
             attributes: copy_attrs(py, &g.nodes[i].attributes)?,
+            time: None,
         })?;
     }
     for s in 0..n {
@@ -435,6 +440,7 @@ pub fn graph_power(py: Python, graph: &Graph, k: usize) -> PyResult<Graph> {
                     target: g.ids[t],
                     weight: None,
                     attributes: None,
+                    time: None,
                 })?;
             }
         }

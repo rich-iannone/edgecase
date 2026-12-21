@@ -720,6 +720,7 @@ mod tests {
                 id: i as u64 + 1,
                 label: None,
                 attributes: None,
+                time: None,
             };
             graph.add_node_rust(node).unwrap();
         }
@@ -730,6 +731,7 @@ mod tests {
                 target: (i + 2) as u64,
                 weight: None,
                 attributes: None,
+                time: None,
             };
             graph.add_edge_rust(edge).unwrap();
         }
@@ -743,6 +745,7 @@ mod tests {
                 id: i as u64 + 1,
                 label: None,
                 attributes: None,
+                time: None,
             };
             graph.add_node_rust(node).unwrap();
         }
@@ -754,6 +757,7 @@ mod tests {
                     target: j as u64 + 1,
                     weight: None,
                     attributes: None,
+                    time: None,
                 };
                 graph.add_edge_rust(edge).unwrap();
             }
@@ -768,6 +772,7 @@ mod tests {
                 id: i as u64 + 1,
                 label: None,
                 attributes: None,
+                time: None,
             };
             graph.add_node_rust(node).unwrap();
         }
@@ -778,6 +783,7 @@ mod tests {
                 target: ((i + 1) % n) as u64 + 1,
                 weight: None,
                 attributes: None,
+                time: None,
             };
             graph.add_edge_rust(edge).unwrap();
         }
@@ -798,6 +804,7 @@ mod tests {
             id: 1,
             label: None,
             attributes: None,
+            time: None,
         };
         graph.add_node_rust(node).unwrap();
         let result = wiener_index(&graph, None).unwrap();
@@ -843,6 +850,7 @@ mod tests {
                 id: 1,
                 label: None,
                 attributes: None,
+                time: None,
             })
             .unwrap();
         graph
@@ -850,6 +858,7 @@ mod tests {
                 id: 2,
                 label: None,
                 attributes: None,
+                time: None,
             })
             .unwrap();
         let result = wiener_index(&graph, None).unwrap();
@@ -870,6 +879,7 @@ mod tests {
             id: 1,
             label: None,
             attributes: None,
+            time: None,
         };
         graph.add_node_rust(node).unwrap();
         let result = estrada_index(&graph).unwrap();
@@ -886,6 +896,7 @@ mod tests {
                 id: 1,
                 label: None,
                 attributes: None,
+                time: None,
             })
             .unwrap();
         graph
@@ -893,6 +904,7 @@ mod tests {
                 id: 2,
                 label: None,
                 attributes: None,
+                time: None,
             })
             .unwrap();
         let result = estrada_index(&graph).unwrap();
@@ -909,6 +921,7 @@ mod tests {
                 id: 1,
                 label: None,
                 attributes: None,
+                time: None,
             })
             .unwrap();
         graph
@@ -916,6 +929,7 @@ mod tests {
                 id: 2,
                 label: None,
                 attributes: None,
+                time: None,
             })
             .unwrap();
         graph
@@ -925,6 +939,7 @@ mod tests {
                 target: 2,
                 weight: None,
                 attributes: None,
+                time: None,
             })
             .unwrap();
         let result = estrada_index(&graph).unwrap();
@@ -1052,6 +1067,7 @@ mod tests {
                 id: 1,
                 label: None,
                 attributes: None,
+                time: None,
             })
             .unwrap();
         let result = kirchhoff_index(&graph).unwrap();
@@ -1094,6 +1110,7 @@ mod tests {
                 id: 1,
                 label: None,
                 attributes: None,
+                time: None,
             })
             .unwrap();
         graph
@@ -1101,6 +1118,7 @@ mod tests {
                 id: 2,
                 label: None,
                 attributes: None,
+                time: None,
             })
             .unwrap();
         let result = kirchhoff_index(&graph).unwrap();

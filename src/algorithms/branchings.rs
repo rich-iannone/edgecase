@@ -1029,6 +1029,7 @@ pub fn spanning_subgraph(
             id,
             label: node.label.clone(),
             attributes,
+            time: node.time.clone(),
         })?;
     }
     for e in edges_or_raise(graph, &edge_ids) {
@@ -1044,6 +1045,7 @@ pub fn spanning_subgraph(
             target: e.target,
             weight: e.weight,
             attributes,
+            time: e.time.clone(),
         })?;
     }
     Ok(result)
@@ -1480,6 +1482,7 @@ pub fn join_trees(
         id: 1,
         label: label(1),
         attributes: None,
+        time: None,
     })?;
     let mut next = 2u64;
     let mut new_roots = Vec::with_capacity(trees.len());
@@ -1514,6 +1517,7 @@ pub fn join_trees(
                 id,
                 label: label(id),
                 attributes,
+                time: node.time.clone(),
             })?;
         }
         for e in tree.get_edges_internal() {
@@ -1523,6 +1527,7 @@ pub fn join_trees(
                 target: next + idx[&e.target] as u64,
                 weight: e.weight,
                 attributes: crate::graph::copy_attrs(py, &e.attributes),
+                time: e.time.clone(),
             })?;
         }
         next += ids.len() as u64;
@@ -1535,6 +1540,7 @@ pub fn join_trees(
             target,
             weight,
             attributes: None,
+            time: None,
         })?;
     }
     Ok(result)

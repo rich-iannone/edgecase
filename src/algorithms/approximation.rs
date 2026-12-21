@@ -936,6 +936,7 @@ pub fn metric_closure(py: Python, graph: &Graph, weighted: bool) -> PyResult<Gra
             id,
             label: node.label.clone(),
             attributes,
+            time: None,
         })?;
     }
     for s in 0..ids.len() {
@@ -957,6 +958,7 @@ pub fn metric_closure(py: Python, graph: &Graph, weighted: bool) -> PyResult<Gra
                 target: ids[t],
                 weight: Some(dist[t]),
                 attributes: None,
+                time: None,
             })?;
         }
     }

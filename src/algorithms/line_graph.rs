@@ -94,6 +94,7 @@ pub fn line_graph(graph: &Graph, create_using_directed: Option<bool>) -> PyResul
                 id: 0, // Will be auto-assigned
                 label: Some(label),
                 attributes: Some(attrs.into()),
+                time: None,
             };
 
             node_of.push(lg.add_node_rust(node)?);
@@ -239,11 +240,13 @@ mod tests {
             id: 0,
             label: Some("A".to_string()),
             attributes: None,
+            time: None,
         };
         let node2 = Node {
             id: 0,
             label: Some("B".to_string()),
             attributes: None,
+            time: None,
         };
         let n1_id = g.add_node_rust(node1).unwrap();
         let n2_id = g.add_node_rust(node2).unwrap();
@@ -255,6 +258,7 @@ mod tests {
             target: n2_id,
             weight: None,
             attributes: None,
+            time: None,
         };
         g.add_edge_rust(edge).unwrap();
 
@@ -277,6 +281,7 @@ mod tests {
                 id: 0,
                 label: Some("A".to_string()),
                 attributes: None,
+                time: None,
             })
             .unwrap();
         let n2 = g
@@ -284,6 +289,7 @@ mod tests {
                 id: 0,
                 label: Some("B".to_string()),
                 attributes: None,
+                time: None,
             })
             .unwrap();
         let n3 = g
@@ -291,6 +297,7 @@ mod tests {
                 id: 0,
                 label: Some("C".to_string()),
                 attributes: None,
+                time: None,
             })
             .unwrap();
 
@@ -300,6 +307,7 @@ mod tests {
             target: n2,
             weight: None,
             attributes: None,
+            time: None,
         })
         .unwrap(); // A-B
         g.add_edge_rust(Edge {
@@ -308,6 +316,7 @@ mod tests {
             target: n3,
             weight: None,
             attributes: None,
+            time: None,
         })
         .unwrap(); // B-C
 
@@ -332,6 +341,7 @@ mod tests {
                 id: 0,
                 label: Some("A".to_string()),
                 attributes: None,
+                time: None,
             })
             .unwrap();
         let n2 = g
@@ -339,6 +349,7 @@ mod tests {
                 id: 0,
                 label: Some("B".to_string()),
                 attributes: None,
+                time: None,
             })
             .unwrap();
         let n3 = g
@@ -346,6 +357,7 @@ mod tests {
                 id: 0,
                 label: Some("C".to_string()),
                 attributes: None,
+                time: None,
             })
             .unwrap();
 
@@ -355,6 +367,7 @@ mod tests {
             target: n2,
             weight: None,
             attributes: None,
+            time: None,
         })
         .unwrap(); // A-B
         g.add_edge_rust(Edge {
@@ -363,6 +376,7 @@ mod tests {
             target: n3,
             weight: None,
             attributes: None,
+            time: None,
         })
         .unwrap(); // B-C
         g.add_edge_rust(Edge {
@@ -371,6 +385,7 @@ mod tests {
             target: n1,
             weight: None,
             attributes: None,
+            time: None,
         })
         .unwrap(); // C-A
 
@@ -396,6 +411,7 @@ mod tests {
                 id: 0,
                 label: Some("center".to_string()),
                 attributes: None,
+                time: None,
             })
             .unwrap();
 
@@ -405,6 +421,7 @@ mod tests {
                     id: 0,
                     label: Some(format!("leaf{}", i)),
                     attributes: None,
+                    time: None,
                 })
                 .unwrap();
             g.add_edge_rust(Edge {
@@ -413,6 +430,7 @@ mod tests {
                 target: leaf,
                 weight: None,
                 attributes: None,
+                time: None,
             })
             .unwrap();
         }
@@ -439,6 +457,7 @@ mod tests {
                 id: 0,
                 label: Some("A".to_string()),
                 attributes: None,
+                time: None,
             })
             .unwrap();
         let n2 = g
@@ -446,6 +465,7 @@ mod tests {
                 id: 0,
                 label: Some("B".to_string()),
                 attributes: None,
+                time: None,
             })
             .unwrap();
         let n3 = g
@@ -453,6 +473,7 @@ mod tests {
                 id: 0,
                 label: Some("C".to_string()),
                 attributes: None,
+                time: None,
             })
             .unwrap();
 
@@ -462,6 +483,7 @@ mod tests {
             target: n2,
             weight: None,
             attributes: None,
+            time: None,
         })
         .unwrap(); // A->B
         g.add_edge_rust(Edge {
@@ -470,6 +492,7 @@ mod tests {
             target: n3,
             weight: None,
             attributes: None,
+            time: None,
         })
         .unwrap(); // B->C
 

@@ -817,6 +817,7 @@ mod tests {
             id,
             label: None,
             attributes: None,
+            time: None,
         }
     }
 
@@ -827,6 +828,7 @@ mod tests {
             target: tgt,
             weight: None,
             attributes: None,
+            time: None,
         }
     }
 

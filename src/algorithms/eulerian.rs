@@ -812,6 +812,7 @@ pub fn eulerize(py: Python, graph: &Graph, weighted: bool) -> PyResult<(Graph, V
             id,
             label: node.label.clone(),
             attributes: copy_attrs(&node.attributes)?,
+            time: node.time.clone(),
         })?;
     }
     let by_id: FxHashMap<u64, &Edge> = graph
@@ -833,6 +834,7 @@ pub fn eulerize(py: Python, graph: &Graph, weighted: bool) -> PyResult<(Graph, V
             target: e.target,
             weight: e.weight,
             attributes: Some(attrs),
+            time: e.time.clone(),
         })?;
     }
     let mut added_ids = Vec::with_capacity(duplicates.len());
@@ -849,6 +851,7 @@ pub fn eulerize(py: Python, graph: &Graph, weighted: bool) -> PyResult<(Graph, V
             target: e.target,
             weight: e.weight,
             attributes: Some(attrs),
+            time: e.time.clone(),
         })?;
         added_ids.push(new_id);
     }
