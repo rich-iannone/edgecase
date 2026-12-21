@@ -8103,7 +8103,7 @@ def _upsert_knowledge(
     def policy(key: str) -> Any:
         return defaults[key] if key in defaults and key not in named else base(key)
 
-    added_nodes, merged_nodes, _ = graph._plan_upsert_nodes(nodes, {}, policy)
+    added_nodes, merged_nodes, *_ = graph._plan_upsert_nodes(nodes, {}, policy)
     new_ends, added_edges, merged_edges, _ = graph._plan_upsert_edges(
         edges, {}, key, policy, True
     )
