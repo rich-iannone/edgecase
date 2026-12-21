@@ -465,3 +465,18 @@ class TestSetEdgeAttrsWeightsAfterIndexing:
         assert G_.all_pairs_shortest_path_length() == before
         with pytest.raises(KeyError, match="Edge with ID 999 does not exist"):
             G_._graph.set_edge_attr(999, "weight", 1.0)
+
+
+class TestSetEdgeAttrsBeyondDefaultLimit:
+    """Every edge is read and written, not only the first 1,000 (get_edge_ids()'s default)."""
+
+    def test_all_edges(self):
+        G_ = ec.Graph().add_path_graph(n=1500)
+        ids = G_.get_edge_ids(limit=None)
+        G_.set_edge_attrs("w", {e: e for e in ids})
+        G_.set_edge_attrs("color", "red")
+        assert G_.get_edge_attrs("w") == {e: e for e in ids}
+        assert G_.get_edge_attrs_by_id("w") == {e: e for e in ids}
+        assert len(G_.get_edge_attrs("color")) == 1499
+        G_.set_edge_attrs("n", list(range(1499)))
+        assert sorted(G_.get_edge_attrs("n").values()) == list(range(1499))
