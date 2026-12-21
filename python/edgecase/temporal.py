@@ -18,14 +18,12 @@ as with other time. An end equal to `open_end=` is stored as no end at all.
 from __future__ import annotations
 
 import datetime as dt
-import heapq
 import math
 import numbers
 import os
 import re
 import warnings
 import zoneinfo
-from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
 
@@ -426,149 +424,65 @@ def _view(times: _Times, lo, hi, closed: str, nodes: Optional[str]) -> "Graph":
 # --- Journeys --------------------------------------------------------------------------------
 
 
-def _hops(times: _Times) -> dict[int, list[tuple]]:
-    """Each node's outgoing hops, `(departure, arrival, edge ID, head)`, sorted."""
-    config = times.config
-    if config.span == "presence" and any(e is None or e != s for *_, s, e in times.edges):
-        raise NotImplementedError(
-            "journeys over presence spans aren't available yet (span='transit' treats each span "
-            "as a trip from its start to its end)"
-        )
-    directed = times.graph._graph.is_directed
-    # A transit span with an inclusive end (as over stages) arrives at the end given
-    last = times.end_step
-    out = defaultdict(list)
-    for eid, u, v, s, e in times.edges:
-        if e != s:
-            e -= last
-        out[u].append((s, e, eid, v))
-        if not directed and u != v:
-            out[v].append((s, e, eid, u))
-    for hops in out.values():
-        hops.sort(key=lambda h: (h[0], h[2]))
-    return out
+# Waits beyond this many keys (about 146,000 years in microseconds) are as good as no limit
+_FAR = 2**62
+_DAY_US = 86_400_000_000
 
 
-class _Journeys:
-    """The earliest-arrival search from one source, with the options `earliest_arrival()` takes."""
+def _wait_keys(times: _Times, value, least: bool):
+    """A wait of `_Times.wait()` in the keys the Rust graph compares: microseconds for datetimes
+    and durations, whole days for dates, stages, or numbers. Integer keys round a least wait
+    (`least`) up and a most wait down, so that a whole number of keys meets the wait."""
+    if value is None:
+        return None
+    if isinstance(value, dt.timedelta):
+        micros = value // dt.timedelta(microseconds=1)
+        if times.kind == "date":
+            micros = -(-micros // _DAY_US) if least else micros // _DAY_US
+        return min(micros, _FAR)
+    if times.has_float:
+        return float(value)
+    if not isinstance(value, numbers.Integral):
+        if math.isinf(value):
+            return _FAR if least else None
+        value = math.ceil(value) if least else math.floor(value)
+    return min(int(value), _FAR)
 
-    def __init__(self, times, source, start, deadline, strict, min_wait, max_wait):
-        self.times = times
-        self.source = source
-        self.start = times.bound(start, "start")
-        self.deadline = times.bound(deadline, "deadline")
-        if strict is None:
-            strict = times.kind != "ordinal" and (
-                times.config.span != "transit" or times.config.end is None
-            )
-        self.strict = bool(strict)
-        self.min_wait = times.wait(min_wait, "min_wait")
-        self.max_wait = times.wait(max_wait, "max_wait")
-        if (
-            self.min_wait is not None
-            and self.max_wait is not None
-            and self.max_wait < self.min_wait
-        ):
-            raise ValueError("max_wait= can't be less than min_wait=")
-        self.out = _hops(times)
-        self.hop_of = {}  # edge ID and tail -> the hop, for paths
-        if self.max_wait is None:
-            self._label_setting()
-        else:
-            self._states()
 
-    def _leaves(self, dep, arr, at) -> bool:
-        """Whether a hop departing at `dep` and arriving at `arr` can be taken from `at`.
+def _journey_options(times: _Times, start, deadline, strict, min_wait, max_wait) -> dict:
+    """The options of a journey search, checked, as the Rust graph takes them."""
+    start = times.bound(start, "start")
+    deadline = times.bound(deadline, "deadline")
+    if strict is None:
+        # Events need strictly increasing times, unlike spans and stages
+        strict = times.kind != "ordinal" and times.config.end is None
+    least = times.wait(min_wait, "min_wait")
+    most = times.wait(max_wait, "max_wait")
+    if least is not None and most is not None and most < least:
+        raise ValueError("max_wait= can't be less than min_wait=")
+    return {
+        "start": start,
+        "deadline": deadline,
+        "strict": bool(strict),
+        "min_wait": _wait_keys(times, least, True),
+        "max_wait": _wait_keys(times, most, False),
+    }
 
-        `at` is the arrival at the hop's tail, or `None` at the source, which departs freely
-        from `start=` on.
-        """
-        if self.deadline is not None and arr > self.deadline:
-            return False
-        if at is None:
-            return self.start is None or dep >= self.start
-        if dep < at or (self.strict and dep == at):
-            return False
-        wait = dep - at
-        if self.min_wait is not None and wait < self.min_wait:
-            return False
-        return self.max_wait is None or wait <= self.max_wait
 
-    def _label_setting(self) -> None:
-        # Dijkstra by (arrival, hops): with no limit on waiting, arriving earlier is never worse,
-        # so each node's earliest arrival is final when it's first taken off the heap, and the
-        # `via` edges form a tree of journeys
-        best = {self.source: (self.start, 0, None, None)}  # node -> (arrival, hops, via, tail)
-        heap = []
-
-        def relax(u, at, hops):
-            for dep, arr, eid, v in self.out.get(u, ()):
-                if v not in best and self._leaves(dep, arr, at):
-                    heapq.heappush(heap, (arr, hops + 1, eid, v, u))
-
-        relax(self.source, None, 0)
-        while heap:
-            arr, hops, eid, v, u = heapq.heappop(heap)
-            if v in best:
-                continue
-            best[v] = (arr, hops, eid, u)
-            relax(v, arr, hops)
-        self.rows = {n: (a, h, via) for n, (a, h, via, _) in best.items()}
-        self._best = best
-
-    def _states(self) -> None:
-        # With `max_wait`, a later arrival can catch an edge that an earlier one can't, so the
-        # search is over (node, arrival) states, again in (arrival, hops) order
-        states = {}  # (node, arrival) -> (hops, via, tail state)
-        heap = []
-
-        def relax(u, at, hops, state):
-            for dep, arr, eid, v in self.out.get(u, ()):
-                if (v, arr) not in states and self._leaves(dep, arr, at):
-                    heapq.heappush(heap, (arr, hops + 1, eid, v, state))
-
-        relax(self.source, None, 0, None)
-        rows = {self.source: (self.start, 0, None)}
-        first = {}
-        while heap:
-            arr, hops, eid, v, tail = heapq.heappop(heap)
-            if (v, arr) in states:
-                continue
-            states[(v, arr)] = (hops, eid, tail)
-            if v not in rows:
-                rows[v] = (arr, hops, eid)
-                first[v] = (v, arr)
-            relax(v, arr, hops, (v, arr))
-        self.rows = rows
-        self._states_found = states
-        self._first_state = first
-
-    def journey(self, target) -> list[tuple]:
-        """The hops `(edge, source, target, departure, arrival)` of the journey to `target`."""
-        if target == self.source or target not in self.rows:
-            return []
-        hops = []
-        if self.max_wait is None:
-            node = target
-            while node != self.source:
-                arr, _, eid, tail = self._best[node]
-                hops.append((eid, tail, node, self._departure(eid), arr))
-                node = tail
-        else:
-            state = self._first_state[target]
-            while state is not None:
-                node, arr = state
-                _, eid, tail = self._states_found[state]
-                tail_node = self.source if tail is None else tail[0]
-                hops.append((eid, tail_node, node, self._departure(eid), arr))
-                state = tail
-        hops.reverse()
-        return hops
-
-    def _departure(self, eid):
-        if not hasattr(self, "_starts"):
-            self._starts = {e: s for e, _, _, s, _ in self.times.edges}
-        return self._starts[eid]
+def _journey_frame(graph: "Graph", times: _Times, root, at, name: str, found) -> pl.DataFrame:
+    """The frame of `earliest_arrival()` or `latest_departure()`: the root, at `at`, then the
+    nodes the Rust graph found, with their times in the column `name`."""
+    ids, found_times, hops, via = found
+    ids = [root, *ids]
+    return pl.DataFrame(
+        [
+            pl.Series("id", ids, dtype=pl.Int64),
+            pl.Series("label", [graph.get_label_from_id(n) for n in ids], dtype=pl.Utf8),
+            times.series(name, [at, *times._decode(found_times)]),
+            pl.Series("hops", [0, *hops], dtype=pl.Int64),
+            pl.Series("via", [None, *via], dtype=pl.Int64),
+        ]
+    )
 
 
 # --- The accessor ----------------------------------------------------------------------------
@@ -1006,8 +920,9 @@ class TimeAccessor:
     `g.time` is a thin object that refers to the graph `g` and holds nothing else. Its methods
     read the times that `Graph.set_time()` configured: views of the graph in a window of time
     (`window()`, `until()` and `at()`), sequences of windows with a metric for each
-    (`windows()`), journeys that respect time (`earliest_arrival()` and `path()`), and the
-    edges without a time or outside their ends' lifetimes (`untimed()` and `violations()`).
+    (`windows()`), journeys that respect time (`earliest_arrival()`, `latest_departure()` and
+    `path()`), and the edges without a time or outside their ends' lifetimes (`untimed()` and
+    `violations()`).
     Printing it gives a summary of the configuration, the range of times and the counts.
 
     On a graph without time, the methods raise `ValueError: no time is set; call set_time()
@@ -1077,7 +992,7 @@ class TimeAccessor:
         else:
             zone = ""
         ordinal = times.kind == "ordinal"
-        strict = "strict" if config.span != "transit" and not ordinal else "non-strict"
+        strict = "strict" if config.end is None and not ordinal else "non-strict"
         lines = [
             "Time",
             f"  edges:  {what} (journeys {strict} by default)",
@@ -1227,6 +1142,8 @@ class TimeAccessor:
         """
         The graph in a window of time.
 
+        ![Window of time](../assets/graphs/window.light.svg){.lightbox fig-alt="Phone calls between A, B, C and D, each edge labeled with its day: A to B on Jan 2, B to C on Jan 1, B to D on Jan 3 and C to D on Jan 4. The view of Jan 2 and 3 keeps A to B and B to D (accent color); the calls on Jan 1 and Jan 4 are dropped (dashed), and so is C, which had no call on those days." width="100%"}
+
         An event is in the window when its time is, and a span when it overlaps the window.
         The view is a new graph with the edges in the window, and it keeps their IDs, labels
         and attributes and the time configuration, so views nest and results from different
@@ -1297,6 +1214,8 @@ class TimeAccessor:
         """
         The graph up to a time, including that time: `window(None, t, closed="both")`.
 
+        ![Up to a time](../assets/graphs/until.light.svg){.lightbox fig-alt="A path A, B, C, D whose edges are at times 1, 2 and 3. The view up to time 2, including it, keeps A to B and B to C (accent color); the edge at 3 and D are dropped (dashed)." width="100%"}
+
         Parameters
         ----------
         t
@@ -1325,6 +1244,8 @@ class TimeAccessor:
     def at(self, t, nodes: Optional[str] = None) -> "Graph":
         """
         The graph at one time: the events at `t` and the spans that contain it.
+
+        ![At one time](../assets/graphs/at.light.svg){.lightbox fig-alt="Three jobs as spans of years: Ann at Acme from 2015 to 2020, Bo at Acme from 2019 to 2023, and Cy at Bolt since 2021, still current. The view at 2020 keeps only Bo at Acme (accent color): Ann's job ended at the start of 2020 and Cy's hadn't begun, so they are dropped (dashed), with Bolt." width="100%"}
 
         A span `[s, e)` contains `t` when `s <= t < e`. This is `window(t, t, closed="both")`.
 
@@ -1453,16 +1374,22 @@ class TimeAccessor:
         strict: Optional[bool] = None,
         min_wait=None,
         max_wait=None,
+        respect_nodes: bool = True,
     ) -> pl.DataFrame:
         """
         The earliest time each node can be reached from a source, by journeys that respect time.
 
+        ![Earliest arrival](../assets/graphs/earliest-arrival.light.svg){.lightbox fig-alt="Phone calls between A, B, C and D, each edge labeled with its day: A to B on Jan 2, B to C on Jan 1, B to D on Jan 3 and C to D on Jan 4. From the source A (outlined), B is reached on Jan 2 by edge 1 and D on Jan 3 by edge 3 (accent color). C stays muted: B called C on Jan 1, before A called B. The table lists label, arrival, hops and via." width="100%"}
+
         A journey is a sequence of edges, each starting where the previous one ended, crossed in
-        time order. An event at `t` departs and arrives at `t`, and a transit span
-        (`span="transit"`) departs at its start and arrives at its end. Between consecutive
-        edges, the next departure must be after the last arrival (`strict=True`, the default for
-        events) or no earlier than it (`strict=False`, the default for transit spans and for
-        stages), and the wait between them at least `min_wait` and at most `max_wait`. On an
+        time order. An event at `t` departs and arrives at `t`, a transit span (`span="transit"`)
+        departs at its start and arrives at its end, and a presence span can be crossed at any
+        moment it's present (from its start up to its end, or on, if it's open), arriving as it
+        departs. Between consecutive edges, the next departure must be after the last arrival
+        (`strict=True`, the default for events) or no earlier than it (`strict=False`, the
+        default for spans and for stages), and the wait between them at least `min_wait` and at
+        most `max_wait`. A journey leaves and reaches nodes only while they exist, by their
+        declared lifetimes (`node_time=` in `set_time()`), unless `respect_nodes=False`. On an
         undirected graph, an edge can be crossed either way. Over stages, a transit span arrives
         at its last stage, and waits are counted in stages, so `max_wait=0` keeps the journey
         within one stage.
@@ -1477,16 +1404,20 @@ class TimeAccessor:
             The latest time a journey can arrive (by default, any time).
         strict
             Whether consecutive edges need strictly increasing times (by default, `True` for
-            events and `False` for transit spans and for stages).
+            events and `False` for spans and for stages).
         min_wait
             The least time to wait between one arrival and the next departure.
         max_wait
             The most time to wait between one arrival and the next departure.
+        respect_nodes
+            Whether journeys keep to the nodes' declared lifetimes: each edge departs while its
+            tail exists and arrives while its head does. Lifetimes that aren't declared (those
+            inferred from the edges) never stand in a journey's way.
 
         Returns
         -------
         pl.DataFrame
-            A row for each node that can be reached (the source included), in order of arrival:
+            A row for each node that can be reached (the source first), in order of arrival:
             `id`, `label`, `arrival` (the earliest possible; for the source, `start`), `hops`
             and `via` (the ID of the journey's last edge; null for the source). Nodes that can't
             be reached have no row. Without `max_wait=`, the `via` edges form a tree: following
@@ -1500,7 +1431,12 @@ class TimeAccessor:
         NodeNotFoundError
             If the source isn't in the graph.
         NotImplementedError
-            If the edges are presence spans, which journeys don't support yet.
+            With `max_wait=` over presence spans, which journeys don't support yet.
+
+        See Also
+        --------
+        latest_departure : The latest time each node can be left to reach a target.
+        path : One journey between two nodes.
 
         Examples
         --------
@@ -1525,23 +1461,111 @@ class TimeAccessor:
         ```{python}
         g.shortest_path_length("A", "C")
         ```
+
+        Presence spans can be crossed whenever they're present. Here, friendships from one
+        year to another (the end year not included), and how early news from A could reach each
+        person:
+
+        ```{python}
+        friends = pl.DataFrame({
+            "from": ["A", "B", "C", "A"],
+            "to": ["B", "C", "D", "D"],
+            "since": [2010, 2014, 2012, 2020],
+            "until": [2016, 2018, 2014, None],
+        })
+        f = ec.Graph(edges_df=friends).set_time("since", end="until")
+        f.time.earliest_arrival("A")
+        ```
+
+        C heard it in 2014, the year C's friendship with D ended, so D heard it from A, in 2020.
         """
         times = self._times()
         src = self._g._resolve_node_id(source)
-        search = _Journeys(times, src, start, deadline, strict, min_wait, max_wait)
-        rows = sorted(search.rows.items(), key=lambda kv: (kv[1][0] is not None, kv[1], kv[0]))
-        ids = [n for n, _ in rows]
-        labels = [self._g.get_label_from_id(n) for n in ids]
-        frame = pl.DataFrame(
-            [
-                pl.Series("id", ids, dtype=pl.Int64),
-                pl.Series("label", labels, dtype=pl.Utf8),
-                times.series("arrival", [r[0] for _, r in rows]),
-                pl.Series("hops", [r[1] for _, r in rows], dtype=pl.Int64),
-                pl.Series("via", [r[2] for _, r in rows], dtype=pl.Int64),
-            ]
-        )
-        return frame
+        options = _journey_options(times, start, deadline, strict, min_wait, max_wait)
+        found = self._g._graph._time_journeys(src, True, respect_nodes=respect_nodes, **options)
+        return _journey_frame(self._g, times, src, options["start"], "arrival", found)
+
+    def latest_departure(
+        self,
+        target,
+        deadline=None,
+        start=None,
+        strict: Optional[bool] = None,
+        min_wait=None,
+        max_wait=None,
+        respect_nodes: bool = True,
+    ) -> pl.DataFrame:
+        """
+        The latest time each node can be left to reach a target, by journeys that respect time.
+
+        ![Latest departure](../assets/graphs/latest-departure.light.svg){.lightbox fig-alt="Trains between stations U, V and W, each edge labeled with its departure and arrival in minutes: U to V 0 to 10, V to W 11 to 20 and 14 to 22, and U to W 5 to 30. To reach the target W (outlined) by 25, V can be left as late as 14 by edge 3 and U at 0 by edge 1 (accent color); the direct train from U arrives at 30, too late. The table lists label, departure, hops and via." width="100%"}
+
+        This is `earliest_arrival()` with time running backwards: journeys are defined as there,
+        and each node's departure is the latest at which a journey from it can leave and still
+        reach the target by `deadline=`. It answers questions such as the last moment a message
+        can be sent from each node to reach someone in time, or the last train from each
+        station that makes a connection.
+
+        Parameters
+        ----------
+        target
+            The node the journeys end at, as an ID or a label.
+        deadline
+            The latest time a journey can arrive at the target (by default, any time).
+        start
+            The earliest time a journey can leave (by default, any time).
+        strict, min_wait, max_wait, respect_nodes
+            As for `earliest_arrival()`.
+
+        Returns
+        -------
+        pl.DataFrame
+            A row for each node that can reach the target (the target first), latest departure
+            first: `id`, `label`, `departure` (the latest possible; for the target, `deadline`),
+            `hops` and `via` (the ID of the journey's first edge; null for the target). A
+            departure is null when there's no latest one (a presence span that's still open,
+            with no deadline). Nodes that can't reach the target have no row. Without
+            `max_wait=`, the `via` edges form a tree: following them on from a node gives a
+            journey that leaves as late as possible, and `hops` is its length.
+
+        Raises
+        ------
+        NodeNotFoundError
+            If the target isn't in the graph.
+        NotImplementedError
+            With `max_wait=` over presence spans, which journeys don't support yet.
+
+        See Also
+        --------
+        earliest_arrival : The earliest time each node can be reached from a source.
+        path : One journey between two nodes; `objective="latest"` gives the latest departure.
+
+        Examples
+        --------
+        Trains as transit spans, in minutes after 8:00, and the latest each station can be left
+        to reach W by 8:25:
+
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        trains = pl.DataFrame({
+            "from": ["U", "V", "V", "U"],
+            "to": ["V", "W", "W", "W"],
+            "dep": [0, 11, 14, 5],
+            "arr": [10, 20, 22, 30],
+        })
+        g = ec.Graph(edges_df=trains, directed=True).set_time("dep", end="arr", span="transit")
+        g.time.latest_departure("W", deadline=25)
+        ```
+
+        The train from U at 5 arrives at 30, too late, so U has to leave at 0 and change at V.
+        """
+        times = self._times()
+        dst = self._g._resolve_node_id(target)
+        options = _journey_options(times, start, deadline, strict, min_wait, max_wait)
+        found = self._g._graph._time_journeys(dst, False, respect_nodes=respect_nodes, **options)
+        return _journey_frame(self._g, times, dst, options["deadline"], "departure", found)
 
     def path(
         self,
@@ -1553,14 +1577,24 @@ class TimeAccessor:
         strict: Optional[bool] = None,
         min_wait=None,
         max_wait=None,
+        respect_nodes: bool = True,
     ) -> pl.DataFrame:
         """
         One journey between two nodes that respects time.
 
-        Journeys are defined as for `earliest_arrival()`. With `objective="earliest"`, the
-        journey arrives as early as possible; among those, it takes the fewest edges that
-        `earliest_arrival()` reports, and remaining ties are broken by edge ID, so the result is
-        reproducible.
+        ![One journey](../assets/graphs/path.light.svg){.lightbox fig-alt="Trains between stations U, V and W, each edge labeled with its departure and arrival in minutes: U to V 0 to 10, V to W 11 to 20 and 14 to 22, and U to W 5 to 30. Three journeys from U (outlined) to W (outlined): the earliest with at least 3 minutes to change takes edges 1 and 3 (accent color), the latest takes edge 4 (teal), and the fastest takes edges 1 and 2 (violet). The table lists each with its edges, departure and arrival." width="100%"}
+
+        Journeys are defined as for `earliest_arrival()`. The objective picks the journey:
+
+        - `"earliest"`: it arrives as early as possible, and among those, takes the fewest
+          edges that `earliest_arrival()` reports;
+        - `"latest"`: it leaves the source as late as possible and still arrives by
+          `deadline=`, as `latest_departure()` reports;
+        - `"fastest"`: it takes the least time from its departure to its arrival, and among
+          those, arrives earliest;
+        - `"fewest_hops"`: it crosses the fewest edges, and among those, arrives earliest.
+
+        Remaining ties are broken by edge ID, so the result is reproducible.
 
         Parameters
         ----------
@@ -1569,10 +1603,9 @@ class TimeAccessor:
         target
             The node it ends at.
         objective
-            What the journey optimizes. Only `"earliest"` (the earliest arrival) is available so
-            far; `"latest"`, `"fastest"` and `"fewest_hops"` are planned. Stages have no
-            durations, so `"fastest"` raises over them.
-        start, deadline, strict, min_wait, max_wait
+            What the journey optimizes: `"earliest"`, `"latest"`, `"fastest"` or
+            `"fewest_hops"`. Stages have no durations, so `"fastest"` raises over them.
+        start, deadline, strict, min_wait, max_wait, respect_nodes
             As for `earliest_arrival()`.
 
         Returns
@@ -1581,6 +1614,16 @@ class TimeAccessor:
             A row for each edge of the journey, in order: `edge` (its ID), `source` and `target`
             (the IDs of the nodes it's crossed from and to), `departure` and `arrival`. With no
             journey (or with the source as the target), the frame has no rows.
+
+        Raises
+        ------
+        NodeNotFoundError
+            If the source or the target isn't in the graph.
+        ValueError
+            If `objective="fastest"` over stages.
+        NotImplementedError
+            With `max_wait=`, or `objective="fastest"`, over presence spans, which journeys don't
+            support yet.
 
         Examples
         --------
@@ -1602,6 +1645,18 @@ class TimeAccessor:
         ```
 
         The train at 11 leaves only a minute to change, so the journey takes the one at 14.
+        Leaving as late as possible, the direct train at 5 makes it, and it's also the journey
+        with the fewest edges:
+
+        ```{python}
+        g.time.path("U", "W", objective="latest")
+        ```
+
+        The quickest journey changes at V, taking 20 minutes rather than the direct train's 25:
+
+        ```{python}
+        g.time.path("U", "W", objective="fastest")
+        ```
         """
         if objective not in _OBJECTIVES:
             raise ValueError(
@@ -1610,19 +1665,19 @@ class TimeAccessor:
         times = self._times()
         if objective == "fastest" and times.kind == "ordinal":
             raise ValueError(f"objective='fastest' needs durations: {_NO_DURATIONS}")
-        if objective != "earliest":
-            raise NotImplementedError(f"objective={objective!r} isn't available yet")
         src = self._g._resolve_node_id(source)
         dst = self._g._resolve_node_id(target)
-        search = _Journeys(times, src, start, deadline, strict, min_wait, max_wait)
-        hops = search.journey(dst)
+        options = _journey_options(times, start, deadline, strict, min_wait, max_wait)
+        edges, tails, heads, departures, arrivals = self._g._graph._time_journey(
+            src, dst, objective, respect_nodes=respect_nodes, **options
+        )
         return pl.DataFrame(
             [
-                pl.Series("edge", [h[0] for h in hops], dtype=pl.Int64),
-                pl.Series("source", [h[1] for h in hops], dtype=pl.Int64),
-                pl.Series("target", [h[2] for h in hops], dtype=pl.Int64),
-                times.series("departure", [h[3] for h in hops]),
-                times.series("arrival", [h[4] for h in hops]),
+                pl.Series("edge", edges, dtype=pl.Int64),
+                pl.Series("source", tails, dtype=pl.Int64),
+                pl.Series("target", heads, dtype=pl.Int64),
+                times.series("departure", times._decode(departures)),
+                times.series("arrival", times._decode(arrivals)),
             ]
         )
 
