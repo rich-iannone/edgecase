@@ -6,6 +6,10 @@ on:
       - main
   pull_request:
   workflow_dispatch:
+  # The changelog page is built from the published releases
+  release:
+    types:
+      - published
 
 # A newer push to the same PR supersedes its docs build; builds on main always finish
 concurrency:
@@ -13,9 +17,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A release's run has the tag as its ref, which the github-pages environment won't deploy
+  # from, so it starts a build of main instead
+  rebuild-on-release:
+    name: "Rebuild Docs for the Release"
+    runs-on: ubuntu-latest
+    if: github.event_name == 'release'
+    permissions:
+      actions: write
+    steps:
+      - name: Build and publish main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run docs.yml --repo "$GITHUB_REPOSITORY" --ref main
+
   build-docs:
     name: "Build Docs"
     runs-on: ubuntu-latest
+    if: github.event_name != 'release'
     env:
       CARGO_TERM_COLOR: always
       # The docs only need a working extension module, not the published wheels' fat LTO
@@ -71,6 +90,10 @@ jobs:
         timeout-minutes: 30
         env:
           GREAT_DOCS_QUARTO: q2
+          # The changelog page is built from the GitHub Releases, and the navbar shows the
+          # star count. Unauthenticated, the runner's shared IP is rate-limited, and the build
+          # silently drops the page and its navbar link
+          GITHUB_TOKEN: ${{ github.token }}
         run: great-docs build
 
       - name: Save docs artifact
