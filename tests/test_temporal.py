@@ -1534,66 +1534,16 @@ class TestJourneys:
             g.time.earliest_arrival("Z")
         with pytest.raises(ValueError, match="objective= must be one of"):
             g.time.path("A", "D", objective="soonest")
-        with pytest.raises(NotImplementedError, match="isn't available yet"):
-            g.time.path("A", "D", objective="fastest")
         assert g.time.path("A", "A").height == 0
         assert g.time.path("A", "A").schema["departure"] == pl.Date
         spans = graph(["A"], ["B"], s=[1], e=[3]).set_time("s", end="e")
         with pytest.raises(NotImplementedError, match="presence spans"):
-            spans.time.earliest_arrival("A")
-        # zero-length spans are events, which journeys can use
-        events = graph(["A"], ["B"], s=[1], e=[1]).set_time("s", end="e")
-        assert events.time.earliest_arrival("A").height == 2
+            spans.time.earliest_arrival("A", max_wait=1)
+        assert spans.time.earliest_arrival("A").height == 2
 
 
-# --- The brute-force oracle -------------------------------------------------------------------
-
-
-def all_hops(rows, directed):
-    """(edge, tail, head, departure, arrival) for each way each edge can be crossed."""
-    hops = []
-    for eid, u, v, s, e in rows:
-        hops.append((eid, u, v, s, e))
-        if not directed and u != v:
-            hops.append((eid, v, u, s, e))
-    return hops
-
-
-def can_leave(dep, arr, at, start, deadline, strict, min_wait, max_wait):
-    if deadline is not None and arr > deadline:
-        return False
-    if at is None:  # the source
-        return start is None or dep >= start
-    if dep < at or (strict and dep == at):
-        return False
-    wait = dep - at
-    return (min_wait is None or wait >= min_wait) and (max_wait is None or wait <= max_wait)
-
-
-def brute_force(rows, directed, source, start, deadline, strict, min_wait, max_wait):
-    """Each node's (arrival, hops, last edge), minimized in that order over every journey.
-
-    Journeys that cross an edge twice the same way are left out: they repeat a (node, arrival)
-    state, and cutting out the loop between them gives a journey that's no worse.
-    """
-    hops = all_hops(rows, directed)
-    best = {}
-
-    def extend(node, at, used, n):
-        for hop in hops:
-            eid, u, v, dep, arr = hop
-            if u != node or hop in used:
-                continue
-            if not can_leave(dep, arr, at, start, deadline, strict, min_wait, max_wait):
-                continue
-            key = (arr, n + 1, eid)
-            if v not in best or key < best[v]:
-                best[v] = key
-            extend(v, arr, used | {hop}, n + 1)
-
-    extend(source, None, frozenset(), 0)
-    best.pop(source, None)
-    return best
+# --- Property tests ---------------------------------------------------------------------------
+# (journeys are checked against a brute-force oracle in test_journeys.py)
 
 
 @st.composite
@@ -1630,93 +1580,7 @@ def build(frm, to, starts, lengths, directed):
         g.set_time("t")
     else:
         g.set_time("t", end="end", span="transit")
-    df = g.get_edge_df()
-    ends = df["end"] if lengths is not None else df["t"]
-    rows = list(zip(df["id"], df["source"], df["target"], df["t"], ends))
-    return g, rows
-
-
-def check_journey(path, rows, source, target, opts, strict):
-    """The path is a journey from source to target that respects time and the options."""
-    by_id = {r[0]: r for r in rows}
-    at, node = None, source
-    for edge, tail, head, dep, arr in path.rows():
-        eid, u, v, s, e = by_id[edge]
-        if opts["directed"]:
-            assert (tail, head) == (u, v)
-        else:
-            assert {tail, head} == {u, v}
-        assert (dep, arr) == (s, e)
-        assert tail == node
-        assert can_leave(
-            dep,
-            arr,
-            at,
-            opts["start"],
-            opts["deadline"],
-            strict,
-            opts["min_wait"],
-            opts["max_wait"],
-        )
-        at, node = arr, head
-    assert node == target
-
-
-@settings(max_examples=400, deadline=None)
-@given(temporal_cases())
-def test_earliest_arrival_matches_brute_force(case):
-    frm, to, starts, lengths, opts = case
-    g, rows = build(frm, to, starts, lengths, opts["directed"])
-    source = g.get_id_from_label(opts["source"])
-    strict = opts["strict"] if opts["strict"] is not None else lengths is None
-    kwargs = {k: opts[k] for k in ("start", "deadline", "strict", "min_wait", "max_wait")}
-    frame = g.time.earliest_arrival(opts["source"], **kwargs)
-    got = {r["id"]: (r["arrival"], r["hops"], r["via"]) for r in frame.iter_rows(named=True)}
-    assert got.pop(source) == (opts["start"], 0, None)
-    expected = brute_force(
-        rows,
-        opts["directed"],
-        source,
-        opts["start"],
-        opts["deadline"],
-        strict,
-        opts["min_wait"],
-        opts["max_wait"],
-    )
-    assert {v: a for v, (a, _, _) in got.items()} == {v: a for v, (a, _, _) in expected.items()}
-
-    if opts["max_wait"] is not None:
-        # the fewest hops among the earliest journeys, then the smallest last edge
-        assert got == expected
-    else:
-        # the via edges form a tree: each node's hops and via follow from its tail's
-        arrival = {v: a for v, (a, _, _) in got.items()}
-        hops = {v: h for v, (_, h, _) in got.items()}
-        arrival[source], hops[source] = None, 0
-        for v, (a, h, via) in got.items():
-            candidates = []
-            for eid, u, w, dep, arr in all_hops(rows, opts["directed"]):
-                if w != v or u == v or u not in arrival or arr != a:
-                    continue
-                if can_leave(
-                    dep,
-                    arr,
-                    arrival[u],
-                    opts["start"],
-                    opts["deadline"],
-                    strict,
-                    opts["min_wait"],
-                    None,
-                ):
-                    candidates.append((hops[u] + 1, eid))
-            assert (h, via) == min(candidates)
-
-    for v, (a, h, via) in got.items():
-        path = g.time.path(opts["source"], v, **kwargs)
-        assert path.height == h
-        assert path["arrival"].to_list()[-1] == a
-        assert path["edge"].to_list()[-1] == via
-        check_journey(path, rows, source, v, opts, strict)
+    return g
 
 
 @settings(max_examples=150, deadline=None)
@@ -1836,7 +1700,7 @@ def test_journeys_over_stages_match_integer_time(case):
         ordinal.set_time("t", order=stages)
     else:
         ordinal.set_time("t", end="end", span="transit", order=stages)
-    integer, _ = build(frm, to, starts, lengths, opts["directed"])
+    integer = build(frm, to, starts, lengths, opts["directed"])
     strict = bool(opts["strict"])  # stages are non-strict by default
     kwargs = {"strict": strict, "min_wait": opts["min_wait"], "max_wait": opts["max_wait"]}
     for name in ("start", "deadline"):
