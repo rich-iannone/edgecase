@@ -1622,6 +1622,14 @@ The design system lives in `scripts/doc_graphics/core.py`.
 ![Traverse to inbound edges](../assets/graphs/trav-in-edge.light.svg){.lightbox fig-alt="Left: in a seven-node directed graph, node C is selected (accent). Right: after trav_in_edge() the node selection is gone and the two edges pointing into C, A to C and E to C, are selected instead (accent)." width="100%"}
 ```
 
+### `trav_in_node()` — Traverse to the nodes edges leave
+
+<img src="trav-in-node.light.svg" alt="Left: in a seven-node directed graph, two edges are selected (accent), A to C and C to D. Right: after trav_in_node() the edge selection is gone and the nodes those edges leave, A and C, are selected instead (accent)." width="570">
+
+```markdown
+![Traverse to the nodes edges leave](../assets/graphs/trav-in-node.light.svg){.lightbox fig-alt="Left: in a seven-node directed graph, two edges are selected (accent), A to C and C to D. Right: after trav_in_node() the edge selection is gone and the nodes those edges leave, A and C, are selected instead (accent)." width="100%"}
+```
+
 ### `trav_in_until()` — Inward traversal until a condition
 
 <img src="trav-in-until.light.svg" alt="Left: node C is selected in a seven-node directed graph whose nodes carry values; the condition is value at least 5. Right: walking backward against the arrows from C, the walk stops at A (value 6) on one branch and at F (value 7), via E, on the other, so A and F become the selection." width="570">
@@ -1644,6 +1652,14 @@ The design system lives in `scripts/doc_graphics/core.py`.
 
 ```markdown
 ![Traverse to outbound edges](../assets/graphs/trav-out-edge.light.svg){.lightbox fig-alt="Left: in a seven-node directed graph, node C is selected (accent). Right: after trav_out_edge() the node selection is gone and the two edges leaving C, C to B and C to D, are selected instead (accent)." width="100%"}
+```
+
+### `trav_out_node()` — Traverse to the nodes edges point to
+
+<img src="trav-out-node.light.svg" alt="Left: in a seven-node directed graph, two edges are selected (accent), A to C and C to D. Right: after trav_out_node() the edge selection is gone and the nodes those edges point to, C and D, are selected instead (accent)." width="570">
+
+```markdown
+![Traverse to the nodes edges point to](../assets/graphs/trav-out-node.light.svg){.lightbox fig-alt="Left: in a seven-node directed graph, two edges are selected (accent), A to C and C to D. Right: after trav_out_node() the edge selection is gone and the nodes those edges point to, C and D, are selected instead (accent)." width="100%"}
 ```
 
 ### `trav_out_until()` — Outward traversal until a condition
