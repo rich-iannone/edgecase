@@ -413,6 +413,21 @@ def _map_list_column(name: str, values: list) -> pl.Series:
     return pl.Series(name, rows, dtype=pl.List(items.dtype))
 
 
+def _stage_columns(graph: "Graph", frame: pl.DataFrame, which: tuple) -> pl.DataFrame:
+    """`frame` with the columns of the time attributes `which` names (`"start"`, ...) as `Enum`s
+    of the stages, if the graph's time is ordinal."""
+    config = graph._graph._time_config()
+    if config is None or config["order"] is None:
+        return frame
+    dtype = pl.Enum(config["order"])
+    names = [config[key] for key in which]
+    return frame.with_columns(
+        pl.col(name).cast(dtype)
+        for name in names
+        if name is not None and frame.schema.get(name) in (pl.String, pl.Null)
+    )
+
+
 def _attr_column(name: str, values: list) -> pl.Series:
     """
     A DataFrame column for one node or edge attribute, whose values may differ in type.
@@ -1804,11 +1819,15 @@ class Graph:
 
     def set_time(
         self,
-        start: Optional[str],
+        start: Optional[str] = None,
         end: Optional[str] = None,
         span: str = "presence",
         node_time: Optional[str] = None,
         node_end: Optional[str] = None,
+        node_start_default: str = "unknown",
+        edge_time_from: Optional[str] = None,
+        violations: str = "allow",
+        order: Optional[Union[Sequence[str], "pl.Enum"]] = None,
     ) -> "Graph":
         """
         Say which attributes hold the graph's time, making it a temporal graph.
@@ -1824,11 +1843,24 @@ class Graph:
         but all of one kind. Once they're set, the methods of `Graph.time` read them: views of
         a window of time, metrics over a sequence of windows, and journeys that respect time.
 
+        With `order=`, the times are stages in a sequence (ordinal time), given by their labels:
+        the stages of development of an organism, say, or the rounds of an experiment, which
+        have an order but no durations. A span's end is then its last stage, so an edge from
+        `"larva"` to `"pupa"` is present at both.
+
+        Nodes can have lifetimes too, from `node_time=` and `node_end=`. An edge outside the
+        lifetime of one of its ends, such as a citation of a paper not yet published, is a
+        violation: `g.time.violations()` lists them, and with `violations="raise"` they're
+        errors. Where an edge's time is its ends' (a citation dates from the citing paper),
+        `edge_time_from=` dates each edge by the start of one of its ends.
+
         Parameters
         ----------
         start
-            The attribute that holds each edge's time (or its span's start). `None` removes the
-            time configuration, leaving a static graph.
+            The attribute that holds each edge's time (or its span's start). With
+            `edge_time_from=`, the attribute the graph gives each edge's time, which defaults to
+            `node_time=`. `None` (with no other arguments) removes the time configuration,
+            leaving a static graph.
         end
             The attribute that holds each span's end. Without it, every edge is an event.
         span
@@ -1838,9 +1870,28 @@ class Graph:
             such as a flight. Windows treat both the same.
         node_time
             The attribute that holds each node's start, its lifetime's beginning. A node without
-            one starts at its first edge's start.
+            one starts at its first edge's start, or as `node_start_default=` says.
         node_end
             The attribute that holds each node's end. A node without one still exists.
+        node_start_default
+            The start of a node without a `node_time=` attribute: `"unknown"` (the default), its
+            first edge's start, or `"beginning"`, which has it exist from the beginning of time.
+            Neither can be violated.
+        edge_time_from
+            Date each edge by its ends' starts, as an event: `"source"` dates it by its source's
+            `node_time=` attribute (a citation by the citing paper's year), `"target"` by its
+            target's, and `"later"` by the later of the two (a friendship by when the second
+            friend joined). The graph writes the time to the `start=` attribute, and keeps it up
+            to date as the nodes' starts change. An edge whose dating end has no start is
+            untimed.
+        violations
+            `"allow"` (the default) or `"raise"`: whether an edge outside the lifetime of one of
+            its ends is an error, now and on every later write (a new edge or node, or a change
+            to a time attribute), which then leaves the graph as it was.
+        order
+            The stages, for ordinal time: their labels in order, as a list or tuple, or a
+            `pl.Enum` (whose categories are the stages, as for an `Enum` column). Every time is
+            then one of the labels.
 
         Returns
         -------
@@ -1851,14 +1902,18 @@ class Graph:
         ------
         ValueError
             If no edge has the `start=` attribute, if the times mix kinds (dates and datetimes,
-            say, or naive and time-zone-aware datetimes), or if a span ends before it starts.
+            say, or naive and time-zone-aware datetimes), if a span ends before it starts, if
+            a time isn't one of the stages of `order=`, if an edge's `start=` attribute isn't
+            the time `edge_time_from=` dates it with, or with `violations="raise"`, if an edge is
+            outside the lifetime of one of its ends.
         TypeError
-            If a time isn't a datetime, date, duration or number.
+            If a time isn't a datetime, date, duration or number (or with `order=`, a label).
 
         Warns
         -----
         UserWarning
-            If some edges have no time, or if no edge has the `end=` attribute.
+            If some edges have no time, if no edge has the `end=` attribute, or if some edges
+            are outside the lifetimes of their ends (and `violations="allow"`).
 
         Notes
         -----
@@ -1874,6 +1929,19 @@ class Graph:
         `add_edge()` and the like, are read as they're made, and checked: a value that isn't a
         time of the graph's kind raises, leaving the graph as it was. A float written to a graph
         of integer times makes all its times floats.
+
+        Over stages, `Graph.time` counts stages where other time has lengths: `windows(every=1)`
+        gives a window per stage, and `max_wait=1` allows a journey to wait until the next stage.
+        Windows include both their stages by default, journeys can take several edges in one
+        stage (they're non-strict), and what needs a length of time, such as a duration string
+        or `objective="fastest"`, raises. `get_edge_df()` and `get_node_df()` give the time
+        columns as `Enum`s of the stages.
+
+        Under `edge_time_from=`, the `start=` attribute is the graph's to write: a write to it
+        raises unless it's the value it has, and `get_edge_df()`, the file writers and the
+        other readers of attributes see it as any other. Graphs that other methods return keep
+        the configuration but date their edges as they're built, without raising on
+        violations. `set_time(None)` leaves the dated attributes as plain attributes.
 
         Examples
         --------
@@ -1899,10 +1967,66 @@ class Graph:
         ```{python}
         g.time.until("2024-01-03").get_edge_df(labels=True)
         ```
+
+        ### Stages of development
+
+        Protein interactions seen through the stages of a fly's development, each from its first
+        stage to its last:
+
+        ```{python}
+        interactions = pl.DataFrame({
+            "from": ["P1", "P1", "P2", "P3"],
+            "to": ["P2", "P3", "P3", "P4"],
+            "first": ["embryo", "larva", "larva", "pupa"],
+            "last": ["larva", "adult", "pupa", "adult"],
+        })
+        stages = ["embryo", "larva", "pupa", "adult"]
+        g = ec.Graph(edges_df=interactions).set_time("first", end="last", order=stages)
+        g.time.windows(every=1).metrics("count_edges", "density")
+        ```
+
+        The window from larva to pupa holds every interaction seen at either stage:
+
+        ```{python}
+        g.time.window("larva", "pupa").get_edge_df(labels=True)
+        ```
+
+        ### Citations dated by the citing paper
+
+        Each paper has the year it was published, and a citation dates from the citing paper:
+
+        ```{python}
+        papers = pl.DataFrame({"id": ["P1", "P2", "P3", "P4"], "year": [2001, 2003, 2003, 2006]})
+        citations = pl.DataFrame({"from": ["P2", "P3", "P3", "P4"], "to": ["P1", "P1", "P2", "P3"]})
+        g = ec.Graph(nodes_df=papers, edges_df=citations, directed=True)
+        g.set_time(node_time="year", edge_time_from="source", violations="raise")
+        g.get_edge_df(labels=True)
+        ```
+
+        Since a paper can't cite one published later, a citation from P1 to P4 raises, and the
+        graph is left as it was:
+
+        ```{python}
+        try:
+            g.add_edge("P1", "P4")
+        except ValueError as err:
+            print(err)
+        ```
         """
         from edgecase.temporal import set_time
 
-        return set_time(self, start, end=end, span=span, node_time=node_time, node_end=node_end)
+        return set_time(
+            self,
+            start,
+            end=end,
+            span=span,
+            node_time=node_time,
+            node_end=node_end,
+            node_start_default=node_start_default,
+            edge_time_from=edge_time_from,
+            violations=violations,
+            order=order,
+        )
 
     @property
     def time(self) -> "TimeAccessor":  # noqa: F821
@@ -41786,7 +41910,7 @@ class Graph:
         columns += [_attr_column(key, [a.get(key) for a in attrs]) for key in sorted(keys)]
         columns.append(pl.Series("degree", [self.get_degree(nid) for nid in node_ids]))
 
-        return pl.DataFrame(columns).sort("id")
+        return _stage_columns(self, pl.DataFrame(columns), ("node_time", "node_end")).sort("id")
 
     def get_node_df_ws(self) -> "pl.DataFrame":
         """
@@ -42033,7 +42157,7 @@ class Graph:
             else:
                 columns.append(_attr_column(key, [a.get(key) for a in attrs]))
 
-        return pl.DataFrame(columns).sort("id")
+        return _stage_columns(self, pl.DataFrame(columns), ("start", "end")).sort("id")
 
     def get_edge_df_ws(self) -> "pl.DataFrame":
         """
@@ -64094,9 +64218,18 @@ class Graph:
 
         selected = self.get_selected_edge_ids()
 
-        for edge_id in selected:
-            # Use Rust method to reverse edge direction
-            self._graph.reverse_edge_direction(edge_id)
+        reversed_ids = []
+        try:
+            for edge_id in selected:
+                # Use Rust method to reverse edge direction
+                self._graph.reverse_edge_direction(edge_id)
+                reversed_ids.append(edge_id)
+        except ValueError:
+            # An edge dated by its ends (set_time(edge_time_from=)) can't be reversed into a
+            # violation that raises; the edges before it are put back
+            for edge_id in reversed(reversed_ids):
+                self._graph.reverse_edge_direction(edge_id)
+            raise
 
         if self._recording_depth == 0 and selected:
             code = f"G.rev_edge_dir_ws()  # {len(selected)} edge(s)"
