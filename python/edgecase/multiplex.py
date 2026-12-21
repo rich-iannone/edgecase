@@ -1,5 +1,6 @@
 from typing import Any, Optional, Union
 
+from edgecase._arguments import check_arguments
 from edgecase.graph import Graph
 
 
@@ -645,3 +646,6 @@ class MultiplexGraph:
             return communities
         self._store(attr_name or "multiplex_cmty", communities)
         return self
+
+
+check_arguments(MultiplexGraph)
