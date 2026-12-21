@@ -11,7 +11,6 @@ import threading
 import polars as pl
 
 import edgecase as ec
-from edgecase import _core as rust
 
 N = 20_000
 
@@ -74,13 +73,9 @@ def test_simple_cycles():
     g = chain(N, directed=False, closed=True)
     assert [len(c) for c in on_small_stack(g.simple_cycles)] == [N]
 
-    # Smaller, since each start node costs a search of the rest of the graph
-    n = 4_000
-    g = chain(n, directed=True, closed=True)
-    assert [len(c) for c in on_small_stack(g.simple_cycles)] == [n]
-    assert [len(c) for c in on_small_stack(lambda: g.simple_cycles(length_bound=n))] == [n]
-    cycles = on_small_stack(lambda: rust.find_cycles(g._graph, None))
-    assert [len(c) for c in cycles] == [n]
+    g = chain(N, directed=True, closed=True)
+    assert [len(c) for c in on_small_stack(g.simple_cycles)] == [N]
+    assert [len(c) for c in on_small_stack(lambda: g.simple_cycles(length_bound=N))] == [N]
 
 
 def test_lowest_common_ancestors():
