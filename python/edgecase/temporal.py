@@ -81,6 +81,32 @@ def _aware(value: dt.datetime) -> bool:
     return value.tzinfo is not None and value.utcoffset() is not None
 
 
+def _inclusive_setting(value):
+    """`end_inclusive=` as the Rust graph gives it back: a bool, or a length in microseconds."""
+    if isinstance(value, bool):
+        return value
+    return dt.timedelta(microseconds=value)
+
+
+def _end_length(value) -> Optional[int]:
+    """`end_inclusive=` as a length of time (a duration string or a timedelta), in microseconds,
+    or `None` for a bool."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        length = _fixed_length(value, "end_inclusive")
+    elif isinstance(value, dt.timedelta):
+        length = value
+    else:
+        raise TypeError(
+            "end_inclusive= must be True, False, a duration string such as '1s' or a timedelta, "
+            f"not {type(value).__name__}"
+        )
+    if length <= dt.timedelta(0):
+        raise ValueError("end_inclusive= must be a positive length of time")
+    return length // dt.timedelta(microseconds=1)
+
+
 class _Times:
     """
     A graph's time configuration and times, as the Rust graph holds them.
