@@ -676,10 +676,10 @@ HEX_EDGES = [("A", "B"), ("B", "C"), ("C", "D"), ("D", "E"), ("E", "F"), ("F", "
 def maximum_cut(s: Scene) -> None:
     import edgecase as ec
 
-    left, right = compute(s, "g", "g.maximum_cut(seed=1)")
+    left, right = compute(s, "g", "g.maximum_cut(seed=15)")
     g = ec.Graph().add_nodes(list(HEX))
     g.add_edges(HEX_EDGES)
-    value, (S, T) = g.maximum_cut(seed=1)
+    value, (S, T) = g.maximum_cut(seed=15)
     side_s = sorted(g.get_label_from_id(n) for n in S)
     side_t = sorted(g.get_label_from_id(n) for n in T)
     assert value == 6.0 and side_s == ["A", "C", "E"] and side_t == ["B", "D", "F"]
