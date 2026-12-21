@@ -447,6 +447,600 @@ class TestWritesAfterSetTime:
         assert g.get_node_attrs("joined") == {a: 0, b: 1}
 
 
+def papers(years, frm, to, **columns):
+    """Papers P1, P2, ... published in `years` (`None` for unknown), and edges between them."""
+    nodes = pl.DataFrame(
+        {"id": [f"P{i}" for i in range(1, len(years) + 1)], "year": years},
+        schema_overrides={"year": pl.Int64},
+    )
+    edges = pl.DataFrame({"from": frm, "to": to, **columns})
+    return ec.Graph(nodes_df=nodes, edges_df=edges, directed=True)
+
+
+def citations(**options):
+    """P2, P3 and P4 citing earlier papers, each citation dated by the citing paper."""
+    g = papers([2001, 2003, 2003, 2006], ["P2", "P3", "P3", "P4"], ["P1", "P1", "P2", "P3"])
+    return g.set_time(node_time="year", edge_time_from="source", **options)
+
+
+def ids(g, *names):
+    return [g.get_id_from_label(name) for name in names]
+
+
+class TestEdgeTimeFrom:
+    def test_dates_each_edge_by_an_end(self):
+        g = papers([2001, 2003, 2005], ["P2", "P3", "P3"], ["P1", "P1", "P2"])
+        expected = {
+            "source": {1: 2003, 2: 2005, 3: 2005},
+            "target": {1: 2001, 2: 2001, 3: 2003},
+            "later": {1: 2003, 2: 2005, 3: 2005},
+        }
+        for derive, years in expected.items():
+            with warnings.catch_warnings():
+                # Dating by the target puts each citation before its source was published
+                warnings.simplefilter("ignore")
+                g.set_time(node_time="year", edge_time_from=derive)
+            assert g.get_edge_attrs("year") == years
+            assert g.time._times().config.start == "year"
+        assert edge_ids(g.time.at(2005)) == [2, 3]
+
+    def test_start_names_the_attribute(self):
+        g = papers([2001, 2003], ["P2"], ["P1"])
+        g.set_time("cited", node_time="year", edge_time_from="source")
+        assert g.get_edge_attrs("cited") == {1: 2003}
+        assert g.get_edge_attrs("year") == {}
+        assert "cited" in g.get_edge_df().columns
+        config = g._graph._time_config()
+        assert (config["start"], config["edge_time_from"]) == ("cited", "source")
+
+    def test_an_edge_whose_dating_end_has_no_start_is_untimed(self):
+        g = papers([2001, None, 2004], ["P2", "P3", "P2"], ["P1", "P2", "P3"])
+        with pytest.warns(UserWarning, match="2 edges are untimed, since their sources have no"):
+            g.set_time(node_time="year", edge_time_from="source")
+        assert g.time.untimed() == [1, 3]
+        assert g.get_edge_attrs("year") == {2: 2004}
+        assert g.time.violations().height == 0
+        with pytest.warns(UserWarning, match="1 edge is untimed, since its target has no"):
+            g.set_time(node_time="year", edge_time_from="target")
+        assert g.time.untimed() == [2]
+        # The later of the ends is the known one when only one is known
+        g.set_time(node_time="year", edge_time_from="later")
+        assert g.get_edge_attrs("year") == {1: 2001, 2: 2004, 3: 2004}
+        lone = papers([None, None], ["P1"], ["P2"])
+        with pytest.raises(ValueError, match="no edge has an end with the attribute 'year'"):
+            lone.set_time(node_time="year", edge_time_from="later")
+
+    def test_an_existing_attribute_must_be_the_dated_time(self):
+        g = papers([2001, 2003], ["P2", "P2"], ["P1", "P1"], year=[2003, None])
+        g.set_time(node_time="year", edge_time_from="source")
+        assert g.get_edge_attrs("year") == {1: 2003, 2: 2003}
+        wrong = papers([2001, 2003], ["P2"], ["P1"], year=[2001])
+        with pytest.raises(
+            ValueError,
+            match="edge 1's 'year' is 2001, but edge_time_from='source' dates it by its "
+            r"source's 'year' \(2003\)",
+        ):
+            wrong.set_time(node_time="year", edge_time_from="source")
+        assert not has_time(wrong)
+        untimed = papers([2001, None], ["P2"], ["P1"], year=[2001])
+        with pytest.raises(ValueError, match="leaves it untimed, since its source has no 'year'"):
+            untimed.set_time(node_time="year", edge_time_from="source")
+
+    def test_bad_arguments(self):
+        g = papers([2001, 2003], ["P2"], ["P1"])
+        for options, message in (
+            ({"edge_time_from": "first"}, "must be 'source', 'target' or 'later', not 'first'"),
+            ({"edge_time_from": "source", "node_time": None}, "needs node_time="),
+            ({"edge_time_from": "source", "end": "until"}, "can't take end="),
+        ):
+            with pytest.raises(ValueError, match=message):
+                g.set_time(**{"node_time": "year", **options})
+        assert not has_time(g)
+
+    def test_times_follow_the_nodes(self):
+        g = citations()
+        p1, p2, p3 = ids(g, "P1", "P2", "P3")
+        g.set_node_attrs("year", {p3: 2004})
+        assert g.get_edge_attrs("year") == {1: 2003, 2: 2004, 3: 2004, 4: 2006}
+        assert edge_ids(g.time.at(2004)) == [2, 3]
+        g.set_node_attrs("year", {p2: None, p3: 2002})
+        assert g.get_edge_attrs("year") == {2: 2002, 3: 2002, 4: 2006}
+        assert g.time.untimed() == [1]
+        # A target's start doesn't date a citation
+        g.set_node_attrs("year", {p1: 1990})
+        assert g.get_edge_attrs("year") == {2: 2002, 3: 2002, 4: 2006}
+
+    def test_new_edges_are_dated(self):
+        g = citations()
+        g.add_edge("P4", "P1")
+        g.add_edge("P4", "P2", year=2006)
+        g.add_edges([("P3", "P1"), ("P2", "P1")])
+        assert g.get_edge_attrs("year") == {
+            1: 2003,
+            2: 2003,
+            3: 2003,
+            4: 2006,
+            5: 2006,
+            6: 2006,
+            7: 2003,
+            8: 2003,
+        }
+        with pytest.raises(ValueError, match="edge 9's 'year' is 2000, but edge_time_from"):
+            g.add_edge("P4", "P1", year=2000)
+        with pytest.raises(ValueError, match="edge 10's 'year' is 2000"):
+            g.add_edges([("P4", "P1", {"year": 2006}), ("P4", "P2", {"year": 2000})])
+        assert g.count_edges() == 8
+        g.add_node("P5")
+        g.add_edge("P5", "P1")
+        assert g.time.untimed() == [9]
+
+    def test_the_attribute_is_the_graphs_to_write(self):
+        g = citations()
+        g.set_edge_attrs("year", {1: 2003})
+        with pytest.raises(ValueError, match="edge 1's 'year' is 2010, but edge_time_from"):
+            g.set_edge_attrs("year", {1: 2010})
+        with pytest.raises(ValueError, match="edge 2's 'year' is None"):
+            g.set_edge_attrs("year", {1: 2003, 2: None})
+        with pytest.raises(ValueError, match="'year' is 2010, but edge_time_from"):
+            g.select_edges(lambda e: True).set_edge_attrs_ws(year=2010)
+        assert g.get_edge_attrs("year") == {1: 2003, 2: 2003, 3: 2003, 4: 2006}
+        # Other attributes are written as ever
+        g.set_edge_attrs("weight", {1: 2.0})
+        g.set_edge_attrs("note", {1: "x"})
+        assert g.get_edge(1).weight == 2.0
+
+    def test_the_caller_dict_isnt_written(self):
+        g = citations()
+        attrs = {"note": "x"}
+        g.add_edge("P4", "P1", **attrs)
+        assert attrs == {"note": "x"}
+        assert g.get_edge_attrs("year")[5] == 2006
+
+    def test_reversing_an_edge_dates_it_again(self):
+        g = citations()
+        g.select_edges_by_id([1])
+        g.rev_edge_dir_ws()
+        assert g.get_edge_attrs("year")[1] == 2001
+
+    def test_returned_graphs_keep_it(self):
+        g = citations()
+        assert g.subgraph(ids(g, "P1", "P2")).get_edge_attrs("year") == {1: 2003}
+        # The reverse is dated by the new sources, the cited papers
+        reverse = g.reverse()
+        assert reverse.get_edge_attrs("year") == {1: 2001, 2: 2001, 3: 2003, 4: 2003}
+        assert reverse._graph._time_config()["edge_time_from"] == "source"
+        assert edge_ids(g.time.window(2003, 2004)) == [1, 2, 3]
+
+    def test_readers_see_the_attribute(self):
+        g = citations()
+        assert g.get_edge_df()["year"].to_list() == [2003, 2003, 2003, 2006]
+        pytest.importorskip("networkx")
+        from edgecase.networkx import to_networkx
+
+        assert sorted(d["year"] for *_, d in to_networkx(g).edges(data=True)) == [
+            2003,
+            2003,
+            2003,
+            2006,
+        ]
+
+    def test_none_leaves_the_attribute(self):
+        g = citations()
+        g.set_time(None)
+        assert g.get_edge_attrs("year") == {1: 2003, 2: 2003, 3: 2003, 4: 2006}
+        g.set_edge_attrs("year", {1: 1})
+        assert g.get_edge_attrs("year")[1] == 1
+
+    def test_repr(self):
+        assert "  edges:  'year', events dated by their sources' 'year'" in repr(citations().time)
+        g = papers([2001, 2003], ["P2"], ["P1"]).set_time(node_time="year", edge_time_from="later")
+        assert "events dated by the later of their ends' 'year'" in repr(g.time)
+
+
+class TestViolations:
+    def lifetimes(self):
+        """Edges at A, which lives from 2 until 6 (as spans from s to e)."""
+        g = graph(
+            ["A", "A", "A", "A", "A", "B"],
+            ["B", "C", "D", "E", "F", "C"],
+            s=[2, 1, 5, 3, 6, 0],
+            e=[6, 3, None, 3, 6, 9],
+        )
+        g.set_node_attrs("born", {g.get_id_from_label("A"): 2})
+        g.set_node_attrs("died", {g.get_id_from_label("A"): 6})
+        return g
+
+    def test_spans_must_lie_inside_both_lifetimes(self):
+        g = self.lifetimes()
+        with pytest.warns(UserWarning, match=r"3 edges are outside the lifetime of an end \("):
+            g.set_time("s", end="e", node_time="born", node_end="died")
+        frame = g.time.violations(labels=True)
+        assert frame.columns == ["id", "source", "target", "s", "e", "outside"]
+        # Edge 2 starts before A, edge 3 is open at a node that ends, and edge 5 is an event at
+        # A's end; edge 4 is an event inside, and edge 6 doesn't touch A
+        assert frame["id"].to_list() == [2, 3, 5]
+        assert frame["outside"].to_list() == ["source"] * 3
+        assert frame["source"].to_list() == ["A"] * 3
+        assert "counts: 6 timed edges (1 open), 0 untimed, 3 violations" in repr(g.time)
+
+    def test_events_and_both_ends(self):
+        g = graph(["A", "B"], ["B", "A"], t=[1, 5])
+        a, b = ids(g, "A", "B")
+        g.set_node_attrs("born", {a: 3, b: 4})
+        with pytest.warns(UserWarning, match="1 edge is outside"):
+            g.set_time("t", node_time="born")
+        frame = g.time.violations()
+        assert frame.columns == ["id", "source", "target", "t", "outside"]
+        assert frame.rows() == [(1, a, b, 1, "both")]
+
+    def test_none_and_inferred_starts(self):
+        # B and C have no declared start, so their edges can't be before it
+        g = graph(["A", "B"], ["B", "C"], t=[3, 1])
+        g.set_node_attrs("born", {g.get_id_from_label("A"): 2})
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            g.set_time("t", node_time="born")
+        frame = g.time.violations()
+        assert frame.height == 0
+        assert frame.columns == ["id", "source", "target", "t", "outside"]
+        assert "0 untimed, 0 violations" in repr(g.time)
+        # Without node_time=, there are no lifetimes to violate
+        assert "violation" not in repr(chain().time)
+        assert chain().time.violations().height == 0
+
+    def test_bad_value(self):
+        with pytest.raises(ValueError, match="violations= must be 'allow' or 'raise', not 'warn'"):
+            chain().set_time("t", violations="warn")
+
+    def test_raise_on_set_time(self):
+        g = graph(["A", "B", "A"], ["B", "C", "C"], t=[4, 2, 1])
+        g.set_node_attrs("born", {g.get_id_from_label("C"): 3})
+        g.set_time("t")
+        with pytest.raises(
+            ValueError,
+            match=r"edge 2 \(at 2\) is outside the lifetime of its target, node 3 \(from 3 on\), "
+            "and violations='raise' doesn't allow that",
+        ):
+            g.set_time("t", node_time="born", violations="raise")
+        # The configuration before stays
+        assert g._graph._time_config()["node_time"] is None
+        g.set_time("t", node_time="born")
+        assert g.time.violations()["id"].to_list() == [2, 3]
+
+    def test_raise_on_new_edges(self):
+        g = graph(["A"], ["B"], t=[5])
+        g.set_node_attrs("born", {g.get_id_from_label("B"): 3})
+        g.set_time("t", node_time="born", violations="raise")
+        assert "violations raise" in repr(g.time)
+        g.add_edge("A", "B", t=3)
+        with pytest.raises(ValueError, match=r"edge 3 \(at 2\) is outside"):
+            g.add_edge("A", "B", t=2)
+        with pytest.raises(ValueError, match=r"edge 4 \(at 1\) is outside"):
+            g.add_edges([("A", "B", {"t": 4}), ("A", "B", {"t": 1})])
+        # A float that would make the times floats is checked first
+        with pytest.raises(ValueError, match=r"edge 3 \(at 2.5\) is outside"):
+            g.add_edge("A", "B", t=2.5)
+        assert g.count_edges() == 2
+        assert "type:   number\n  range:  3 to 5" in repr(g.time)
+        assert g._graph._time_config()["kind"] == "int"
+        # An untimed edge is never outside
+        g.add_edge("B", "A")
+
+    def test_raise_on_writes(self):
+        g = graph(["A", "B"], ["B", "C"], s=[2, 4], e=[5, 6])
+        a, b = ids(g, "A", "B")
+        g.set_node_attrs("born", {b: 1})
+        g.set_node_attrs("died", {b: 6})
+        g.set_time("s", end="e", node_time="born", node_end="died", violations="raise")
+        for call, message in (
+            (lambda: g.set_edge_attrs("e", {2: 7}), r"edge 2 \(from 4 until 7\)"),
+            (lambda: g.set_edge_attrs("e", {1: 5, 2: None}), r"edge 2 \(from 4 on\)"),
+            (lambda: g.set_edge_attrs("s", {1: 0.5}), r"edge 1 \(from 0.5 until 5.0\)"),
+            (lambda: g.set_node_attrs("born", {b: 3}), "edge 1 .* its target, node 2"),
+            (lambda: g.set_node_attrs("died", {a: 6, b: 5}), "edge 2 .* its source, node 2"),
+            (lambda: g.set_node_attrs("born", {a: 3}), "edge 1 .* its source, node 1"),
+        ):
+            with pytest.raises(ValueError, match=message):
+                call()
+        assert g.get_edge_attrs("e") == {1: 5, 2: 6}
+        assert g.get_edge_attrs("s") == {1: 2, 2: 4}
+        assert g.get_node_attrs("born") == {b: 1}
+        assert g.get_node_attrs("died") == {b: 6}
+        assert g._graph._time_config()["kind"] == "int"
+        # Writes that keep the edges inside are made
+        g.set_node_attrs("died", {b: 7})
+        g.set_edge_attrs("e", {2: 7})
+
+    def test_raise_with_edge_time_from(self):
+        g = citations(violations="raise")
+        p1, p2, p3, p4 = ids(g, "P1", "P2", "P3", "P4")
+        with pytest.raises(ValueError, match=r"edge 5 \(at 2001\) is outside the lifetime of its"):
+            g.add_edge("P1", "P4")
+        # P1 published after P2 cited it, or P2 before P1, puts the citation outside
+        with pytest.raises(ValueError, match=r"edge 1 \(at 2003\) .* its target, node 1"):
+            g.set_node_attrs("year", {p1: 2004})
+        with pytest.raises(ValueError, match=r"edge 1 \(at 2000\)"):
+            g.set_node_attrs("year", {p2: 2000})
+        # But both at once is fine, a batch being checked as a whole
+        g.set_node_attrs("year", {p2: 2000, p1: 2000})
+        assert g.get_edge_attrs("year")[1] == 2000
+        # A citation reversed into one of a later paper is outside, and the edges reversed
+        # before it are put back
+        g.select_edges_by_id([1, 4])
+        with pytest.raises(ValueError, match=r"edge 4 \(at 2003\) is outside"):
+            g.rev_edge_dir_ws()
+        assert [(e.source, e.target) for e in map(g.get_edge, (1, 4))] == [(p2, p1), (p4, p3)]
+        assert g.get_edge_attrs("year") == {1: 2000, 2: 2003, 3: 2003, 4: 2006}
+
+    def test_returned_graphs_keep_the_setting_unchecked(self):
+        g = citations(violations="raise")
+        reverse = g.reverse()
+        assert reverse._graph._time_config()["violations"] == "raise"
+        # Each reversed citation is dated by the cited paper, before the citing one (but P2 and
+        # P3 were published in the same year)
+        assert reverse.time.violations()["id"].to_list() == [1, 2, 4]
+        sub = g.subgraph(ids(g, "P1", "P2"))
+        with pytest.raises(ValueError, match="is outside"):
+            sub.add_edge("P1", "P2")
+
+
+class TestNodeStartDefault:
+    def test_beginning(self):
+        g = graph(["A", "B"], ["B", "C"], t=[3, 5])
+        g.set_node_attrs("born", {g.get_id_from_label("A"): 1})
+        g.set_time("t", node_time="born")
+        assert labels(g.time.at(2)) == ["A"]
+        assert "1 declared, 2 inferred" in repr(g.time)
+        g.set_time("t", node_time="born", node_start_default="beginning")
+        assert labels(g.time.at(2)) == ["A", "B", "C"]
+        assert labels(g.time.at(0)) == ["B", "C"]
+        assert "1 declared, 2 from the beginning" in repr(g.time)
+        assert g._graph._time_config()["node_start_default"] == "beginning"
+
+    def test_a_node_can_end_before_its_first_edge(self):
+        g = graph(["A"], ["B"], t=[5])
+        g.set_node_attrs("died", {g.get_id_from_label("B"): 2})
+        with pytest.raises(ValueError, match=r"node 2 ends \(2\) before it starts \(5\)"):
+            g.set_time("t", node_time="born", node_end="died")
+        with pytest.warns(UserWarning, match="1 edge is outside"):
+            g.set_time("t", node_time="born", node_end="died", node_start_default="beginning")
+        assert g.time.violations()["outside"].to_list() == ["target"]
+
+    def test_bad_arguments(self):
+        g = chain()
+        with pytest.raises(ValueError, match="must be 'unknown' or 'beginning', not 'first'"):
+            g.set_time("t", node_time="born", node_start_default="first")
+        with pytest.raises(ValueError, match="node_start_default='beginning' needs node_time="):
+            g.set_time("t", node_start_default="beginning")
+
+
+STAGES = ["embryo", "larva", "pupa", "adult"]
+
+
+def development():
+    """Interactions seen from a first stage to a last, both included."""
+    return graph(
+        ["P1", "P1", "P2", "P3"],
+        ["P2", "P3", "P3", "P4"],
+        first=["embryo", "larva", "larva", "pupa"],
+        last=["larva", "adult", "pupa", "adult"],
+    ).set_time("first", end="last", order=STAGES)
+
+
+def rounds():
+    """Events in rounds one to three: A -> B -> C in round one, C -> D in round two."""
+    return graph(
+        ["A", "B", "C", "B"], ["B", "C", "D", "D"], r=["one", "one", "two", "three"]
+    ).set_time("r", order=["one", "two", "three"])
+
+
+class TestOrdinalTime:
+    def test_order_makes_labels_times(self):
+        text = repr(development().time)
+        assert "type:   ordinal, 4 stages (embryo, larva, pupa, adult)" in text
+        assert "range:  embryo to adult" in text
+        assert "journeys non-strict by default" in text
+        assert "range:  one to three" in repr(rounds().time)
+        # A tuple or an Enum gives the order as well as a list
+        for order in (tuple(STAGES), pl.Enum(STAGES)):
+            g = graph(["A"], ["B"], t=["pupa"]).set_time("t", order=order)
+            assert edge_ids(g.time.at("pupa")) == [1]
+        many = [f"s{i}" for i in range(10)]
+        g = graph(["A"], ["B"], t=["s3"]).set_time("t", order=many)
+        assert "10 stages (s0, s1, s2, ..., s8, s9)" in repr(g.time)
+
+    def test_an_enum_column(self):
+        stage = pl.Series(["larva", "embryo"], dtype=pl.Enum(STAGES))
+        g = graph(["A", "B"], ["B", "C"], t=stage)
+        with pytest.raises(TypeError, match=r"isn't a time .*give set_time\(\) their order"):
+            g.set_time("t")
+        g.set_time("t", order=stage.dtype)
+        assert edge_ids(g.time.at("embryo")) == [2]
+
+    def test_order_checks(self):
+        g = graph(["A"], ["B"], t=["larva"])
+        with pytest.raises(TypeError, match="order= must be a list of the stages' labels"):
+            g.set_time("t", order="larva")
+        with pytest.raises(ValueError, match="at least one stage"):
+            g.set_time("t", order=[])
+        with pytest.raises(TypeError, match="as strings, not 1"):
+            g.set_time("t", order=["larva", 1])
+        with pytest.raises(ValueError, match="has the stage 'larva' twice"):
+            g.set_time("t", order=["larva", "pupa", "larva"])
+        with pytest.raises(ValueError, match="needs start="):
+            g.set_time(None, order=STAGES)
+
+    def test_times_must_be_stages(self):
+        g = graph(["A", "B"], ["B", "C"], t=["larva", "imago"])
+        with pytest.raises(ValueError, match="edge 2's 't' is 'imago', which isn't one of the"):
+            g.set_time("t", order=STAGES)
+        with pytest.raises(ValueError, match="edge 1's 't' is a number, but the times are stages"):
+            graph(["A"], ["B"], t=[1]).set_time("t", order=STAGES)
+        g = graph(["A"], ["B"], t=[True])
+        with pytest.raises(TypeError, match="True, which isn't a stage"):
+            g.set_time("t", order=STAGES)
+
+    def test_ends_are_inclusive(self):
+        g = development()
+        # The edge from embryo to larva is present at the larval stage, and the ones to adult
+        # at the last stage
+        assert edge_ids(g.time.at("larva")) == [1, 2, 3]
+        assert edge_ids(g.time.at("adult")) == [2, 4]
+        # One stage is a span of one stage, not an event
+        one = graph(["A"], ["B"], s=["pupa"], e=["pupa"]).set_time("s", end="e", order=STAGES)
+        assert edge_ids(one.time.at("pupa")) == [1]
+        assert edge_ids(one.time.window("embryo", "larva")) == []
+        with pytest.raises(ValueError, match=r"edge 2 ends \('embryo'\) before it starts"):
+            graph(["A", "B"], ["B", "C"], s=["embryo", "larva"], e=["embryo", "embryo"]).set_time(
+                "s", end="e", order=STAGES
+            )
+
+    def test_frames_give_the_stages_as_enums(self):
+        df = development().get_edge_df()
+        assert df.schema["first"] == pl.Enum(STAGES) and df.schema["last"] == pl.Enum(STAGES)
+        assert df["last"].to_list() == ["larva", "adult", "pupa", "adult"]
+        # in the order of the stages
+        assert df.sort("first")["first"].to_list() == ["embryo", "larva", "larva", "pupa"]
+        assert development().time.window("pupa").get_edge_df().schema["first"] == pl.Enum(STAGES)
+
+    def test_windows_include_both_stages(self):
+        g = rounds()
+        assert edge_ids(g.time.window("one", "two")) == [1, 2, 3]
+        assert edge_ids(g.time.window("one", "two", closed="left")) == [1, 2]
+        assert edge_ids(g.time.until("two")) == [1, 2, 3]
+        assert edge_ids(development().time.window("larva", "pupa")) == [1, 2, 3, 4]
+
+    def test_bounds_are_labels(self):
+        g = rounds()
+        with pytest.raises(TypeError, match="start= must be a stage's label, since the graph's"):
+            g.time.window(1)
+        with pytest.raises(ValueError, match="end='four' isn't one of the stages"):
+            g.time.window("one", "four")
+        with pytest.raises(ValueError, match="end= can't be before start="):
+            g.time.window("two", "one")
+
+    def test_window_sequences_tile_the_stages(self):
+        g = development()
+        frame = g.time.windows(every=1).metrics("count_edges")
+        assert frame.columns == ["first_stage", "last_stage", "count_edges"]
+        assert frame.schema["first_stage"] == pl.Enum(STAGES)
+        assert frame["first_stage"].to_list() == STAGES == frame["last_stage"].to_list()
+        assert frame["count_edges"].to_list() == [1, 3, 3, 2]
+        bounds = [(first, last) for first, last, _ in g.time.windows(every=3)]
+        assert bounds == [("embryo", "pupa"), ("adult", "adult")]
+        assert repr(g.time.windows(every=3)) == "<TimeWindows: 2 windows, embryo to adult>"
+        # Overlapping windows, cut short at the last stage
+        bounds = [(first, last) for first, last, _ in g.time.windows(every=1, period=2)]
+        assert bounds[-2:] == [("pupa", "adult"), ("adult", "adult")]
+        bounds = [(f, last) for f, last, _ in g.time.windows(every=1, start="larva", end="pupa")]
+        assert bounds == [("larva", "larva"), ("pupa", "pupa")]
+        cumulative = g.time.windows(every=1, cumulative=True).metrics("count_edges")
+        assert cumulative["first_stage"].to_list() == ["embryo"] * 4
+        assert cumulative["count_edges"].to_list() == [1, 3, 4, 4]
+        with pytest.raises(ValueError, match="'first_stage' is used twice"):
+            g.time.windows(every=1).metrics(first_stage="count_edges")
+
+    def test_lengths_count_stages(self):
+        g = development()
+        no_durations = "ordinal time has an order but no durations; use integer time"
+        for every in ("1d", dt.timedelta(days=1)):
+            with pytest.raises(TypeError, match=no_durations):
+                g.time.windows(every=every)
+        with pytest.raises(TypeError, match="every= counts stages, so it must be a whole number"):
+            g.time.windows(every=1.5)
+        with pytest.raises(ValueError, match="every= must be positive"):
+            g.time.windows(every=0)
+        with pytest.raises(ValueError, match="offset= isn't used with ordinal time"):
+            g.time.windows(every=1, offset=1)
+        with pytest.raises(TypeError, match=no_durations):
+            rounds().time.earliest_arrival("A", max_wait="1d")
+        with pytest.raises(ValueError, match="min_wait= can't be negative"):
+            rounds().time.earliest_arrival("A", min_wait=-1)
+        with pytest.raises(
+            ValueError, match=f"objective='fastest' needs durations: {no_durations}"
+        ):
+            rounds().time.path("A", "D", objective="fastest")
+
+    def test_journeys(self):
+        g = rounds()
+        # Non-strict: A reaches C within round one, and D in round two
+        arrivals = g.time.earliest_arrival("A")
+        assert arrivals["label"].to_list() == ["A", "B", "C", "D"]
+        assert arrivals["arrival"].to_list() == [None, "one", "one", "two"]
+        assert arrivals.schema["arrival"] == pl.Enum(["one", "two", "three"])
+        # max_wait=0 keeps a journey within one round, and strict=True takes a hop per round
+        assert labels_of(g.time.earliest_arrival("A", max_wait=0)) == ["A", "B", "C"]
+        strict = g.time.earliest_arrival("A", strict=True)
+        assert dict(zip(strict["label"], strict["arrival"])) == {
+            "A": None,
+            "B": "one",
+            "D": "three",
+        }
+        assert labels_of(g.time.earliest_arrival("A", start="two")) == ["A"]
+        path = g.time.path("A", "D")
+        assert path["edge"].to_list() == [1, 2, 3]
+        assert path["departure"].to_list() == ["one", "one", "two"]
+
+    def test_transit_spans_arrive_at_their_last_stage(self):
+        g = graph(
+            ["U", "V", "V"],
+            ["V", "W", "W"],
+            d=["embryo", "larva", "pupa"],
+            a=["larva"] * 2 + ["adult"],
+        ).set_time("d", end="a", span="transit", order=STAGES)
+        arrivals = g.time.earliest_arrival("U")
+        assert dict(zip(arrivals["label"], arrivals["arrival"])) == {
+            "U": None,
+            "V": "larva",
+            "W": "larva",
+        }
+        path = g.time.path("U", "W", strict=True)
+        assert path["arrival"].to_list() == ["larva", "adult"]
+
+    def test_node_lifetimes(self):
+        g = graph(["A", "B", "C"], ["B", "C", "D"], s=["embryo", "larva", "larva"])
+        g.add_node("Z", born="pupa", gone="pupa")
+        g.set_node_attrs("born", {"A": "embryo", "B": "larva"})
+        g.set_node_attrs("gone", {"A": "larva"})
+        g.set_time("s", node_time="born", node_end="gone", order=STAGES)
+        assert labels(g.time.at("larva")) == ["A", "B", "C", "D"]
+        assert labels(g.time.at("pupa")) == ["B", "C", "D", "Z"]
+        assert g.get_node_df().schema["gone"] == pl.Enum(STAGES)
+        # A node can't end before the stage it starts in, declared or inferred
+        g.set_node_attrs("gone", {"B": "embryo"})
+        with pytest.raises(ValueError, match=r"node 2 ends \('embryo'\) before it starts"):
+            g.time.at("larva")
+        g.set_node_attrs("gone", {"B": None})
+        g.add_node("Q", born="adult", gone="pupa")
+        with pytest.raises(ValueError, match=r"ends \('pupa'\) before it starts \('adult'\)"):
+            g.set_time("s", node_time="born", node_end="gone", order=STAGES)
+
+    def test_writes(self):
+        g = rounds()
+        g.set_edge_attrs("r", {3: "three"})
+        assert edge_ids(g.time.at("three")) == [3, 4]
+        with pytest.raises(ValueError, match="edge 1's 'r' is 'four', which isn't one of the"):
+            g.set_edge_attrs("r", {2: "two", 1: "four"})
+        with pytest.raises(ValueError, match="edge 1's 'r' is a number, but the graph's times"):
+            g.set_edge_attrs("r", {1: 2})
+        with pytest.raises(ValueError, match="isn't one of the stages"):
+            g.add_edge("D", "A", r="four")
+        assert g.get_edge_attrs("r") == {1: "one", 2: "one", 3: "three", 4: "three"}
+
+    def test_combining_graphs(self):
+        g = rounds()
+        same = graph(["X"], ["A"], r=["two"]).set_time("r", order=["one", "two", "three"])
+        assert edge_ids(g.union(same).time.at("two")) == [3, 5]
+        numbers = graph(["X"], ["A"], r=[2]).set_time("r")
+        with pytest.warns(UserWarning, match="is a number, but the graph's times are stages"):
+            assert not has_time(g.union(numbers))
+        assert edge_ids(g.subgraph([1, 2, 3]).time.at("one")) == [1, 2]
+
+
+def labels_of(arrivals):
+    return arrivals["label"].to_list()
+
+
 class TestWindows:
     def month_edges(self):
         times = [
@@ -895,3 +1489,233 @@ def test_windows_metrics_without_warnings():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         calls().time.windows(every="1d").metrics("density", "diameter")
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    st.lists(st.tuples(st.integers(0, 5), st.integers(0, 3)), min_size=1, max_size=8),
+    st.integers(0, 8),
+    st.integers(0, 8),
+    st.sampled_from(["left", "right", "both", "none"]),
+    st.integers(1, 4),
+)
+def test_stages_match_integer_time(spans, a, b, closed, every):
+    # Stage i is integer time i, and a span's last stage L ends at L + 1
+    stages = [f"stage{i}" for i in range(9)]
+    n = len(spans)
+    frm, to = [f"a{i}" for i in range(n)], [f"b{i}" for i in range(n)]
+    starts = [s for s, _ in spans]
+    lasts = [s + d for s, d in spans]
+    ordinal = graph(frm, to, s=[stages[s] for s in starts], e=[stages[e] for e in lasts])
+    ordinal.set_time("s", end="e", order=stages)
+    integer = graph(frm, to, s=starts, e=[e + 1 for e in lasts]).set_time("s", end="e")
+    lo, hi = min(a, b), max(a, b)
+    view = ordinal.time.window(stages[lo], stages[hi], closed=closed)
+    assert edge_ids(view) == edge_ids(integer.time.window(lo, hi, closed=closed))
+    assert edge_ids(ordinal.time.at(stages[a])) == edge_ids(integer.time.at(a))
+    # The windows tile the stages, each holding what the integer window over its stages does
+    position = stages.index
+    covered = []
+    for first, last, sub in ordinal.time.windows(every=every):
+        covered += range(position(first), position(last) + 1)
+        expected = integer.time.window(position(first), position(last) + 1)
+        assert edge_ids(sub) == edge_ids(expected)
+    assert covered == list(range(9))
+
+
+@settings(max_examples=200, deadline=None)
+@given(temporal_cases())
+def test_journeys_over_stages_match_integer_time(case):
+    # A transit span over stages arrives at its last stage, as an integer one at its end
+    frm, to, starts, lengths, opts = case
+    stages = [f"stage{i}" for i in range(10)]
+    columns = {"t": [stages[s] for s in starts]}
+    if lengths is not None:
+        columns["end"] = [stages[s + d] for s, d in zip(starts, lengths)]
+    ordinal = graph(frm, to, directed=opts["directed"], **columns)
+    if lengths is None:
+        ordinal.set_time("t", order=stages)
+    else:
+        ordinal.set_time("t", end="end", span="transit", order=stages)
+    integer, _ = build(frm, to, starts, lengths, opts["directed"])
+    strict = bool(opts["strict"])  # stages are non-strict by default
+    kwargs = {"strict": strict, "min_wait": opts["min_wait"], "max_wait": opts["max_wait"]}
+    for name in ("start", "deadline"):
+        if opts[name] is not None:
+            kwargs[name] = opts[name]
+    expected = integer.time.earliest_arrival(opts["source"], **kwargs)
+    for name in ("start", "deadline"):
+        if name in kwargs:
+            kwargs[name] = stages[kwargs[name]]
+    got = ordinal.time.earliest_arrival(opts["source"], **kwargs)
+    arrivals = [None if s is None else stages.index(s) for s in got["arrival"]]
+    assert arrivals == expected["arrival"].to_list()
+    assert got.drop("arrival").equals(expected.drop("arrival"))
+
+
+def outside_lifetime(start, end, born, died):
+    """The brute-force test of a violation: an edge from start to end (end equal to start for
+    an event, None for an open span) outside a node's lifetime from born to died."""
+    if born is not None and start < born:
+        return True
+    if died is None:
+        return False
+    if end == start:
+        return start >= died
+    return end is None or end > died
+
+
+@st.composite
+def lifetime_cases(draw):
+    n = draw(st.integers(2, 5))
+    born = draw(st.lists(st.none() | st.integers(0, 8), min_size=n, max_size=n))
+    died = [
+        None if b is None or not draw(st.booleans()) else b + draw(st.integers(0, 6)) for b in born
+    ]
+    pairs = st.tuples(st.integers(0, n - 1), st.integers(0, n - 1))
+    edges = draw(st.lists(pairs, min_size=1, max_size=8))
+    starts = draw(st.lists(st.integers(0, 12), min_size=len(edges), max_size=len(edges)))
+    ends = [draw(st.sampled_from([s, None, s + draw(st.integers(1, 4))])) for s in starts]
+    return born, died, edges, starts, ends
+
+
+def lifetime_graph(born, died, edges, **columns):
+    """Nodes N0, N1, ... with `born` and `died`, and edges between them by position."""
+    nodes = pl.DataFrame(
+        {"id": [f"N{i}" for i in range(len(born))], "born": born, "died": died},
+        schema_overrides={"born": pl.Int64, "died": pl.Int64},
+    )
+    frame = pl.DataFrame(
+        {"from": [f"N{a}" for a, _ in edges], "to": [f"N{b}" for _, b in edges], **columns}
+    )
+    return ec.Graph(nodes_df=nodes, edges_df=frame, directed=True)
+
+
+@settings(max_examples=200, deadline=None)
+@given(lifetime_cases())
+def test_violations_match_brute_force(case):
+    born, died, edges, starts, ends = case
+    g = lifetime_graph(born, died, edges, s=starts, e=ends)
+    expected = {}
+    for k, ((a, b), s, e) in enumerate(zip(edges, starts, ends), start=1):
+        which = [
+            name
+            for name, node in (("source", a), ("target", b))
+            if outside_lifetime(s, e, born[node], died[node])
+        ]
+        if which:
+            expected[k] = "both" if len(which) == 2 else which[0]
+    options = {"end": "e", "node_time": "born", "node_end": "died"}
+    if expected:
+        first = min(expected)
+        with pytest.raises(ValueError, match=f"^edge {first} .* is outside the lifetime"):
+            g.set_time("s", violations="raise", **options)
+        assert not has_time(g)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            g.set_time("s", **options)
+        except ValueError as err:
+            # A node with an end must start (at its first edge, without a declared start)
+            # before it
+            assert "before it starts" in str(err)
+            return
+    frame = g.time.violations()
+    assert dict(zip(frame["id"].to_list(), frame["outside"].to_list())) == expected
+    if not expected:
+        g.set_time("s", violations="raise", **options)
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    lifetime_cases(),
+    st.sampled_from(["source", "target", "later"]),
+    st.lists(st.tuples(st.integers(0, 4), st.none() | st.integers(0, 12)), min_size=1, max_size=6),
+)
+def test_dated_times_follow_the_nodes(case, derive, writes):
+    born, _, edges, _, _ = case
+    born = list(born)
+    g = lifetime_graph(born, [None] * len(born), edges)
+    if all(b is None for b in born):
+        born[0] = 0
+        g.set_node_attrs("born", {"N0": 0})
+
+    def dated():
+        out = {}
+        for k, (a, b) in enumerate(edges, start=1):
+            ends = {"source": [born[a]], "target": [born[b]], "later": [born[a], born[b]]}
+            known = [t for t in ends[derive] if t is not None]
+            if known:
+                out[k] = max(known)
+        return out
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            g.set_time(node_time="born", edge_time_from=derive)
+        except ValueError as err:
+            assert "no edge has" in str(err) and not dated()
+            return
+    assert g.get_edge_attrs("born") == dated()
+    for node, year in writes:
+        if node >= len(born):
+            continue
+        g.set_node_attrs("born", {f"N{node}": year})
+        born[node] = year
+        assert g.get_edge_attrs("born") == dated()
+        assert set(g.time.untimed()) == set(range(1, len(edges) + 1)) - set(dated())
+        frame = g.time.violations()
+        expected = [
+            k
+            for k, t in dated().items()
+            if any(outside_lifetime(t, t, born[n], None) for n in edges[k - 1])
+        ]
+        assert frame["id"].to_list() == expected
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    lifetime_cases(),
+    st.lists(
+        st.tuples(
+            st.sampled_from(["born", "died", "s", "e"]),
+            st.integers(0, 7),
+            st.none() | st.integers(0, 14),
+        ),
+        min_size=1,
+        max_size=8,
+    ),
+)
+def test_raise_keeps_the_graph_free_of_violations(case, writes):
+    born, died, edges, starts, ends = case
+    g = lifetime_graph(born, died, edges, s=starts, e=ends)
+    options = {"end": "e", "node_time": "born", "node_end": "died", "violations": "raise"}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            g.set_time("s", **options)
+        except ValueError:
+            return
+
+    def state():
+        return [
+            g.get_node_attrs(k) if k in ("born", "died") else g.get_edge_attrs(k)
+            for k in ("born", "died", "s", "e")
+        ]
+
+    for key, which, value in writes:
+        before = state()
+        try:
+            if key in ("born", "died"):
+                if which >= len(born):
+                    continue
+                g.set_node_attrs(key, {f"N{which}": value})
+            else:
+                if which >= len(edges) or (key == "s" and value is None):
+                    continue
+                g.set_edge_attrs(key, {which + 1: value})
+        except ValueError as err:
+            message = str(err)
+            assert "is outside the lifetime" in message or "before it starts" in message
+            assert state() == before
+        assert g.time.violations().height == 0
