@@ -298,6 +298,155 @@ class TestViews:
         assert not view.is_directed() and view.is_weighted()
 
 
+def chain():
+    """A -> B -> C -> D at 1, 2 and 3."""
+    return graph(["A", "B", "C"], ["B", "C", "D"], t=[1, 2, 3]).set_time("t")
+
+
+def has_time(g):
+    return g._graph._time_config() is not None
+
+
+class TestTimeAcrossMethods:
+    def test_subsets_keep_it(self):
+        g = chain()
+        sub = g.subgraph([g.get_id_from_label(name) for name in "ABC"])
+        assert edge_ids(sub.time.until(1)) == [1]
+        assert edge_ids(g.k_core(1).time.at(3)) == [3]
+        assert edge_ids(g.edge_subgraph([2, 3]).time.window(3)) == [3]
+
+    def test_copies_keep_it(self):
+        g = chain()
+        assert edge_ids(g.reverse().time.at(2)) == [2]
+        undirected = g.to_undirected()
+        assert edge_ids(undirected.time.at(2)) == [2]
+        # Both of an edge's arcs get its time
+        directed = undirected.to_directed()
+        assert sorted(directed.time.at(2).get_edge_attrs("t").values()) == [2, 2]
+        # Journeys run on the reversed times: D reaches C at 3 but not B, left at 2
+        arrivals = g.reverse().time.earliest_arrival("D")
+        assert sorted(arrivals["label"].to_list()) == ["C", "D"]
+
+    def test_views_of_copies_nest(self):
+        view = chain().reverse().time.window(2)
+        assert edge_ids(view.time.until(2)) == [2]
+
+    def test_merges_keep_the_survivors_times(self):
+        merged = chain().contract_nodes("B", "C")
+        assert merged.get_edge_attrs("t") == {1: 1, 2: 2, 3: 3}
+        assert edge_ids(merged.time.window(2)) == [2, 3]
+
+    def test_edges_a_method_adds_are_untimed(self):
+        closure = chain().transitive_closure()
+        assert has_time(closure)
+        assert closure.time.untimed() == [2, 3, 6]
+
+    def test_graphs_of_new_edges_have_none(self):
+        g = chain()
+        assert not has_time(g.line_graph())
+        assert not has_time(g.complement())
+
+    def test_combining_graphs(self):
+        g = chain()
+        same = graph(["X"], ["A"], t=[10]).set_time("t")
+        assert edge_ids(g.union(same).time.window(5)) == [4]
+        # Times of different kinds can't be read as one, so the combination has none
+        dates = graph(["X"], ["A"], t=[D(2024, 1, 1)]).set_time("t")
+        with pytest.warns(UserWarning, match="has no time, since its times don't fit") as caught:
+            combined = g.union(dates)
+        assert len(caught) == 1
+        assert "is a date, but the graph's times are numbers" in str(caught[0].message)
+        assert caught[0].filename == __file__
+        assert not has_time(combined)
+        assert combined.count_edges() == 4
+        assert has_time(g) and has_time(dates)
+        # Or of a graph whose attribute of that name holds something else
+        with pytest.warns(UserWarning, match="'soon', which isn't a time"):
+            assert not has_time(g.union(graph(["X"], ["A"], t=["soon"])))
+
+
+class TestWritesAfterSetTime:
+    def test_edits_are_seen_by_views(self):
+        g = chain()
+        g.set_edge_attrs("t", {1: 50})
+        assert edge_ids(g.time.window(10)) == [1]
+        g.set_edge_attrs("t", {1: None})
+        assert g.time.untimed() == [1]
+        g.add_edge("D", "A", t=0)
+        assert edge_ids(g.time.until(0)) == [4]
+        g.delete_edge_by_id(2)
+        assert edge_ids(g.time.window(0)) == [3, 4]
+        g.add_edge("A", "D")
+        assert g.time.untimed() == [1, 5]
+
+    def test_bad_values_raise(self):
+        g = chain()
+        with pytest.raises(TypeError, match="edge 2's 't' is 'x', which isn't a time"):
+            g.set_edge_attrs("t", {2: "x"})
+        with pytest.raises(ValueError, match="edge 2's 't' is a date, but the graph's times"):
+            g.set_edge_attrs("t", {2: D(2024, 1, 1)})
+        spans = graph(["A"], ["B"], s=[1], e=[3]).set_time("s", end="e")
+        with pytest.raises(ValueError, match=r"edge 1 ends \(3\) before it starts \(5\)"):
+            spans.set_edge_attrs("s", {1: 5})
+
+    def test_a_batch_with_a_bad_value_changes_nothing(self):
+        g = chain()
+        for call in (
+            lambda: g.set_edge_attrs("t", {2: 7, 3: "x"}),
+            # The float would make the times floats, but the batch fails first
+            lambda: g.set_edge_attrs("t", {2: 2.5, 3: "x"}),
+            lambda: g.set_edge_attrs("t", ["x", 2, 3]),
+            lambda: g.select_edges(lambda e: True).set_edge_attrs_ws(t="x"),
+            lambda: g.select_edges(lambda e: True).mutate_edge_attrs_ws(
+                "t", lambda t: "x" if t == 3 else t + 10
+            ),
+        ):
+            with pytest.raises(TypeError, match="isn't a time"):
+                call()
+        assert g.get_edge_attrs("t") == {1: 1, 2: 2, 3: 3}
+        assert edge_ids(g.time.at(2)) == [2]
+        assert "type:   number\n  range:  1 to 3" in repr(g.time)
+
+    def test_batches_of_other_attributes_are_checked_first_too(self):
+        g = chain()
+        with pytest.raises(ValueError, match="NaN"):
+            g.set_edge_attrs("weight", [1.0, float("nan"), 2.0])
+        with pytest.raises(KeyError, match="999"):
+            g.set_edge_attrs("tag", "x", edge_ids=[1, 999])
+        assert g.get_edge_attrs("tag") == {}
+        assert [g.get_edge(i).weight for i in (1, 2, 3)] == [None, None, None]
+
+    def test_a_bad_new_edge_isnt_added(self):
+        g = chain()
+        with pytest.raises(TypeError, match="isn't a time"):
+            g.add_edge("D", "A", t="x")
+        with pytest.raises(TypeError, match="isn't a time"):
+            g.add_edges([("D", "A"), ("D", "B")], t="x")
+        assert g.count_edges() == 3
+
+    def test_a_float_makes_the_times_floats(self):
+        g = chain()
+        g.set_edge_attrs("t", {2: 2.5})
+        assert "range:  1.0 to 3.0" in repr(g.time)
+        assert edge_ids(g.time.window(2.25, 2.75)) == [2]
+        g.select_edges(lambda e: True).mutate_edge_attrs_ws("t", lambda t: t + 1)
+        assert g.get_edge_attrs("t") == {1: 2, 2: 3.5, 3: 4}
+        assert edge_ids(g.time.at(3.5)) == [2]
+
+    def test_node_lifetimes(self):
+        g = graph(["A", "B"], ["B", "C"], t=[2, 6])
+        a, b = g.get_id_from_label("A"), g.get_id_from_label("B")
+        g.set_node_attrs("joined", {a: 0})
+        g.set_time("t", node_time="joined")
+        assert labels(g.time.at(1)) == ["A"]
+        g.set_node_attrs("joined", {b: 1})
+        assert labels(g.time.at(1)) == ["A", "B"]
+        assert "2 declared, 1 inferred" in repr(g.time)
+        with pytest.raises(TypeError, match=f"node {a}'s 'joined' is 'x', which isn't a time"):
+            g.set_node_attrs("joined", {b: 5, a: "x"})
+        assert g.get_node_attrs("joined") == {a: 0, b: 1}
+
+
 class TestWindows:
     def month_edges(self):
         times = [
