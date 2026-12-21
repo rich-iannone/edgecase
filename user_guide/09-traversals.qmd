@@ -284,6 +284,8 @@ or edges of interest, and then tag, delete, or extract them.
 | [`trav_both()`](../reference/Graph.trav_both.qmd) | from the selected nodes to all their neighbors |
 | [`trav_out_edge()`](../reference/Graph.trav_out_edge.qmd) | from the selected nodes to their outgoing edges |
 | [`trav_in_edge()`](../reference/Graph.trav_in_edge.qmd) | from the selected nodes to their incoming edges |
+| [`trav_out_node()`](../reference/Graph.trav_out_node.qmd) | from the selected edges to the nodes they point to |
+| [`trav_in_node()`](../reference/Graph.trav_in_node.qmd) | from the selected edges to the nodes they leave |
 | [`trav_reverse_edge()`](../reference/Graph.trav_reverse_edge.qmd) | from the selected edges to the edges running the opposite way |
 | [`trav_out_until()`](../reference/Graph.trav_out_until.qmd), [`trav_in_until()`](../reference/Graph.trav_in_until.qmd) | forward or backward, step by step, until nodes meet a condition |
 
@@ -321,6 +323,23 @@ every prerequisite link those two courses have, and marks them in the edge table
 ```
 
 Of the five edges, four lead into Machine Learning and one into Algorithms.
+
+### From edges to nodes
+
+`trav_out_node()` and `trav_in_node()` go the other way, from an edge selection to the nodes at
+the ends of the edges: `trav_out_node()` to the nodes they point to, and `trav_in_node()` to the
+nodes they leave. Selecting the five tagged edges and moving back along them finds the courses
+they start from. There are four, since Data Structures is required for both advanced courses:
+
+```{python}
+tagged = courses.get_edge_df().filter(rel="required_for_advanced")["id"].to_list()
+names(sorted(courses.select_edges_by_id(tagged).trav_in_node().get_selected_node_ids()))
+```
+
+In a directed graph, `trav_in_edge()` followed by `trav_in_node()` takes the same step as
+`trav_in()`, and `trav_out_edge()` followed by `trav_out_node()` the same step as `trav_out()`.
+Going through the edges is worth it when they are chosen for something about themselves, such as
+an attribute, so that the step follows only some of them.
 
 `trav_reverse_edge()` works on edge selections only. For each selected edge from `A` to `B`, it
 selects the edges from `B` back to `A`, which is how to find reciprocated relationships, such as
