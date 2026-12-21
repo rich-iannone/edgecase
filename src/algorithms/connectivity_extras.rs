@@ -1323,18 +1323,63 @@ fn node_flow_arcs(graph: &Graph, idx: &FxHashMap<u64, usize>) -> Vec<(usize, usi
     arcs
 }
 
-/// Local node connectivity of `s` and `t` in the usual auxiliary network (node v split into
-/// 2v in and 2v + 1 out with a unit arc; flow from s_out to t_in), as NetworkX: an arc between
-/// them counts as one path.
-fn local_node_connectivity(n: usize, arcs: &[(usize, usize)], s: usize, t: usize) -> i64 {
-    let mut net = Dinic::new(2 * n);
-    for v in 0..n {
-        net.add(2 * v, 2 * v + 1, 1, 0);
+/// The usual auxiliary network for local node connectivity, built once and reused for each
+/// pair: node v is split into 2v in and 2v + 1 out with a unit arc, and an arc a -> b of the
+/// graph is a unit arc from 2a + 1 to 2b.
+pub(crate) struct SplitNetwork {
+    net: Dinic,
+    fresh: Vec<i64>,
+}
+
+impl SplitNetwork {
+    pub(crate) fn new(n: usize, arcs: &[(usize, usize)]) -> Self {
+        let mut net = Dinic::new(2 * n);
+        for v in 0..n {
+            net.add(2 * v, 2 * v + 1, 1, 0);
+        }
+        for &(a, b) in arcs {
+            net.add(2 * a + 1, 2 * b, 1, 0);
+        }
+        let fresh = net.caps().to_vec();
+        SplitNetwork { net, fresh }
     }
-    for &(a, b) in arcs {
-        net.add(2 * a + 1, 2 * b, 1, 0);
+
+    /// The local node connectivity of `s` and `t` (the flow from s_out to t_in, as NetworkX:
+    /// an arc between them counts as one path), or `limit` if it's at least that
+    pub(crate) fn connectivity(&mut self, s: usize, t: usize, limit: i64) -> i64 {
+        self.net.set_caps(&self.fresh);
+        self.net.max_flow_up_to(2 * s + 1, 2 * t, limit).min(limit)
     }
-    net.max_flow(2 * s + 1, 2 * t)
+}
+
+/// The node connectivity of a simple undirected graph with sorted adjacency lists, from local
+/// connectivities on its `split` network (Esfahanian and Hakimi 1984): with v a node of least
+/// degree, a minimum cut that misses v separates it from a node not adjacent to it, and one
+/// that holds v, being minimal, separates two of its neighbors, which aren't adjacent. That
+/// takes fewer flows than Even's k + 1 sources, and each stops at the least value found yet.
+pub(crate) fn undirected_node_connectivity(adj: &[Vec<usize>], split: &mut SplitNetwork) -> i64 {
+    let n = adj.len();
+    let Some(v) = (0..n).min_by_key(|&u| (adj[u].len(), u)) else {
+        return 0;
+    };
+    let adjacent = |a: usize, b: usize| adj[a].binary_search(&b).is_ok();
+    let mut k = adj[v].len() as i64;
+    for w in 0..n {
+        if k == 0 {
+            return 0;
+        }
+        if w != v && !adjacent(v, w) {
+            k = k.min(split.connectivity(v, w, k));
+        }
+    }
+    for (i, &x) in adj[v].iter().enumerate() {
+        for &y in &adj[v][i + 1..] {
+            if !adjacent(x, y) {
+                k = k.min(split.connectivity(x, y, k));
+            }
+        }
+    }
+    k
 }
 
 /// Average local node connectivity over all pairs (ordered pairs if directed), with the same
@@ -1344,14 +1389,14 @@ pub fn average_node_connectivity(graph: &Graph) -> PyResult<f64> {
     let (ids, idx) = sorted_ids(graph);
     let n = ids.len();
     let directed = graph.is_directed();
-    let arcs = node_flow_arcs(graph, &idx);
+    let mut net = SplitNetwork::new(n, &node_flow_arcs(graph, &idx));
     let (mut num, mut den) = (0i64, 0i64);
     for s in 0..n {
         for t in 0..n {
             if s == t || (!directed && t < s) {
                 continue;
             }
-            num += local_node_connectivity(n, &arcs, s, t);
+            num += net.connectivity(s, t, i64::MAX);
             den += 1;
         }
     }
@@ -1389,14 +1434,14 @@ pub fn all_pairs_node_connectivity(
         }
     };
     let directed = graph.is_directed();
-    let arcs = node_flow_arcs(graph, &idx);
+    let mut net = SplitNetwork::new(n, &node_flow_arcs(graph, &idx));
     let mut out = Vec::new();
     for (i, &s) in chosen.iter().enumerate() {
         for (j, &t) in chosen.iter().enumerate() {
             if i == j || (!directed && j < i) {
                 continue;
             }
-            out.push((ids[s], ids[t], local_node_connectivity(n, &arcs, s, t)));
+            out.push((ids[s], ids[t], net.connectivity(s, t, i64::MAX)));
         }
     }
     Ok(out)
@@ -1406,41 +1451,83 @@ pub fn all_pairs_node_connectivity(
 // All minimum node cuts
 // ---------------------------------------------------------------------------------------------
 
-/// The minimum x-v node separator closest to x with every node in `forced` on x's side, if its
-/// size is `k`: `(separator, x's side)` as node indices.
-fn closest_separator(
-    adj: &[Vec<usize>],
+/// The network for the minimum x-v node separators of a simple undirected graph, from one node
+/// x and for any v: node u is split as in `SplitNetwork`, but only the node arcs have unit
+/// capacity (x's is unlimited), and x_out has an arc of no capacity to each u_in, which
+/// `closest()` opens to join u to x or to force it onto x's side.
+struct SeparatorNetwork {
+    net: Dinic,
+    fresh: Vec<i64>,
     x: usize,
-    v: usize,
-    forced: &[bool],
-    k: i64,
-) -> Option<(Vec<usize>, Vec<bool>)> {
-    let n = adj.len();
-    let inf = n as i64 + 1;
-    let mut net = Dinic::new(2 * n);
-    for u in 0..n {
-        let cap = if u == x || u == v || forced[u] {
-            inf
-        } else {
-            1
-        };
-        net.add(2 * u, 2 * u + 1, cap, 0);
-        if forced[u] {
-            net.add(2 * x + 1, 2 * u, inf, 0);
+    /// The index of the arc from x_out to node 0's in
+    opens: usize,
+}
+
+impl SeparatorNetwork {
+    /// The network of the graph `adj` with the edges `extra` added
+    fn new(adj: &[Vec<usize>], extra: &[(usize, usize)], x: usize) -> Self {
+        let n = adj.len();
+        let inf = n as i64 + 1;
+        let mut net = Dinic::new(2 * n);
+        for u in 0..n {
+            net.add(2 * u, 2 * u + 1, if u == x { inf } else { 1 }, 0);
         }
-        for &w in &adj[u] {
-            net.add(2 * u + 1, 2 * w, inf, 0);
+        let mut opens = n;
+        for u in 0..n {
+            for &w in &adj[u] {
+                net.add(2 * u + 1, 2 * w, inf, 0);
+                opens += 1;
+            }
+        }
+        for &(a, b) in extra {
+            net.add(2 * a + 1, 2 * b, inf, 0);
+            net.add(2 * b + 1, 2 * a, inf, 0);
+            opens += 2;
+        }
+        for u in 0..n {
+            net.add(2 * x + 1, 2 * u, 0, 0);
+        }
+        let fresh = net.caps().to_vec();
+        SeparatorNetwork {
+            net,
+            fresh,
+            x,
+            opens,
         }
     }
-    if net.max_flow(2 * x + 1, 2 * v) != k {
-        return None;
+
+    /// The minimum x-v node separator closest to x, with an edge from x to every node in
+    /// `joined` and every node in `forced` on x's side, if its size is `k`: `(separator, x's
+    /// side)` as node indices.
+    fn closest(
+        &mut self,
+        v: usize,
+        joined: &[bool],
+        forced: &[bool],
+        k: i64,
+    ) -> Option<(Vec<usize>, Vec<bool>)> {
+        let n = joined.len();
+        let inf = n as i64 + 1;
+        self.net.set_caps(&self.fresh);
+        for u in 0..n {
+            if forced[u] {
+                self.net.set_cap(u, inf);
+            }
+            if forced[u] || joined[u] {
+                self.net.set_cap(self.opens + u, inf);
+            }
+        }
+        let x = self.x;
+        if self.net.max_flow_up_to(2 * x + 1, 2 * v, k + 1) != k {
+            return None;
+        }
+        let side = self.net.source_side(2 * x + 1);
+        let sep: Vec<usize> = (0..n)
+            .filter(|&u| side[2 * u] && !side[2 * u + 1])
+            .collect();
+        let inside: Vec<bool> = (0..n).map(|u| side[2 * u + 1]).collect();
+        Some((sep, inside))
     }
-    let side = net.source_side(2 * x + 1);
-    let sep: Vec<usize> = (0..n)
-        .filter(|&u| side[2 * u] && !side[2 * u + 1])
-        .collect();
-    let inside: Vec<bool> = (0..n).map(|u| side[2 * u + 1]).collect();
-    Some((sep, inside))
 }
 
 /// The node connectivity of a connected, simple undirected graph (sorted adjacency lists)
@@ -1449,27 +1536,19 @@ fn closest_separator(
 /// With X the k highest-degree nodes (Kanevsky 1993), every minimum cut is X itself or separates
 /// some x in X from a node v not adjacent to x. The minimum x-v separators form a lattice: from
 /// the one closest to x, forcing any of its nodes onto x's side and taking the closest
-/// separator again reaches every other one, each found once per pair.
+/// separator again reaches every other one. Once they are found, an edge from x to v keeps
+/// every other minimum cut and does away with these (as in NetworkX), so each cut is found
+/// for one pair only.
 fn min_node_cuts(adj: &[Vec<usize>]) -> (i64, FxHashSet<Vec<usize>>) {
     let n = adj.len();
     let adjacent = |a: usize, b: usize| adj[a].binary_search(&b).is_ok();
     if (0..n).all(|u| adj[u].len() == n - 1) {
         return (n as i64 - 1, FxHashSet::default());
     }
-    // node connectivity (Even 1975): min over non-adjacent pairs (v_i, v_j), i <= k
     let arcs: Vec<(usize, usize)> = (0..n)
         .flat_map(|u| adj[u].iter().map(move |&w| (u, w)))
         .collect();
-    let mut k = adj.iter().map(|a| a.len()).min().unwrap() as i64;
-    let mut i = 0;
-    while (i as i64) <= k && i < n {
-        for j in i + 1..n {
-            if !adjacent(i, j) {
-                k = k.min(local_node_connectivity(n, &arcs, i, j));
-            }
-        }
-        i += 1;
-    }
+    let k = undirected_node_connectivity(adj, &mut SplitNetwork::new(n, &arcs));
     let mut by_degree: Vec<usize> = (0..n).collect();
     by_degree.sort_by(|&a, &b| adj[b].len().cmp(&adj[a].len()).then(a.cmp(&b)));
     let x_set: Vec<usize> = by_degree[..k as usize].to_vec();
@@ -1483,14 +1562,25 @@ fn min_node_cuts(adj: &[Vec<usize>]) -> (i64, FxHashSet<Vec<usize>>) {
         sep.sort_unstable();
         found.insert(sep);
     }
+    let none = vec![false; n];
+    let mut extra: Vec<(usize, usize)> = Vec::new();
     for &x in &x_set {
+        let mut net = SeparatorNetwork::new(adj, &extra, x);
+        // The nodes x is joined to, by an edge of the graph or one added
+        let mut joined = vec![false; n];
+        for &(a, b) in &extra {
+            if a == x || b == x {
+                joined[a + b - x] = true;
+            }
+        }
+        let mut added = vec![false; n];
         for v in 0..n {
-            if v == x || adjacent(x, v) {
+            if v == x || adjacent(x, v) || joined[v] {
                 continue;
             }
             let mut visited: FxHashSet<Vec<usize>> = FxHashSet::default();
             let mut stack = Vec::new();
-            if let Some(first) = closest_separator(adj, x, v, &vec![false; n], k) {
+            if let Some(first) = net.closest(v, &added, &none, k) {
                 stack.push(first);
             }
             while let Some((sep, inside)) = stack.pop() {
@@ -1500,7 +1590,7 @@ fn min_node_cuts(adj: &[Vec<usize>]) -> (i64, FxHashSet<Vec<usize>>) {
                 for &z in &sep {
                     let mut forced = inside.clone();
                     forced[z] = true;
-                    if let Some(next) = closest_separator(adj, x, v, &forced, k) {
+                    if let Some(next) = net.closest(v, &added, &forced, k) {
                         if !visited.contains(&next.0) {
                             stack.push(next);
                         }
@@ -1508,6 +1598,8 @@ fn min_node_cuts(adj: &[Vec<usize>]) -> (i64, FxHashSet<Vec<usize>>) {
                 }
                 found.insert(sep);
             }
+            added[v] = true;
+            extra.push((x, v));
         }
     }
     (k, found)
