@@ -545,6 +545,7 @@ pub fn retrieval_graph(
             id,
             label: node.label.clone(),
             attributes: copy_attrs(py, &node.attributes),
+            time: node.time.clone(),
         })?;
     }
     let wanted: FxHashSet<u64> = edges.into_iter().collect();
@@ -556,6 +557,7 @@ pub fn retrieval_graph(
                 target: edge.target,
                 weight: edge.weight,
                 attributes: copy_attrs(py, &edge.attributes),
+                time: edge.time.clone(),
             })?;
         }
     }
