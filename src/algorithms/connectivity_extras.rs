@@ -971,8 +971,8 @@ fn two_edge_pieces(nodes: &[usize], adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
 /// `components_at` for `k` >= 3, on each 2-edge-connected piece of `nodes` separately. A path
 /// between two nodes of a piece never leaves it (it would cross a bridge twice), so connectivity
 /// within a piece is the same as within `nodes`, and nodes of different pieces have at most 1.
-/// A piece without parallel edges that is k-edge-connected as a whole is a single class, found
-/// with one edge-connectivity computation. In a piece with fewer than two nodes of `k` or more
+/// A piece that is k-edge-connected as a whole is a single class, which the dominating-set
+/// search of `edge_connectivity` often finds quickly. In a piece with fewer than two nodes of `k` or more
 /// edges, every node is a class of its own.
 fn undirected_components_at(nodes: &[usize], adj: &[Vec<usize>], k: i64) -> Vec<Vec<usize>> {
     let mut out = Vec::new();
@@ -993,8 +993,10 @@ fn undirected_components_at(nodes: &[usize], adj: &[Vec<usize>], k: i64) -> Vec<
             }
         }
         let k_usize = usize::try_from(k).unwrap_or(usize::MAX);
-        if crate::graph::bridgeless_edge_connectivity(piece.len(), &edges, false, k_usize)
-            >= k_usize
+        // Without the dominating-set search's answer, `components_at` finds a single class
+        // about as fast as the fallback would
+        if crate::graph::dominated_edge_connectivity(piece.len(), &edges, false, k_usize)
+            .is_some_and(|found| found >= k_usize)
         {
             out.push(piece);
             continue;
