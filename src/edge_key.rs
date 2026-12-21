@@ -383,9 +383,10 @@ impl Graph {
         self.key_off = true;
         let message = format!("the resulting graph has no edge key, since {why}");
         let message = CString::new(message).unwrap_or_default();
-        // Level 2 is the caller of the method, which calls the Rust side directly. A warning
-        // turned into an error can't be raised from here, and is reported as unraisable.
-        if let Err(err) = PyErr::warn(py, &py.get_type::<PyUserWarning>(), &message, 2) {
+        // A warning turned into an error can't be raised from here, and is reported as
+        // unraisable
+        let level = crate::utils::user_stacklevel(py);
+        if let Err(err) = PyErr::warn(py, &py.get_type::<PyUserWarning>(), &message, level) {
             err.write_unraisable(py, None);
         }
     }
