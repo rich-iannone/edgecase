@@ -25,6 +25,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::{Edge, Graph, Node};
 
+mod journeys;
+
+pub(crate) use journeys::{JourneyHops, JourneyRows};
+
 pub(crate) const NO_TIME: &str = "no time is set; call set_time() first";
 
 /// The type of a graph's times
