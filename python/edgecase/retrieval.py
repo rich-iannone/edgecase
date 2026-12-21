@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Callable, Optional, Union
 import polars as pl
 
 from edgecase import context as _context
+from edgecase._arguments import check_arguments
 from edgecase.context import Context
 
 if TYPE_CHECKING:
@@ -183,3 +184,6 @@ class Retrieval:
         if dropped:
             parts.append(f"dropped {' and '.join(dropped)}")
         return f"Retrieval({', '.join(parts)})"
+
+
+check_arguments(Retrieval)
