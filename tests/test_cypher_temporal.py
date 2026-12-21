@@ -785,3 +785,70 @@ def test_views_and_spans():
     rows = table(g, "MATCH ()-[r1]->(), ()-[r2]->() WHERE id(r1) < id(r2) AND r1.t < r2.e "
                     "AND r2.t < r1.e RETURN id(r1) AS i, id(r2) AS j ORDER BY i, j")
     assert rows == [(1, 3)]
+
+
+STAGES = ["egg", "larva", "pupa", "adult"]
+
+
+def staged():
+    """Calls at the larval, pupal and egg stages, with `born` as the nodes' time."""
+    g = calls(["larva", "pupa", "egg"])
+    g.set_node_attrs("born", {1: "egg", 2: "egg", 3: "larva"})
+    return g.set_time("t", node_time="born", order=STAGES)
+
+
+def test_stages_are_in_their_order():
+    # alphabetically, `adult` would come first and `pupa` last
+    g = staged()
+    assert table(g, CHAIN) == [("a", "c")]
+    assert table(g, "MATCH ()-[r]->() WHERE r.t >= 'larva' RETURN id(r) AS i "
+                    "ORDER BY i") == [(1,), (2,)]
+    assert table(g, "MATCH ()-[r]->() WHERE 'larva' > r.t RETURN id(r) AS i") == [(3,)]
+    assert table(g, "MATCH ()-[r]->() RETURN id(r) AS i ORDER BY r.t DESC") == [
+        (2,), (1,), (3,)]
+    assert table(g, "MATCH ()-[r]->() RETURN min(r.t) AS lo, max(r.t) AS hi") == [
+        ("egg", "pupa")]
+    assert table(g, "MATCH ()-[r]->() WITH r.t AS t ORDER BY t RETURN collect(t) AS ts") == [
+        (["egg", "larva", "pupa"],)]
+    # a node's time, beside an edge's
+    assert table(g, "MATCH (a)-[r]->() WHERE a.born < r.t RETURN id(r) AS i "
+                    "ORDER BY i") == [(1,), (2,)]
+    assert table(g, "MATCH (n) WHERE n.born > 'egg' RETURN n.name AS n") == [("c",)]
+    # equality is by label, as for any string
+    assert table(g, "MATCH ()-[r]->() WHERE r.t IN ['egg', 'adult'] RETURN id(r) AS i") == [
+        (3,)]
+    assert table(g, "MATCH ()-[r]->() WHERE r.t = 'egg' RETURN toUpper(r.t) AS t") == [
+        ("EGG",)]
+    view = g.time.window("egg", "larva")
+    assert table(view, "MATCH ()-[r]->() RETURN id(r) AS i ORDER BY r.t") == [(3,), (1,)]
+
+
+def test_a_column_of_stages_is_an_enum():
+    df = staged().match("MATCH ()-[r]->() RETURN r.t AS t, max(r.t) AS hi, "
+                        "collect(r.t) AS all, r.t + '!' AS text")
+    assert df.schema == {"t": pl.Enum(STAGES), "hi": pl.Enum(STAGES),
+                         "all": pl.List(pl.String), "text": pl.String}
+    assert df["t"].to_list() == ["larva", "pupa", "egg"]
+    rows = staged()._records("MATCH ()-[r]->() RETURN r.t AS t")
+    assert [type(row["t"]) for row in rows] == [str, str, str]
+
+
+def test_a_string_that_isnt_a_stage_warns():
+    g = staged()
+    for text, op, string, hint in [
+            ("MATCH ()-[r]->() WHERE r.t < 'pupae' RETURN r", "<", "pupae", "pupa"),
+            ("MATCH ()-[r]->() WHERE r.t = 'Larva' RETURN r", "=", "Larva", "larva"),
+            ("MATCH ()-[r]->(b) WHERE r.t <= b.name RETURN r", "<=", "b", None)]:
+        assert table(g, text) == []
+        pos, message = clash(g, text)
+        assert pos == text.index(op)
+        assert message == (f"this {op} compares a stage with '{string}', which isn't one of the "
+                           "stages (egg, larva, pupa, adult), so they're never equal and have no "
+                           "order" + (f"; did you mean '{hint}'?" if hint else ""))
+    with pytest.warns(ec.CypherTypeWarning, match=r"did you mean 'pupa'\? \(line 1, column 28\)"):
+        g.match("MATCH ()-[r]->() WHERE r.t < 'pupae' RETURN r")
+    # a stage's own label, a number or another stage don't
+    for text in ["MATCH ()-[r]->() WHERE r.t = 'adult' RETURN r",
+                 "MATCH ()-[r]->() WHERE r.t = 1 RETURN r",
+                 "MATCH ()-[r1]->(), ()-[r2]->() WHERE r1.t = r2.t AND id(r1) < id(r2) RETURN r1"]:
+        assert clash(g, text) is None
