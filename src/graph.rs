@@ -391,39 +391,33 @@ pub(crate) fn bridgeless_edge_connectivity(
     directed: bool,
     limit: usize,
 ) -> usize {
-    let ways = 1 + usize::from(directed);
-    let mut nets = [
-        UnitFlow::new(n),
-        UnitFlow::new(if directed { n } else { 0 }),
-    ];
-    let (mut out_edges, mut in_edges) = (vec![0; n], vec![0; n]);
-    for &(a, b) in edges {
-        nets[0].add_edge(a, b, !directed);
-        if directed {
-            nets[1].add_edge(b, a, false);
-        }
-        out_edges[a] += 1;
-        in_edges[b] += 1;
+    if let Some(found) = dominated_edge_connectivity(n, edges, directed, limit) {
+        return found;
     }
+    let (mut nets, source, best) = member_nets(n, edges, directed, limit);
+    if directed {
+        return member_flows(&mut nets, source, best, 1, false);
+    }
+    let limit = i64::try_from(best).unwrap_or(i64::MAX);
+    let found =
+        crate::algorithms::connectivity_extras::multigraph_edge_connectivity(n, edges, limit);
+    usize::try_from(found).unwrap_or(best)
+}
 
-    // Removing every edge out of (or into) a node cuts it off, which bounds the answer
-    let edges_at = |i: usize| {
-        if directed {
-            out_edges[i].min(in_edges[i])
-        } else {
-            out_edges[i] + in_edges[i]
-        }
-    };
-    let Some(source) = (0..n).min_by_key(|&i| edges_at(i)) else {
-        return 0;
-    };
+/// `bridgeless_edge_connectivity` when the dominating-set search settles it, or `None`.
+pub(crate) fn dominated_edge_connectivity(
+    n: usize,
+    edges: &[(usize, usize)],
+    directed: bool,
+    limit: usize,
+) -> Option<usize> {
+    let (mut nets, source, best) = member_nets(n, edges, directed, limit);
     // Connected and bridgeless (or strongly connected) rules out anything below this
     let floor = if directed { 1 } else { 2 };
-    let best = edges_at(source).min(limit);
     if best <= floor {
-        return best;
+        return Some(best);
     }
-
+    let ways = 1 + usize::from(directed);
     let mut fewest_neighbors = usize::MAX;
     for net in &nets[..ways] {
         let mut last_seen_from = vec![usize::MAX; n];
@@ -439,16 +433,45 @@ pub(crate) fn bridgeless_edge_connectivity(
             fewest_neighbors = fewest_neighbors.min(neighbors);
         }
     }
-    if best <= fewest_neighbors {
-        return member_flows(&mut nets[..ways], source, best, floor, true);
+    (best <= fewest_neighbors).then(|| member_flows(&mut nets[..ways], source, best, floor, true))
+}
+
+/// The flow networks for `member_flows` (the edges, then on a directed graph the edges
+/// reversed), a node `s` with the fewest edges in or out, and that number capped at `limit`.
+fn member_nets(
+    n: usize,
+    edges: &[(usize, usize)],
+    directed: bool,
+    limit: usize,
+) -> ([UnitFlow; 2], usize, usize) {
+    let mut nets = [
+        UnitFlow::new(n),
+        UnitFlow::new(if directed { n } else { 0 }),
+    ];
+    let (mut out_edges, mut in_edges) = (vec![0; n], vec![0; n]);
+    for &(a, b) in edges {
+        nets[0].add_edge(a, b, !directed);
+        if directed {
+            nets[1].add_edge(b, a, false);
+        }
+        out_edges[a] += 1;
+        in_edges[b] += 1;
     }
-    if directed {
-        return member_flows(&mut nets, source, best, floor, false);
-    }
-    let limit = i64::try_from(best).unwrap_or(i64::MAX);
-    let found =
-        crate::algorithms::connectivity_extras::multigraph_edge_connectivity(n, edges, limit);
-    usize::try_from(found).unwrap_or(best)
+    // Removing every edge out of (or into) a node cuts it off, which bounds the answer
+    let edges_at = |i: usize| {
+        if directed {
+            out_edges[i].min(in_edges[i])
+        } else {
+            out_edges[i] + in_edges[i]
+        }
+    };
+    let source = (0..n).min_by_key(|&i| edges_at(i)).unwrap_or(0);
+    let best = if n == 0 {
+        0
+    } else {
+        edges_at(source).min(limit)
+    };
+    (nets, source, best)
 }
 
 /// The least of `best` and, in each of `nets`, the flows into each member from the members
