@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 
+from edgecase._arguments import check_module
 from edgecase.graph import Graph
 from edgecase.io import _build_graph
 
@@ -2776,3 +2777,6 @@ def control_flow() -> Graph:
     nodes = [(name, name, {"code": code, "pos": (x, y)}) for name, (code, x, y) in _BLOCKS.items()]
     edges = [(u, v, None, {"branch": b} if b else {}) for u, v, b in _JUMPS]
     return _build_graph(nodes, edges, True, False, "Control flow", "control_flow()")
+
+
+check_module(__name__)
