@@ -90075,8 +90075,8 @@ class Graph:
         connected on directed graphs), and `k=2` on an undirected graph gives the connected
         components left after removing the bridges. Otherwise, on undirected graphs, each of
         those 2-edge-connected pieces is split on its own, since a path between two of its
-        nodes can't leave it without crossing a bridge twice. A piece without parallel edges
-        whose edge connectivity (see `edge_connectivity()`) is at least `k` is a single
+        nodes can't leave it without crossing a bridge twice. A piece that the dominating-set
+        search of `edge_connectivity()` finds to have edge connectivity at least `k` is a single
         component, and in a piece where fewer than two nodes have `k` or more edges, every node
         is a component by itself. Any other piece is first shrunk with maximum-adjacency rounds
         (Nagamochi and Ibaraki, 1992): nodes are scanned in order of how many edges join them
@@ -90087,12 +90087,15 @@ class Graph:
         otherwise the smaller side of the cut found becomes a part of its own, with each part
         standing in for the other by a single node. Merged nodes form the components. A test
         costs about as much as the smaller side of the cut, so this is close to linear on
-        sparse graphs. Directed graphs have no Gomory-Hu tree,
-        but the relation "`k` edge-disjoint paths both ways" is still transitive, so each
-        component is found as the nodes mutually k-edge-connected to its first remaining node,
-        two maximum flows per node and component. Such paths never leave a strongly connected
-        component, so each one is split on its own, and a node with fewer than `k` edges in or
-        out within it is a component by itself. NetworkX's `k_edge_components` gives the same
+        sparse graphs. Directed graphs have no Gomory-Hu tree, but the relation "`k`
+        edge-disjoint paths both ways" is still transitive. Such paths never leave a strongly
+        connected component, so each one is split on its own, and a node with fewer than `k`
+        edges in or out within it is a component by itself. The other nodes start as one block,
+        and passes alternate between the edges and the edges reversed: each node of a block, in
+        breadth-first order, takes a flow from the nodes of its block before it, and a flow
+        short of `k` gives a cut of fewer than `k` edges, which splits every block it crosses.
+        Nodes left in one block after a pass either way splits nothing are joined by `k`
+        edge-disjoint paths both ways. NetworkX's `k_edge_components` gives the same
         partition, except that it returns nothing for a single-node undirected graph when `k` is
         3 or more.
 
@@ -90188,9 +90191,10 @@ class Graph:
         and then recursively the components of each one's induced subgraph, until every set is
         a single component of its own induced subgraph. Each set then has edge connectivity at
         least `k` (or is a single node), and maximality follows because the components of the
-        whole graph contain every k-edge-connected subgraph. On undirected graphs, each set
-        first sheds, one at a time, the nodes with fewer than `k` edges inside it, which can't
-        be in a k-edge-connected subgraph with other nodes and become sets by themselves.
+        whole graph contain every k-edge-connected subgraph. Each set first sheds, one at a
+        time, the nodes with fewer than `k` edges inside it (in or out, on directed graphs),
+        which can't be in a k-edge-connected subgraph with other nodes and become sets by
+        themselves.
         Results match NetworkX's `k_edge_subgraphs`. For `k=1`, and `k=2` on undirected graphs,
         each component already induces a k-edge-connected subgraph, so no recursion is needed
         and the method takes $O(V + E)$ time.
@@ -91222,15 +91226,18 @@ class Graph:
         redundant paths and better fault tolerance.
 
         Time complexity: `O(k * V * E)` for edge connectivity `k`, and in practice close to
-        `O(k * E)` on undirected graphs. On a directed graph, any smallest cut separates a node
-        with the fewest edges in or out from some other node, so max-flows run from it to each
-        other node and back, stopping at the smallest cut found so far. On an undirected graph
-        without parallel edges, a cut smaller than the minimum degree has a node on each side
-        with all its neighbors on that side, so it splits any dominating set (Matula). A
-        dominating set is built one node at a time, each new member taking a flow from the
-        members before it, and each path is searched for backwards from the new member, stopping
-        at the nearest member. With parallel edges, an edge carrying at least half the edges at
-        one of its ends is contracted (Padberg and Rinaldi), and so is a pair that
+        `O(k * E)`. Any smallest cut separates a node `s` with the fewest edges in or out from
+        some other node. Nodes join a set of members one at a time, in breadth-first order from
+        `s`, each after a flow into it from the members before it that stops at the smallest cut
+        found so far, and on a directed graph a second pass does the same with every edge
+        reversed. Each path is searched for backwards from the new member, stopping at the
+        nearest member. A cut smaller than the fewest distinct neighbors of any node has a node
+        on its far side with no edge from the near side, so only nodes with no edge from an
+        earlier member need to be members (Matula's dominating sets). That settles the answer
+        whenever `s` has no more edges than that, as on any graph without parallel edges.
+        Otherwise every node is a member on a directed graph, and on an undirected graph, an
+        edge carrying at least half the edges at one of its ends is contracted (Padberg and
+        Rinaldi), and so is a pair that
         maximum-adjacency orderings show to be joined by as many edge-disjoint paths as the
         smallest cut found so far (Nagamochi and Ibaraki). What is left gets a Gomory-Hu tree
         built by contraction and cut off at that value, whose smallest split, if any, is the
