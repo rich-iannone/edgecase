@@ -8,8 +8,11 @@ every view and journey.
 
 Ordinal time is stages in a sequence, such as an organism's developmental stages, given as labels
 with their order. They're stored as their positions in the order, and spans are given with
-inclusive ends (an edge seen from "larva" to "pupa" is present at both), which are stored one past
-the last stage, so that spans are half-open inside, as with other time.
+inclusive ends (an edge seen from "larva" to "pupa" is present at both).
+
+Inclusive ends (`end_inclusive=`, by default only for stages) are stored one unit past the end
+given (a day, for dates, or the length `end_inclusive=` gives), so that spans are half-open inside,
+as with other time. An end equal to `open_end=` is stored as no end at all.
 """
 
 from __future__ import annotations
@@ -72,6 +75,8 @@ class TimeConfig:
     edge_time_from: Optional[str] = None
     violations: str = "allow"
     node_start_default: str = "unknown"
+    end_inclusive: Any = False
+    open_end: Any = None
 
 
 # --- Reading times ----------------------------------------------------------------------------
@@ -113,8 +118,8 @@ class _Times:
 
     `edges` holds `(edge ID, source, target, start, end)` for each timed edge, in the order the
     edges are stored, where `end` equals `start` for an event and is `None` for an open span. It's
-    read when it's first used. Stages are their positions, and a span's end is one past its last
-    stage.
+    read when it's first used. Stages are their positions, and an inclusive end is stored
+    `end_step` past the end given (one past a span's last stage).
     """
 
     def __init__(self, graph: "Graph", config: dict):
@@ -130,6 +135,8 @@ class _Times:
             config["edge_time_from"],
             config["violations"],
             config["node_start_default"],
+            _inclusive_setting(config["end_inclusive"]),
+            config["open_end"],
         )
         self.order = order
         kind = config["kind"]
@@ -137,6 +144,14 @@ class _Times:
         self.has_float = kind == "float"
         self.tzinfo = config["tzinfo"]  # of time-zone-aware datetimes
         self.aware = self.tzinfo is not None
+        # What an inclusive end is stored past the end given by, as a value of the times' kind
+        unit = config["end_unit"]
+        if self.kind == "date":
+            self.end_step = dt.timedelta(days=unit)
+        elif self.kind in ("datetime", "duration"):
+            self.end_step = dt.timedelta(microseconds=unit)
+        else:
+            self.end_step = unit
         self._edges: Optional[list[tuple]] = None
 
     @property
@@ -413,8 +428,8 @@ def _hops(times: _Times) -> dict[int, list[tuple]]:
             "as a trip from its start to its end)"
         )
     directed = times.graph._graph.is_directed
-    # A transit span over stages arrives at its last stage, one before its end
-    last = 1 if times.kind == "ordinal" else 0
+    # A transit span with an inclusive end (as over stages) arrives at the end given
+    last = times.end_step
     out = defaultdict(list)
     for eid, u, v, s, e in times.edges:
         if e != s:
@@ -563,6 +578,8 @@ def set_time(
     edge_time_from: Optional[str] = None,
     violations: str = "allow",
     order=None,
+    end_inclusive=None,
+    open_end=None,
 ) -> "Graph":
     """Check and record a graph's time configuration (`Graph.set_time()`)."""
     if edge_time_from is not None:
@@ -577,7 +594,8 @@ def set_time(
         if start is None and isinstance(node_time, str):
             start = node_time
     if start is None:
-        if end is not None or node_time is not None or node_end is not None or order is not None:
+        given = (end, node_time, node_end, order, end_inclusive, open_end)
+        if any(value is not None for value in given):
             raise ValueError("set_time() needs start=, the attribute that holds the edges' time")
         graph._graph._clear_time()
         return graph
@@ -605,7 +623,11 @@ def set_time(
         raise ValueError(f"violations= must be 'allow' or 'raise', not {violations!r}")
     if order is not None:
         order = _stages(order)
-    untimed, n_with_end, n_declared, n_violations = graph._graph._set_time(
+    end_length = _end_length(end_inclusive)
+    if (end_inclusive is not None or open_end is not None) and end is None and node_end is None:
+        setting = "end_inclusive=" if end_inclusive is not None else "open_end="
+        raise ValueError(f"{setting} needs end= or node_end=, the attributes that hold the ends")
+    untimed, n_with_end, n_declared, n_violations, notes = graph._graph._set_time(
         start,
         end,
         transit=span == "transit",
@@ -615,6 +637,9 @@ def set_time(
         edge_time_from=edge_time_from,
         raise_violations=violations == "raise",
         from_beginning=node_start_default == "beginning",
+        end_inclusive=end_inclusive if isinstance(end_inclusive, bool) else None,
+        end_length=end_length,
+        open_end=open_end,
     )
     if end is not None and n_with_end == 0:
         warnings.warn(f"no edge has the attribute {end!r}, so every span is open", stacklevel=3)
@@ -648,6 +673,8 @@ def set_time(
             "(g.time.violations() lists them)",
             stacklevel=3,
         )
+    for note in notes:
+        warnings.warn(note, stacklevel=3)
     return graph
 
 
@@ -796,12 +823,14 @@ class TimeAccessor:
             f"  edges:  {what} (journeys {strict} by default)",
             f"  type:   {times.kind}{zone}",
         ]
+        ends = _ends_shown(times)
+        if ends:
+            lines.append(f"  ends:   {ends}")
         if times.edges:
             lo = min(s for *_, s, _ in times.edges)
-            ends = [e for *_, e in times.edges if e is not None]
-            if ordinal:
-                # a span over stages ends one past its last stage
-                ends = [e - (e != s) for *_, s, e in times.edges if e is not None]
+            # An inclusive end is stored past the end given (one past a span's last stage)
+            step = times.end_step
+            ends = [e - step if e != s else e for *_, s, e in times.edges if e is not None]
             hi = max([s for *_, s, _ in times.edges] + ends)
             if ordinal:
                 lo, hi = times.label(lo), times.label(hi)
