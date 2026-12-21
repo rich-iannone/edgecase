@@ -7,10 +7,13 @@
 //! - symmetric_difference: edges in either graph but not both
 //! - compose: like union but also handles node label/attribute merging
 
+use std::sync::Arc;
+
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::edge_key::KeySpec;
 use crate::graph::{Edge, Graph, Node};
 use crate::temporal::{merged_edge_time, merged_node_time, EdgeTime, NodeTime};
 
@@ -59,9 +62,10 @@ fn merge_attrs(
     }
 }
 
-/// (id, source, target, weight, attributes, times) of an edge being merged by `merge_graphs`;
-/// id is the first g1 edge's ID, or 0 for a pair only g2 has (numbered from g1's next edge ID
-/// when added), and times are the merged edges' times, the one whose values win first
+/// (id, source, target, weight, attributes, times, key) of an edge being merged by
+/// `merge_graphs`; id is the first g1 edge's ID, or 0 for a pair only g2 has (numbered from g1's
+/// next edge ID when added), times are the merged edges' times, the one whose values win first,
+/// and key is the edge key it brings, the winning edge's if it has one
 type MergedEdge<'a> = (
     u64,
     u64,
@@ -69,6 +73,7 @@ type MergedEdge<'a> = (
     Option<f64>,
     Option<Py<PyDict>>,
     Vec<Option<&'a EdgeTime>>,
+    Option<Arc<KeySpec>>,
 );
 
 fn node_attrs(g: &Graph, id: u64) -> Option<Py<PyDict>> {
@@ -186,6 +191,7 @@ fn merge_graphs(py: Python<'_>, g1: &Graph, g2: &Graph, prefer_g2: bool) -> PyRe
                             edge.weight,
                             copy_attrs(py, &edge.attributes)?,
                             vec![edge.time.as_deref()],
+                            edge.key.clone(),
                         ),
                     );
                 }
@@ -194,10 +200,12 @@ fn merge_graphs(py: Python<'_>, g1: &Graph, g2: &Graph, prefer_g2: bool) -> PyRe
                         entry.3 = edge.weight.or(entry.3);
                         entry.4 = merge_attrs(py, &entry.4, &edge.attributes)?;
                         entry.5.insert(0, edge.time.as_deref());
+                        entry.6 = edge.key.clone().or(entry.6.take());
                     } else {
                         entry.3 = entry.3.or(edge.weight);
                         entry.4 = merge_attrs(py, &edge.attributes, &entry.4)?;
                         entry.5.push(edge.time.as_deref());
+                        entry.6 = entry.6.take().or(edge.key.clone());
                     }
                 }
             }
@@ -205,7 +213,8 @@ fn merge_graphs(py: Python<'_>, g1: &Graph, g2: &Graph, prefer_g2: bool) -> PyRe
     }
     let mut fresh_id = g1.next_edge_id_internal();
     for key in order {
-        let (mut id, source, target, weight, attributes, times) = merged.remove(&key).unwrap();
+        let (mut id, source, target, weight, attributes, times, edge_key) =
+            merged.remove(&key).unwrap();
         if id == 0 {
             id = fresh_id;
             fresh_id += 1;
@@ -216,7 +225,7 @@ fn merge_graphs(py: Python<'_>, g1: &Graph, g2: &Graph, prefer_g2: bool) -> PyRe
             target,
             weight,
             time: merged_edge_time(py, id, &attributes, &times),
-            key: None,
+            key: edge_key,
             attributes,
         })?;
     }
