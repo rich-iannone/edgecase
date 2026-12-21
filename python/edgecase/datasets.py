@@ -6,6 +6,7 @@ from typing import Any, Optional
 
 import polars as pl
 
+from edgecase._arguments import check_module
 from edgecase.graph import Graph
 from edgecase.io import _build_graph, from_matrix_market
 
@@ -3424,8 +3425,12 @@ __all__ = [
     "enron",
     "gnutella",
     "web_google",
+    "christmas_carol",
+    "christmas_carol_extraction",
     "load_dataset",
     "list_available_datasets",
     "list_registered_datasets",
     "get_dataset_info",
 ]
+
+check_module(__name__)
