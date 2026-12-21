@@ -133,11 +133,13 @@ fn classify(value: &Bound<'_, PyAny>) -> Class {
 /// What a comparison reads from the binding
 enum Operand {
     /// A property of a node or relationship slot, with `key == label_key` (for nodes) or
-    /// `key == "weight"` (for relationships) noted
+    /// `key == "weight"` (for relationships) noted, and for a time property of ordinal time,
+    /// the `TimeStage` of each label, which it's read as
     Prop {
         slot: usize,
         key: Py<PyString>,
         special: bool,
+        stages: Option<Py<PyDict>>,
     },
     /// The ID of a node or relationship slot
     Id(usize),
@@ -243,6 +245,9 @@ struct Program {
     names: Vec<Py<PyString>>,
     kinds: Vec<Kind>,
     label_key: Option<String>,
+    /// The `TimeStage`s of the time properties of ordinal time, as `{key: {label: stage}}`,
+    /// for nodes and for edges (see `GraphView.time_stages`)
+    time_stages: (Py<PyDict>, Py<PyDict>),
     /// The slot the conditions on each edge of a variable-length relationship read
     edge_slot: usize,
     distinct_nodes: bool,
@@ -344,8 +349,10 @@ fn parse_program(program: &Bound<'_, PyAny>) -> PyResult<Program> {
         Option<String>,
         bool,
         Vec<Bound<'py, PyAny>>,
+        (Bound<'py, PyDict>, Bound<'py, PyDict>),
     );
-    let (names, kinds, label_key, distinct_nodes, stages): Fields = program.extract()?;
+    let (names, kinds, label_key, distinct_nodes, stages, time_stages): Fields =
+        program.extract()?;
     let py = program.py();
     let kinds = kinds
         .iter()
@@ -364,6 +371,7 @@ fn parse_program(program: &Bound<'_, PyAny>) -> PyResult<Program> {
     let reader = Reader {
         kinds: &kinds,
         label_key: label_key.as_deref(),
+        time_stages: (&time_stages.0, &time_stages.1),
         caches: Default::default(),
     };
     let stages = stages
@@ -379,20 +387,22 @@ fn parse_program(program: &Bound<'_, PyAny>) -> PyResult<Program> {
             .collect(),
         kinds,
         label_key,
+        time_stages: (time_stages.0.unbind(), time_stages.1.unbind()),
         distinct_nodes,
         stages,
         caches,
     })
 }
 
-struct Reader<'k> {
+struct Reader<'k, 'py> {
     kinds: &'k [Kind],
     label_key: Option<&'k str>,
+    time_stages: (&'k Bound<'py, PyDict>, &'k Bound<'py, PyDict>),
     /// The number of `Native::Cached` conditions so far
     caches: std::cell::Cell<usize>,
 }
 
-impl Reader<'_> {
+impl Reader<'_, '_> {
     fn slot(&self, item: &Bound<'_, PyAny>) -> PyResult<usize> {
         let slot: usize = item.extract()?;
         if slot >= self.kinds.len() {
@@ -631,8 +641,22 @@ impl Reader<'_> {
         let slot = self.single(&operand.get_item(1)?)?;
         match tag.as_str() {
             "prop" => {
-                let (key, special) = self.prop_key(slot, operand.get_item(2)?.extract()?)?;
-                Ok(Operand::Prop { slot, key, special })
+                let key: Bound<'_, PyString> = operand.get_item(2)?.extract()?;
+                let stages = match self.kinds[slot] {
+                    Kind::Node => self.time_stages.0,
+                    _ => self.time_stages.1,
+                }
+                .get_item(&key)?
+                .map(|stages| stages.downcast_into::<PyDict>())
+                .transpose()?
+                .map(Bound::unbind);
+                let (key, special) = self.prop_key(slot, key)?;
+                Ok(Operand::Prop {
+                    slot,
+                    key,
+                    special,
+                    stages,
+                })
             }
             "id" => Ok(Operand::Id(slot)),
             _ => Err(bad_program(&format!("unknown operand {tag:?}"))),
@@ -963,7 +987,15 @@ impl<'a, 'py> Search<'a, 'py> {
 
     fn operand(&self, operand: &Operand) -> PyResult<Bound<'py, PyAny>> {
         match operand {
-            Operand::Prop { slot, key, special } => self.prop(*slot, key, *special),
+            Operand::Prop {
+                slot,
+                key,
+                special,
+                stages,
+            } => {
+                let value = self.prop(*slot, key, *special)?;
+                as_stage(self.py, value, stages.as_ref())
+            }
             Operand::Id(slot) => match self.binding[*slot] {
                 Val::Node(id) | Val::Edge(id) => Ok(id.into_pyobject(self.py)?.into_any()),
                 _ => Ok(self.py.None().into_bound(self.py)),
@@ -1591,6 +1623,23 @@ fn read_prop<'py>(
     }
 }
 
+/// A time property's `value` as its `TimeStage`, when `stages` has one for it (as
+/// `GraphView._staged()` reads it), or else as it is
+fn as_stage<'py>(
+    py: Python<'py>,
+    value: Bound<'py, PyAny>,
+    stages: Option<&Py<PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    if let Some(stages) = stages {
+        if value.is_exact_instance_of::<PyString>() {
+            if let Some(stage) = stages.bind(py).get_item(&value)? {
+                return Ok(stage);
+            }
+        }
+    }
+    Ok(value)
+}
+
 /// `value op constant` by Cypher's rules, or `None` when the value is for Python to judge.
 /// `null` is never true, values of different kinds are unequal and unordered, and values of
 /// the same kind compare as Python compares them, as `equals()` and `order()` do.
@@ -1721,13 +1770,22 @@ fn table_result(
                     Cell::Walk(i, j, k) => walk(i, j, k, true)?,
                     _ => none(),
                 },
-                Column::Prop(Operand::Prop { slot, key, special }) => {
+                Column::Prop(Operand::Prop {
+                    slot,
+                    key,
+                    special,
+                    stages,
+                }) => {
                     let val = match (cell(row, *slot), program.kinds[*slot]) {
                         (Cell::Id(id), Kind::Node) => Val::Node(id),
                         (Cell::Id(id), _) => Val::Edge(id),
                         _ => Val::Null,
                     };
-                    read_prop(graph, py, &val, key, *special)?
+                    as_stage(
+                        py,
+                        read_prop(graph, py, &val, key, *special)?,
+                        stages.as_ref(),
+                    )?
                 }
                 Column::Prop(Operand::Id(_)) => return Err(bad_program("an ID isn't a column")),
                 Column::Input => table.inputs[row].into_pyobject(py)?.into_any(),
@@ -1801,9 +1859,14 @@ pub(crate) fn run(
     if let Some(table) = table {
         let (sort, columns): (Option<Vec<Bound<'_, PyAny>>>, Vec<Bound<'_, PyAny>>) =
             table.extract()?;
+        let time_stages = (
+            program.time_stages.0.bind(py),
+            program.time_stages.1.bind(py),
+        );
         let reader = Reader {
             kinds: &program.kinds,
             label_key: program.label_key.as_deref(),
+            time_stages: (time_stages.0, time_stages.1),
             caches: Default::default(),
         };
         let sort = sort
