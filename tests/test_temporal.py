@@ -1037,6 +1037,283 @@ class TestOrdinalTime:
         assert edge_ids(g.subgraph([1, 2, 3]).time.at("one")) == [1, 2]
 
 
+FAR = D(9999, 12, 31)
+
+
+def contracts(**options):
+    """Contracts through their last days, one of them still open (9999-12-31)."""
+    return graph(
+        ["Ana", "Ben", "Cy"],
+        ["Acme", "Acme", "Bolt"],
+        start=[D(2023, 1, 1), D(2024, 1, 1), D(2024, 3, 1)],
+        end=[D(2023, 12, 31), FAR, D(2024, 3, 1)],
+    ).set_time("start", end="end", **options)
+
+
+def caught(call):
+    """The warnings a call issues, recorded."""
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        call()
+    return record
+
+
+class TestEnds:
+    def test_inclusive_dates(self):
+        g = contracts(end_inclusive=True, open_end=FAR)
+        assert edge_ids(g.time.at("2023-12-31")) == [1]
+        assert edge_ids(g.time.at("2024-01-01")) == [2]
+        # An end equal to the start is the span of that day, not an event
+        assert edge_ids(g.time.at("2024-03-01")) == [2, 3]
+        assert edge_ids(g.time.at("2024-03-02")) == [2]
+        text = repr(g.time)
+        assert "ends:   inclusive, open at 9999-12-31" in text
+        assert "range:  2023-01-01 to 2024-03-01" in text
+        assert "(1 open)" in text
+        # The attributes keep the values given
+        assert g.get_edge_attrs("end") == {1: D(2023, 12, 31), 2: FAR, 3: D(2024, 3, 1)}
+        assert g._graph._time_config()["end_unit"] == 1
+
+    def test_whole_days_for_dates(self):
+        g = contracts(end_inclusive="2d", open_end=FAR)
+        assert edge_ids(g.time.at("2024-01-01")) == [1, 2]
+        assert "ends:   inclusive of the last 2d" in repr(g.time)
+        with pytest.raises(ValueError, match="whole number of days for dates"):
+            contracts(end_inclusive="12h", open_end=FAR)
+
+    def test_inclusive_integers(self):
+        g = graph(["A", "B"], ["B", "C"], s=[1, 5], e=[3, 5]).set_time(
+            "s", end="e", end_inclusive=True
+        )
+        assert edge_ids(g.time.at(3)) == [1]
+        assert edge_ids(g.time.at(4)) == []
+        assert edge_ids(g.time.at(5)) == [2]
+        assert "range:  1 to 5" in repr(g.time)
+        with pytest.raises(ValueError, match="length of time only for datetimes and durations"):
+            g.set_time("s", end="e", end_inclusive="1s")
+
+    def test_datetimes_take_their_resolution(self):
+        start, end = dt.datetime(2024, 1, 1, 9), dt.datetime(2024, 1, 1, 17, 59, 59)
+        g = graph(["A"], ["B"], s=[start], e=[end])
+        with pytest.raises(ValueError, match=r"no unit .* such as '1s' for ends like 23:59:59"):
+            g.set_time("s", end="e", end_inclusive=True)
+        for length in ("1s", dt.timedelta(seconds=1)):
+            g.set_time("s", end="e", end_inclusive=length)
+            assert edge_ids(g.time.at(dt.datetime(2024, 1, 1, 17, 59, 59, 500_000))) == [1]
+            assert edge_ids(g.time.at(dt.datetime(2024, 1, 1, 18))) == []
+            assert "ends:   inclusive of the last 1s" in repr(g.time)
+            assert g.time._times().config.end_inclusive == dt.timedelta(seconds=1)
+
+    def test_durations(self):
+        hour = dt.timedelta(hours=1)
+        g = graph(["A"], ["B"], s=[hour], e=[2 * hour]).set_time("s", end="e", end_inclusive="1h")
+        assert edge_ids(g.time.at(2 * hour + dt.timedelta(minutes=30))) == [1]
+        assert edge_ids(g.time.at(3 * hour)) == []
+
+    def test_length_checks(self):
+        g = graph(["A"], ["B"], s=[dt.datetime(2024, 1, 1)], e=[dt.datetime(2024, 1, 2)])
+        for bad, error, match in (
+            ("0s", ValueError, "positive length"),
+            ("-1s", ValueError, "positive length"),
+            ("1mo", ValueError, "calendar unit"),
+            ("1ns", ValueError, "positive length"),
+            ("soon", ValueError, "isn't a duration string"),
+            (1, TypeError, "must be True, False, a duration string"),
+        ):
+            with pytest.raises(error, match=match):
+                g.set_time("s", end="e", end_inclusive=bad)
+        with pytest.raises(ValueError, match="end_inclusive= needs end= or node_end="):
+            g.set_time("s", end_inclusive=True)
+
+    def test_floats_cant_be_inclusive(self):
+        g = graph(["A"], ["B"], s=[1.0], e=[2.5])
+        with pytest.raises(ValueError, match="float times have no unit"):
+            g.set_time("s", end="e", end_inclusive=True)
+        assert NO_TIME in repr(g.time)
+        # Nor can a float join integers with inclusive ends, which would make them floats
+        g = graph(["A"], ["B"], s=[1], e=[2]).set_time("s", end="e", end_inclusive=True)
+        with pytest.raises(ValueError, match="float times have no unit"):
+            g.add_edge("B", "C", s=1.5, e=2.0, auto_create_nodes=True)
+        with pytest.raises(ValueError, match="float times have no unit"):
+            g.set_edge_attrs("e", {1: 2.5})
+        assert g.count_edges() == 1
+        assert g.get_edge_attrs("e") == {1: 2}
+        assert edge_ids(g.time.at(2)) == [1]
+
+    def test_stages_can_be_exclusive(self):
+        g = graph(["A"], ["B"], s=["embryo"], e=["pupa"])
+        g.set_time("s", end="e", order=STAGES, end_inclusive=False)
+        assert edge_ids(g.time.at("larva")) == [1]
+        assert edge_ids(g.time.at("pupa")) == []
+        assert "ends:   exclusive" in repr(g.time)
+        assert "ends:" not in repr(development().time)
+        with pytest.raises(ValueError, match="give ordinal time end_inclusive=True"):
+            g.set_time("s", end="e", order=STAGES, end_inclusive="1d")
+
+    def test_transit_arrives_at_an_inclusive_end(self):
+        g = graph(["A", "B"], ["B", "C"], s=[1, 3], e=[2, 4])
+        g.set_time("s", end="e", span="transit", end_inclusive=True)
+        assert g.time.earliest_arrival("A")["arrival"].to_list() == [None, 2, 4]
+
+    def test_node_lifetimes(self):
+        g = graph(["A"], ["B"], s=[D(2024, 1, 5)])
+        g.set_node_attrs("born", {"A": D(2024, 1, 1), "B": D(2024, 1, 1)})
+        g.set_node_attrs("gone", {"A": D(2024, 1, 10), "B": FAR})
+        g.set_time("s", node_time="born", node_end="gone", end_inclusive=True, open_end=FAR)
+        assert labels(g.time.at("2024-01-10")) == ["A", "B"]
+        assert labels(g.time.at("2024-01-11")) == ["B"]
+        assert labels(g.time.at("3000-01-01")) == ["B"]
+
+    def test_open_end_on_later_writes(self):
+        g = contracts(open_end=FAR)
+        g.set_edge_attrs("end", {1: FAR})
+        assert edge_ids(g.time.at("2030-01-01")) == [1, 2]
+        assert "(2 open)" in repr(g.time)
+
+    def test_open_end_checks(self):
+        g = contracts()
+        with pytest.raises(ValueError, match="open_end= is a datetime, but the graph's times are"):
+            g.set_time("start", end="end", open_end=dt.datetime(9999, 12, 31))
+        with pytest.raises(TypeError, match="open_end='never' isn't a time"):
+            g.set_time("start", end="end", open_end="never")
+        with pytest.raises(ValueError, match="open_end= needs end= or node_end="):
+            g.set_time("start", open_end=FAR)
+        with pytest.raises(ValueError, match=r"edge 2 has no 'end' \(it's open_end=\); a transit"):
+            g.set_time("start", end="end", span="transit", open_end=FAR)
+        stages = graph(["A"], ["B"], s=["embryo"], e=["adult"])
+        with pytest.raises(ValueError, match="open_end="):
+            stages.set_time("s", end="e", order=STAGES, open_end="never")
+        stages.set_time("s", end="e", order=STAGES, open_end="adult")
+        assert "(1 open)" in repr(stages.time)
+        # A naive placeholder on aware times, and the other way round
+        aware = dt.datetime(2024, 1, 1, tzinfo=UTC)
+        g = graph(["A"], ["B"], s=[aware], e=[aware + dt.timedelta(days=1)])
+        with pytest.raises(ValueError, match="open_end="):
+            g.set_time("s", end="e", open_end=dt.datetime(9999, 12, 31))
+        g.set_time("s", end="e", open_end=dt.datetime(9999, 12, 31, tzinfo=UTC))
+
+    def test_an_inclusive_end_at_the_last_date(self):
+        with pytest.raises(ValueError, match=r"edge 2's 'end' is datetime.date\(9999, 12, 31\), "):
+            contracts(end_inclusive=True)
+        g = graph(["A"], ["B"], s=[dt.datetime(2024, 1, 1)], e=[dt.datetime.max])
+        with pytest.raises(ValueError, match="give set_time\\(\\) open_end="):
+            g.set_time("s", end="e", end_inclusive="1us")
+
+
+class TestTimeWarnings:
+    def test_far_ends_warn_at_set_time(self):
+        record = caught(lambda: contracts())
+        assert [str(w.message) for w in record] == [
+            "1 edge ends in the year 9000 or later (edge 2's 'end' is datetime.date(9999, 12, "
+            "31)), which is almost never a real time; if such an end means that the span is "
+            "still open, give set_time() open_end=datetime.date(9999, 12, 31)"
+        ]
+        assert record[0].filename == __file__
+        assert caught(lambda: contracts(open_end=FAR)) == []
+
+    def test_far_node_ends_warn(self):
+        g = graph(["A", "B"], ["B", "C"], s=[D(2024, 1, 5), D(2024, 1, 6)])
+        g.set_node_attrs("gone", {"A": FAR, "B": D(9000, 1, 1)})
+        record = caught(lambda: g.set_time("s", node_time="born", node_end="gone"))
+        (message,) = [str(w.message) for w in record if "9000" in str(w.message)]
+        assert message.startswith("2 nodes' lifetimes end in the year 9000 or later (node 1's")
+        assert "that the node still exists" in message
+
+    def test_far_ends_warn_in_batches(self):
+        later = {"start": D(2024, 6, 1), "end": FAR}
+        g = contracts(open_end=D(9000, 1, 1))
+        for call in (
+            lambda: g.add_edge("Dee", "Bolt", auto_create_nodes=True, **later),
+            lambda: g.add_edges([("Dee", "Acme")], auto_create_nodes=True, **later),
+            lambda: g.upsert_edges(
+                pl.DataFrame({"source": ["Eve"], "target": ["Bolt"], **later}),
+                auto_create_nodes=True,
+            ),
+        ):
+            n_edges = g.count_edges()
+            record = caught(call)
+            assert g.count_edges() == n_edges + 1
+            assert len(record) == 1
+            assert "1 edge ends in the year 9000 or later" in str(record[0].message)
+            assert record[0].filename == __file__
+        # Placeholders don't warn
+        assert (
+            caught(
+                lambda: g.add_edge(
+                    "Fay", "Bolt", start=D(2024, 1, 1), end=D(9000, 1, 1), auto_create_nodes=True
+                )
+            )
+            == []
+        )
+
+    def test_numbers_in_another_unit(self):
+        seconds = [1_700_000_000 + day * 86_400 for day in range(365)]
+        g = graph(["A"] * 365, ["B"] * 365, t=seconds).set_time("t")
+        record = caught(
+            lambda: g.add_edges([("A", "C", {"t": 1_700_000_000_000})], auto_create_nodes=True)
+        )
+        assert len(record) == 1
+        assert str(record[0].message).startswith(
+            "the new edges' times (1700000000000 to 1700000000000) lie outside the range of the "
+            "graph's (1700000000 to 1731449600) by more than 100 times its length"
+        )
+        assert record[0].filename == __file__
+        # A backfill of the year before is fine, and so is a batch of one edge from add_edge()
+        assert (
+            caught(
+                lambda: g.add_edges(
+                    [("A", "D", {"t": 1_700_000_000 - 300 * 86_400})], auto_create_nodes=True
+                )
+            )
+            == []
+        )
+        assert caught(lambda: g.add_edge("A", "E", t=10**15, auto_create_nodes=True)) == []
+        # Floats are compared as numbers
+        g = graph(["A", "B"], ["B", "C"], t=[0.5, 1.5]).set_time("t")
+        record = caught(lambda: g.upsert_edges([("C", "D", {"t": 1000.0})], auto_create_nodes=True))
+        assert "(1000.0 to 1000.0)" in str(record[0].message)
+
+    def test_inner_calls_dont_warn(self):
+        later = {"start": D(2024, 6, 1), "end": FAR}
+        g = contracts(open_end=D(9000, 1, 1))
+        record = caught(
+            lambda: g.add_edges([("Dee", "Acme"), ("Eve", "Acme")], auto_create_nodes=True, **later)
+        )
+        assert [str(w.message)[:26] for w in record] == ["2 edges end in the year 90"]
+
+
+class TestEndColumns:
+    def test_upsert_edges_needs_the_end_column(self):
+        g = contracts(open_end=FAR)
+        frame = pl.DataFrame({"source": ["Dee"], "target": ["Acme"], "start": [D(2024, 5, 1)]})
+        with pytest.raises(ValueError, match=r"no 'end' column; give it one, null for spans st"):
+            g.upsert_edges(frame, auto_create_nodes=True)
+        assert g.count_edges() == 3
+        g.upsert_edges(frame.with_columns(end=pl.lit(None, pl.Date)), auto_create_nodes=True)
+        assert edge_ids(g.time.at("2030-01-01")) == [2, 4]
+        # A shared value gives every row one, and an edge given as a dict may leave it out
+        g.upsert_edges(frame, end=D(2024, 6, 1), key=("source", "target", "start"))
+        g.upsert_edges([("Eve", "Acme", {"start": D(2024, 5, 1)})], auto_create_nodes=True)
+        assert edge_ids(g.time.at("2030-01-01")) == [2, 5]
+
+    def test_upsert_nodes_needs_the_node_end_column(self):
+        g = graph(["A"], ["B"], s=[D(2024, 1, 5)]).set_time(
+            "s", node_time="born", node_end="gone", node_start_default="beginning"
+        )
+        frame = pl.DataFrame({"label": ["C"], "born": [D(2024, 1, 1)]})
+        with pytest.raises(ValueError, match=r"nodes' lifetimes end at 'gone' .* no 'gone' col"):
+            g.upsert_nodes(frame)
+        g.upsert_nodes(frame.with_columns(gone=pl.lit(None, pl.Date)))
+        assert "C" in labels(g)
+
+    def test_no_end_configured(self):
+        g = graph(["A"], ["B"], s=[1]).set_time("s")
+        g.upsert_edges(
+            pl.DataFrame({"source": ["B"], "target": ["C"], "s": [2]}), auto_create_nodes=True
+        )
+        assert g.count_edges() == 2
+
+
 def labels_of(arrivals):
     return arrivals["label"].to_list()
 
@@ -1521,6 +1798,28 @@ def test_stages_match_integer_time(spans, a, b, closed, every):
         expected = integer.time.window(position(first), position(last) + 1)
         assert edge_ids(sub) == edge_ids(expected)
     assert covered == list(range(9))
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    st.lists(st.tuples(st.integers(0, 5), st.integers(0, 3)), min_size=1, max_size=8),
+    st.integers(0, 9),
+    st.sampled_from(["int", "date", "datetime"]),
+)
+def test_inclusive_ends_match_ends_one_unit_on(spans, t, kind):
+    # An inclusive end L is the exclusive end L + 1 unit (a second, for datetimes)
+    unit = {"int": 1, "date": dt.timedelta(days=1), "datetime": dt.timedelta(seconds=1)}[kind]
+    origin = {"int": 0, "date": D(2024, 1, 1), "datetime": dt.datetime(2024, 1, 1)}[kind]
+    n = len(spans)
+    frm, to = [f"a{i}" for i in range(n)], [f"b{i}" for i in range(n)]
+    starts = [origin + s * unit for s, _ in spans]
+    lasts = [origin + (s + d) * unit for s, d in spans]
+    inclusive = graph(frm, to, s=starts, e=lasts)
+    inclusive.set_time("s", end="e", end_inclusive=True if kind != "datetime" else "1s")
+    exclusive = graph(frm, to, s=starts, e=[e + unit for e in lasts]).set_time("s", end="e")
+    at = origin + t * unit
+    assert edge_ids(inclusive.time.at(at)) == edge_ids(exclusive.time.at(at))
+    assert edge_ids(inclusive.time.until(at)) == edge_ids(exclusive.time.until(at))
 
 
 @settings(max_examples=200, deadline=None)
