@@ -1,7 +1,10 @@
 from typing import Optional
 
+from edgecase._arguments import check_module
+from edgecase.graph import Graph
 
-def to_igraph(graph):
+
+def to_igraph(graph: Graph):
     """Convert an EdgeCase Graph to an igraph graph.
 
     Creates an igraph graph preserving directionality, node/edge attributes, and
@@ -161,6 +164,8 @@ def from_igraph(ig_graph, weighted: Optional[bool] = None):
     ------
     ImportError
         If igraph is not installed.
+    TypeError
+        If `ig_graph` isn't an igraph `Graph`.
 
     See Also
     --------
@@ -197,11 +202,13 @@ def from_igraph(ig_graph, weighted: Optional[bool] = None):
     ```
     """
     try:
-        import igraph  # noqa: F401
+        import igraph
     except ImportError:
         raise ImportError(
             "igraph is required for graph conversion. Install it with: pip install igraph"
         )
+    if not isinstance(ig_graph, igraph.Graph):
+        raise TypeError(f"ig_graph= must be an igraph Graph; got {type(ig_graph).__name__}")
 
     from edgecase.io import _build_graph, _code, _numeric_weight
 
@@ -240,3 +247,5 @@ def from_igraph(ig_graph, weighted: Optional[bool] = None):
 
 
 __all__ = ["to_igraph", "from_igraph"]
+
+check_module(__name__)
