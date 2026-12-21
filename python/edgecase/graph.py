@@ -8154,7 +8154,8 @@ class Graph:
 
         The recorder supports the node traversals `trav_out()`, `trav_in()`, `trav_both()`,
         `trav_out_until()` and `trav_in_until()`; the edge traversals `trav_out_edge()`,
-        `trav_in_edge()` and `trav_reverse_edge()`; the selection methods `select_nodes()`,
+        `trav_in_edge()` and `trav_reverse_edge()`; the edge-to-node traversals
+        `trav_out_node()` and `trav_in_node()`; the selection methods `select_nodes()`,
         `select_nodes_by_id()`, `select_nodes_by_degree()`, `select_nodes_by_centrality()`,
         `select_nodes_in_neighborhood()`, `select_edges()`, `select_edges_by_id()` and
         `select_edges_by_node()`; plus `deselect_nodes()`, `deselect_edges()`, `clear_selection()`,
@@ -40277,6 +40278,195 @@ class Graph:
             n = self.count_selected_edges()
             code = f"G.trav_in_edge()  # {n} selected"
             self._record_step(KIND_SELECT, "trav_in_edge", code)
+
+        return self
+
+    def trav_out_node(self) -> "Graph":
+        """
+        Traverse from selected edges to the nodes they point to.
+
+        ![Traverse to the nodes edges point to](../assets/graphs/trav-out-node.light.svg){.lightbox fig-alt="Left: in a seven-node directed graph, two edges are selected (accent), A to C and C to D. Right: after trav_out_node() the edge selection is gone and the nodes those edges point to, C and D, are selected instead (accent)." width="100%"}
+
+        From the currently selected edges, moves to the nodes at their heads: the target of
+        each edge. The edge selection is cleared and replaced with a node selection. A node that
+        several selected edges point to is selected once.
+
+        Going through the edges lets the step depend on the edges themselves. `trav_out()`
+        follows every edge out of the selected nodes, but selecting edges first, with
+        `select_edges()` for instance, and then moving to their nodes follows only the edges
+        that passed the test. In a directed graph, `trav_out_edge()` followed by
+        `trav_out_node()` takes the same step as `trav_out()`.
+
+        For directed graphs, selects the target of each selected edge. For undirected graphs, an
+        edge has no direction, so both of its ends are selected. If no edges are selected,
+        nothing happens (a node selection stays as it is).
+
+        Returns
+        -------
+        Graph
+            Self for method chaining.
+
+        See Also
+        --------
+        trav_in_node : Move the selection to the edges' sources.
+        trav_out_edge : Move the selection to outgoing edges.
+        trav_out : Move the selection along outgoing edges.
+        select_edges : Select the edges that pass a test.
+
+        Examples
+        --------
+        The selection moves from the edges `A`-->`B` and `B`-->`C` to the nodes they point to,
+        `B` and `C`. No edges are selected any more:
+
+        ```{python}
+        import edgecase as ec
+
+        graph = ec.Graph.from_edges(
+            [("A", "B"), ("A", "C"), ("B", "C")], directed=True
+        )
+        graph.select_edges_by_id([1, 3]).trav_out_node()
+
+        label = graph.get_label_from_id
+        nodes = sorted(label(n) for n in graph.get_selected_node_ids())
+        nodes, graph.count_selected_edges()
+        ```
+
+        Moving from `A` to its outgoing edges and then on to the nodes they point to takes the
+        same step as `trav_out()`:
+
+        ```{python}
+        a = graph.get_id_from_label("A")
+        graph.select_nodes_by_id([a]).trav_out_edge().trav_out_node()
+        two_steps = sorted(graph.get_selected_node_ids())
+
+        graph.select_nodes_by_id([a], set_op="replace").trav_out()
+        two_steps == sorted(graph.get_selected_node_ids())
+        ```
+
+        ### Where the large sums went
+
+        `payments()` is a month of payments between 18 accounts at a made-up bank, each directed
+        from payer to payee. Six of the payments are of 4,000 or more. Moving from them to the
+        accounts they were paid into finds six accounts:
+
+        ```{python}
+        payments = ec.payments()
+        payments.select_edges(lambda e: e.attributes["amount"] >= 4000)
+        large = payments.get_selected_edge_ids()
+
+        label = payments.get_label_from_id
+        sorted(label(n) for n in payments.trav_out_node().get_selected_node_ids())
+        ```
+
+        The six accounts also made the six payments, so `trav_in_node()` finds them too. The
+        plot shows why: Ana, Ben and Cruz pass the money round in a ring, and so do Finn, Gus
+        and Hal, each payment a little smaller than the one before it:
+
+        ```{python}
+        payments.plot(highlight_edges=large, label_by="label", seed=3)
+        ```
+
+        [Traversals](../user-guide/traversals.qmd#from-edges-to-nodes) moves from a selection of
+        edges back to nodes.
+        """
+        self._graph.trav_out_node()
+
+        if self._recording_depth == 0:
+            n = self.count_selected_nodes()
+            code = f"G.trav_out_node()  # {n} selected"
+            self._record_step(KIND_SELECT, "trav_out_node", code)
+
+        return self
+
+    def trav_in_node(self) -> "Graph":
+        """
+        Traverse from selected edges to the nodes they leave.
+
+        ![Traverse to the nodes edges leave](../assets/graphs/trav-in-node.light.svg){.lightbox fig-alt="Left: in a seven-node directed graph, two edges are selected (accent), A to C and C to D. Right: after trav_in_node() the edge selection is gone and the nodes those edges leave, A and C, are selected instead (accent)." width="100%"}
+
+        From the currently selected edges, moves to the nodes at their tails: the source of each
+        edge. The edge selection is cleared and replaced with a node selection. A node that
+        several selected edges leave is selected once.
+
+        Going through the edges lets the step depend on the edges themselves. `trav_in()` goes
+        back along every edge into the selected nodes, but selecting edges first, with
+        `select_edges()` for instance, and then moving to their nodes goes back along only the
+        edges that passed the test. In a directed graph, `trav_in_edge()` followed by
+        `trav_in_node()` takes the same step as `trav_in()`.
+
+        For directed graphs, selects the source of each selected edge. For undirected graphs, an
+        edge has no direction, so both of its ends are selected. If no edges are selected,
+        nothing happens (a node selection stays as it is).
+
+        Returns
+        -------
+        Graph
+            Self for method chaining.
+
+        See Also
+        --------
+        trav_out_node : Move the selection to the edges' targets.
+        trav_in_edge : Move the selection to incoming edges.
+        trav_in : Move the selection against incoming edges.
+        select_edges : Select the edges that pass a test.
+
+        Examples
+        --------
+        The selection moves from the edges `A`-->`B` and `B`-->`C` to the nodes they leave, `A`
+        and `B`:
+
+        ```{python}
+        import edgecase as ec
+
+        graph = ec.Graph.from_edges(
+            [("A", "B"), ("A", "C"), ("B", "C")], directed=True
+        )
+        graph.select_edges_by_id([1, 3]).trav_in_node()
+
+        sorted(graph.get_label_from_id(n) for n in graph.get_selected_node_ids())
+        ```
+
+        An undirected edge has no direction, so both of its ends are selected:
+
+        ```{python}
+        graph = ec.Graph.from_edges([("A", "B"), ("B", "C")])
+        graph.select_edges_by_id([1]).trav_in_node()
+
+        sorted(graph.get_label_from_id(n) for n in graph.get_selected_node_ids())
+        ```
+
+        ### The Grocer's larger orders
+
+        `payments()` is a month of payments between 18 accounts at a made-up bank, each directed
+        from payer to payee. Eight accounts paid the Grocer during the month, and `trav_in()`
+        would find them all. Selecting the payments first narrows that down: four of the
+        payments were of 50 or more, and moving back from them finds who made them:
+
+        ```{python}
+        payments = ec.payments()
+        grocer = payments.get_id_from_label("Grocer")
+        payments.select_edges(
+            lambda e: e.target == grocer and e.attributes["amount"] >= 50
+        )
+        larger = payments.get_selected_edge_ids()
+
+        label = payments.get_label_from_id
+        sorted(label(n) for n in payments.trav_in_node().get_selected_node_ids())
+        ```
+
+        ```{python}
+        payments.plot(highlight_edges=larger, label_by="label", seed=3)
+        ```
+
+        [Traversals](../user-guide/traversals.qmd#from-edges-to-nodes) moves from a selection of
+        edges back to nodes.
+        """
+        self._graph.trav_in_node()
+
+        if self._recording_depth == 0:
+            n = self.count_selected_nodes()
+            code = f"G.trav_in_node()  # {n} selected"
+            self._record_step(KIND_SELECT, "trav_in_node", code)
 
         return self
 
