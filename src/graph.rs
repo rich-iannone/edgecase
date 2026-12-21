@@ -2,7 +2,8 @@
 
 use crate::algorithms::sparse_eigen::{CsrMatrix, RankOneUpdate, SymmetricOperator};
 use crate::temporal::{
-    Derive, EdgeTime, Lifetimes, NodeTime, TimeConfig, TimeCounts, TimeIndex, TimeSpec, TimedEdges,
+    Derive, EdgeTime, Inclusive, Lifetimes, NodeTime, TimeConfig, TimeCounts, TimeIndex, TimeSpec,
+    TimedEdges,
 };
 use crate::utils::Seed;
 use nalgebra as na;
@@ -2512,11 +2513,13 @@ impl Graph {
     /// stages; with `edge_time_from` (`"source"`, `"target"` or `"later"`), each edge is
     /// dated by its ends' starts; with `raise_violations`, an edge outside an end's lifetime
     /// is an error, now and on later writes; with `from_beginning`, a node's start that isn't
-    /// declared is the beginning rather than its first edge's.
+    /// declared is the beginning rather than its first edge's. `end_inclusive` makes ends
+    /// inclusive (by a unit, or by `end_length` microseconds), and an end equal to `open_end`
+    /// leaves its span open. Also returns warnings about the times, for Python to issue.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(name = "_set_time", signature = (start, end=None, transit=false, node_time=None,
         node_end=None, order=None, edge_time_from=None, raise_violations=false,
-        from_beginning=false))]
+        from_beginning=false, end_inclusive=None, end_length=None, open_end=None))]
     fn py_set_time(
         &mut self,
         py: Python,
@@ -2529,8 +2532,17 @@ impl Graph {
         edge_time_from: Option<String>,
         raise_violations: bool,
         from_beginning: bool,
+        end_inclusive: Option<bool>,
+        end_length: Option<i64>,
+        open_end: Option<Py<PyAny>>,
     ) -> PyResult<TimeCounts> {
         let derive = edge_time_from.as_deref().map(Derive::parse).transpose()?;
+        let inclusive = match (end_length, end_inclusive) {
+            (Some(us), _) => Some(Inclusive::Length(us)),
+            (None, Some(true)) => Some(Inclusive::Unit),
+            (None, Some(false)) => Some(Inclusive::No),
+            (None, None) => None,
+        };
         let spec = TimeSpec {
             start,
             end,
@@ -2541,8 +2553,29 @@ impl Graph {
             derive,
             raise_violations,
             from_beginning,
+            inclusive,
+            open_end,
         };
         self.set_time_config(py, spec)
+    }
+
+    /// Warnings about the times of the edges and nodes added since `_addition_mark()` returned
+    /// `mark` (see `time_notes()`), with `range` also about new edges' times far outside the
+    /// rest's, for Python to issue
+    #[pyo3(name = "_time_notes")]
+    fn py_time_notes(
+        &self,
+        py: Python,
+        mark: (usize, usize, u64, u64),
+        range: bool,
+    ) -> PyResult<Vec<String>> {
+        if self.time.is_none() {
+            return Ok(Vec::new());
+        }
+        let added = self.edge_creation_order.len().saturating_sub(mark.1);
+        let edges_from = self.edges.len().saturating_sub(added);
+        let nodes = self.node_creation_order.get(mark.0..).unwrap_or(&[]);
+        self.time_notes(py, edges_from, nodes, range)
     }
 
     /// The edges outside an end's declared lifetime, as `(edge ID, ends)` in ID order (see
