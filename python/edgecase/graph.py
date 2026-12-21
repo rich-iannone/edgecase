@@ -60,6 +60,12 @@ from edgecase.steps import (
 # bounds the Python objects alive at once
 _BULK_ROWS = 1 << 18
 
+# The IDs a table of edges gives the endpoints it adds while it's being read, counting down
+# from the largest, which no real node reaches
+_STAND_IN = 2**64 - 1
+
+_ON_DUPLICATE = ("error", "skip", "update")
+
 # ==============================================================================
 # Core Data Structures
 # ==============================================================================
@@ -653,6 +659,109 @@ def _edge_key_attrs(key: Any) -> tuple:
     return tuple(dict.fromkeys(k for k in key if k not in ("source", "target")))
 
 
+def _key_names(key: Any) -> tuple:
+    """An edge key given as one name or as a tuple or list of names, as a tuple of the names,
+    each once."""
+    if isinstance(key, str):
+        return (key,)
+    if isinstance(key, (tuple, list)) and key and all(isinstance(k, str) for k in key):
+        return tuple(dict.fromkeys(key))
+    raise ValueError(
+        "an edge key must be an attribute name, or a tuple of attribute names and 'source' and "
+        f"'target', such as ('source', 'target', 'rel'); got {key!r}"
+    )
+
+
+def _key_shown(key: tuple, values: tuple) -> str:
+    """An edge key and its value, as an error message gives them: `tx_id = 7`, or
+    `(source, target, rel) = ('A', 'B', 'knows')`."""
+    if len(key) == 1:
+        return f"{key[0]} = {values[0]!r}"
+    return f"({', '.join(key)}) = {values!r}"
+
+
+def _is_table(data: Any) -> bool:
+    """Whether `data` is a Polars DataFrame or LazyFrame, or a pandas DataFrame."""
+    if isinstance(data, (pl.DataFrame, pl.LazyFrame)):
+        return True
+    return type(data).__module__.split(".")[0] == "pandas" and hasattr(data, "columns")
+
+
+def _first_seen(sources: pl.Series, targets: pl.Series) -> pl.Series:
+    """The values of a table's columns of endpoints, each once, in the order the table first
+    names them (a row's source before its target)."""
+    both = pl.DataFrame({"source": sources, "target": targets})
+    return both.select(
+        pl.concat_list("source", "target").explode().unique(maintain_order=True)
+    ).to_series()
+
+
+def _edge_frame(data: Any, what: str = "edges") -> pl.DataFrame:
+    """A table of edges given as a Polars DataFrame or LazyFrame, or a pandas DataFrame, as a
+    Polars DataFrame."""
+    if isinstance(data, pl.DataFrame):
+        return data
+    if isinstance(data, pl.LazyFrame):
+        return data.collect()
+    if _is_table(data):
+        return pl.from_pandas(data)
+    raise TypeError(
+        f"the {what} must be a Polars DataFrame or LazyFrame, or a pandas DataFrame, not "
+        f"{type(data).__name__}"
+    )
+
+
+def _edge_columns(
+    frame: pl.DataFrame, source: str, target: str, weight: Optional[str], rel: Optional[str]
+) -> tuple[pl.DataFrame, list[str]]:
+    """
+    A table of edges with its `weight=` and `rel=` columns renamed `weight` and `rel`, and the
+    names of the columns that are attributes: all but the endpoints' and `id` (in the order
+    the table has them, with `rel` last). Raises for a column it lacks or two that clash.
+    """
+    columns = frame.columns
+    for setting, name in (("source", source), ("target", target)):
+        if not isinstance(name, str):
+            raise TypeError(f"{setting}= must be a column name, not {type(name).__name__}")
+        if name not in columns:
+            raise ValueError(f"the data has no {name!r} column ({setting}=)")
+    if source == target:
+        raise ValueError(f"source= and target= both name the {source!r} column")
+    renames = {}
+    for setting, name in (("weight", weight), ("rel", rel)):
+        if name is None:
+            continue
+        if not isinstance(name, str):
+            raise TypeError(f"{setting}= must be a column name, not {type(name).__name__}")
+        if name not in columns:
+            raise ValueError(f"the data has no {name!r} column ({setting}=)")
+        if name in (source, target):
+            raise ValueError(f"{setting}={name!r} names an endpoints' column")
+        if name != setting:
+            if setting in columns:
+                raise ValueError(
+                    f"the data has a {setting!r} column as well as {setting}={name!r}; drop or "
+                    "rename one of them"
+                )
+            renames[name] = setting
+    frame = frame.rename(renames)
+    names = [c for c in frame.columns if c not in (source, target, "id")]
+    for name in names:
+        if name in ("source", "target"):
+            raise ValueError(
+                f"the data's {name!r} column can't be an edge attribute, since source= and "
+                f"target= name the endpoints' columns ({source!r} and {target!r})"
+            )
+    if "weight" in names:
+        dtype = frame.schema["weight"]
+        if not (dtype.is_numeric() or dtype == pl.Null):
+            raise TypeError(f"the weights must be numbers, not {dtype}")
+    if "rel" in names:
+        names.remove("rel")
+        names.append("rel")
+    return frame, names
+
+
 def _checked_weight(value: Any) -> Any:
     """A combined edge weight, which must still be a number (and not NaN)."""
     if not _is_number(value):
@@ -734,14 +843,19 @@ def _combine_value(key: str, policy: Any, old: Any, new: Any) -> Any:
     return max(old, new) if policy == "max" else min(old, new)
 
 
-def _check_upsert_attrs(attrs: dict, reserved: tuple, what: str) -> dict:
-    """The attributes of one upserted item without its `None` values (which mean "not given")."""
+def _check_upsert_attrs(
+    attrs: dict, reserved: tuple, what: str, keep_nulls: bool = False
+) -> dict:
+    """The attributes of one upserted item without its `None` values (which mean "not given"),
+    or with them, if `keep_nulls` (where they clear an attribute)."""
     for key in reserved:
         if key in attrs:
             raise ValueError(
                 f"{key!r} can't be an attribute of an upserted {what}; it's part of the "
                 f"{what} itself"
             )
+    if keep_nulls:
+        return dict(attrs)
     return {key: value for key, value in attrs.items() if value is not None}
 
 
@@ -1490,17 +1604,28 @@ class Graph:
         if mark is not None:
             self._record_additions(method, code, mark, kind)
 
-    def _record_additions(self, method: str, code: str, mark: tuple, kind: str):
+    def _record_additions(
+        self,
+        method: str,
+        code: str,
+        mark: tuple,
+        kind: str,
+        narration: Optional[str] = None,
+        edges_mutated: Optional[list] = None,
+    ):
         """Record one step listing the nodes and edges added since `_addition_mark()` gave `mark`.
 
         The nodes are listed in the order they were added, by label (or ID, if unlabelled), and
-        so are the edges, by the labels of their ends.
+        so are the edges, by the labels of their ends, and `edges_mutated` (edge IDs) lists the
+        existing edges the call changed.
         """
         labels, added, sources, targets = self._graph._additions_since(mark)
         typecode = "I" if len(labels) <= 2**32 else "Q"
         pairs = LabelPairs(labels, array(typecode, sources), array(typecode, targets))
         delta = StepDelta(nodes_added=labels[:added], edges_added=pairs)
-        self._record_step(kind, method, code, delta=delta)
+        if edges_mutated:
+            delta.edges_mutated = self._edges_ends(edges_mutated)
+        self._record_step(kind, method, code, delta=delta, narration=narration)
 
     def _warn_times(self, mark: tuple, range: bool = False) -> None:
         """Warn about the times of the nodes and edges added since `_addition_mark()` gave `mark`.
@@ -3682,11 +3807,469 @@ class Graph:
 
         return self
 
+    def add_edges_from_df(
+        self,
+        df: Any,
+        source: str = "source",
+        target: str = "target",
+        weight: Optional[str] = None,
+        rel: Optional[str] = None,
+        on_duplicate: Optional[str] = None,
+        auto_create_nodes: bool = True,
+        end_inclusive: Any = None,
+        open_end: Any = None,
+        **shared_attrs,
+    ) -> "Graph":
+        """
+        Add edges from a table, one per row.
+
+        The counterpart of `add_edges()` for edges that are already in a table, such as a file
+        read with Polars: a Polars DataFrame or LazyFrame, or a pandas DataFrame, with a row for
+        each edge. The `source=` and `target=` columns hold the labels of the endpoints (a value
+        that isn't a string, such as a number, is converted to one), and the other columns are
+        attributes, where a null means "not given". The table goes into the graph in one pass,
+        which suits millions of rows, where a list of tuples would be slow.
+
+        An endpoint the graph doesn't have becomes a new node, in the order the table first
+        names it, unless `auto_create_nodes=False` makes it an error. The column that `weight=`
+        names gives the weights (stored whether or not the graph was created with
+        `weighted=True`) and the one `rel=` names the relationship types; without them, a
+        `weight` or `rel` column is used as such. An `id` column, such as `get_edge_df()`
+        writes, is ignored, since the graph numbers its edges itself.
+
+        On a graph with an edge key (see `set_edge_key()`), `on_duplicate=` says what becomes
+        of a row whose key an edge already has, or an earlier row:
+
+        - `"error"` (the default): raise, and add nothing.
+        - `"skip"`: drop the row, and leave the edge as it is, so that loading a file a second
+          time changes nothing.
+        - `"update"`: write the row's values into the edge, as `upsert_edges()` does by default.
+
+        A row with a null in its key has no key, and is always added.
+
+        On a graph with time (see `set_time()`), the new edges' times are checked as any added
+        edge's are, and on a graph of spans the table needs the column of the ends (with a null
+        for a span that's still open). `end_inclusive=` and `open_end=` can state how the
+        table's ends are to be read; if that isn't how the graph reads them, the call raises
+        rather than misread them.
+
+        All the rows go in or none do, and the call is recorded as a single step in the step
+        log (see `steps`).
+
+        Parameters
+        ----------
+        df
+            The edges: a Polars DataFrame or LazyFrame (which is collected), or a pandas
+            DataFrame.
+        source
+            The column of the edges' sources. Default is `"source"`.
+        target
+            The column of the edges' targets. Default is `"target"`.
+        weight
+            The column of the weights. Default is `None`, which uses the `weight` column, if
+            there is one.
+        rel
+            The column of the relationship types. Default is `None`, which uses the `rel`
+            column, if there is one.
+        on_duplicate
+            What a row does whose edge key is already taken: `"error"`, `"skip"` or
+            `"update"`. Only a graph with an edge key takes it. Default is `None`, which is
+            `"error"`.
+        auto_create_nodes
+            If `True` (default), create a node for each endpoint label the graph doesn't have.
+            If `False`, every endpoint must already exist.
+        end_inclusive
+            How the table's ends are to be read, which must be the graph's
+            `set_time(end_inclusive=)`. Default is `None`, which reads them as the graph does.
+        open_end
+            The end that marks a span still open, which must be the graph's
+            `set_time(open_end=)`. Default is `None`, which reads the ends as the graph does.
+        **shared_attrs
+            Attributes given to every edge, unless its row gives its own value.
+
+        Returns
+        -------
+        Graph
+            Returns self to enable method chaining.
+
+        Raises
+        ------
+        NodeNotFoundError
+            If an endpoint doesn't exist and `auto_create_nodes=False`.
+        ValueError
+            If a column named is missing or an endpoint is null, if `on_duplicate=` is unknown
+            or given without an edge key, if under `"error"` a row's edge key is taken, if the
+            table lacks a column of the edge key or of the ends a graph of spans needs, if
+            `end_inclusive=` or `open_end=` isn't the graph's, or if a weight is NaN.
+        TypeError
+            If `df` isn't a table, or the weights aren't numbers.
+
+        See Also
+        --------
+        add_edges : Add edges from a list.
+        upsert_edges : Add edges, or merge them into the matching ones.
+        set_edge_key : Make some of the edges' attributes identify each edge.
+        from_events : Build a graph with time from a table, or files, of events.
+
+        Examples
+        --------
+        A table of edges goes in with one call, which makes the nodes it names:
+
+        ```{python}
+        import edgecase as ec
+        import polars as pl
+
+        follows = pl.DataFrame({
+            "who": ["ana", "ben", "ana"],
+            "whom": ["ben", "cy", "cy"],
+            "since": [2019, 2021, 2024],
+        })
+
+        graph = ec.Graph(directed=True).add_edges_from_df(
+            follows, source="who", target="whom"
+        )
+        graph.get_edge_df(labels=True)
+        ```
+
+        With an edge key, a row that's been loaded before is recognized. Each of these
+        transfers has an ID, and loading a second table with `on_duplicate="skip"` adds only
+        the transfer that's new:
+
+        ```{python}
+        transfers = pl.DataFrame({
+            "tx": [1, 2],
+            "source": ["ana", "ben"],
+            "target": ["ben", "cy"],
+            "amount": [50.0, 20.0],
+        })
+        ledger = ec.Graph(directed=True).set_edge_key("tx").add_edges_from_df(transfers)
+
+        later = pl.DataFrame({
+            "tx": [2, 3],
+            "source": ["ben", "cy"],
+            "target": ["cy", "ana"],
+            "amount": [20.0, 5.0],
+        })
+        ledger.add_edges_from_df(later, on_duplicate="skip")
+        ledger.get_edge_df(labels=True)
+        ```
+
+        With `on_duplicate="update"`, a row writes its values into the edge with its key, so a
+        corrected amount replaces the one before:
+
+        ```{python}
+        fix = pl.DataFrame(
+            {"tx": [3], "source": ["cy"], "target": ["ana"], "amount": [7.5]}
+        )
+        ledger.add_edges_from_df(fix, on_duplicate="update")
+        ledger.get_edge_df(labels=True)
+        ```
+
+        A table that `get_edge_df(labels=True)` wrote goes back in as it is, its `id` column
+        ignored:
+
+        ```{python}
+        edges = ec.payments().get_edge_df(labels=True)
+
+        copy = ec.Graph(directed=True).add_edges_from_df(edges)
+        copy.count_nodes(), copy.count_edges()
+        ```
+        """
+        if on_duplicate is not None and on_duplicate not in _ON_DUPLICATE:
+            raise ValueError(
+                f"on_duplicate= must be one of {', '.join(map(repr, _ON_DUPLICATE))}; got "
+                f"{on_duplicate!r}"
+            )
+        key = self.get_edge_key()
+        if on_duplicate is not None and key is None:
+            raise ValueError(
+                "on_duplicate= says what a row does whose edge key an edge already has, but the "
+                "graph has no edge key; set_edge_key() gives it one"
+            )
+        frame = _edge_frame(df)
+        self._check_end_settings(end_inclusive, open_end)
+        frame, names = _edge_columns(frame, source, target, weight, rel)
+        shared = _check_upsert_attrs(shared_attrs, ("source", "target"), "edge")
+        self._check_end_column(frame, "end", shared)
+        if key is not None:
+            self._check_key_columns(key, names, shared)
+        mode = on_duplicate or "error"
+        n_rows = frame.height
+        mark = self._graph._addition_mark()
+        merged: dict = {}
+        with self._atomic():
+            if mode == "update":
+                new_nodes, added, merged = self._plan_frame_update(
+                    frame, names, source, target, shared, key, auto_create_nodes
+                )
+                self._apply_upsert_edges(new_nodes, added, merged)
+                n_added = len(added)
+            else:
+                sources, targets, new = self._endpoint_ids(
+                    frame[source], frame[target], auto_create_nodes
+                )
+                if mode == "skip":
+                    columns = self._key_columns(frame, key, sources, targets, shared)
+                    holders, firsts = self._graph._edge_ids_for_keys(columns)
+                    keep = pl.Series(
+                        [h is None and f is None for h, f in zip(holders, firsts)],
+                        dtype=pl.Boolean,
+                    )
+                    frame, sources, targets = (
+                        frame.filter(keep),
+                        sources.filter(keep),
+                        targets.filter(keep),
+                    )
+                sources, targets = self._create_endpoints(sources, targets, new)
+                self._add_edge_frame(frame, names, sources, targets, shared)
+                n_added = frame.height
+
+        if self._recording_depth == 0:
+            args = [f"<{n_rows} row{'' if n_rows == 1 else 's'}>"]
+            for name, value, default in (
+                ("source", source, "source"),
+                ("target", target, "target"),
+                ("weight", weight, None),
+                ("rel", rel, None),
+                ("on_duplicate", on_duplicate, None),
+                ("auto_create_nodes", auto_create_nodes, True),
+                ("end_inclusive", end_inclusive, None),
+                ("open_end", open_end, None),
+            ):
+                if value != default:
+                    args.append(f"{name}={value!r}")
+            args += [f"{k}={v!r}" for k, v in shared_attrs.items()]
+            narration = None
+            if mode == "update":
+                narration = _upsert_narration("edge", n_added, len(merged))
+            elif mode == "skip":
+                skipped = n_rows - n_added
+                narration = (
+                    f"{n_added} edge{'' if n_added == 1 else 's'} added and {skipped} "
+                    f"row{'' if skipped == 1 else 's'} skipped."
+                )
+            self._record_additions(
+                "add_edges_from_df",
+                f"G.add_edges_from_df({', '.join(args)})",
+                mark,
+                KIND_BUILD_EDGES,
+                narration=narration,
+                edges_mutated=list(merged),
+            )
+        self._warn_times(mark, range=True)
+
+        return self
+
+    def _check_end_settings(self, end_inclusive: Any, open_end: Any) -> None:
+        """
+        Raise unless a batch's `end_inclusive=` and `open_end=` (each `None` if not given) are
+        the graph's, as `set_time()` set them: a batch's ends are read as the graph reads its
+        own, and stating otherwise is an error rather than a second convention.
+        """
+        if end_inclusive is None and open_end is None:
+            return
+        config = self._graph._time_config()
+        if config is None:
+            setting = "end_inclusive=" if end_inclusive is not None else "open_end="
+            raise ValueError(
+                f"{setting} says how to read the ends of spans, but the graph has no time; "
+                "set_time() gives it one"
+            )
+        from edgecase.temporal import _end_length, _inclusive_setting
+
+        if end_inclusive is not None:
+            have = config["end_inclusive"]
+            given = end_inclusive if isinstance(end_inclusive, bool) else _end_length(end_inclusive)
+            if type(given) is not type(have) or given != have:
+                raise ValueError(
+                    f"end_inclusive={end_inclusive!r} isn't how the graph reads its ends "
+                    f"(end_inclusive={_inclusive_setting(have)!r}, which set_time() sets for "
+                    "every batch)"
+                )
+        if open_end is not None:
+            have = config["open_end"]
+            if have is None or type(have) is not type(open_end) or have != open_end:
+                shown = "no open_end=" if have is None else f"open_end={have!r}"
+                raise ValueError(
+                    f"open_end={open_end!r} isn't the graph's ({shown}, which set_time() sets "
+                    "for every batch)"
+                )
+
+    def _check_key_columns(self, key: list, names: list, shared: dict) -> None:
+        """Raise if a table of edges lacks a column of the graph's edge key `key` (and no shared
+        attribute gives every row a value), which would leave every row without a key."""
+        for name in key:
+            if name in ("source", "target") or name in names or name in shared:
+                continue
+            shown = repr(key[0]) if len(key) == 1 else repr(tuple(key))
+            if name == "id":
+                raise ValueError(
+                    f"the graph's edge key is {shown}, but a table's 'id' column is ignored, "
+                    "since the graph numbers its edges itself; rename the column"
+                )
+            raise ValueError(
+                f"the graph's edge key is {shown}, but the table has no {name!r} column, so "
+                "no row would have a key"
+            )
+
+    def _endpoint_ids(self, sources: pl.Series, targets: pl.Series, auto_create: bool) -> tuple:
+        """
+        The endpoints of a table of edges, given by label (where a value that isn't a string
+        stands for `str()` of it), as `UInt64` columns of node IDs, and the labels the graph
+        doesn't have, mapped to the stand-in IDs given them (see `_create_endpoints()`). Raises
+        for a null, or without `auto_create`, for a label the graph doesn't have.
+        """
+        for column in (sources, targets):
+            if column.null_count():
+                raise ValueError(
+                    f"the {column.name!r} column has missing values, but an edge needs both "
+                    "its ends"
+                )
+        if sources.dtype != targets.dtype:
+            sources, targets = sources.cast(pl.String), targets.cast(pl.String)
+        values = _first_seen(sources, targets).to_list()
+        check = self._graph.num_nodes() > 0
+        ids, new = [], {}
+        for value in values:
+            label = value if isinstance(value, str) else str(value)
+            node_id = None
+            if check:
+                try:
+                    node_id = self._graph.id_from_label(label)
+                except ValueError:
+                    pass
+            if node_id is None:
+                node_id = new.get(label)
+            if node_id is None:
+                if not auto_create:
+                    raise NodeNotFoundError(
+                        f"Node with label '{label}' not found in graph. Add it first or use "
+                        "auto_create_nodes=True."
+                    )
+                node_id = new[label] = _STAND_IN - len(new)
+            ids.append(node_id)
+        return (
+            sources.replace_strict(values, ids, return_dtype=pl.UInt64),
+            targets.replace_strict(values, ids, return_dtype=pl.UInt64),
+            new,
+        )
+
+    def _create_endpoints(self, sources: pl.Series, targets: pl.Series, new: dict) -> tuple:
+        """Add the nodes that `_endpoint_ids()` gave stand-in IDs and that `sources` and
+        `targets` still use, in the order they're first used, and put their IDs in place of the
+        stand-ins."""
+        if not new:
+            return sources, targets
+        used = _first_seen(sources, targets)
+        used = used.filter(used >= min(new.values())).to_list()
+        if not used:
+            return sources, targets
+        label_of = {node_id: label for label, node_id in new.items()}
+        first = self._graph.next_node_id
+        self._graph.add_nodes_from([label_of[node_id] for node_id in used])
+        real = list(range(first, first + len(used)))
+        return sources.replace(used, real), targets.replace(used, real)
+
+    def _key_columns(
+        self, frame: pl.DataFrame, key: list, sources: pl.Series, targets: pl.Series, shared: dict
+    ) -> list:
+        """The columns of the graph's edge key `key` for each row of a table of edges, as
+        `_edge_ids_for_keys()` takes them (where a null in a row falls back on `shared`)."""
+        columns = []
+        for name in key:
+            if name == "source":
+                columns.append(sources.to_list())
+            elif name == "target":
+                columns.append(targets.to_list())
+            elif name in frame.columns:
+                values = frame[name].to_list()
+                if name in shared:
+                    values = [shared[name] if v is None else v for v in values]
+                columns.append(values)
+            else:
+                columns.append([shared[name]] * frame.height)
+        return columns
+
+    def _add_edge_frame(
+        self,
+        frame: pl.DataFrame,
+        names: list,
+        sources: pl.Series,
+        targets: pl.Series,
+        shared: dict,
+    ) -> None:
+        """Add an edge for each row of a table of edges, from `sources` to `targets` (node IDs),
+        with the weights of its `weight` column and the attributes of the others of `names`,
+        on top of `shared`, a slice at a time."""
+        weights = frame["weight"].cast(pl.Float64) if "weight" in names else None
+        names = [name for name in names if name != "weight"]
+        for start in range(0, frame.height, _BULK_ROWS):
+            source_ids = sources.slice(start, _BULK_ROWS).to_list()
+            attributes = None
+            if names:
+                rows = frame.select(names).slice(start, _BULK_ROWS).iter_rows()
+                attributes = [
+                    {**shared, **{k: v for k, v in zip(names, row) if v is not None}} or None
+                    for row in rows
+                ]
+            elif shared:
+                attributes = [dict(shared) for _ in source_ids]
+            self._graph.add_edges_from(
+                source_ids,
+                targets.slice(start, _BULK_ROWS).to_list(),
+                None if weights is None else weights.slice(start, _BULK_ROWS).to_list(),
+                attributes,
+            )
+
+    def _plan_frame_update(
+        self,
+        frame: pl.DataFrame,
+        names: list,
+        source: str,
+        target: str,
+        shared: dict,
+        key: list,
+        auto_create: bool,
+    ) -> tuple:
+        """`_plan_upsert_edges()` for a table of edges under `on_duplicate="update"`, matched by
+        the graph's edge key `key`: `(new_nodes, added, merged)`."""
+        for name in (source, target):
+            if frame[name].null_count():
+                raise ValueError(
+                    f"the {name!r} column has missing values, but an edge needs both its ends"
+                )
+        parsed = []
+        for s, t, *values in frame.select(source, target, *names).iter_rows():
+            parsed.append(
+                (
+                    s if isinstance(s, str) else str(s),
+                    t if isinstance(t, str) else str(t),
+                    None,
+                    dict(zip(names, values)),
+                )
+            )
+        new_nodes, added, merged, _ = self._plan_upsert_edges(
+            parsed,
+            shared,
+            tuple(k for k in key if k not in ("source", "target")),
+            _combine_lookup(None),
+            auto_create,
+            ends=tuple(k for k in key if k in ("source", "target")),
+            index=tuple(key),
+            what="row",
+        )
+        return new_nodes, added, merged
+
     def upsert_nodes(
         self,
         nodes: Union[list, range, dict, pl.DataFrame],
         type: Optional[str] = None,
         combine: Optional[Union[str, Callable, dict]] = None,
+        key: str = "label",
+        insert_missing: bool = True,
+        include_nulls: bool = False,
+        end_inclusive: Any = None,
+        open_end: Any = None,
         **shared_attrs,
     ) -> "Graph":
         """
@@ -3718,6 +4301,16 @@ class Graph:
         overwrites anything. `"append"` and `"union"` store a list from a node's first value on,
         so the column they fill holds lists throughout.
 
+        With `key=` naming an attribute, such as the ID another system gives each entity, nodes
+        match by that attribute rather than by label (the one with the lowest ID, if several
+        share a value). A label is then optional: a new node without one is unlabelled, a label
+        given for a node that matches must be the node's, and one given for a new node must not
+        be another node's.
+
+        `insert_missing=False` makes the call an update: a node that matches none of the graph's
+        raises, and nothing changes. `include_nulls=True` makes a missing value clear an
+        attribute instead: it's written as `None`, whatever its `combine=` policy.
+
         Every node's new attributes are worked out before the graph changes, so an error, such
         as `"sum"` meeting a string, leaves the graph as it was. The whole call is recorded as a
         single step in the step log (see `steps`), listing the nodes added and those merged.
@@ -3737,6 +4330,19 @@ class Graph:
             How to combine a new value with an existing one: a policy for every attribute, or a
             dict mapping attribute names to policies. Default is `None`, which uses `"replace"`
             throughout.
+        key
+            What makes two nodes the same: `"label"` (the default), or the name of an attribute.
+        insert_missing
+            If `True` (default), add the nodes that match none of the graph's. If `False`, raise
+            for them.
+        include_nulls
+            If `True`, a missing value writes `None`. If `False` (default), it's skipped.
+        end_inclusive
+            How the nodes' ends are to be read, which must be the graph's
+            `set_time(end_inclusive=)`. Default is `None`, which reads them as the graph does.
+        open_end
+            The end that marks a node that still exists, which must be the graph's
+            `set_time(open_end=)`. Default is `None`, which reads the ends as the graph does.
         **shared_attrs
             Attributes given to every node, unless the node gives its own value.
 
@@ -3748,12 +4354,14 @@ class Graph:
         Raises
         ------
         ValueError
-            If a node has no label, an attribute is named `label`, or `combine=` names an
-            unknown policy, or on a graph whose nodes have ends (see `set_time()`), if a
-            DataFrame lacks the `node_end=` column.
+            If a node has no value of its key, an attribute is named `label`, or `combine=`
+            names an unknown policy; if a node matches none under `insert_missing=False`; under
+            an attribute `key=`, if a label isn't the matched node's or is taken; if
+            `end_inclusive=` or `open_end=` isn't the graph's; or on a graph whose nodes have
+            ends (see `set_time()`), if a DataFrame lacks the `node_end=` column.
         TypeError
-            If an item isn't one of the accepted shapes, or `"sum"`, `"max"` or `"min"` meets a
-            value that isn't a number.
+            If an item isn't one of the accepted shapes, a value of the key isn't hashable, or
+            `"sum"`, `"max"` or `"min"` meets a value that isn't a number.
 
         See Also
         --------
@@ -3806,6 +4414,20 @@ class Graph:
         graph.upsert_nodes(more, combine={"mentions": "sum", "seen_in": "union"})
 
         graph.get_node_df()
+        ```
+
+        With `key=` naming an attribute, nodes match by it. Each person here has an ID from a
+        staff database, and a change of team comes by that ID alone, with no label;
+        `insert_missing=False` makes it an update, which raises for an ID the graph lacks:
+
+        ```{python}
+        staff = ec.Graph().add_nodes(
+            [("Alice", {"staff_id": 101}), ("Bob", {"staff_id": 102})], team="red"
+        )
+        moves = pl.DataFrame({"staff_id": [102], "team": ["blue"]})
+        staff.upsert_nodes(moves, key="staff_id", insert_missing=False)
+
+        staff.get_node_df()
         ```
 
         ### Entities from the text units
@@ -3879,47 +4501,73 @@ class Graph:
         Cratchit.
         """
         policy = _combine_lookup(combine)
-        if isinstance(nodes, pl.DataFrame):
-            if "label" not in nodes.columns:
+        if not isinstance(key, str):
+            raise TypeError(
+                f"key= must be 'label' or an attribute's name, not {key.__class__.__name__}"
+            )
+        what = "item"
+        if _is_table(nodes):
+            nodes = _edge_frame(nodes, "nodes")
+            what = "row"
+            if key == "label" and "label" not in nodes.columns:
                 raise ValueError("a DataFrame of nodes needs a 'label' column")
+            if key != "label" and key not in nodes.columns and key not in shared_attrs:
+                raise ValueError(f"the DataFrame of nodes has no {key!r} column, the key=")
             self._check_end_column(nodes, "node_end", shared_attrs)
             items = []
             vector_columns = _vectors.frame_vectors(nodes)
             for i, row in enumerate(nodes.iter_rows(named=True)):
                 row.update({name: values[i] for name, values in vector_columns.items()})
-                label = row.pop("label")
+                label = row.pop("label", None)
                 row.pop("id", None)
                 items.append((label, row))
         elif isinstance(nodes, dict):
             items = [(label, _node_attrs(label, attrs)) for label, attrs in nodes.items()]
         else:
             items = [_parse_node_item(item) for item in nodes]
+        self._check_end_settings(end_inclusive, open_end)
         shared = _check_upsert_attrs(shared_attrs, ("label",), "node")
         if type is not None:
             shared["type"] = type
 
         # Work out every node's attributes before changing anything, so that an error (a bad
         # item, or a policy that can't combine two values) leaves the graph as it was
-        added, merged, labels = self._plan_upsert_nodes(items, shared, policy)
+        added, merged, labels, new_labels = self._plan_upsert_nodes(
+            items, shared, policy, key, insert_missing, include_nulls, what
+        )
         mark = self._graph._addition_mark()
         with self._atomic():
-            self._apply_upsert_nodes(added, merged)
+            self._apply_upsert_nodes(added, merged, None if key == "label" else new_labels)
 
         if self._recording_depth == 0:
-            node_list = repr(list(dict.fromkeys(labels)))
-            type_str = f", type={type!r}" if type is not None else ""
+            if key == "label":
+                node_list = repr(list(dict.fromkeys(labels)))
+            else:
+                node_list = f"<{len(items)} node{'' if len(items) == 1 else 's'}>"
+            args = "".join(
+                f", {name}={value!r}"
+                for name, value, default in (
+                    ("type", type, None),
+                    ("key", key, "label"),
+                    ("insert_missing", insert_missing, True),
+                    ("include_nulls", include_nulls, False),
+                    ("end_inclusive", end_inclusive, None),
+                    ("open_end", open_end, None),
+                )
+                if value != default
+            )
             attrs_str = "".join(f", {k}={v!r}" for k, v in shared_attrs.items())
-            code = f"G.upsert_nodes({node_list}{type_str}{_combine_arg(combine)}{attrs_str})"
+            code = f"G.upsert_nodes({node_list}{args}{_combine_arg(combine)}{attrs_str})"
             changed: dict[str, int] = {}
             for changes in merged.values():
-                for key in changes:
-                    changed[key] = changed.get(key, 0) + 1
+                for name in changes:
+                    changed[name] = changed.get(name, 0) + 1
             self._record_step(
                 KIND_BUILD_NODES,
                 "upsert_nodes",
                 code,
                 delta=StepDelta(
-                    nodes_added=list(added),
+                    nodes_added=self._graph._additions_since(mark)[0][: len(added)],
                     nodes_mutated=[self._node_label(node_id) for node_id in merged],
                     attrs_changed=changed,
                 ),
@@ -3946,52 +4594,145 @@ class Graph:
             f"no {name!r} column; give it one, null for {still}"
         )
 
-    def _plan_upsert_nodes(self, items: list, shared: dict, policy: Callable) -> tuple:
+    def _plan_upsert_nodes(
+        self,
+        items: list,
+        shared: dict,
+        policy: Callable,
+        key: str = "label",
+        insert_missing: bool = True,
+        include_nulls: bool = False,
+        what: str = "item",
+    ) -> tuple:
         """
         What upserting `items` (`(label, attrs)` pairs) would do, without changing the graph:
-        `(added, merged, labels)`, with `added` the attributes of each new label, `merged` the
-        changed attributes of each existing node ID, and `labels` every label given, in order.
+        `(added, merged, labels, new_labels)`, with `added` the attributes of each new node by
+        its key, `merged` the changed attributes of each existing node ID, `labels` every label
+        given, in order, and `new_labels` the label of each new node by its key (its key itself,
+        for `key="label"`; `None` for a node without one).
+
+        Nodes are matched by their labels, or with another `key`, by that attribute, where
+        several nodes with one value match the one with the lowest ID.
         """
-        added: dict[str, dict] = {}
+        by_label = key == "label"
+        by_value: dict = {}
+        if not by_label:
+            for node_id, value in self._graph.node_attr_values(key):
+                try:
+                    by_value.setdefault(value, node_id)
+                except TypeError:
+                    raise TypeError(
+                        f"node {self._node_label(node_id)!r} has the {key} {value!r}, which "
+                        "can't be matched, since it isn't hashable"
+                    ) from None
+        added: dict = {}
+        new_labels: dict = {}
         merged: dict[int, dict] = {}
-        labels: list[str] = []
-        for label, attrs in items:
-            if label is None:
-                raise ValueError("every upserted node needs a label, which is its key")
-            label = str(label)
+        labels: list = []
+        for i, (label, attrs) in enumerate(items):
+            attrs = {
+                **shared,
+                **_check_upsert_attrs(attrs, ("label",), "node", keep_nulls=include_nulls),
+            }
+            if by_label:
+                if label is None:
+                    raise ValueError("every upserted node needs a label, which is its key")
+                label = token = str(label)
+                node_id = None
+                if label not in added and self._graph.has_node_label(label):
+                    node_id = self._graph.id_from_label(label)
+            else:
+                label = None if label is None else str(label)
+                token = attrs.get(key)
+                if token is None:
+                    raise ValueError(
+                        f"every upserted node needs a {key!r}, which is its key, but {what} {i} "
+                        "has none"
+                    )
+                try:
+                    node_id = None if token in added else by_value.get(token)
+                except TypeError:
+                    raise TypeError(
+                        f"{what} {i} has the {key} {token!r}, which can't be matched, since it "
+                        "isn't hashable"
+                    ) from None
+                if node_id is not None and label is not None:
+                    have = self.get_node(node_id).label
+                    if have != label:
+                        raise ValueError(
+                            f"{what} {i} gives the node with the {key} {token!r} the label "
+                            f"{label!r}, but its label is {have!r}; relabel the node first"
+                        )
             labels.append(label)
-            attrs = {**shared, **_check_upsert_attrs(attrs, ("label",), "node")}
-            if label in added:
-                current = changes = added[label]
-            elif self._graph.has_node_label(label):
-                node_id = self._graph.id_from_label(label)
+            existing = node_id is not None
+            if token in added:
+                current = changes = added[token]
+                if label is not None and new_labels[token] != label:
+                    if new_labels[token] is not None:
+                        raise ValueError(
+                            f"{what} {i} gives the node with the {key} {token!r} the label "
+                            f"{label!r}, but an earlier {what} gave it {new_labels[token]!r}"
+                        )
+                    self._check_new_label(label, new_labels, what, i)
+                    new_labels[token] = label
+            elif existing:
                 changes = merged.setdefault(node_id, {})
                 current = {**(self.get_node(node_id).attributes or {}), **changes}
             else:
-                current = changes = added.setdefault(label, {})
-            for key, new in attrs.items():
-                value = _combine_value(key, policy(key), current.get(key), new)
-                current[key] = changes[key] = value
+                if not insert_missing:
+                    raise ValueError(
+                        f"no node has the {key} {token!r} ({what} {i}), and "
+                        "insert_missing=False adds none"
+                    )
+                if not by_label and label is not None:
+                    self._check_new_label(label, new_labels, what, i)
+                current = changes = added.setdefault(token, {})
+                new_labels[token] = label
+            for k, new in attrs.items():
+                if k == key:
+                    if not existing:
+                        current[k] = new
+                    continue
+                if new is None:
+                    if existing:
+                        current[k] = changes[k] = None
+                    else:
+                        current.pop(k, None)
+                    continue
+                value = _combine_value(k, policy(k), current.get(k), new)
+                current[k] = changes[k] = value
         for attrs in (*added.values(), *merged.values()):
             _settled(attrs)
-        return added, merged, labels
+        return added, merged, labels, new_labels
 
-    def _apply_upsert_nodes(self, added: dict, merged: dict) -> None:
-        """Carry out a plan from `_plan_upsert_nodes()`."""
-        for label, attrs in added.items():
+    def _check_new_label(self, label: str, new_labels: dict, what: str, i: int) -> None:
+        """Raise if a node that an upsert by attribute adds would take a label in use."""
+        if self._graph.has_node_label(label) or label in new_labels.values():
+            raise ValueError(
+                f"{what} {i} adds a node with the label {label!r}, which another node has"
+            )
+
+    def _apply_upsert_nodes(self, added: dict, merged: dict, new_labels: Optional[dict] = None):
+        """Carry out a plan from `_plan_upsert_nodes()` (whose `new_labels` gives the labels of
+        the nodes added, if they aren't the keys of `added`)."""
+        for token, attrs in added.items():
+            label = token if new_labels is None else new_labels[token]
             self._graph.add_node(rust.Node(id=0, label=label, attributes=attrs or None))
-        for node_id, changes in merged.items():
-            for key, value in changes.items():
-                self._graph.set_node_attr(node_id, key, value)
+        if merged:
+            self._graph._update_nodes(list(merged.items()))
 
     def upsert_edges(
         self,
         edges: Union[list, pl.DataFrame],
         rel: Optional[str] = None,
         weight: Optional[float] = None,
-        key: tuple = ("source", "target", "rel"),
+        key: Union[str, Sequence[str], None] = None,
         combine: Optional[Union[str, Callable, dict]] = None,
         auto_create_nodes: bool = False,
+        insert_missing: bool = True,
+        include_nulls: bool = False,
+        end_inclusive: Any = None,
+        open_end: Any = None,
         **shared_attrs,
     ) -> "Graph":
         """
@@ -4006,13 +4747,25 @@ class Graph:
         policies as `upsert_nodes()`: `"replace"` (the default), `"keep"`, `"append"`,
         `"union"`, `"sum"`, `"max"`, `"min"` or a function `(old, new) -> value`.
 
-        Which edges match is set by `key=`: the two endpoints and any attributes, all of which
-        must be equal. By default an edge matches one with the same source, target and `rel`, so
-        a pair of nodes can still be joined by edges of several kinds. With `key=("source",
-        "target")`, every edge between two nodes is one edge. In an undirected graph a pair
-        matches either way round. The key's attributes aren't combined, since they're equal by
-        definition. If the graph already has several matching edges, the one with the lowest ID
-        takes the merge.
+        Which edges match is set by `key=`: the endpoints (`"source"` and `"target"`) and any
+        attributes, all of which must be equal. On a graph with an edge key (see
+        `set_edge_key()`), that key is the default, and the graph's index of it finds the
+        matches. Otherwise an edge matches one with the same source, target and `rel` by
+        default, so a pair of nodes can still be joined by edges of several kinds. With
+        `key=("source", "target")`, every edge between two nodes is one edge. In an undirected
+        graph a pair matches either way round. The key's attributes aren't combined, since
+        they're equal by definition. If the graph already has several matching edges, the one
+        with the lowest ID takes the merge.
+
+        A key can leave the endpoints out, as the ID of a transaction does. An edge whose key
+        matches one with other endpoints raises then, rather than move the edge: an edge with
+        other ends is another edge, so remove the old one and add the new one.
+
+        `insert_missing=False` makes the call an update: an edge that matches none of the
+        graph's raises, and nothing changes. `include_nulls=True` makes a missing value clear
+        an attribute instead: it's written as `None`, whatever its `combine=` policy (a missing
+        weight is still skipped). On a graph with time, an upsert can move a span, by giving
+        its edge a new start or end.
 
         Endpoints are resolved as in `add_edges()`: integers are node IDs and strings are node
         labels. With `auto_create_nodes=True`, a label the graph doesn't have yet becomes a new
@@ -4038,8 +4791,9 @@ class Graph:
         weight
             Optional weight for every edge that doesn't give its own. Default is `None`.
         key
-            What makes two edges the same: a tuple of `"source"`, `"target"` and any attribute
-            names. Default is `("source", "target", "rel")`.
+            What makes two edges the same: an attribute name, or a tuple of attribute names and
+            `"source"` and `"target"`. Default is `None`, which is the graph's edge key, or
+            without one, `("source", "target", "rel")`.
         combine
             How to combine a new value with an existing one: a policy for every attribute, or a
             dict mapping attribute names to policies. Default is `None`, which uses `"replace"`
@@ -4047,6 +4801,17 @@ class Graph:
         auto_create_nodes
             If `True`, create a node for each endpoint label that doesn't exist yet (integer IDs
             are never created). If `False` (default), every endpoint must already exist.
+        insert_missing
+            If `True` (default), add the edges that match none of the graph's. If `False`, raise
+            for them.
+        include_nulls
+            If `True`, a missing value writes `None`. If `False` (default), it's skipped.
+        end_inclusive
+            How the edges' ends are to be read, which must be the graph's
+            `set_time(end_inclusive=)`. Default is `None`, which reads them as the graph does.
+        open_end
+            The end that marks a span still open, which must be the graph's
+            `set_time(open_end=)`. Default is `None`, which reads the ends as the graph does.
         **shared_attrs
             Attributes given to every edge, unless the edge gives its own value.
 
@@ -4060,12 +4825,15 @@ class Graph:
         NodeNotFoundError
             If an endpoint doesn't exist (and `auto_create_nodes=` is `False`).
         ValueError
-            If `key=` lacks `"source"` or `"target"`, `combine=` names an unknown policy, an
-            attribute is named `source` or `target`, or a weight is NaN, or on a graph of spans
-            (see `set_time()`), if a DataFrame lacks the `end=` column.
+            If `combine=` names an unknown policy, an attribute is named `source` or `target`,
+            or a weight is NaN; if an edge's key matches an edge with other endpoints, or none
+            under `insert_missing=False`; if a change would give two edges one value of the
+            graph's edge key; if `end_inclusive=` or `open_end=` isn't the graph's; or on a
+            graph of spans (see `set_time()`), if a DataFrame lacks the `end=` column.
         TypeError
             If an item isn't one of the accepted shapes, `"sum"`, `"max"` or `"min"` meets a
-            value that isn't a number, or a weight isn't a number.
+            value that isn't a number, a weight isn't a number, or a value of the key isn't
+            hashable.
 
         See Also
         --------
@@ -4118,6 +4886,20 @@ class Graph:
             contacts, key=("source", "target", "kind"), auto_create_nodes=True
         )
         by_kind.get_edge_df(labels=True)
+        ```
+
+        On a graph with an edge key (see `set_edge_key()`), that key is the default `key=`.
+        Each transfer here has an ID, and a correction comes by its ID. `insert_missing=False`
+        makes the call an update, which raises for an ID the graph lacks:
+
+        ```{python}
+        ledger = ec.Graph(directed=True).set_edge_key("tx").add_edges(
+            [("ana", "ben", {"tx": 1, "amount": 50}), ("ben", "cy", {"tx": 2, "amount": 20})],
+            auto_create_nodes=True,
+        )
+        ledger.upsert_edges([("ben", "cy", {"tx": 2, "amount": 25})], insert_missing=False)
+
+        ledger.get_edge_df(labels=True)
         ```
 
         ### Relationships from the text units
@@ -4195,11 +4977,28 @@ class Graph:
         can make one node.
         """
         policy = _combine_lookup(combine)
-        key_attrs = _edge_key_attrs(key)
-        if isinstance(edges, pl.DataFrame):
+        graph_key = self.get_edge_key()
+        if key is not None:
+            names = _key_names(key)
+        else:
+            names = graph_key if graph_key is not None else ("source", "target", "rel")
+        index = names if names == graph_key else None
+        self._check_end_settings(end_inclusive, open_end)
+        shared = _check_upsert_attrs(shared_attrs, ("source", "target"), "edge")
+        if rel is not None:
+            shared["rel"] = rel
+        if weight is not None:
+            shared["weight"] = weight
+        what = "item"
+        if _is_table(edges):
+            edges = _edge_frame(edges)
+            what = "row"
             if "source" not in edges.columns or "target" not in edges.columns:
                 raise ValueError("a DataFrame of edges needs 'source' and 'target' columns")
             self._check_end_column(edges, "end", shared_attrs)
+            if index is not None:
+                columns = [c for c in edges.columns if c not in ("source", "target", "id")]
+                self._check_key_columns(list(index), columns, shared)
             parsed = []
             for row in edges.iter_rows(named=True):
                 source, target = row.pop("source"), row.pop("target")
@@ -4207,15 +5006,19 @@ class Graph:
                 parsed.append((source, target, None, row))
         else:
             parsed = [_parse_edge_item(item) for item in edges]
-        shared = _check_upsert_attrs(shared_attrs, ("source", "target"), "edge")
-        if rel is not None:
-            shared["rel"] = rel
-        if weight is not None:
-            shared["weight"] = weight
 
         # Work out every edge's attributes before changing anything, as upsert_nodes() does
         new_nodes, added, merged, pairs = self._plan_upsert_edges(
-            parsed, shared, key_attrs, policy, auto_create_nodes
+            parsed,
+            shared,
+            tuple(k for k in names if k not in ("source", "target")),
+            policy,
+            auto_create_nodes,
+            ends=tuple(k for k in names if k in ("source", "target")),
+            insert_missing=insert_missing,
+            include_nulls=include_nulls,
+            index=index,
+            what=what,
         )
         mark = self._graph._addition_mark()
         with self._atomic():
@@ -4229,10 +5032,20 @@ class Graph:
             edge_list = repr(list(dict.fromkeys((label(s), label(t)) for s, t in pairs)))
             rel_str = f", rel={rel!r}" if rel is not None else ""
             weight_str = f", weight={weight!r}" if weight is not None else ""
-            key_str = f", key={tuple(key)!r}" if tuple(key) != ("source", "target", "rel") else ""
+            args = "".join(
+                f", {name}={value!r}"
+                for name, value, default in (
+                    ("key", key, None),
+                    ("insert_missing", insert_missing, True),
+                    ("include_nulls", include_nulls, False),
+                    ("end_inclusive", end_inclusive, None),
+                    ("open_end", open_end, None),
+                )
+                if value != default
+            )
             attrs_str = "".join(f", {k}={v!r}" for k, v in shared_attrs.items())
             code = (
-                f"G.upsert_edges({edge_list}{rel_str}{weight_str}{key_str}"
+                f"G.upsert_edges({edge_list}{rel_str}{weight_str}{args}"
                 f"{_combine_arg(combine)}{attrs_str})"
             )
             changed: dict[str, int] = {}
@@ -4256,44 +5069,83 @@ class Graph:
         return self
 
     def _plan_upsert_edges(
-        self, parsed: list, shared: dict, key_attrs: tuple, policy: Callable, auto_create: bool
+        self,
+        parsed: list,
+        shared: dict,
+        key_attrs: tuple,
+        policy: Callable,
+        auto_create: bool,
+        ends: tuple = ("source", "target"),
+        insert_missing: bool = True,
+        include_nulls: bool = False,
+        index: Optional[tuple] = None,
+        what: str = "item",
     ) -> tuple:
         """
         What upserting the `parsed` edges (`(source, target, weight, attrs)`) would do, without
         changing the graph: `(new_nodes, added, merged, pairs)`, with `new_nodes` the endpoint
-        labels to create, `added` the new edges by key, `merged` the changed attributes of each
-        existing edge ID, and `pairs` every edge's endpoints, in order. An endpoint is
-        `("id", node ID)` or, for a node still to be created, `("new", label)`.
+        labels to create, `added` the new edges (`(source, target, attrs)`) by key, `merged` the
+        changed attributes of each existing edge ID, and `pairs` every edge's endpoints, in
+        order. An endpoint is `("id", node ID)` or, for a node still to be created, `("new",
+        label)`.
+
+        Edges match when their `ends` (`"source"` and `"target"`, or one of them, or neither)
+        and `key_attrs` are equal. `index`, the graph's edge key, matches them by the graph's
+        index of it, where a row with a null in its key matches nothing.
         """
         directed = self.is_directed()
         new_nodes: dict[str, None] = {}
         added: dict[tuple, tuple] = {}
         merged: dict[int, dict] = {}
         pairs: list[tuple] = []
+        rows = []
         for source, target, item_weight, attrs in parsed:
-            attrs = {**shared, **_check_upsert_attrs(attrs, ("source", "target"), "edge")}
+            checked = _check_upsert_attrs(attrs, ("source", "target"), "edge", include_nulls)
+            attrs = {**shared, **checked}
             if item_weight is not None:
                 attrs["weight"] = item_weight
-            ends = tuple(self._upsert_end(n, auto_create, new_nodes) for n in (source, target))
-            pairs.append(ends)
-            values = tuple(attrs.get(k) for k in key_attrs)
-            match = (ends if directed else tuple(sorted(ends)), values)
-            if match in added:
-                current = changes = added[match][2]
+            pair = tuple(self._upsert_end(n, auto_create, new_nodes) for n in (source, target))
+            pairs.append(pair)
+            rows.append((pair, attrs, tuple(attrs.get(k) for k in key_attrs)))
+        key = index if index is not None else (*ends, *key_attrs)
+        both = "source" in ends and "target" in ends
+        matches = self._upsert_matches(rows, key_attrs, ends, index, new_nodes)
+        for i, ((pair, attrs, values), (token, edge_id)) in enumerate(zip(rows, matches)):
+            existing = token not in added and edge_id is not None
+            if token in added:
+                first = added[token]
+                if not both and not self._same_ends(first[:2], pair, directed):
+                    self._raise_moved_ends(key, pair, attrs, first[:2], None, what, i)
+                current = changes = first[2]
+            elif existing:
+                if not both:
+                    edge = self._graph.get_edge_by_id(edge_id)
+                    have = (("id", edge[0]), ("id", edge[1]))
+                    if not self._same_ends(have, pair, directed):
+                        self._raise_moved_ends(key, pair, attrs, have, edge_id, what, i)
+                changes = merged.setdefault(edge_id, {})
+                edge = self.get_edge(edge_id)
+                current = {**(edge.attributes or {}), "weight": edge.weight, **changes}
             else:
-                edge_id = None
-                if ends[0][0] == "id" and ends[1][0] == "id":
-                    edge_id = self._upsert_match(ends[0][1], ends[1][1], key_attrs, values)
-                if edge_id is None:
-                    stored = {k: v for k, v in zip(key_attrs, values) if v is not None}
-                    added[match] = (ends[0], ends[1], stored)
-                    current = changes = stored
-                else:
-                    changes = merged.setdefault(edge_id, {})
-                    edge = self.get_edge(edge_id)
-                    current = {**(edge.attributes or {}), "weight": edge.weight, **changes}
+                if not insert_missing:
+                    shown = _key_shown(key, self._key_shown_values(key, pair, attrs))
+                    raise ValueError(
+                        f"no edge has the key {shown} ({what} {i}), and insert_missing=False "
+                        "adds none"
+                    )
+                stored = {k: v for k, v in zip(key_attrs, values) if v is not None}
+                added[token] = (pair[0], pair[1], stored)
+                current = changes = stored
             for k, new in attrs.items():
                 if k in key_attrs:
+                    continue
+                if new is None:
+                    if k == "weight":
+                        continue
+                    if existing:
+                        current[k] = changes[k] = None
+                    else:
+                        current.pop(k, None)
                     continue
                 value = _combine_value(k, policy(k), current.get(k), new)
                 if k == "weight":
@@ -4302,6 +5154,113 @@ class Graph:
         for attrs in (*(stored for _, _, stored in added.values()), *merged.values()):
             _settled(attrs)
         return new_nodes, added, merged, pairs
+
+    def _upsert_matches(
+        self, rows: list, key_attrs: tuple, ends: tuple, index: Optional[tuple], new_nodes: dict
+    ) -> list:
+        """
+        For each of an upsert's `rows` (`(pair, attrs, values)`), `(token, edge ID)`: a token
+        that's the same for rows with the same key, and the lowest-ID edge in the graph with
+        it, or `None`. See `_plan_upsert_edges()`.
+        """
+        directed = self.is_directed()
+        if index is not None:
+            # A node still to be created has a stand-in ID, which no edge has
+            stand_in = {label: _STAND_IN - n for n, label in enumerate(new_nodes)}
+
+            def node_id(end: tuple) -> int:
+                return stand_in[end[1]] if end[0] == "new" else end[1]
+
+            columns = []
+            for name in index:
+                if name in ("source", "target"):
+                    side = 0 if name == "source" else 1
+                    columns.append([node_id(pair[side]) for pair, _, _ in rows])
+                else:
+                    columns.append([attrs.get(name) for _, attrs, _ in rows])
+            holders, firsts = self._graph._edge_ids_for_keys(columns)
+            return [
+                (("row", i if first is None else first), holder)
+                for i, (holder, first) in enumerate(zip(holders, firsts))
+            ]
+        if "source" in ends and "target" in ends:
+            found: dict = {}
+            matches = []
+            for pair, _, values in rows:
+                token = (pair if directed else tuple(sorted(pair)), values)
+                if token not in found:
+                    found[token] = None
+                    if pair[0][0] == "id" and pair[1][0] == "id":
+                        found[token] = self._upsert_match(
+                            pair[0][1], pair[1][1], key_attrs, values
+                        )
+                matches.append((token, found[token]))
+            return matches
+        # Without both endpoints in the key, every edge is a candidate
+        by_key: dict = {}
+        for edge_id, source, target in self.get_edges_as_tuples():
+            edge = self.get_edge(edge_id)
+            attrs = edge.attributes or {}
+            value = (
+                *(("id", source if end == "source" else target) for end in ends),
+                *(edge.weight if k == "weight" else attrs.get(k) for k in key_attrs),
+            )
+            try:
+                if value not in by_key or edge_id < by_key[value]:
+                    by_key[value] = edge_id
+            except TypeError:
+                raise TypeError(
+                    f"edge {edge_id}'s key {value[len(ends):]!r} can't be matched, since it "
+                    "isn't hashable"
+                ) from None
+        matches = []
+        for pair, _, values in rows:
+            value = (*(pair[0 if end == "source" else 1] for end in ends), *values)
+            try:
+                edge_id = by_key.get(value)
+            except TypeError:
+                raise TypeError(
+                    f"the key {values!r} can't be matched, since it isn't hashable"
+                ) from None
+            matches.append((("value", value), edge_id))
+        return matches
+
+    def _same_ends(self, a: tuple, b: tuple, directed: bool) -> bool:
+        """Whether two pairs of upserted endpoints are one pair (either way round, if
+        undirected)."""
+        return a == b if directed else sorted(a) == sorted(b)
+
+    def _key_shown_values(self, key: tuple, pair: tuple, attrs: dict) -> tuple:
+        """The value of `key` for an upserted edge, with its endpoints by label."""
+
+        def end_label(end: tuple) -> Any:
+            return end[1] if end[0] == "new" else self._node_label(end[1])
+
+        values = []
+        for k in key:
+            if k in ("source", "target"):
+                values.append(end_label(pair[0 if k == "source" else 1]))
+            else:
+                values.append(attrs.get(k))
+        return tuple(values)
+
+    def _raise_moved_ends(
+        self, key: tuple, pair: tuple, attrs: dict, have: tuple, edge_id, what: str, i: int
+    ) -> None:
+        """Raise for an upserted edge whose key matches an edge (or an earlier one, with
+        `edge_id=None`) with other endpoints."""
+
+        def end_label(end: tuple) -> Any:
+            return end[1] if end[0] == "new" else self._node_label(end[1])
+
+        shown = _key_shown(key, self._key_shown_values(key, pair, attrs))
+        whose = f"edge {edge_id}" if edge_id is not None else f"an earlier {what}"
+        raise ValueError(
+            f"{what} {i} gives the edge with the key {shown} the ends {end_label(pair[0])!r} "
+            f"and {end_label(pair[1])!r}, but {whose} has them as {end_label(have[0])!r} and "
+            f"{end_label(have[1])!r}; an edge with other ends is another edge, so remove the "
+            "old one and add the new one"
+        )
 
     def _apply_upsert_edges(self, new_nodes: dict, added: dict, merged: dict) -> None:
         """Carry out a plan from `_plan_upsert_edges()`. A new endpoint that has been added since
@@ -4312,20 +5271,21 @@ class Graph:
                 ids[("new", label)] = self._graph.id_from_label(label)
             else:
                 ids[("new", label)] = self._graph.add_node(rust.Node(id=0, label=label))
-        for source, target, attrs in added.values():
-            attrs = dict(attrs)
-            edge_weight = attrs.pop("weight", None)
-            edge = rust.Edge(
-                id=0,
-                source=ids.get(source, source[1]),
-                target=ids.get(target, target[1]),
-                weight=None if edge_weight is None else float(edge_weight),
-                attributes=attrs or None,
+        if added:
+            sources, targets, weights, attributes = [], [], [], []
+            for source, target, attrs in added.values():
+                attrs = dict(attrs)
+                edge_weight = attrs.pop("weight", None)
+                sources.append(ids.get(source, source[1]))
+                targets.append(ids.get(target, target[1]))
+                weights.append(None if edge_weight is None else float(edge_weight))
+                attributes.append(attrs or None)
+            weighted = any(w is not None for w in weights)
+            self._graph.add_edges_from(
+                sources, targets, weights if weighted else None, attributes
             )
-            self._graph.add_edge(edge)
-        for edge_id, changes in merged.items():
-            for k, value in changes.items():
-                self._graph.set_edge_attr(edge_id, k, value)
+        if merged:
+            self._graph._update_edges(list(merged.items()))
 
     def _upsert_end(self, node: Union[int, str], auto_create: bool, new_nodes: dict) -> tuple:
         """An upserted edge's endpoint: `("id", node ID)`, or `("new", label)` for a node that
@@ -4352,6 +5312,144 @@ class Graph:
             ):
                 found = edge_id if found is None else min(found, edge_id)
         return found
+
+    def set_edge_key(self, columns: Union[str, Sequence[str], None]) -> "Graph":
+        """
+        Make some of the edges' attributes identify each edge.
+
+        An edge key is one or more attributes whose values no two edges share, such as the ID
+        of each transaction in a ledger, or `("source", "target", "rel")` for a graph with at
+        most one edge of each kind between two nodes (`"source"` and `"target"` are the
+        endpoints, either way round in an undirected graph). Loading the same data twice then
+        can't double it: the graph keeps an index of the key and checks every change against
+        it, so an edge added, an attribute written or an edge reversed that would give two
+        edges one key raises, and leaves the graph as it was.
+
+        The key also tells a repeated row from a new one: `add_edges_from_df(on_duplicate=)`
+        skips or updates the rows whose key is taken, and `upsert_edges()` matches edges by
+        it, through the index.
+
+        An edge with a missing value in its key (an attribute it lacks, or `None`) has no key,
+        and never clashes, as a null in a database's unique column doesn't. The weight can't
+        be part of a key. The key goes with the graph into the graphs made from it, such as
+        `edge_subgraph()`.
+
+        Setting a key isn't recorded in the step log, since it changes no node or edge.
+
+        Parameters
+        ----------
+        columns
+            The key: an attribute name, or a tuple or list of attribute names and `"source"`
+            and `"target"`. `None` removes the key.
+
+        Returns
+        -------
+        Graph
+            Returns self to enable method chaining.
+
+        Raises
+        ------
+        ValueError
+            If two edges already share a value of the key, or the key is empty or includes
+            the weight.
+        TypeError
+            If a value of the key isn't hashable.
+
+        See Also
+        --------
+        get_edge_key : The graph's edge key.
+        add_edges_from_df : Add edges from a table, skipping or updating repeated rows.
+        upsert_edges : Add edges, or merge them into the matching ones.
+        from_events : Build a graph with time from events, with an edge key.
+
+        Examples
+        --------
+        Each transfer has an ID, which becomes the edge key:
+
+        ```{python}
+        import edgecase as ec
+
+        ledger = ec.Graph(directed=True).add_edges(
+            [("ana", "ben", {"tx": 1}), ("ben", "cy", {"tx": 2})], auto_create_nodes=True
+        )
+        ledger.set_edge_key("tx").get_edge_key()
+        ```
+
+        An edge whose ID another edge has is refused, and the graph is left as it was:
+
+        ```{python}
+        try:
+            ledger.add_edge("cy", "ana", tx=2)
+        except ValueError as error:
+            print(error)
+
+        ledger.count_edges()
+        ```
+
+        A key of the endpoints and the relationship type allows one edge of each kind between
+        two nodes, as suits a knowledge graph that's extracted from document after document.
+        `upsert_edges()` matches by the key, so a relationship found again is merged into its
+        edge, while a new kind between the same two people becomes an edge of its own:
+
+        ```{python}
+        kg = ec.Graph(directed=True).set_edge_key(("source", "target", "rel"))
+        kg.upsert_edges(
+            [
+                ("Ada", "Babbage", {"rel": "worked_with", "docs": 1}),
+                ("Ada", "Byron", {"rel": "child_of", "docs": 1}),
+            ],
+            combine={"docs": "union"},
+            auto_create_nodes=True,
+        )
+        kg.upsert_edges(
+            [
+                ("Ada", "Babbage", {"rel": "worked_with", "docs": 2}),
+                ("Ada", "Babbage", {"rel": "wrote_to", "docs": 2}),
+            ],
+            combine={"docs": "union"},
+        )
+        kg.get_edge_df(labels=True)
+        ```
+        """
+        if isinstance(columns, str):
+            columns = [columns]
+        elif columns is not None:
+            if isinstance(columns, (bytes, Mapping)) or not isinstance(columns, Iterable):
+                raise TypeError(
+                    "the edge key must be an attribute name or a tuple of them, not "
+                    f"{type(columns).__name__}"
+                )
+            columns = list(columns)
+        self._graph._set_edge_key(columns)
+        return self
+
+    def get_edge_key(self) -> Optional[tuple]:
+        """
+        The graph's edge key: the attributes that identify each edge.
+
+        See `set_edge_key()`, which sets it.
+
+        Returns
+        -------
+        tuple or None
+            The key's attribute names (with `"source"` and `"target"` for the endpoints), or
+            `None` for a graph without an edge key.
+
+        See Also
+        --------
+        set_edge_key : Make some of the edges' attributes identify each edge.
+
+        Examples
+        --------
+        ```{python}
+        import edgecase as ec
+
+        graph = ec.Graph().set_edge_key(["source", "target", "rel"])
+        graph.get_edge_key()
+        ```
+        """
+        key = self._graph._edge_key()
+        return None if key is None else tuple(key)
 
     def merge_nodes(
         self,
@@ -5379,6 +6477,258 @@ class Graph:
             delta=StepDelta(nodes_added=labels, edges_added=pairs),
         )
         return graph
+
+    @classmethod
+    def from_events(
+        cls,
+        data: Any,
+        source: str,
+        target: str,
+        time: str,
+        end: Optional[str] = None,
+        span: str = "presence",
+        key: Union[str, Sequence[str], None] = None,
+        directed: bool = True,
+        weight: Optional[str] = None,
+        rel: Optional[str] = None,
+        between: Optional[tuple] = None,
+        order: Any = None,
+        violations: str = "allow",
+        end_inclusive: Any = None,
+        open_end: Any = None,
+        graph_name: Optional[str] = None,
+    ) -> "Graph":
+        """
+        Build a graph with time from a table, or files, of events.
+
+        Data with time often comes as a log, with a row for each event (a call, a payment, a
+        message) that says who, to whom and when. `from_events()` makes the log a graph in one
+        call: each row becomes an edge from its `source=` to its `target=`, the endpoints
+        become nodes (labelled by their values, converted to strings, in the order the log
+        first names them), the other columns become the edges' attributes, and the graph's
+        time is set with `time=` as the start, as `set_time()` would set it, along with
+        `end=`, `span=`, `order=`, `violations=`, `end_inclusive=` and `open_end=`.
+
+        The events can be a Polars DataFrame or LazyFrame, a pandas DataFrame, or files: a
+        path, a directory (a Hive-partitioned dataset, say), a glob such as
+        `"calls/2024-*.parquet"` or a URL. Files are read lazily, by their extension:
+        `.parquet` (or none), `.csv` (whose dates and times are parsed as they're read),
+        `.ipc`, `.arrow` or `.feather`, and `.ndjson` or `.jsonl`. For another format, or to
+        pass options to the reader, read the files with Polars and pass the LazyFrame.
+
+        `between=(start, end)` keeps the edges that `time.window(start, end)` would: the
+        events from `start` up to (but not including) `end`, and the spans that overlap that
+        window. From a LazyFrame or files, the rows that can't be in the window are left out
+        as they're read, so that a few days of a large log don't load the rest of it, when
+        the time column is of a type that can be compared (datetimes, dates, durations or
+        numbers).
+
+        `key=` gives the graph an edge key (see `set_edge_key()`) from the columns it names,
+        where the `source=` and `target=` columns stand for the endpoints. The batches that
+        `add_edges_from_df()` adds later are checked against it, and can skip or update the
+        edges they repeat.
+
+        Unlike `Graph()`, whose graphs are undirected unless `directed=True`, `from_events()`
+        makes a directed graph unless `directed=False`, since an event usually goes from one
+        party to another. The build is recorded as a single step in the step log (see
+        `steps`).
+
+        Parameters
+        ----------
+        data
+            The events: a Polars DataFrame or LazyFrame, a pandas DataFrame, or a path,
+            directory, glob or URL of files.
+        source
+            The column of the events' sources.
+        target
+            The column of the events' targets.
+        time
+            The column of the times, each edge's start (the `start=` of `set_time()`).
+        end
+            The column of the spans' ends, with a null for a span still open. Default is
+            `None`, which makes every edge an event.
+        span
+            What a span means: `"presence"` (the default) or `"transit"`, as in `set_time()`.
+        key
+            The columns that identify each edge (see `set_edge_key()`): a column name, or a
+            tuple of them. Default is `None`, for no edge key.
+        directed
+            Whether the graph is directed. Default is `True`.
+        weight
+            The column of the weights. Default is `None`, which uses the `weight` column, if
+            there is one. A graph with weights is weighted.
+        rel
+            The column of the relationship types. Default is `None`, which uses the `rel`
+            column, if there is one.
+        between
+            A `(start, end)` pair of window bounds, as `time.window()` takes them, with `None`
+            for no bound. Default is `None`, which keeps every event.
+        order
+            For stages in a sequence, their labels in order, as in `set_time()`. Default is
+            `None`.
+        violations
+            What an edge outside the lifetime of an end does: `"allow"` (the default) or
+            `"raise"`, as in `set_time()`.
+        end_inclusive
+            Whether the ends are inclusive, or a length of time they reach past, as in
+            `set_time()`. Default is `None`, which is `True` only for stages.
+        open_end
+            An end that marks a span still open, such as `date(9999, 12, 31)`, as in
+            `set_time()`. Default is `None`.
+        graph_name
+            A name for the graph. Default is `None`.
+
+        Returns
+        -------
+        Graph
+            The new graph, with its time set.
+
+        Raises
+        ------
+        ValueError
+            If a column named is missing or an endpoint is null, if there are no events (or
+            none in `between=`), if a file's extension is unknown, if two events have one
+            value of `key=`, or if `set_time()` raises for the times.
+        TypeError
+            If `data` isn't a table or a path, or a time isn't one.
+
+        Warns
+        -----
+        UserWarning
+            As `set_time()` does: if some events have no time, for example.
+
+        See Also
+        --------
+        set_time : Give a graph's edges times.
+        add_edges_from_df : Add another batch of edges.
+        set_edge_key : Make some of the edges' attributes identify each edge.
+        from_edges : Build a graph from a list of edges.
+
+        Examples
+        --------
+        Four calls, with the time of each:
+
+        ```{python}
+        import datetime as dt
+        import polars as pl
+        import edgecase as ec
+
+        calls = pl.DataFrame({
+            "caller": ["ana", "ben", "ana", "cy"],
+            "callee": ["ben", "cy", "cy", "ana"],
+            "at": [
+                dt.datetime(2024, 3, 1, 9), dt.datetime(2024, 3, 1, 11),
+                dt.datetime(2024, 3, 2, 10), dt.datetime(2024, 3, 3, 8),
+            ],
+        })
+
+        graph = ec.Graph.from_events(calls, source="caller", target="callee", time="at")
+        graph.time
+        ```
+
+        `between=` keeps the calls of one day:
+
+        ```{python}
+        march_1 = ec.Graph.from_events(
+            calls, source="caller", target="callee", time="at",
+            between=("2024-03-01", "2024-03-02"),
+        )
+        march_1.get_edge_df(labels=True)
+        ```
+
+        Files work too, here a folder with a Parquet file for each day, read through a glob.
+        Only the rows in `between=` are loaded:
+
+        ```{python}
+        import pathlib
+        import tempfile
+
+        folder = pathlib.Path(tempfile.mkdtemp())
+        for (day,), part in calls.group_by(pl.col("at").dt.day()):
+            part.write_parquet(folder / f"calls-{day}.parquet")
+
+        march_2_on = ec.Graph.from_events(
+            str(folder / "calls-*.parquet"), source="caller", target="callee", time="at",
+            between=("2024-03-02", None),
+        )
+        march_2_on.count_edges()
+        ```
+
+        With `end=`, each row is a span. Here each job runs from its start until its end, or is
+        still held, and `key=` makes a job's person, company and start identify it:
+
+        ```{python}
+        jobs = pl.DataFrame({
+            "person": ["Ana", "Ben", "Ana"],
+            "company": ["Acme", "Acme", "Bolt"],
+            "start": [dt.date(2020, 1, 1), dt.date(2021, 6, 1), dt.date(2023, 3, 1)],
+            "end": [dt.date(2023, 3, 1), None, None],
+        })
+        careers = ec.Graph.from_events(
+            jobs, source="person", target="company", time="start", end="end",
+            key=("person", "company", "start"),
+        )
+
+        careers.time.at("2024-01-01").get_edge_df(labels=True)
+        ```
+
+        A second batch of jobs can then be added with `add_edges_from_df()`, which, with
+        `on_duplicate="skip"`, leaves out the one it repeats:
+
+        ```{python}
+        more = pl.DataFrame({
+            "source": ["Ben", "Cy"],
+            "target": ["Acme", "Bolt"],
+            "start": [dt.date(2021, 6, 1), dt.date(2024, 5, 1)],
+            "end": [None, None],
+        })
+        careers.add_edges_from_df(more, on_duplicate="skip").count_edges()
+        ```
+
+        ### Payments by date
+
+        `payments()` holds 35 payments between 18 people and companies, with the date of each.
+        Its edge table, with the dates as dates, makes a graph with time:
+
+        ```{python}
+        edges = ec.payments().get_edge_df(labels=True).with_columns(
+            pl.col("date").str.to_date()
+        )
+        ledger = ec.Graph.from_events(edges, source="source", target="target", time="date")
+        ledger.time
+        ```
+
+        The payments of the first week of March, sized by amount:
+
+        ```{python}
+        first_week = ec.Graph.from_events(
+            edges, source="source", target="target", time="date",
+            between=("2026-03-01", "2026-03-08"),
+        )
+        first_week.plot(edge_width_by="amount", label_by="label", seed=6)
+        ```
+        """
+        from edgecase.temporal import from_events
+
+        return from_events(
+            cls,
+            data,
+            source,
+            target,
+            time,
+            end=end,
+            span=span,
+            key=key,
+            directed=directed,
+            weight=weight,
+            rel=rel,
+            between=between,
+            order=order,
+            violations=violations,
+            end_inclusive=end_inclusive,
+            open_end=open_end,
+            graph_name=graph_name,
+        )
 
     def _node_id_or_raise(self, node: Union[int, str]) -> int:
         """Resolve a node ID or label, raising `ValueError` if it isn't in the graph.
