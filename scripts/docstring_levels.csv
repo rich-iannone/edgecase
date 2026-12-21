@@ -245,6 +245,8 @@ trav_in,L2,payments,G6
 trav_both,L2,payments,G6
 trav_out_edge,L2,payments,G6
 trav_in_edge,L2,payments,G6
+trav_out_node,L2,payments,G6
+trav_in_node,L2,payments,G6
 trav_reverse_edge,L2,payments,G6
 trav_out_until,L3,payments,G6
 trav_in_until,L2,payments,G6
