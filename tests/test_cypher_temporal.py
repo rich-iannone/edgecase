@@ -1,7 +1,8 @@
 """Tests for dates, times and durations in Cypher queries: reading them from text and from maps,
 their properties, `duration.between()` and its units, comparing them (and the warning for a
 comparison that can never hold), `ORDER BY`, `DISTINCT` and aggregates, the columns they give,
-map literals, and `from_cypher()` and `to_cypher()`."""
+map literals, `from_cypher()` and `to_cypher()`, and the times of graphs with time (and of their
+views)."""
 
 import datetime as dt
 import warnings
@@ -729,3 +730,58 @@ def test_round_trip_query():
     graph = ec.from_cypher(ec.to_cypher(ec.Graph().add_node(label="a", d=dt.date(2015, 7, 21))))
     df = graph.match("MATCH (n) WHERE n.d = date('2015-07-21') RETURN n.d.year AS y")
     assert df["y"].to_list() == [2015]
+
+
+# =============================================================================
+# Graphs with time
+# =============================================================================
+
+PARIS = zoneinfo.ZoneInfo("Europe/Paris")
+CHAIN = "MATCH (a)-[r1]->(b)-[r2]->(c) WHERE r1.t < r2.t RETURN a.name AS a, c.name AS c"
+
+
+def calls(times, **columns):
+    """Calls a -> b, b -> c and a -> c at `times`, the graph's time."""
+    df = pl.DataFrame({"from": ["a", "b", "a"], "to": ["b", "c", "c"], "t": times, **columns})
+    return ec.Graph(edges_df=df, directed=True)
+
+
+# the times go first, third, second, and the bound is the third
+@pytest.mark.parametrize("times, bound", [
+    ([dt.date(2024, 1, 1), dt.date(2024, 1, 3), dt.date(2024, 1, 2)], "date('2024-01-02')"),
+    ([dt.datetime(2024, 1, 1, 9), dt.datetime(2024, 1, 1, 11), dt.datetime(2024, 1, 1, 10)],
+     "localdatetime('2024-01-01T10:00')"),
+    ([dt.datetime(2024, 1, 1, h, tzinfo=UTC) for h in (9, 11, 10)],
+     "datetime('2024-01-01T10:00Z')"),
+    ([dt.datetime(2024, 1, 1, h, tzinfo=PARIS) for h in (9, 11, 10)],
+     "datetime('2024-01-01T09:00Z')"),
+    ([1, 3, 2], "2"),
+    ([0.5, 1.5, 1.0], "1.0"),
+])
+def test_the_time_of_edges_is_ordered(times, bound):
+    for g in (calls(times), calls(times).set_time("t")):
+        assert table(g, CHAIN) == [("a", "c")]
+        assert table(g, f"MATCH ()-[r]->() WHERE r.t >= {bound} RETURN id(r) AS i "
+                        "ORDER BY i") == [(2,), (3,)]
+        assert table(g, "MATCH ()-[r]->() RETURN id(r) AS i ORDER BY r.t DESC") == [
+            (2,), (3,), (1,)]
+        assert table(g, "MATCH ()-[r]->() RETURN min(r.t) AS lo, max(r.t) AS hi") == [
+            (times[0], times[1])]
+
+
+def test_views_and_spans():
+    day = dt.datetime(2024, 1, 1, tzinfo=PARIS)
+    times = [day, day + dt.timedelta(hours=2), day + dt.timedelta(hours=1)]
+    ends = [day + dt.timedelta(hours=3), None, day + dt.timedelta(hours=4)]
+    g = calls(times, e=ends).set_time("t", end="e")
+    # b -> c starts at 02:00, after the window, so the view has no chain
+    view = g.time.window(day, day + dt.timedelta(hours=1, minutes=30))
+    assert table(view, "MATCH ()-[r]->() RETURN id(r) AS i ORDER BY r.t") == [(1,), (3,)]
+    assert table(view, CHAIN) == []
+    assert table(g, CHAIN) == [("a", "c")]
+    # an open span has no end (so `r1.t < r2.e` is null for it), and spans overlap when each
+    # starts before the other ends
+    assert table(g, "MATCH ()-[r]->() WHERE r.e IS NULL RETURN id(r) AS i") == [(2,)]
+    rows = table(g, "MATCH ()-[r1]->(), ()-[r2]->() WHERE id(r1) < id(r2) AND r1.t < r2.e "
+                    "AND r2.t < r1.e RETURN id(r1) AS i, id(r2) AS j ORDER BY i, j")
+    assert rows == [(1, 3)]
