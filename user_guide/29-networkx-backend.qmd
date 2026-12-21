@@ -9,6 +9,9 @@ run on EdgeCase's Rust core, unchanged except for how the call is dispatched. Th
 route from the conversions in [Other libraries](other-libraries.qmd): the graph stays a NetworkX
 graph in your code, and NetworkX converts it to EdgeCase behind the scenes.
 
+The backend needs NetworkX 3.7 or later, which needs Python 3.11 or later. With an older NetworkX,
+EdgeCase declines every call, and NetworkX runs them all itself.
+
 ## Dispatching a call
 
 Name the backend in a single call:
