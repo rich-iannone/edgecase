@@ -1,9 +1,11 @@
 from typing import Optional, Sequence, Union
 
 from edgecase import _core as _ec
+from edgecase._arguments import check_module
+from edgecase.graph import Graph
 
 
-def to_adjacency_matrix(graph, nonedge: float = 0.0) -> tuple[list[list[float]], list[int]]:
+def to_adjacency_matrix(graph: Graph, nonedge: float = 0.0) -> tuple[list[list[float]], list[int]]:
     """Convert an EdgeCase Graph to an adjacency matrix.
 
     Returns an adjacency matrix representation of the graph along with the node IDs in the order
@@ -156,8 +158,6 @@ def from_adjacency_matrix(
     copy.get_node_df().columns
     ```
     """
-    from edgecase import Graph
-
     # Convert to list of lists if needed (e.g., numpy array)
     matrix_list = [list(row) for row in matrix]
 
@@ -176,3 +176,5 @@ def from_adjacency_matrix(
 
 
 __all__ = ["to_adjacency_matrix", "from_adjacency_matrix"]
+
+check_module(__name__)
