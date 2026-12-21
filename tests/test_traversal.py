@@ -152,6 +152,115 @@ class TestEdgeTraversal:
         assert len(edges) == 2
 
 
+def _labels(G, ids):
+    return sorted(G.get_label_from_id(i) for i in ids)
+
+
+class TestEdgeToNodeTraversal:
+    """Tests for trav_out_node, trav_in_node."""
+
+    @staticmethod
+    def _graph(directed=True):
+        # Edges 1: A->B, 2: A->C, 3: B->C, 4: C->C
+        return ec.Graph.from_edges(
+            [("A", "B"), ("A", "C"), ("B", "C"), ("C", "C")], directed=directed
+        )
+
+    def test_trav_out_node_directed(self):
+        G = self._graph()
+        G.select_edges_by_id([1, 3]).trav_out_node()
+        assert _labels(G, G.get_selected_node_ids()) == ["B", "C"]
+        assert G.get_selected_edge_ids() == []
+
+    def test_trav_in_node_directed(self):
+        G = self._graph()
+        G.select_edges_by_id([1, 3]).trav_in_node()
+        assert _labels(G, G.get_selected_node_ids()) == ["A", "B"]
+        assert G.get_selected_edge_ids() == []
+
+    def test_shared_end_selected_once(self):
+        G = self._graph()
+        G.select_edges_by_id([2, 3]).trav_out_node()
+        assert _labels(G, G.get_selected_node_ids()) == ["C"]
+        G.select_edges_by_id([1, 2], set_op="replace").trav_in_node()
+        assert _labels(G, G.get_selected_node_ids()) == ["A"]
+
+    def test_self_loop(self):
+        for method in ("trav_out_node", "trav_in_node"):
+            G = self._graph()
+            getattr(G.select_edges_by_id([4]), method)()
+            assert _labels(G, G.get_selected_node_ids()) == ["C"]
+
+    @pytest.mark.parametrize("method", ["trav_out_node", "trav_in_node"])
+    def test_undirected_selects_both_ends(self, method):
+        G = self._graph(directed=False)
+        getattr(G.select_edges_by_id([1, 3]), method)()
+        assert _labels(G, G.get_selected_node_ids()) == ["A", "B", "C"]
+
+    @pytest.mark.parametrize("method", ["trav_out_node", "trav_in_node"])
+    def test_no_edge_selection_is_a_no_op(self, method):
+        G = self._graph()
+        getattr(G, method)()
+        assert G.get_selected_node_ids() == []
+        a = G.get_id_from_label("A")
+        getattr(G.select_nodes_by_id([a]), method)()
+        assert G.get_selected_node_ids() == [a]
+
+    def test_deleted_edge_leaves_the_selection(self):
+        G = self._graph()
+        G.select_edges_by_id([1, 3])
+        G.delete_edge_by_id(3)
+        G.trav_out_node()
+        assert _labels(G, G.get_selected_node_ids()) == ["B"]
+
+    @pytest.mark.parametrize("seed", range(4))
+    def test_matches_edge_endpoints_with_and_without_index(self, seed):
+        rng = random.Random(seed)
+        G = ec.Graph(directed=True).add_nodes([str(i) for i in range(15)])
+        G.add_edges([(str(rng.randrange(15)), str(rng.randrange(15))) for _ in range(50)])
+        chosen = rng.sample(sorted(G.get_edge_ids(limit=None)), 12)
+        ends = [(G.get_edge(e).source, G.get_edge(e).target) for e in chosen]
+
+        def run(method):
+            G.clear_selection().select_edges_by_id(chosen)
+            return sorted(getattr(G, method)().get_selected_node_ids())
+
+        for _ in range(2):  # the first pass scans; trav_reverse_edge builds the index
+            assert run("trav_out_node") == sorted({t for _, t in ends})
+            assert run("trav_in_node") == sorted({s for s, _ in ends})
+            G.select_edges_by_id(chosen).trav_reverse_edge()
+
+    @pytest.mark.parametrize("seed", range(4))
+    def test_through_edges_matches_node_traversal(self, seed):
+        rng = random.Random(seed)
+        G = ec.Graph(directed=True).add_nodes([str(i) for i in range(15)])
+        G.add_edges([(str(rng.randrange(15)), str(rng.randrange(15))) for _ in range(40)])
+        start = rng.sample(sorted(G.get_node_ids(limit=None)), 4)
+
+        for edge_step, node_step, direct in (
+            ("trav_out_edge", "trav_out_node", "trav_out"),
+            ("trav_in_edge", "trav_in_node", "trav_in"),
+        ):
+            G.clear_selection().select_nodes_by_id(start)
+            getattr(getattr(G, edge_step)(), node_step)()
+            through_edges = sorted(G.get_selected_node_ids())
+            G.clear_selection().select_nodes_by_id(start)
+            assert through_edges == sorted(getattr(G, direct)().get_selected_node_ids())
+
+    def test_step_log_and_recorder(self):
+        G = self._graph()
+        G.select_edges_by_id([1, 3]).trav_out_node()
+        assert G.steps[-1].method == "trav_out_node"
+        assert G.steps[-1].code == "G.trav_out_node()  # 2 selected"
+
+        G.clear_selection()
+        rec = G.record_traversal().select_edges_by_id([1, 3]).trav_in_node()
+        last = rec.steps[-1]
+        assert last["op_display"] == "trav_in_node()"
+        assert last["selection_type"] == "nodes"
+        assert _labels(G, last["ids"]) == ["A", "B"]
+
+
 class TestReverseEdgeTraversal:
     """Tests for trav_reverse_edge."""
 
@@ -268,6 +377,10 @@ class TestTraversalChaining:
         # Edge selection active now
         edges = G.get_selected_edge_ids()
         assert len(edges) == 1
+
+        G.trav_in_node()
+        assert G.get_selected_node_ids() == [1]  # A=1
+        assert G.get_selected_edge_ids() == []
 
 
 class TestTraversalEdgeCases:
