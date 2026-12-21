@@ -1753,7 +1753,25 @@ class TestNative:
         for i in range(4):
             g.add_node(f"n{i}", k=i % 3, type="P" if i % 2 else "Q")
         g.add_edges([("n0", "n1"), ("n1", "n2"), ("n2", "n3"), ("n3", "n0"), ("n1", "n3")])
-        text = f"MATCH (a)-->(b) WHERE {condition}"
+        self.check_without_python(g, f"MATCH (a)-->(b) WHERE {condition}")
+
+    @pytest.mark.parametrize("condition", [
+        "r.t < 'pupa'", "'larva' <= r.t", "r.t = 'larva'", "r.t IN ['egg', 'adult']",
+        "r.t < s.t", "a.born < r.t",
+    ])
+    def test_stages_never_call_python(self, condition):
+        # the time properties of ordinal time, which Rust reads as `TimeStage`s
+        g = ec.Graph(directed=True)
+        for i, born in enumerate(["egg", "egg", "larva", "pupa"]):
+            g.add_node(f"n{i}", born=born)
+        g.add_edges([("n0", "n1", {"t": "larva"}), ("n1", "n2", {"t": "pupa"}),
+                     ("n2", "n3", {"t": "egg"}), ("n0", "n2", {"t": "adult"})])
+        g.set_time("t", node_time="born", order=["egg", "larva", "pupa", "adult"])
+        self.check_without_python(g, f"MATCH (a)-[r]->(b)-[s]->() WHERE {condition}")
+
+    @staticmethod
+    def check_without_python(g, text):
+        """The matches of `text` with every condition decided natively, as Python finds them."""
         matcher = Matcher(parse_query(text), text, g._graph)
 
         def python(binding):
@@ -1763,14 +1781,14 @@ class TestNative:
             assert all(native is not None for native, _ in conds)
             return [(native, python) for native, _ in conds]
 
-        names, kinds, label_key, distinct, stages = matcher._program
+        names, kinds, label_key, distinct, stages, time_stages = matcher._program
         matcher._program = (names, kinds, label_key, distinct, [
             (optional, strip(entry), new, joined, [
                 (*step[:6], strip(step[6]), step[7], strip(step[8]), *step[9:])
                 for step in steps
             ], paths)
             for optional, entry, new, joined, steps, paths in stages
-        ])
+        ], time_stages)
         reference = Matcher(parse_query(text), text, g._graph, engine="python")
         assert matcher.rows() == reference.rows()
         assert reference.rows()  # (the condition holds somewhere)
