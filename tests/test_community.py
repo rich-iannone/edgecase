@@ -67,6 +67,12 @@ class TestCmtyStochasticBlockModel:
         ndf = two_cliques.get_node_df()
         assert "my_block" in ndf.columns
 
+    def test_every_node_beyond_default_limit(self):
+        """Every node gets a block, not only the first 1,000 (get_node_ids()'s default)."""
+        G_ = ec.Graph().add_path_graph(n=1200)
+        result = G_.cmty_stochastic_block_model(k=2, max_iter=1, return_dict=True, seed=1)
+        assert set(result) == set(G_.get_node_ids(limit=None))
+
     def test_recovers_clear_structure(self, two_cliques):
         result = two_cliques.cmty_stochastic_block_model(k=2, return_dict=True, seed=23)
         clique1_ids = {two_cliques.get_id_from_label(f"N{i}") for i in range(5)}
