@@ -1304,8 +1304,9 @@ Traversal
 : Visiting the nodes of a graph by following its edges, as in a **breadth-first search** or a
   **depth-first search**. In EdgeCase, the term also covers moving a **selection** along the edges:
   `trav_out()`, `trav_in()`, and `trav_both()` replace the selected nodes with their neighbors in
-  the given direction, `trav_out_edge()` and `trav_in_edge()` move from nodes to edges, and
-  `trav_out_until()` repeats until a condition holds. [Learn more](traversals.qmd).
+  the given direction, `trav_out_edge()` and `trav_in_edge()` move from nodes to edges,
+  `trav_out_node()` and `trav_in_node()` move from edges back to nodes, and `trav_out_until()`
+  repeats until a condition holds. [Learn more](traversals.qmd).
 
 Tree
 : A connected graph without **cycles**, in which every pair of nodes is joined by exactly one path.
