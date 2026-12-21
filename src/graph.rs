@@ -2,7 +2,7 @@
 
 use crate::algorithms::sparse_eigen::{CsrMatrix, RankOneUpdate, SymmetricOperator};
 use crate::temporal::{
-    EdgeTime, Lifetimes, NodeTime, TimeConfig, TimeCounts, TimeIndex, TimedEdges,
+    Derive, EdgeTime, Lifetimes, NodeTime, TimeConfig, TimeCounts, TimeIndex, TimeSpec, TimedEdges,
 };
 use crate::utils::Seed;
 use nalgebra as na;
@@ -650,6 +650,51 @@ impl Graph {
             }
         }
         pairs
+    }
+
+    /// The positions in `edges` of the edges at node `id`, in increasing order
+    pub(crate) fn incident_positions(&self, id: u64) -> Vec<usize> {
+        let index = self.edge_index();
+        let mut positions: Vec<usize> = self
+            .incident_pairs(id, true, true)
+            .iter()
+            .map(|(edge, _)| index.position_by_id[edge])
+            .collect();
+        positions.sort_unstable();
+        positions.dedup();
+        positions
+    }
+
+    /// `set_node_attr()` for a node that exists, where `check` is whether a new lifetime is
+    /// checked against the node's edges (when violations raise)
+    fn write_node_attr(
+        &mut self,
+        py: Python,
+        node_id: u64,
+        key: &str,
+        value: PyObject,
+        check: bool,
+    ) -> PyResult<()> {
+        // A new lifetime is checked before anything changes
+        let time = self.node_time_for_set(py, node_id, key, value.bind(py), check)?;
+        let node = self.nodes.get_mut(&node_id).expect("a node's ID");
+
+        // Get or create attributes dict
+        if node.attributes.is_none() {
+            let dict = PyDict::new(py);
+            node.attributes = Some(dict.unbind());
+        }
+
+        // Update the attribute
+        if let Some(ref attrs) = node.attributes {
+            attrs.bind(py).set_item(key, value)?;
+        }
+        if let Some(time) = time {
+            node.time = time;
+            self.after_node_write(py, node_id, key)?;
+        }
+
+        Ok(())
     }
 
     /// `(edge ID, target)` for the edges stored with `node_id` as source, in edge creation order
@@ -2424,9 +2469,16 @@ impl Graph {
 
     /// Record the attributes that hold the graph's time, for `Graph.set_time()`, reading and
     /// checking every edge's and node's time. Returns the untimed edges' IDs (in increasing
-    /// order), the number of edges with an end and the number of nodes with a declared start.
+    /// order), the number of edges with an end, the number of nodes with a declared start and
+    /// the number of edges outside an end's lifetime. With `order`, the times are those
+    /// stages; with `edge_time_from` (`"source"`, `"target"` or `"later"`), each edge is
+    /// dated by its ends' starts; with `raise_violations`, an edge outside an end's lifetime
+    /// is an error, now and on later writes; with `from_beginning`, a node's start that isn't
+    /// declared is the beginning rather than its first edge's.
+    #[allow(clippy::too_many_arguments)]
     #[pyo3(name = "_set_time", signature = (start, end=None, transit=false, node_time=None,
-        node_end=None))]
+        node_end=None, order=None, edge_time_from=None, raise_violations=false,
+        from_beginning=false))]
     fn py_set_time(
         &mut self,
         py: Python,
@@ -2435,8 +2487,31 @@ impl Graph {
         transit: bool,
         node_time: Option<String>,
         node_end: Option<String>,
+        order: Option<Vec<String>>,
+        edge_time_from: Option<String>,
+        raise_violations: bool,
+        from_beginning: bool,
     ) -> PyResult<TimeCounts> {
-        self.set_time_config(py, start, end, transit, node_time, node_end)
+        let derive = edge_time_from.as_deref().map(Derive::parse).transpose()?;
+        let spec = TimeSpec {
+            start,
+            end,
+            transit,
+            node_time,
+            node_end,
+            order,
+            derive,
+            raise_violations,
+            from_beginning,
+        };
+        self.set_time_config(py, spec)
+    }
+
+    /// The edges outside an end's declared lifetime, as `(edge ID, ends)` in ID order (see
+    /// `violations()`)
+    #[pyo3(name = "_time_violations")]
+    fn py_time_violations(&self) -> PyResult<Vec<(u64, u8)>> {
+        self.violations()
     }
 
     /// Remove the graph's time
@@ -2765,25 +2840,7 @@ impl Graph {
                 node_id
             )));
         }
-        // A new lifetime is checked before anything changes
-        let time = self.node_time_for_set(py, node_id, key, value.bind(py))?;
-        let node = self.nodes.get_mut(&node_id).expect("a node's ID");
-
-        // Get or create attributes dict
-        if node.attributes.is_none() {
-            let dict = PyDict::new(py);
-            node.attributes = Some(dict.unbind());
-        }
-
-        // Update the attribute
-        if let Some(ref attrs) = node.attributes {
-            attrs.bind(py).set_item(key, value)?;
-        }
-        if let Some(time) = time {
-            node.time = time;
-        }
-
-        Ok(())
+        self.write_node_attr(py, node_id, key, value, true)
     }
 
     /// Set the attribute `key` of each of `node_ids` to the matching value of `values`, all
@@ -2809,9 +2866,10 @@ impl Graph {
                 id
             )));
         }
+        // Checked as a whole, since under edge_time_from= a lifetime can depend on another
         self.check_node_times(py, key, &node_ids, &values)?;
         for (id, value) in node_ids.into_iter().zip(values) {
-            self.set_node_attr(py, id, key, value)?;
+            self.write_node_attr(py, id, key, value, false)?;
         }
         Ok(())
     }
@@ -2940,21 +2998,29 @@ impl Graph {
             ));
         }
 
-        // Endpoints change; the index is rebuilt on next use
-        self.invalidate_edge_index();
-        let edge = self
+        let position = self
             .edges
-            .iter_mut()
-            .find(|e| e.id == edge_id)
+            .iter()
+            .position(|e| e.id == edge_id)
             .ok_or_else(|| {
                 pyo3::exceptions::PyKeyError::new_err(format!(
                     "Edge with ID {} does not exist",
                     edge_id
                 ))
             })?;
+        // Endpoints change; the index is rebuilt on next use
+        self.invalidate_edge_index();
 
         // Swap source and target
+        let edge = &mut self.edges[position];
         std::mem::swap(&mut edge.source, &mut edge.target);
+        // Under edge_time_from=, the edge is dated again
+        if let Err(err) = Python::with_gil(|py| self.after_reversal(py, position)) {
+            let edge = &mut self.edges[position];
+            std::mem::swap(&mut edge.source, &mut edge.target);
+            return Err(err);
+        }
+        let edge = &self.edges[position];
 
         // Update adjacency list
         // Remove old direction
