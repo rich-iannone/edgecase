@@ -2605,7 +2605,7 @@ def test_on_change_follows_the_viewer_and_python():
     assert plot.selection["nodes"] == [34]
     plot.view = None
     assert widget.view == plot.view and seen[-1][0] == "view"
-    with pytest.raises(TypeError, match="takes a function"):
+    with pytest.raises(TypeError, match="callback= must be a function"):
         plot.on_change("print")
 
 
