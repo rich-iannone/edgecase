@@ -9,7 +9,6 @@ use crate::algorithms::matching_cover::blossom_matching;
 use crate::graph::{Edge, Graph, Node};
 use crate::utils::Seed;
 use pyo3::prelude::*;
-use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
@@ -1416,6 +1415,49 @@ pub fn densest_subgraph(
 // Max-cut
 // ---------------------------------------------------------------------------------------------
 
+/// A node of `max_cut` with a positive flip gain, ordered by gain and then by a random
+/// priority. `change` counts the node's gain changes when it was pushed.
+struct Flip {
+    gain: f64,
+    priority: u64,
+    v: usize,
+    change: u32,
+}
+
+impl Flip {
+    fn new(gain: f64, rng: &mut ChaCha8Rng, v: usize, change: u32) -> Self {
+        let priority = rng.gen();
+        Flip {
+            gain,
+            priority,
+            v,
+            change,
+        }
+    }
+}
+
+impl PartialEq for Flip {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Flip {}
+
+impl PartialOrd for Flip {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Flip {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.gain
+            .total_cmp(&other.gain)
+            .then(self.priority.cmp(&other.priority))
+    }
+}
+
 /// Large cut by single-node flips (`"one_exchange"`) or random sides (`"randomized"`):
 /// `(cut weight, side S, side T)`. Edge direction is ignored and self-loops never count.
 #[pyfunction]
@@ -1469,18 +1511,16 @@ pub fn max_cut(
                         .sum()
                 })
                 .collect();
-            let mut order: Vec<usize> = (0..n).collect();
-            loop {
-                order.shuffle(&mut rng);
-                let mut pick = None;
-                for &v in &order {
-                    if pick.is_none_or(|b: usize| gain[v] > gain[b]) {
-                        pick = Some(v);
-                    }
-                }
-                let Some(v) = pick else { break };
-                if gain[v] <= 0.0 {
-                    break;
+            // Nodes worth flipping, best gain first and ties in a random order: each entry
+            // carries a random priority, and an entry is stale once its node's gain changes
+            let mut changes = vec![0u32; n];
+            let mut heap: BinaryHeap<Flip> = (0..n)
+                .filter(|&v| gain[v] > 0.0)
+                .map(|v| Flip::new(gain[v], &mut rng, v, 0))
+                .collect();
+            while let Some(Flip { v, change, .. }) = heap.pop() {
+                if change != changes[v] {
+                    continue;
                 }
                 for &(u, w) in &adj[v] {
                     gain[u] += if side[u] == side[v] {
@@ -1488,9 +1528,14 @@ pub fn max_cut(
                     } else {
                         2.0 * w
                     };
+                    changes[u] += 1;
+                    if gain[u] > 0.0 {
+                        heap.push(Flip::new(gain[u], &mut rng, u, changes[u]));
+                    }
                 }
                 gain[v] = -gain[v];
                 side[v] = !side[v];
+                changes[v] += 1;
             }
         }
         "randomized" => {
