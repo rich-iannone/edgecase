@@ -732,6 +732,7 @@ mod tests {
                 weight: None,
                 attributes: None,
                 time: None,
+                key: None,
             };
             graph.add_edge_rust(edge).unwrap();
         }
@@ -758,6 +759,7 @@ mod tests {
                     weight: None,
                     attributes: None,
                     time: None,
+                    key: None,
                 };
                 graph.add_edge_rust(edge).unwrap();
             }
@@ -784,6 +786,7 @@ mod tests {
                 weight: None,
                 attributes: None,
                 time: None,
+                key: None,
             };
             graph.add_edge_rust(edge).unwrap();
         }
@@ -940,6 +943,7 @@ mod tests {
                 weight: None,
                 attributes: None,
                 time: None,
+                key: None,
             })
             .unwrap();
         let result = estrada_index(&graph).unwrap();

@@ -270,6 +270,7 @@ pub fn weighted_tree_graph(
             weight: Some(w),
             attributes: None,
             time: None,
+            key: None,
         })?;
     }
     Ok(result)

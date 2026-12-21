@@ -395,6 +395,7 @@ pub fn tree_graph(
             weight,
             attributes,
             time: orig.and_then(|e| e.time.clone()),
+            key: orig.and_then(|e| e.key.clone()),
         })?;
     }
     Ok(result)

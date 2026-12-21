@@ -558,6 +558,7 @@ pub fn retrieval_graph(
                 weight: edge.weight,
                 attributes: copy_attrs(py, &edge.attributes),
                 time: edge.time.clone(),
+                key: edge.key.clone(),
             })?;
         }
     }

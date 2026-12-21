@@ -835,6 +835,7 @@ pub fn eulerize(py: Python, graph: &Graph, weighted: bool) -> PyResult<(Graph, V
             weight: e.weight,
             attributes: Some(attrs),
             time: e.time.clone(),
+            key: e.key.clone(),
         })?;
     }
     let mut added_ids = Vec::with_capacity(duplicates.len());
@@ -852,6 +853,7 @@ pub fn eulerize(py: Python, graph: &Graph, weighted: bool) -> PyResult<(Graph, V
             weight: e.weight,
             attributes: Some(attrs),
             time: e.time.clone(),
+            key: e.key.clone(),
         })?;
         added_ids.push(new_id);
     }

@@ -189,6 +189,7 @@ impl Builder {
             weight,
             attributes,
             time: None,
+            key: None,
         })?;
         Ok(())
     }
@@ -210,6 +211,7 @@ impl Builder {
             weight,
             attributes,
             time: None,
+            key: None,
         })?;
         Ok(())
     }
@@ -226,6 +228,7 @@ impl Builder {
             weight,
             attributes: None,
             time: None,
+            key: None,
         })?;
         Ok(())
     }
@@ -441,6 +444,7 @@ pub fn graph_power(py: Python, graph: &Graph, k: usize) -> PyResult<Graph> {
                     weight: None,
                     attributes: None,
                     time: None,
+                    key: None,
                 })?;
             }
         }

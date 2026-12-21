@@ -112,6 +112,7 @@ pub fn contract_nodes(
             weight: edge.weight,
             attributes: crate::graph::copy_attrs(py, &edge.attributes),
             time: edge.time.clone(),
+            key: edge.key.clone(),
         };
 
         new_graph.add_edge_rust(new_edge)?;
@@ -260,6 +261,7 @@ pub fn contract_nodes_multi(
             weight: edge.weight,
             attributes: crate::graph::copy_attrs(py, &edge.attributes),
             time: edge.time.clone(),
+            key: edge.key.clone(),
         })?;
     }
 
@@ -376,6 +378,7 @@ pub fn quotient_graph(py: Python<'_>, graph: &Graph, partition: Vec<Vec<u64>>) -
             weight: edge.weight,
             attributes: crate::graph::copy_attrs(py, &edge.attributes),
             time: edge.time.clone(),
+            key: edge.key.clone(),
         };
 
         quotient.add_edge_rust(new_edge)?;
@@ -931,6 +934,7 @@ fn copy_graph(py: Python<'_>, graph: &Graph) -> PyResult<Graph> {
             weight: edge.weight,
             attributes: crate::graph::copy_attrs(py, &edge.attributes),
             time: edge.time.clone(),
+            key: edge.key.clone(),
         };
         new_graph.add_edge_rust(new_edge)?;
     }
@@ -965,6 +969,7 @@ mod tests {
                 weight: None,
                 attributes: None,
                 time: None,
+                key: None,
             };
             graph.add_edge_rust(edge).unwrap();
         }
@@ -1022,6 +1027,7 @@ mod tests {
                     weight: None,
                     attributes: None,
                     time: None,
+                    key: None,
                 };
                 graph.add_edge_rust(edge).unwrap();
             }
@@ -1062,6 +1068,7 @@ mod tests {
                     weight: None,
                     attributes: None,
                     time: None,
+                    key: None,
                 };
                 graph.add_edge_rust(edge).unwrap();
             }
@@ -1170,6 +1177,7 @@ mod tests {
                 weight: None,
                 attributes: None,
                 time: None,
+                key: None,
             };
             graph.add_edge_rust(edge).unwrap();
         }

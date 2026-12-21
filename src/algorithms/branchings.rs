@@ -1046,6 +1046,7 @@ pub fn spanning_subgraph(
             weight: e.weight,
             attributes,
             time: e.time.clone(),
+            key: e.key.clone(),
         })?;
     }
     Ok(result)
@@ -1528,6 +1529,7 @@ pub fn join_trees(
                 weight: e.weight,
                 attributes: crate::graph::copy_attrs(py, &e.attributes),
                 time: e.time.clone(),
+                key: e.key.clone(),
             })?;
         }
         next += ids.len() as u64;
@@ -1541,6 +1543,7 @@ pub fn join_trees(
             weight,
             attributes: None,
             time: None,
+            key: None,
         })?;
     }
     Ok(result)

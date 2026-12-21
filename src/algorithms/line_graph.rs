@@ -259,6 +259,7 @@ mod tests {
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         };
         g.add_edge_rust(edge).unwrap();
 
@@ -308,6 +309,7 @@ mod tests {
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         })
         .unwrap(); // A-B
         g.add_edge_rust(Edge {
@@ -317,6 +319,7 @@ mod tests {
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         })
         .unwrap(); // B-C
 
@@ -368,6 +371,7 @@ mod tests {
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         })
         .unwrap(); // A-B
         g.add_edge_rust(Edge {
@@ -377,6 +381,7 @@ mod tests {
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         })
         .unwrap(); // B-C
         g.add_edge_rust(Edge {
@@ -386,6 +391,7 @@ mod tests {
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         })
         .unwrap(); // C-A
 
@@ -431,6 +437,7 @@ mod tests {
                 weight: None,
                 attributes: None,
                 time: None,
+                key: None,
             })
             .unwrap();
         }
@@ -484,6 +491,7 @@ mod tests {
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         })
         .unwrap(); // A->B
         g.add_edge_rust(Edge {
@@ -493,6 +501,7 @@ mod tests {
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         })
         .unwrap(); // B->C
 

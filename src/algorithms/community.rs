@@ -512,6 +512,7 @@ mod tests {
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         }
     }
 

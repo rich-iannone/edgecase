@@ -318,6 +318,7 @@ mod tests {
                     weight: Some(1.0),
                     attributes: None,
                     time: None,
+                    key: None,
                 })
                 .unwrap();
         }
@@ -377,6 +378,7 @@ mod tests {
                         weight: Some(1.0),
                         attributes: None,
                         time: None,
+                        key: None,
                     })
                     .unwrap();
             }

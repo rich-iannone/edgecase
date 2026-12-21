@@ -959,6 +959,7 @@ pub fn metric_closure(py: Python, graph: &Graph, weighted: bool) -> PyResult<Gra
                 weight: Some(dist[t]),
                 attributes: None,
                 time: None,
+                key: None,
             })?;
         }
     }

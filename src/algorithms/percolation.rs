@@ -391,6 +391,7 @@ pub fn node_percolation(graph: &Graph, q: f64, seed: Option<Seed>) -> PyResult<G
                 weight: edge.weight,
                 attributes: edge.clone().attributes,
                 time: edge.time.clone(),
+                key: edge.key.clone(),
             };
             result.add_edge_rust(new_edge)?;
         }
@@ -478,6 +479,7 @@ pub fn edge_percolation(graph: &Graph, q: f64, seed: Option<Seed>) -> PyResult<G
                 weight: edge.weight,
                 attributes: edge.clone().attributes,
                 time: edge.time.clone(),
+                key: edge.key.clone(),
             };
             result.add_edge_rust(new_edge)?;
         }
@@ -675,6 +677,7 @@ mod tests {
                 weight: None,
                 attributes: None,
                 time: None,
+                key: None,
             };
             graph.add_edge_rust(edge).unwrap();
         }
@@ -701,6 +704,7 @@ mod tests {
                     weight: None,
                     attributes: None,
                     time: None,
+                    key: None,
                 };
                 graph.add_edge_rust(edge).unwrap();
             }
@@ -728,6 +732,7 @@ mod tests {
                 weight: None,
                 attributes: None,
                 time: None,
+                key: None,
             };
             graph.add_edge_rust(edge).unwrap();
         }
@@ -916,6 +921,7 @@ mod tests {
                 weight: None,
                 attributes: None,
                 time: None,
+                key: None,
             };
             graph.add_edge_rust(edge).unwrap();
         }
@@ -938,6 +944,7 @@ mod tests {
                 weight: None,
                 attributes: None,
                 time: None,
+                key: None,
             };
             graph.add_edge_rust(edge).unwrap();
         }

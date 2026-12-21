@@ -1,6 +1,7 @@
 //! Graph data structure and core operations
 
 use crate::algorithms::sparse_eigen::{CsrMatrix, RankOneUpdate, SymmetricOperator};
+use crate::edge_key::{KeySpec, KeyValue};
 use crate::temporal::{
     Derive, EdgeTime, Inclusive, Lifetimes, NodeTime, TimeConfig, TimeCounts, TimeIndex, TimeSpec,
     TimedEdges,
@@ -106,6 +107,8 @@ pub struct Edge {
     pub attributes: Option<Py<PyDict>>,
     /// The edge's time, on a graph with time (see `crate::temporal`)
     pub time: Option<Box<EdgeTime>>,
+    /// The edge key of the graph holding the edge (see `crate::edge_key`)
+    pub key: Option<Arc<KeySpec>>,
 }
 
 impl Clone for Edge {
@@ -117,6 +120,7 @@ impl Clone for Edge {
             weight: self.weight,
             attributes: copy_attrs(py, &self.attributes),
             time: self.time.clone(),
+            key: self.key.clone(),
         })
     }
 }
@@ -211,6 +215,7 @@ impl Edge {
             weight,
             attributes,
             time: None,
+            key: None,
         }
     }
 
@@ -492,6 +497,13 @@ pub struct Graph {
     pub(crate) time_off: bool,
     // The timed edges sorted by time, built on first use; reset with `edge_index`
     pub(crate) time_index: std::sync::OnceLock<TimeIndex>,
+    // What `set_edge_key()` recorded, and the edge holding each key value (see
+    // `crate::edge_key`)
+    pub(crate) edge_key: Option<Arc<KeySpec>>,
+    pub(crate) key_index: FxHashMap<KeyValue, u64>,
+    // Set when a method building this graph found two edges with one key, so the graph stays
+    // without one
+    pub(crate) key_off: bool,
 }
 
 /// O(1) lookups over `Graph::edges`, built on first use.
@@ -698,6 +710,171 @@ impl Graph {
         Ok(())
     }
 
+    /// `set_edge_attr()` for the edge at `position`, its new time (when `key` holds time) and
+    /// key checked
+    fn write_edge_attr(
+        &mut self,
+        py: Python,
+        position: usize,
+        key: &str,
+        value: PyObject,
+        time: Option<Option<Box<EdgeTime>>>,
+    ) -> PyResult<()> {
+        let edge = &mut self.edges[position];
+
+        // Special handling for weight
+        if key == "weight" {
+            let weight = weight_value(value.bind(py))?;
+            if edge.weight != weight {
+                edge.weight = weight;
+                let (source, target) = (edge.source, edge.target);
+                // The index stays, with the weights of the edge's pair worked out again
+                if let Some(index) = self.edge_index.get_mut() {
+                    index.reweigh(&self.edges, source, target, self.directed);
+                }
+            }
+        } else {
+            // Handle regular attributes
+            if edge.attributes.is_none() {
+                let dict = PyDict::new(py);
+                edge.attributes = Some(dict.unbind());
+            }
+
+            if let Some(ref attrs) = edge.attributes {
+                attrs.bind(py).set_item(key, value)?;
+            }
+            if let Some(time) = time {
+                edge.time = time;
+                self.time_index.take();
+            }
+        }
+        Ok(())
+    }
+
+    /// `_update_edges()`
+    fn update_edges<'py>(
+        &mut self,
+        py: Python<'py>,
+        edits: Vec<(u64, Bound<'py, PyDict>)>,
+    ) -> PyResult<()> {
+        let index = self.edge_index();
+        let positions = edits
+            .iter()
+            .map(|(id, _)| {
+                index.position_by_id.get(id).copied().ok_or_else(|| {
+                    pyo3::exceptions::PyKeyError::new_err(format!(
+                        "Edge with ID {} does not exist",
+                        id
+                    ))
+                })
+            })
+            .collect::<PyResult<Vec<usize>>>()?;
+        let mut merged = Vec::with_capacity(edits.len());
+        let mut weights = Vec::with_capacity(edits.len());
+        let mut changed = Vec::with_capacity(edits.len());
+        for ((_, changes), &position) in edits.iter().zip(&positions) {
+            let attrs = match &self.edges[position].attributes {
+                Some(attrs) => attrs.bind(py).copy()?,
+                None => PyDict::new(py),
+            };
+            let (mut weight, mut names) = (None, Vec::new());
+            for (name, value) in changes.iter() {
+                let name: String = name.extract()?;
+                if name == "weight" {
+                    weight = Some(weight_value(&value)?);
+                } else {
+                    attrs.set_item(&name, value)?;
+                    names.push(name);
+                }
+            }
+            merged.push(attrs);
+            weights.push(weight);
+            changed.push(names);
+        }
+        let rekey = self.keys_for_edits(py, &positions, &merged, &changed)?;
+        self.check_edge_edits(py, &positions, &merged, &changed)?;
+        // Under edge_time_from=, a time attribute can only be given the value it has
+        let retime = self.time.clone().filter(|c| c.derive.is_none());
+        let edits = positions.into_iter().zip(merged).zip(weights).zip(changed);
+        for (((position, attrs), weight), names) in edits {
+            let edge = &mut self.edges[position];
+            if !names.is_empty() {
+                edge.attributes = Some(attrs.clone().unbind());
+            }
+            if let Some(weight) = weight.filter(|&w| w != edge.weight) {
+                edge.weight = weight;
+                let (source, target) = (edge.source, edge.target);
+                if let Some(index) = self.edge_index.get_mut() {
+                    index.reweigh(&self.edges, source, target, self.directed);
+                }
+            }
+            if retime
+                .as_ref()
+                .is_some_and(|c| names.iter().any(|n| c.is_edge_attr(n)))
+            {
+                let id = self.edges[position].id;
+                let time = self.edge_time(py, id, Some(&attrs), None, None, None)?;
+                self.edges[position].time = time;
+                self.time_index.take();
+            }
+        }
+        self.rekey(rekey);
+        Ok(())
+    }
+
+    /// `_update_nodes()`
+    fn update_nodes<'py>(
+        &mut self,
+        py: Python<'py>,
+        edits: Vec<(u64, Bound<'py, PyDict>)>,
+    ) -> PyResult<()> {
+        if let Some((id, _)) = edits.iter().find(|(id, _)| !self.nodes.contains_key(id)) {
+            return Err(pyo3::exceptions::PyKeyError::new_err(format!(
+                "Node '{}' does not exist",
+                id
+            )));
+        }
+        let mut ids = Vec::with_capacity(edits.len());
+        let mut merged = Vec::with_capacity(edits.len());
+        let mut changed = Vec::with_capacity(edits.len());
+        for (id, changes) in &edits {
+            let attrs = match &self.nodes[id].attributes {
+                Some(attrs) => attrs.bind(py).copy()?,
+                None => PyDict::new(py),
+            };
+            let mut names = Vec::new();
+            for (name, value) in changes.iter() {
+                let name: String = name.extract()?;
+                attrs.set_item(&name, value)?;
+                names.push(name);
+            }
+            ids.push(*id);
+            merged.push(attrs);
+            changed.push(names);
+        }
+        // Checked as a whole, since under edge_time_from= a lifetime can depend on another
+        self.check_node_edits(py, &ids, &merged, &changed)?;
+        for ((id, attrs), names) in ids.into_iter().zip(merged).zip(changed) {
+            if names.is_empty() {
+                continue;
+            }
+            let node = self.nodes.get_mut(&id).expect("a node's ID");
+            node.attributes = Some(attrs.clone().unbind());
+            let timed = self
+                .time
+                .as_ref()
+                .is_some_and(|c| names.iter().any(|n| c.is_node_attr(n)));
+            if timed {
+                let time = self.node_time(py, id, Some(&attrs), None, None, false)?;
+                self.nodes.get_mut(&id).expect("a node's ID").time = time;
+                for name in &names {
+                    self.after_node_write(py, id, name)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// `(edge ID, target)` for the edges stored with `node_id` as source, in edge creation order
     pub(crate) fn out_pairs(&self, node_id: u64) -> &[(u64, u64)] {
         self.edge_index()
@@ -871,7 +1048,7 @@ impl Graph {
     /// (as in a loop deleting edges by ID) would only build it to throw it away again. Once a
     /// few lookups in a row have scanned with no edit between them, though, the index is built,
     /// so a loop of lookups (one per edge, say) stays linear rather than quadratic.
-    fn edge_position(&self, edge_id: u64) -> Option<usize> {
+    pub(crate) fn edge_position(&self, edge_id: u64) -> Option<usize> {
         const SCANS_BEFORE_INDEXING: u32 = 8;
         if self.edge_index.get().is_none() {
             let scans = self
@@ -930,8 +1107,9 @@ impl Graph {
         self.invalidate_edge_index();
     }
 
-    /// Append an edge, keeping an already-built index up to date
-    fn push_edge(&mut self, edge: Edge) {
+    /// Append an edge, keeping an already-built index up to date, and the key index
+    fn push_edge(&mut self, mut edge: Edge) {
+        self.key_edge(&mut edge);
         let position = self.edges.len();
         let directed = self.directed;
         if let Some(index) = self.edge_index.get_mut() {
@@ -976,6 +1154,11 @@ impl Graph {
             edge.id = self.next_edge_id;
         }
         self.time_edge(&mut edge)?;
+        // An edge that carries a key comes from a graph, by way of a method that builds one,
+        // and a clash leaves the new graph without a key (see `key_edge()`) rather than raise
+        if edge.key.is_none() {
+            self.check_new_keys(std::slice::from_ref(&edge))?;
+        }
         Ok(self.store_edge(edge))
     }
 
@@ -1015,9 +1198,10 @@ impl Graph {
         ends: &[(u64, u64)],
         mut attributes: impl Iterator<Item = Option<Py<PyDict>>>,
     ) -> PyResult<()> {
-        // On a graph with time, the edges are made and given their times first
+        // On a graph with time or an edge key, the edges are made, given their times and
+        // checked first
         let mut timed = None;
-        if self.time.is_some() {
+        if self.time.is_some() || self.edge_key.is_some() {
             let mut edges: Vec<Edge> = ends
                 .iter()
                 .zip(self.next_edge_id..)
@@ -1026,6 +1210,7 @@ impl Graph {
                 })
                 .collect();
             self.time_edges(&mut edges)?;
+            self.check_new_keys(&edges)?;
             timed = Some(edges.into_iter());
         }
         let mut next_edge = |id: u64, (source, target): (u64, u64)| match &mut timed {
@@ -1260,6 +1445,9 @@ impl Graph {
             time: None,
             time_off: false,
             time_index: std::sync::OnceLock::new(),
+            edge_key: None,
+            key_index: FxHashMap::default(),
+            key_off: false,
         }
     }
 
@@ -1392,6 +1580,7 @@ impl Graph {
                 weight,
                 attributes: None,
                 time: None,
+                key: None,
             });
             graph.edge_creation_order.push(edge_id);
             edge_id += 1;
@@ -1859,12 +2048,14 @@ impl Graph {
                 weight: weights.as_mut().and_then(|w| w.next().flatten()),
                 attributes: attributes.as_mut().and_then(|a| a.next().flatten()),
                 time: None,
+                key: None,
             }
         };
-        if self.time.is_some() {
-            // Every edge's time is read before any edge is stored
+        if self.time.is_some() || self.edge_key.is_some() {
+            // Every edge's time is read, and its key checked, before any edge is stored
             let mut edges: Vec<Edge> = (0..m).map(&mut make).collect();
             self.time_edges(&mut edges)?;
+            self.check_new_keys(&edges)?;
             for edge in edges {
                 self.store_edge(edge);
             }
@@ -1974,6 +2165,7 @@ impl Graph {
                 weight: entries.values.as_ref().map(|values| values[i]),
                 attributes: None,
                 time: None,
+                key: None,
             })?;
         }
         Ok((
@@ -2982,40 +3174,16 @@ impl Graph {
                     edge_id
                 ))
             })?;
-        // A new time is checked before anything changes
-        let time = match key {
-            "weight" => None,
-            _ => self.edge_time_for_set(py, position, key, value.bind(py))?,
+        // A new time and key are checked before anything changes
+        let (time, rekey) = match key {
+            "weight" => (None, None),
+            _ => (
+                self.edge_time_for_set(py, position, key, value.bind(py))?,
+                self.key_for_set(py, position, key, value.bind(py))?,
+            ),
         };
-        let edge = &mut self.edges[position];
-
-        // Special handling for weight
-        if key == "weight" {
-            let weight = weight_value(value.bind(py))?;
-            if edge.weight != weight {
-                edge.weight = weight;
-                let (source, target) = (edge.source, edge.target);
-                // The index stays, with the weights of the edge's pair worked out again
-                if let Some(index) = self.edge_index.get_mut() {
-                    index.reweigh(&self.edges, source, target, self.directed);
-                }
-            }
-        } else {
-            // Handle regular attributes
-            if edge.attributes.is_none() {
-                let dict = PyDict::new(py);
-                edge.attributes = Some(dict.unbind());
-            }
-
-            if let Some(ref attrs) = edge.attributes {
-                attrs.bind(py).set_item(key, value)?;
-            }
-            if let Some(time) = time {
-                edge.time = time;
-                self.time_index.take();
-            }
-        }
-
+        self.write_edge_attr(py, position, key, value, time)?;
+        self.rekey(rekey.into_iter().collect());
         Ok(())
     }
 
@@ -3048,17 +3216,77 @@ impl Graph {
                 })
             })
             .collect::<PyResult<Vec<usize>>>()?;
+        let mut rekey = Vec::new();
         if key == "weight" {
             for value in &values {
                 weight_value(value.bind(py))?;
             }
         } else {
             self.check_edge_times(py, key, &positions, &values)?;
+            // Checked as a whole, so that edges can trade keys
+            rekey = self.keys_for_set_many(py, key, &positions, &values)?;
         }
-        for (id, value) in edge_ids.into_iter().zip(values) {
-            self.set_edge_attr(py, id, key, value)?;
+        for (position, value) in positions.into_iter().zip(values) {
+            let time = match key {
+                "weight" => None,
+                _ => self.edge_time_for_set(py, position, key, value.bind(py))?,
+            };
+            self.write_edge_attr(py, position, key, value, time)?;
         }
+        self.rekey(rekey);
         Ok(())
+    }
+
+    /// Write several attributes of each of several edges at once: `edits` holds an edge's ID
+    /// and a dict of the attributes to write (`"weight"` for its weight), each edge listed
+    /// once. All are checked first, so that a missing edge, a bad weight, a value that isn't
+    /// a time or a duplicate edge key leaves every edge as it was. An edge's time is read
+    /// from all its new values at once, so an edit can move a span (its start past its old
+    /// end, say).
+    #[pyo3(name = "_update_edges")]
+    fn py_update_edges(
+        &mut self,
+        py: Python,
+        edits: Vec<(u64, Bound<'_, PyDict>)>,
+    ) -> PyResult<()> {
+        self.update_edges(py, edits)
+    }
+
+    /// `_update_edges()` for nodes: `edits` holds a node's ID and a dict of the attributes to
+    /// write, each node listed once
+    #[pyo3(name = "_update_nodes")]
+    fn py_update_nodes(
+        &mut self,
+        py: Python,
+        edits: Vec<(u64, Bound<'_, PyDict>)>,
+    ) -> PyResult<()> {
+        self.update_nodes(py, edits)
+    }
+
+    /// Give the graph the edge key `columns`, edge attributes or `"source"` and `"target"`
+    /// (or none, with `None`), raising if two edges have one value of it
+    #[pyo3(name = "_set_edge_key", signature = (columns))]
+    fn py_set_edge_key(&mut self, py: Python, columns: Option<Vec<String>>) -> PyResult<()> {
+        self.set_edge_key(py, columns)
+    }
+
+    /// The graph's edge key's columns, or `None`
+    #[pyo3(name = "_edge_key")]
+    fn py_edge_key(&self) -> Option<Vec<String>> {
+        self.edge_key_columns()
+    }
+
+    /// For each row of `columns` (one for each of the edge key's, with node IDs for the
+    /// `source` and `target`, and `None` where the row has no value): the ID of the edge with
+    /// the row's key, and the index of the first row before it with the same key
+    #[pyo3(name = "_edge_ids_for_keys")]
+    #[allow(clippy::type_complexity)]
+    fn py_edge_ids_for_keys(
+        &self,
+        py: Python,
+        columns: Vec<Vec<PyObject>>,
+    ) -> PyResult<(Vec<Option<u64>>, Vec<Option<usize>>)> {
+        self.edge_ids_for_keys(py, columns)
     }
 
     /// Reverse the direction of an edge (directed graphs only)
@@ -3079,6 +3307,8 @@ impl Graph {
                     edge_id
                 ))
             })?;
+        // A key holding the ends is checked before anything changes
+        let rekey = Python::with_gil(|py| self.key_for_reversal(py, position))?;
         // Endpoints change; the index is rebuilt on next use
         self.invalidate_edge_index();
 
@@ -3091,6 +3321,7 @@ impl Graph {
             std::mem::swap(&mut edge.source, &mut edge.target);
             return Err(err);
         }
+        self.rekey(rekey.into_iter().collect());
         let edge = &self.edges[position];
 
         // Update adjacency list
@@ -6324,9 +6555,10 @@ impl Graph {
 
             let weight = edge.weight;
             let attrs = copy_attrs(py, &edge.attributes);
-            // The kept edge keeps its ID and time
+            // The kept edge keeps its ID, time and edge key
             let mut edge_obj = Edge::new(edge.id, edge.source, edge.target, weight, attrs);
             edge_obj.time = edge.time.clone();
+            edge_obj.key = edge.key.clone();
             result.add_edge(edge_obj)?;
         }
 
@@ -6353,11 +6585,12 @@ impl Graph {
             result.add_node(node_obj)?;
         }
 
-        // Copy all edges in their stored direction, keeping their IDs and times
+        // Copy all edges in their stored direction, keeping their IDs, times and edge key
         for edge in &self.edges {
             let attrs = copy_attrs(py, &edge.attributes);
             let mut copy = Edge::new(edge.id, edge.source, edge.target, edge.weight, attrs);
             copy.time = edge.time.clone();
+            copy.key = edge.key.clone();
             result.add_edge(copy)?;
         }
 
@@ -6369,6 +6602,7 @@ impl Graph {
                 let attrs = copy_attrs(py, &edge.attributes);
                 let mut back = Edge::new(0, edge.target, edge.source, edge.weight, attrs);
                 back.time = edge.time.clone();
+                back.key = edge.key.clone();
                 result.add_edge(back)?;
             }
         }
@@ -6395,7 +6629,7 @@ impl Graph {
             result.add_node(node_obj)?;
         }
 
-        // Copy edges with reversed direction (if directed), keeping their IDs and times
+        // Copy edges with reversed direction (if directed), keeping their IDs, times and edge key
         for edge in &self.edges {
             let weight = edge.weight;
             let attrs = copy_attrs(py, &edge.attributes);
@@ -6406,6 +6640,7 @@ impl Graph {
             };
             let mut edge_obj = Edge::new(edge.id, source, target, weight, attrs);
             edge_obj.time = edge.time.clone();
+            edge_obj.key = edge.key.clone();
             result.add_edge(edge_obj)?;
         }
 
@@ -6599,6 +6834,7 @@ impl Graph {
                 let attrs = copy_attrs(py, &edge.attributes);
                 let mut edge_obj = Edge::new(0, edge.source, edge.target, Some(edge_weight), attrs);
                 edge_obj.time = edge.time.clone();
+                edge_obj.key = edge.key.clone();
                 spanner.add_edge(edge_obj)?;
                 adj[u].push((v, edge_weight));
                 adj[v].push((u, edge_weight));
@@ -10061,6 +10297,9 @@ impl Graph {
             time: None,
             time_off: false,
             time_index: std::sync::OnceLock::new(),
+            edge_key: None,
+            key_index: FxHashMap::default(),
+            key_off: false,
         }
     }
 
@@ -10189,6 +10428,7 @@ impl Graph {
                 weight: None,
                 attributes: None,
                 time,
+                key: None,
             });
             self.edge_creation_order.push(id);
         }
@@ -11803,6 +12043,7 @@ impl Graph {
             weight,
             attributes: None,
             time: None,
+            key: None,
         })
         .expect("add_test_edge failed")
     }

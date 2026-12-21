@@ -716,6 +716,7 @@ pub fn with_extra_edges(py: Python, graph: &Graph, edges: Vec<(u64, u64)>) -> Py
             weight: e.weight,
             attributes,
             time: e.time.clone(),
+            key: e.key.clone(),
         })?;
     }
     for (a, b) in edges {
@@ -727,6 +728,7 @@ pub fn with_extra_edges(py: Python, graph: &Graph, edges: Vec<(u64, u64)>) -> Py
             weight,
             attributes: None,
             time: None,
+            key: None,
         })?;
     }
     Ok(result)

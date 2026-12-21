@@ -216,6 +216,7 @@ fn merge_graphs(py: Python<'_>, g1: &Graph, g2: &Graph, prefer_g2: bool) -> PyRe
             target,
             weight,
             time: merged_edge_time(py, id, &attributes, &times),
+            key: None,
             attributes,
         })?;
     }
@@ -302,6 +303,7 @@ pub fn graph_intersection(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<Gr
                 target: edge.target,
                 weight: edge.weight.or(other.weight),
                 time: merged_edge_time(py, edge.id, &attributes, &times),
+                key: edge.key.clone(),
                 attributes,
             });
         }
@@ -367,6 +369,7 @@ pub fn graph_difference(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<Grap
                 weight: edge.weight,
                 attributes: copy_attrs(py, &edge.attributes)?,
                 time: edge.time.clone(),
+                key: edge.key.clone(),
             });
         }
     }
@@ -448,6 +451,7 @@ pub fn graph_symmetric_difference(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyR
                     weight: edge.weight,
                     attributes: copy_attrs(py, &edge.attributes)?,
                     time: edge.time.clone(),
+                    key: edge.key.clone(),
                 });
             }
         }
@@ -590,6 +594,7 @@ pub fn graph_disjoint_union(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<
             weight: edge.weight,
             attributes: copy_attrs(py, &edge.attributes)?,
             time: edge.time.clone(),
+            key: edge.key.clone(),
         };
         result.add_edge_rust(new_edge)?;
     }
@@ -605,6 +610,7 @@ pub fn graph_disjoint_union(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<
             weight: edge.weight,
             attributes: copy_attrs(py, &edge.attributes)?,
             time: edge.time.clone(),
+            key: edge.key.clone(),
         };
         result.add_edge_rust(new_edge)?;
     }
@@ -710,6 +716,7 @@ pub fn transitive_closure(graph: &Graph) -> PyResult<Graph> {
                     None => None,
                 },
                 time: original.and_then(|e| e.time.clone()),
+                key: original.and_then(|e| e.key.clone()),
             };
             result.add_edge_rust(edge)?;
         }
@@ -832,6 +839,7 @@ pub fn transitive_reduction(graph: &Graph) -> PyResult<Graph> {
                 weight: edge.weight,
                 attributes: copy_attrs_gil(&edge.attributes)?,
                 time: edge.time.clone(),
+                key: edge.key.clone(),
             };
             result.add_edge_rust(new_edge)?;
         }
@@ -907,6 +915,7 @@ pub fn subgraph(graph: &Graph, nodes: Vec<u64>) -> PyResult<Graph> {
                     weight: edge.weight,
                     attributes: copy_attrs_gil(&edge.attributes)?,
                     time: edge.time.clone(),
+                    key: edge.key.clone(),
                 };
                 result.add_edge_rust(new_edge)?;
             }
@@ -993,6 +1002,7 @@ pub fn edge_subgraph(graph: &Graph, edges: Vec<u64>) -> PyResult<Graph> {
                     weight: edge.weight,
                     attributes: copy_attrs_gil(&edge.attributes)?,
                     time: edge.time.clone(),
+                    key: edge.key.clone(),
                 };
                 result.add_edge_rust(new_edge)?;
             }
@@ -1172,6 +1182,7 @@ pub fn from_adjacency_matrix(
                 weight,
                 attributes: None,
                 time: None,
+                key: None,
             };
             graph.add_edge_rust(edge)?;
         }
@@ -1214,6 +1225,7 @@ mod tests {
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         })
         .unwrap();
         g.add_edge_rust(Edge {
@@ -1223,6 +1235,7 @@ mod tests {
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         })
         .unwrap();
         g.add_edge_rust(Edge {
@@ -1232,6 +1245,7 @@ mod tests {
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         })
         .unwrap();
         g
@@ -1274,6 +1288,7 @@ mod tests {
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         })
         .unwrap();
         g.add_edge_rust(Edge {
@@ -1283,6 +1298,7 @@ mod tests {
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         })
         .unwrap();
         g.add_edge_rust(Edge {
@@ -1292,6 +1308,7 @@ mod tests {
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         })
         .unwrap();
         g.add_edge_rust(Edge {
@@ -1301,6 +1318,7 @@ mod tests {
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         })
         .unwrap();
         g
@@ -1413,6 +1431,7 @@ mod tests {
                 weight: None,
                 attributes: None,
                 time: None,
+                key: None,
             })
             .unwrap();
 
@@ -1438,6 +1457,7 @@ mod tests {
                 weight: None,
                 attributes: None,
                 time: None,
+                key: None,
             })
             .unwrap();
 

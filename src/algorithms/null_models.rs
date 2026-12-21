@@ -83,6 +83,7 @@ pub fn configuration_model(
                 weight: None,
                 attributes: None,
                 time: None,
+                key: None,
             };
             let _ = result.add_edge_rust(edge);
         }
@@ -103,6 +104,7 @@ pub fn configuration_model(
                 weight: None,
                 attributes: None,
                 time: None,
+                key: None,
             };
             let _ = result.add_edge_rust(edge);
         }
@@ -157,6 +159,7 @@ pub fn degree_preserving_rewire(
                 weight: None,
                 attributes: None,
                 time: None,
+                key: None,
             };
             let _ = result.add_edge_rust(edge);
         }
@@ -240,6 +243,7 @@ pub fn degree_preserving_rewire(
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         };
         let _ = result.add_edge_rust(edge);
     }
@@ -334,6 +338,7 @@ pub fn expected_degree_graph(weights: Vec<f64>, seed: Option<Seed>) -> PyResult<
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         };
         let _ = result.add_edge_rust(edge);
     }
@@ -447,6 +452,7 @@ pub fn generate_stochastic_block_model(
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         };
         let _ = result.add_edge_rust(edge);
     }

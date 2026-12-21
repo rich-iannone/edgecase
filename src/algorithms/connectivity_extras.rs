@@ -2013,6 +2013,7 @@ pub fn reference_graph(
             weight: None,
             attributes: None,
             time: None,
+            key: None,
         })?;
     }
     Ok(result)
