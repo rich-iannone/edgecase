@@ -10,8 +10,9 @@ Methods with a figure but no image line are reported; with --insert, the line
 is added on its own, one blank line under the docstring's summary (the house
 placement). Image lines with no registered figure are reported only.
 
-The `Graph` methods are in graph.py; a few module functions with figures are in
-io.py (the knowledge-graph readers) and colors.py (`list_palettes()`).
+The `Graph` methods are in graph.py, and the `Graph.time` methods (`TimeAccessor`)
+in temporal.py; a few module functions with figures are in io.py (the
+knowledge-graph readers) and colors.py (`list_palettes()`).
 """
 
 from __future__ import annotations
@@ -28,14 +29,15 @@ from build import ROOT, load_figures, snippet  # noqa: E402
 GRAPH_PY = ROOT / "python" / "edgecase" / "graph.py"
 IO_PY = ROOT / "python" / "edgecase" / "io.py"
 COLORS_PY = ROOT / "python" / "edgecase" / "colors.py"
+TEMPORAL_PY = ROOT / "python" / "edgecase" / "temporal.py"
 IMG = re.compile(r"^(\s*)!\[[^\]]*\]\(\.\./assets/graphs/[^)]+\.light\.svg\)\{[^\n]*\}\s*$")
 # Each source and the indent of the definitions whose docstrings it scans
-SOURCES = [(GRAPH_PY, "    "), (IO_PY, ""), (COLORS_PY, "")]
+SOURCES = [(GRAPH_PY, "    "), (IO_PY, ""), (COLORS_PY, ""), (TEMPORAL_PY, "    ")]
 OPEN = re.compile(r'^\s*r?"""\s*$')
 
 
 def _def(indent: str) -> re.Pattern:
-    """The definitions at `indent` (a method in graph.py, a function elsewhere)."""
+    """The definitions at `indent` (a method in graph.py or temporal.py, else a function)."""
     return re.compile(rf"^{indent}def (\w+)\(")
 
 
