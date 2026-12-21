@@ -15,7 +15,8 @@ use std::collections::BTreeSet;
 /// Check if a set of nodes forms a dominating set.
 ///
 /// A dominating set is a subset D of vertices such that every vertex not in D
-/// is adjacent to at least one member of D.
+/// is adjacent to at least one member of D. On a directed graph, a vertex is
+/// covered by an edge from a member to it, as in `dominating_set`.
 ///
 /// # Arguments
 /// * `graph` - The input graph
@@ -25,32 +26,15 @@ use std::collections::BTreeSet;
 /// True if the nodes form a dominating set, False otherwise
 #[pyfunction]
 pub fn is_dominating_set(graph: &Graph, nodes: Vec<u64>) -> PyResult<bool> {
-    // Convert to hash set for O(1) lookups
-    let dominating: FxHashSet<u64> = nodes.iter().copied().collect();
-
-    // Check each node in the graph
-    for node_id in graph.get_node_ids() {
-        // If node is in the dominating set, it's covered
-        if dominating.contains(&node_id) {
-            continue;
-        }
-
-        // Otherwise, check if any neighbor is in the dominating set
-        let neighbors = graph.neighbors(node_id)?;
-        let mut is_dominated = false;
-        for neighbor in neighbors {
-            if dominating.contains(&neighbor) {
-                is_dominated = true;
-                break;
-            }
-        }
-
-        if !is_dominated {
-            return Ok(false);
-        }
+    // The members and every node an edge from a member reaches
+    let mut covered: FxHashSet<u64> = nodes.iter().copied().collect();
+    for &member in &nodes {
+        covered.extend(graph.neighbors(member)?);
     }
-
-    Ok(true)
+    Ok(graph
+        .get_node_ids()
+        .into_iter()
+        .all(|node_id| covered.contains(&node_id)))
 }
 
 /// Find a dominating set for the graph.
