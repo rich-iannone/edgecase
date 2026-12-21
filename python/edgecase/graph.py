@@ -3859,6 +3859,23 @@ class Graph:
 
         return self
 
+    def _check_end_column(self, frame: pl.DataFrame, setting: str, shared: dict) -> None:
+        """
+        Raise if a DataFrame of edges (`setting="end"`) or nodes (`"node_end"`) lacks the column
+        of the ends that `set_time()` configured, unless a shared attribute gives every row one.
+        A row's missing end would silently leave its span open, so an open span takes a null.
+        """
+        config = self._graph._time_config()
+        name = None if config is None else config[setting]
+        if name is None or name in frame.columns or name in shared:
+            return
+        whose = "spans" if setting == "end" else "nodes' lifetimes"
+        still = "spans still open" if setting == "end" else "nodes that still exist"
+        raise ValueError(
+            f"the graph's {whose} end at {name!r} (set_time({setting}=)), but the DataFrame has "
+            f"no {name!r} column; give it one, null for {still}"
+        )
+
     def _plan_upsert_nodes(self, items: list, shared: dict, policy: Callable) -> tuple:
         """
         What upserting `items` (`(label, attrs)` pairs) would do, without changing the graph:
