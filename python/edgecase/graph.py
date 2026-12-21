@@ -97873,10 +97873,12 @@ class Graph:
         ---------------
         One-exchange keeps, for every node, the gain of moving it (the weight of its edges to
         its own side minus the weight to the other side) and repeatedly moves a node with the
-        largest positive gain, updating its neighbors' gains in $O(\deg)$. At a local optimum
-        every node has at least half of its incident weight crossing the cut, so the cut holds
-        at least half the total weight. Each move strictly increases the cut, so the search
-        terminates. This mirrors NetworkX's `one_exchange` and `randomized_partitioning`.
+        largest positive gain, updating its neighbors' gains in $O(\deg)$. The nodes with a
+        positive gain wait in a heap, so each move takes $O(\deg \log V)$ time, and nodes with
+        the same gain are taken in an order drawn from `seed=`. At a local optimum every node
+        has at least half of its incident weight crossing the cut, so the cut holds at least
+        half the total weight. Each move strictly increases the cut, so the search terminates.
+        This mirrors NetworkX's `one_exchange` and `randomized_partitioning`.
 
         See Also
         --------
@@ -97898,7 +97900,7 @@ class Graph:
         )
         triangle = ec.Graph.from_edges([("A", "B"), ("B", "C"), ("C", "A")])
 
-        ring.maximum_cut(seed=1)[0], triangle.maximum_cut(seed=1)[0]
+        ring.maximum_cut(seed=15)[0], triangle.maximum_cut(seed=15)[0]
         ```
 
         ### Two exam days
@@ -98434,10 +98436,11 @@ class Graph:
         - a set of monitors or sensors observes every node in a network
         - the output of `dominating_set()` or `minimum_weighted_dominating_set()` is valid
 
-        Duplicates in `nodes=` are harmless. For directed graphs, a node outside the set counts as dominated only if it
-        has an edge pointing *to* a member of the set (an out-neighbor in `D`); edges pointing
-        from a member to it do not count. Convert with `to_undirected()` first if you want
-        direction to be ignored.
+        Duplicates in `nodes=` are harmless. For directed graphs, a node outside the set counts
+        as dominated only if an edge points to it *from* a member of the set; edges from it to a
+        member do not count. This is how `dominating_set()` and
+        `minimum_weighted_dominating_set()` cover nodes, and matches NetworkX. Convert with
+        `to_undirected()` first if you want direction to be ignored.
 
         Parameters
         ----------
@@ -98459,11 +98462,11 @@ class Graph:
         Technical Notes
         ---------------
         A dominating set covers every vertex either directly or via a neighbor, so
-        validation is a single pass: every vertex outside the input set must have at least
-        one neighbor inside it. The scan costs $O(V + E)$. Edge cases behave predictably:
-        the empty set dominates only the empty graph, and the entire vertex set is always a
-        dominating set (trivially). A single-node set dominates exactly that node and its
-        neighborhood.
+        validation is a single pass: the members and every node an edge from a member reaches
+        are marked, and then every vertex must be marked. The scan costs $O(V + E)$. Edge cases
+        behave predictably: the empty set dominates only the empty graph, and the entire vertex
+        set is always a dominating set (trivially). A single-node set dominates exactly that
+        node and its neighborhood.
 
         See Also
         --------
