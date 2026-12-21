@@ -964,7 +964,7 @@ Family = Literal[
     "mutation", "selection", "querying", "traversal", "paths", "node-metrics", "graph-metrics",
     "similarity", "communities", "predicates", "connectivity", "substructures",
     "generators", "data", "transforms", "set-ops", "diffusion", "enrichment", "layout",
-    "palettes",
+    "palettes", "time",
 ]
 
 
