@@ -65,7 +65,8 @@ fn merge_attrs(
 /// (id, source, target, weight, attributes, times, key) of an edge being merged by
 /// `merge_graphs`; id is the first g1 edge's ID, or 0 for a pair only g2 has (numbered from g1's
 /// next edge ID when added), times are the merged edges' times, the one whose values win first,
-/// and key is the edge key it brings, the winning edge's if it has one
+/// key is the edge key it brings, the winning edge's if it has one, and types is the type record
+/// of the winning edge's attributes (see `kept_types()`)
 type MergedEdge<'a> = (
     u64,
     u64,
@@ -74,6 +75,7 @@ type MergedEdge<'a> = (
     Option<Py<PyDict>>,
     Vec<Option<&'a EdgeTime>>,
     Option<Arc<KeySpec>>,
+    u32,
 );
 
 fn node_attrs(g: &Graph, id: u64) -> Option<Py<PyDict>> {
@@ -82,6 +84,20 @@ fn node_attrs(g: &Graph, id: u64) -> Option<Py<PyDict>> {
 
 fn node_time(g: &Graph, id: u64) -> Option<&NodeTime> {
     g.get_nodes().get(&id).and_then(|n| n.time.as_deref())
+}
+
+fn node_types(g: &Graph, id: u64) -> u32 {
+    g.get_nodes().get(&id).map_or(0, |n| n.types)
+}
+
+/// The type record of attributes merged from two elements: that of the one whose values win
+/// (`high`), which gave the values of the attributes both have, or else the other's
+fn kept_types(high: u32, low: u32) -> u32 {
+    if high != 0 {
+        high
+    } else {
+        low
+    }
 }
 
 /// Build a result node from `primary` (falling back to `secondary` for nodes it
@@ -105,11 +121,13 @@ fn merged_node(
     let low = sec.and_then(|g| node_attrs(g, id));
     let attributes = merge_attrs(py, &low, &high)?;
     let times = [node_time(primary, id), sec.and_then(|g| node_time(g, id))];
+    let high_types = if in_p { node_types(primary, id) } else { 0 };
     Ok(Node {
         id,
         label,
         time: merged_node_time(py, id, &attributes, &times),
         attributes,
+        types: kept_types(high_types, sec.map_or(0, |g| node_types(g, id))),
     })
 }
 
@@ -162,6 +180,7 @@ fn merge_graphs(py: Python<'_>, g1: &Graph, g2: &Graph, prefer_g2: bool) -> PyRe
             label,
             time: merged_node_time(py, node_id, &attributes, &times),
             attributes,
+            types: kept_types(node_types(hi, node_id), node_types(lo, node_id)),
         })?;
     }
 
@@ -203,6 +222,7 @@ fn merge_graphs(py: Python<'_>, g1: &Graph, g2: &Graph, prefer_g2: bool) -> PyRe
                         copy_attrs(py, &edge.attributes)?,
                         vec![edge.time.as_deref()],
                         edge.key.clone(),
+                        edge.types,
                     ));
                 }
                 Some(index) => {
@@ -212,18 +232,20 @@ fn merge_graphs(py: Python<'_>, g1: &Graph, g2: &Graph, prefer_g2: bool) -> PyRe
                         entry.4 = merge_attrs(py, &entry.4, &edge.attributes)?;
                         entry.5.insert(0, edge.time.as_deref());
                         entry.6 = edge.key.clone().or(entry.6.take());
+                        entry.7 = kept_types(edge.types, entry.7);
                     } else {
                         entry.3 = entry.3.or(edge.weight);
                         entry.4 = merge_attrs(py, &edge.attributes, &entry.4)?;
                         entry.5.push(edge.time.as_deref());
                         entry.6 = entry.6.take().or(edge.key.clone());
+                        entry.7 = kept_types(entry.7, edge.types);
                     }
                 }
             }
         }
     }
     let mut fresh_id = g1.next_edge_id_internal();
-    for (mut id, source, target, weight, attributes, times, edge_key) in entries {
+    for (mut id, source, target, weight, attributes, times, edge_key, types) in entries {
         if id == 0 {
             id = fresh_id;
             fresh_id += 1;
@@ -236,6 +258,7 @@ fn merge_graphs(py: Python<'_>, g1: &Graph, g2: &Graph, prefer_g2: bool) -> PyRe
             time: merged_edge_time(py, id, &attributes, &times),
             key: edge_key,
             attributes,
+            types,
         })?;
     }
 
@@ -323,6 +346,7 @@ pub fn graph_intersection(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<Gr
                 time: merged_edge_time(py, edge.id, &attributes, &times),
                 key: edge.key.clone(),
                 attributes,
+                types: kept_types(edge.types, other.types),
             });
         }
     }
@@ -386,6 +410,7 @@ pub fn graph_difference(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<Grap
                 target: edge.target,
                 weight: edge.weight,
                 attributes: copy_attrs(py, &edge.attributes)?,
+                types: edge.types,
                 time: edge.time.clone(),
                 key: edge.key.clone(),
             });
@@ -468,6 +493,7 @@ pub fn graph_symmetric_difference(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyR
                     target: edge.target,
                     weight: edge.weight,
                     attributes: copy_attrs(py, &edge.attributes)?,
+                    types: edge.types,
                     time: edge.time.clone(),
                     key: edge.key.clone(),
                 });
@@ -558,6 +584,7 @@ pub fn graph_disjoint_union(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<
             id: node_id,
             label,
             attributes: copy_attrs(py, &node_attrs(g1, node_id))?,
+            types: node_types(g1, node_id),
             time: node_time(g1, node_id).cloned().map(Box::new),
         };
         result.add_node_rust(node)?;
@@ -598,6 +625,7 @@ pub fn graph_disjoint_union(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<
             id: new_id,
             label,
             attributes: copy_attrs(py, &node_attrs(g2, old_id))?,
+            types: node_types(g2, old_id),
             time: node_time(g2, old_id).cloned().map(Box::new),
         };
         result.add_node_rust(node)?;
@@ -611,6 +639,7 @@ pub fn graph_disjoint_union(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<
             target: edge.target,
             weight: edge.weight,
             attributes: copy_attrs(py, &edge.attributes)?,
+            types: edge.types,
             time: edge.time.clone(),
             key: edge.key.clone(),
         };
@@ -627,6 +656,7 @@ pub fn graph_disjoint_union(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<
             target: new_target,
             weight: edge.weight,
             attributes: copy_attrs(py, &edge.attributes)?,
+            types: edge.types,
             time: edge.time.clone(),
             key: edge.key.clone(),
         };
@@ -677,6 +707,7 @@ pub fn transitive_closure(graph: &Graph) -> PyResult<Graph> {
             id: 0, // Auto-assign
             label: node.label.clone(),
             attributes: copy_attrs_gil(&node.attributes)?,
+            types: node.types,
             time: node.time.clone(),
         };
         let new_id = result.add_node_rust(new_node)?;
@@ -733,6 +764,7 @@ pub fn transitive_closure(graph: &Graph) -> PyResult<Graph> {
                     Some(e) => copy_attrs_gil(&e.attributes)?,
                     None => None,
                 },
+                types: original.map_or(0, |e| e.types),
                 time: original.and_then(|e| e.time.clone()),
                 key: original.and_then(|e| e.key.clone()),
             };
@@ -792,6 +824,7 @@ pub fn transitive_reduction(graph: &Graph) -> PyResult<Graph> {
             id: 0, // Auto-assign
             label: node.label.clone(),
             attributes: copy_attrs_gil(&node.attributes)?,
+            types: node.types,
             time: node.time.clone(),
         };
         let new_id = result.add_node_rust(new_node)?;
@@ -856,6 +889,7 @@ pub fn transitive_reduction(graph: &Graph) -> PyResult<Graph> {
                 target: node_map[&v],
                 weight: edge.weight,
                 attributes: copy_attrs_gil(&edge.attributes)?,
+                types: edge.types,
                 time: edge.time.clone(),
                 key: edge.key.clone(),
             };
@@ -913,6 +947,7 @@ pub fn subgraph(graph: &Graph, nodes: Vec<u64>) -> PyResult<Graph> {
                 id: node_id, // original ID kept
                 label: node.label.clone(),
                 attributes: copy_attrs_gil(&node.attributes)?,
+                types: node.types,
                 time: node.time.clone(),
             };
             let new_id = result.add_node_rust(new_node)?;
@@ -932,6 +967,7 @@ pub fn subgraph(graph: &Graph, nodes: Vec<u64>) -> PyResult<Graph> {
                     target: new_target,
                     weight: edge.weight,
                     attributes: copy_attrs_gil(&edge.attributes)?,
+                    types: edge.types,
                     time: edge.time.clone(),
                     key: edge.key.clone(),
                 };
@@ -1000,6 +1036,7 @@ pub fn edge_subgraph(graph: &Graph, edges: Vec<u64>) -> PyResult<Graph> {
                 id: node_id, // original ID kept
                 label: node.label.clone(),
                 attributes: copy_attrs_gil(&node.attributes)?,
+                types: node.types,
                 time: node.time.clone(),
             };
             let new_id = result.add_node_rust(new_node)?;
@@ -1019,6 +1056,7 @@ pub fn edge_subgraph(graph: &Graph, edges: Vec<u64>) -> PyResult<Graph> {
                     target: new_target,
                     weight: edge.weight,
                     attributes: copy_attrs_gil(&edge.attributes)?,
+                    types: edge.types,
                     time: edge.time.clone(),
                     key: edge.key.clone(),
                 };
@@ -1167,6 +1205,7 @@ pub fn from_adjacency_matrix(
             id: 0,
             label,
             attributes: None,
+            types: 0,
             time: None,
         };
         let node_id = graph.add_node_rust(node)?;
@@ -1199,6 +1238,7 @@ pub fn from_adjacency_matrix(
                 target: node_ids[j],
                 weight,
                 attributes: None,
+                types: 0,
                 time: None,
                 key: None,
             };
@@ -1219,6 +1259,7 @@ mod tests {
             id: 1,
             label: Some("A".to_string()),
             attributes: None,
+            types: 0,
             time: None,
         })
         .unwrap();
@@ -1226,6 +1267,7 @@ mod tests {
             id: 2,
             label: Some("B".to_string()),
             attributes: None,
+            types: 0,
             time: None,
         })
         .unwrap();
@@ -1233,6 +1275,7 @@ mod tests {
             id: 3,
             label: Some("C".to_string()),
             attributes: None,
+            types: 0,
             time: None,
         })
         .unwrap();
@@ -1242,6 +1285,7 @@ mod tests {
             target: 2,
             weight: None,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })
@@ -1252,6 +1296,7 @@ mod tests {
             target: 3,
             weight: None,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })
@@ -1262,6 +1307,7 @@ mod tests {
             target: 1,
             weight: None,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })
@@ -1275,6 +1321,7 @@ mod tests {
             id: 1,
             label: Some("A".to_string()),
             attributes: None,
+            types: 0,
             time: None,
         })
         .unwrap();
@@ -1282,6 +1329,7 @@ mod tests {
             id: 2,
             label: Some("B".to_string()),
             attributes: None,
+            types: 0,
             time: None,
         })
         .unwrap();
@@ -1289,6 +1337,7 @@ mod tests {
             id: 3,
             label: Some("C".to_string()),
             attributes: None,
+            types: 0,
             time: None,
         })
         .unwrap();
@@ -1296,6 +1345,7 @@ mod tests {
             id: 4,
             label: Some("D".to_string()),
             attributes: None,
+            types: 0,
             time: None,
         })
         .unwrap();
@@ -1305,6 +1355,7 @@ mod tests {
             target: 2,
             weight: None,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })
@@ -1315,6 +1366,7 @@ mod tests {
             target: 3,
             weight: None,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })
@@ -1325,6 +1377,7 @@ mod tests {
             target: 4,
             weight: None,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })
@@ -1335,6 +1388,7 @@ mod tests {
             target: 1,
             weight: None,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })
@@ -1432,6 +1486,7 @@ mod tests {
                 id: 1,
                 label: None,
                 attributes: None,
+                types: 0,
                 time: None,
             })
             .unwrap();
@@ -1439,6 +1494,7 @@ mod tests {
                 id: 2,
                 label: None,
                 attributes: None,
+                types: 0,
                 time: None,
             })
             .unwrap();
@@ -1448,6 +1504,7 @@ mod tests {
                 target: 2,
                 weight: None,
                 attributes: None,
+                types: 0,
                 time: None,
                 key: None,
             })
@@ -1458,6 +1515,7 @@ mod tests {
                 id: 1,
                 label: None,
                 attributes: None,
+                types: 0,
                 time: None,
             })
             .unwrap();
@@ -1465,6 +1523,7 @@ mod tests {
                 id: 2,
                 label: None,
                 attributes: None,
+                types: 0,
                 time: None,
             })
             .unwrap();
@@ -1474,6 +1533,7 @@ mod tests {
                 target: 1,
                 weight: None,
                 attributes: None,
+                types: 0,
                 time: None,
                 key: None,
             })
