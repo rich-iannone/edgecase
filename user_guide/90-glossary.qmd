@@ -681,6 +681,13 @@ Jaccard similarity
   neighborhoods). Available via `jaccard_similarity()` and `jaccard_coefficient()`. See also
   **structural equivalence**. [Learn more](similarity.qmd#neighborhood-similarity).
 
+Journey
+: The counterpart of a **path** in a **temporal graph**: a sequence of edges, each starting where
+  the one before it ended, crossed in time order. It is the route by which news, an infection, or a
+  traveler could actually get from one node to another, and a static path may have no journey that
+  follows it. Available via `g.time.earliest_arrival()`, `g.time.latest_departure()`, and
+  `g.time.path()`. [Learn more](temporal-graphs.qmd#journeys).
+
 k-core
 : The largest **subgraph** in which every node has **degree** at least $k$, found by repeatedly
   removing the nodes of smaller degree. The cores are nested, and the innermost ones mark the dense
@@ -1259,6 +1266,12 @@ Successor
 
 Target
 : See **source**.
+
+Temporal graph
+: A graph whose edges, and perhaps nodes, have times: a moment for an event such as a message, or a
+  span from a start to an end for a job or a train. Views of windows of time, metrics over a
+  sequence of windows, and **journeys** read the times. Available via `set_time()`,
+  `Graph.from_events()`, and the `g.time` accessor. [Learn more](temporal-graphs.qmd).
 
 Topological overlap
 : A **similarity** of two nodes that combines whether they are linked with how many **neighbors**
