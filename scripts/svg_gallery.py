@@ -3019,8 +3019,8 @@ def build_gallery_items() -> List[GalleryItem]:
             "role": ["admin", "user", "user", "mod", "user"],
         })
         edges_df = pl.DataFrame({
-            "from": ["Alice", "Alice", "Bob", "Carol", "Dave"],
-            "to": ["Bob", "Carol", "Carol", "Dave", "Eve"],
+            "source": ["Alice", "Alice", "Bob", "Carol", "Dave"],
+            "target": ["Bob", "Carol", "Carol", "Dave", "Eve"],
         })
         G = ec.Graph(nodes_df=nodes_df, edges_df=edges_df)
         kw = {k: v for k, v in kwargs.items() if k in (
@@ -3045,8 +3045,8 @@ def build_gallery_items() -> List[GalleryItem]:
                 "    'role': ['admin', 'user', 'user', 'mod', 'user'],\n"
                 "})\n"
                 "edges_df = pl.DataFrame({\n"
-                "    'from': ['Alice', 'Alice', 'Bob', 'Carol', 'Dave'],\n"
-                "    'to': ['Bob', 'Carol', 'Carol', 'Dave', 'Eve'],\n"
+                "    'source': ['Alice', 'Alice', 'Bob', 'Carol', 'Dave'],\n"
+                "    'target': ['Bob', 'Carol', 'Carol', 'Dave', 'Eve'],\n"
                 "})\n\n"
                 "G = ec.Graph(nodes_df=nodes_df, edges_df=edges_df)\n"
                 "G.play()"
@@ -3069,8 +3069,8 @@ def build_gallery_items() -> List[GalleryItem]:
                 "    'role': ['admin', 'user', 'user', 'mod', 'user'],\n"
                 "})\n"
                 "edges_df = pl.DataFrame({\n"
-                "    'from': ['Alice', 'Alice', 'Bob', 'Carol', 'Dave'],\n"
-                "    'to': ['Bob', 'Carol', 'Carol', 'Dave', 'Eve'],\n"
+                "    'source': ['Alice', 'Alice', 'Bob', 'Carol', 'Dave'],\n"
+                "    'target': ['Bob', 'Carol', 'Carol', 'Dave', 'Eve'],\n"
                 "})\n\n"
                 "G = ec.Graph(nodes_df=nodes_df, edges_df=edges_df)\n"
                 "G.play(theme='dark')"
@@ -3306,8 +3306,8 @@ def build_gallery_items() -> List[GalleryItem]:
     def _step_player_directed_df(graph_unused, **kwargs):
         import polars as pl
         edges_df = pl.DataFrame({
-            "from": ["login", "login", "dashboard", "dashboard", "settings"],
-            "to": ["dashboard", "signup", "settings", "profile", "logout"],
+            "source": ["login", "login", "dashboard", "dashboard", "settings"],
+            "target": ["dashboard", "signup", "settings", "profile", "logout"],
         })
         G = ec.Graph(edges_df=edges_df, directed=True)
         kw = {k: v for k, v in kwargs.items() if k in (
@@ -3328,9 +3328,9 @@ def build_gallery_items() -> List[GalleryItem]:
             code=(
                 "import polars as pl\n\n"
                 "edges_df = pl.DataFrame({\n"
-                "    'from': ['login', 'login', 'dashboard',\n"
+                "    'source': ['login', 'login', 'dashboard',\n"
                 "             'dashboard', 'settings'],\n"
-                "    'to': ['dashboard', 'signup', 'settings',\n"
+                "    'target': ['dashboard', 'signup', 'settings',\n"
                 "           'profile', 'logout'],\n"
                 "})\n\n"
                 "G = ec.Graph(edges_df=edges_df, directed=True)\n"
@@ -3745,8 +3745,8 @@ def build_gallery_items() -> List[GalleryItem]:
             "id": ["SFO", "LAX", "ORD", "JFK", "ATL", "DFW"],
         })
         edges_df = pl.DataFrame({
-            "from": ["SFO", "SFO", "LAX", "ORD", "ORD", "JFK", "ATL", "DFW"],
-            "to":   ["LAX", "ORD", "DFW", "JFK", "ATL", "ATL", "DFW", "SFO"],
+            "source": ["SFO", "SFO", "LAX", "ORD", "ORD", "JFK", "ATL", "DFW"],
+            "target": ["LAX", "ORD", "DFW", "JFK", "ATL", "ATL", "DFW", "SFO"],
         })
         G = ec.Graph(nodes_df=nodes_df, edges_df=edges_df, directed=True)
         kw = {k: v for k, v in kwargs.items() if k in (
@@ -3770,9 +3770,9 @@ def build_gallery_items() -> List[GalleryItem]:
                 "    'id': ['SFO','LAX','ORD','JFK','ATL','DFW'],\n"
                 "})\n"
                 "edges_df = pl.DataFrame({\n"
-                "    'from': ['SFO','SFO','LAX','ORD',\n"
+                "    'source': ['SFO','SFO','LAX','ORD',\n"
                 "             'ORD','JFK','ATL','DFW'],\n"
-                "    'to':   ['LAX','ORD','DFW','JFK',\n"
+                "    'target': ['LAX','ORD','DFW','JFK',\n"
                 "             'ATL','ATL','DFW','SFO'],\n"
                 "})\n\n"
                 "G = ec.Graph(\n"
