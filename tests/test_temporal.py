@@ -262,6 +262,9 @@ class TestViews:
         # A appears with its first edge, on the 2nd, and stays
         assert labels(g.time.window("2024-01-04", nodes="existing")) == ["A", "B", "C", "D"]
         assert labels(g.time.window(end="2024-01-02", nodes="existing")) == ["B", "C"]
+        g.add_node("Z")  # no edges, so no first edge to start its lifetime
+        assert "Z" not in labels(g.time.window(nodes="existing"))
+        assert "Z" in labels(g.time.window(nodes="all"))
         with pytest.raises(ValueError, match="nodes= must be one of"):
             g.time.window(nodes="some")
 
@@ -279,6 +282,10 @@ class TestViews:
         assert labels(g.time.window(5, 7)) == ["B", "C", "E"]
         assert labels(g.time.window(5, 7, nodes="active")) == ["B", "C"]
         assert "2 declared, 2 inferred" in repr(g.time)
+        g.add_node("F")  # no start declared and no edges: it never exists
+        assert "F" not in labels(g.time.window())
+        g.set_time("t", node_time="joined", node_end="left", node_start_default="beginning")
+        assert labels(g.time.at(5)) == ["B", "C", "E", "F"]  # C and F from the beginning
 
     def test_a_view_keeps_its_edges_endpoints(self):
         # B "left" before its edge at 6, which the view still needs
@@ -503,12 +510,21 @@ class TestEdgeTimeFrom:
         with pytest.warns(UserWarning, match="1 edge is untimed, since its target has no"):
             g.set_time(node_time="year", edge_time_from="target")
         assert g.time.untimed() == [2]
-        # The later of the ends is the known one when only one is known
-        g.set_time(node_time="year", edge_time_from="later")
-        assert g.get_edge_attrs("year") == {1: 2001, 2: 2004, 3: 2004}
+        # Which is the later of the ends is unknown when one end's start is
+        g = papers([2001, None, 2004], ["P3", "P3", "P2"], ["P1", "P2", "P1"])
+        with pytest.warns(UserWarning, match="2 edges are untimed, since an end of each has no"):
+            g.set_time(node_time="year", edge_time_from="later")
+        assert g.get_edge_attrs("year") == {1: 2004}
+        assert g.time.untimed() == [2, 3]
+        # unless an end without one exists from the beginning
+        g.set_time(node_time="year", edge_time_from="later", node_start_default="beginning")
+        assert g.get_edge_attrs("year") == {1: 2004, 2: 2004, 3: 2001}
+        lone = papers([2001, None], ["P1"], ["P2"])
+        with pytest.raises(ValueError, match="no edge has both ends with the attribute 'year'"):
+            lone.set_time(node_time="year", edge_time_from="later")
         lone = papers([None, None], ["P1"], ["P2"])
         with pytest.raises(ValueError, match="no edge has an end with the attribute 'year'"):
-            lone.set_time(node_time="year", edge_time_from="later")
+            lone.set_time(node_time="year", edge_time_from="later", node_start_default="beginning")
 
     def test_an_existing_attribute_must_be_the_dated_time(self):
         g = papers([2001, 2003], ["P2", "P2"], ["P1", "P1"], year=[2003, None])
@@ -1281,6 +1297,35 @@ class TestTimeWarnings:
         )
         assert [str(w.message)[:26] for w in record] == ["2 edges end in the year 90"]
 
+    def test_nanoseconds_warn_when_read(self):
+        ns = pl.Series([0, 1, 1500], dtype=pl.Int64)
+        frame = pl.DataFrame(
+            {
+                "source": ["A", "B", "C"],
+                "target": ["B", "C", "D"],
+                "t": ns.cast(pl.Datetime("ns")),
+                "d": ns.cast(pl.Duration("ns")),
+            }
+        )
+        edges = frame.rename({"source": "from", "target": "to"})
+        for call in (
+            lambda: ec.Graph(edges_df=edges),
+            lambda: ec.Graph().add_edges_from_df(frame),
+            lambda: ec.Graph().add_edges_from_df(frame.to_pandas()),
+            lambda: ec.Graph.from_events(frame.lazy(), "source", "target", time="t"),
+        ):
+            record = caught(call)
+            assert [str(w.message)[:40] for w in record] == [
+                "the 't' column has times finer than a mi",
+                "the 'd' column has times finer than a mi",
+            ]
+            assert record[0].filename == __file__
+        # Whole microseconds don't warn
+        whole = edges.with_columns(
+            t=(ns * 1000).cast(pl.Datetime("ns")), d=(ns * 1000).cast(pl.Duration("ns"))
+        )
+        assert caught(lambda: ec.Graph(edges_df=whole)) == []
+
 
 class TestEndColumns:
     def test_upsert_edges_needs_the_end_column(self):
@@ -1358,9 +1403,19 @@ class TestWindows:
             return 1
 
         w = self.month_edges().time.windows(every="1mo")
-        assert w.metrics(broken)["broken"].to_list() == [1, 1, None, 1]
+        with pytest.warns(UserWarning, match=r"'broken' raised RuntimeError\('empty'\) on 1 of 4"):
+            assert w.metrics(broken)["broken"].to_list() == [1, 1, None, 1]
         with pytest.raises(RuntimeError, match="empty"):
             w.metrics(broken, errors="raise")
+
+    def test_a_method_failing_gives_null_without_a_warning(self):
+        w = self.month_edges().time.windows(every="1mo")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            frame = w.metrics(path=lambda sub: sub.shortest_path_length("A", "B"))
+        assert frame["path"].null_count() > 0
+        with pytest.raises(NodeNotFoundError):
+            w.metrics(path=lambda sub: sub.shortest_path_length("A", "B"), errors="raise")
 
     def test_metric_names(self):
         w = self.month_edges().time.windows(every="1mo")
@@ -1374,6 +1429,8 @@ class TestWindows:
             w.metrics(start=lambda sub: 1)
         with pytest.raises(ValueError, match="errors= must be"):
             w.metrics("count_edges", errors="ignore")
+        with pytest.raises(ValueError, match=r"assortativity\(\) needs attribute=; give it as"):
+            w.metrics("assortativity")
 
     def test_aware_windows_follow_the_zone(self):
         tz = ZoneInfo("America/Toronto")
@@ -1442,6 +1499,25 @@ class TestWindows:
         frame = self.month_edges().time.windows(every=dt.timedelta(days=30)).metrics("count_edges")
         assert frame["count_edges"].sum() == 4
 
+    def test_too_many_windows(self):
+        year = [dt.datetime(2024, 1, 1), dt.datetime(2025, 1, 1)]
+        for g, every, options in (
+            (graph(["A", "B"], ["B", "C"], t=[0, 10**12]).set_time("t"), 1, {}),
+            (graph(["A"], ["B"], t=[0]).set_time("t"), 0.5, {"end": 10**9}),
+            (graph(["A", "B"], ["B", "C"], t=year).set_time("t"), "1s", {}),
+        ):
+            with pytest.raises(ValueError, match=r"windows\(\) would give about [\d,]+ windows"):
+                g.time.windows(every=every, **options)
+        assert len(graph(["A"], ["B"], t=year[:1]).set_time("t").time.windows("1s")) == 1
+
+    def test_windows_near_the_last_date(self):
+        g = graph(["A", "B"], ["B", "C"], t=[D(1, 1, 1), D(9000, 1, 1)]).set_time("t")
+        assert len(g.time.windows(every="1mo")) == 8999 * 12 + 1
+        spans = graph(["A"], ["B"], s=[D(9990, 1, 1)], e=[D(9999, 12, 31)])
+        caught(lambda: spans.set_time("s", end="e"))
+        with pytest.raises(ValueError, match="would end after the year 9999"):
+            spans.time.windows(every="1y")
+
 
 class TestJourneys:
     def test_the_impossible_path(self):
@@ -1486,6 +1562,18 @@ class TestJourneys:
             g2.time.earliest_arrival("A", min_wait=3, max_wait=2)
         with pytest.raises(ValueError, match="can't be negative"):
             g2.time.earliest_arrival("A", min_wait=-1)
+
+    def test_a_deadline_before_the_start(self):
+        g = graph(["A", "B"], ["B", "C"], t=[1, 5]).set_time("t")
+        for search in (g.time.earliest_arrival, g.time.latest_departure):
+            with pytest.raises(ValueError, match="deadline= can't be before start="):
+                search("A", start=5, deadline=1)
+        with pytest.raises(ValueError, match="deadline= can't be before start="):
+            g.time.path("A", "C", start=5, deadline=1)
+        assert g.time.earliest_arrival("A", start=5, deadline=5)["label"].to_list() == ["A"]
+        days = graph(["A"], ["B"], t=[dt.date(2024, 1, 2)]).set_time("t")
+        with pytest.raises(ValueError, match="deadline= can't be before start="):
+            days.time.earliest_arrival("A", start=dt.date(2024, 1, 3), deadline=dt.date(2024, 1, 1))
 
     def test_a_later_arrival_can_be_what_max_wait_needs(self):
         # B is reached at 1 directly and at 4 through X; only the arrival at 4 is close enough
@@ -1540,6 +1628,21 @@ class TestJourneys:
         with pytest.raises(NotImplementedError, match="presence spans"):
             spans.time.earliest_arrival("A", max_wait=1)
         assert spans.time.earliest_arrival("A").height == 2
+
+    def test_open_spans_end_at_the_last_stage(self):
+        # A -> B from a and B -> C from b, both open: with a wait of 3 stages, C can't be
+        # reached, and with none, both can be left as late as c
+        g = graph(["A", "B"], ["B", "C"], s=["a", "b"], e=[None, "c"])
+        g.set_edge_attrs("e", {2: None})
+        g.set_time("s", end="e", order=["a", "b", "c"])
+        assert g.time.earliest_arrival("A", min_wait=3)["label"].to_list() == ["A", "B"]
+        assert g.time.path("A", "C", min_wait=3).height == 0
+        assert g.time.path("A", "C", objective="latest", min_wait=3).height == 0
+        assert g.time.latest_departure("C", min_wait=3)["label"].to_list() == ["C", "B"]
+        frame = g.time.latest_departure("C")
+        assert frame.select("label", "departure").rows() == [("C", None), ("B", "c"), ("A", "c")]
+        latest = g.time.path("A", "C", objective="latest")
+        assert latest.select("departure", "arrival").rows() == [("c", "c"), ("c", "c")]
 
 
 # --- Property tests ---------------------------------------------------------------------------
@@ -1807,9 +1910,8 @@ def test_dated_times_follow_the_nodes(case, derive, writes):
         out = {}
         for k, (a, b) in enumerate(edges, start=1):
             ends = {"source": [born[a]], "target": [born[b]], "later": [born[a], born[b]]}
-            known = [t for t in ends[derive] if t is not None]
-            if known:
-                out[k] = max(known)
+            if all(t is not None for t in ends[derive]):
+                out[k] = max(ends[derive])
         return out
 
     with warnings.catch_warnings():
