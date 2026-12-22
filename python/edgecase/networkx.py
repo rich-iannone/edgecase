@@ -25,7 +25,7 @@ def to_networkx(graph: Graph, multigraph: bool = False):
     multigraph
         If `True`, create a MultiGraph/MultiDiGraph preserving edge IDs and multiple edges. If
         `False`, create a Graph/DiGraph. When `False` and multiple edges exist, only the last edge
-        is preserved (with a warning).
+        of each pair is kept, with its attributes alone (and a warning).
 
     Returns
     -------
@@ -150,10 +150,12 @@ def to_networkx(graph: Graph, multigraph: bool = False):
                 stacklevel=user_stacklevel(),
             )
 
-        nx_graph.add_edges_from(
-            (nx_ids[source], nx_ids[target], edge_attrs_of(edge_id))
-            for edge_id, source, target in edges
-        )
+        # The last edge of a pair replaces the earlier ones whole, so that no attribute of an
+        # earlier edge is left where the last one has none
+        last = {}
+        for pair, (edge_id, source, target) in zip(pairs, edges):
+            last[pair] = (nx_ids[source], nx_ids[target], edge_attrs_of(edge_id))
+        nx_graph.add_edges_from(last.values())
 
     return nx_graph
 
