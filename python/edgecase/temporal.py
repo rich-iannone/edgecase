@@ -18,6 +18,7 @@ as with other time. An end equal to `open_end=` is stored as no end at all.
 from __future__ import annotations
 
 import datetime as dt
+import inspect
 import math
 import numbers
 import os
@@ -58,6 +59,9 @@ _FIXED_UNITS = {
 }
 _MONTH_UNITS = {"mo": 1, "q": 3, "y": 12}
 _LENGTH_PART = re.compile(r"(\d+)(ns|us|µs|ms|mo|s|m|h|d|w|q|y)")
+
+# The most windows `windows()` gives
+_MAX_WINDOWS = 10_000_000
 
 _NO_DURATIONS = (
     "ordinal time has an order but no durations; use integer time if the stages are equally spaced"
@@ -402,12 +406,15 @@ def _shift(value, length: str, dtype):
     return pl.Series([value], dtype=dtype).dt.offset_by(length)[0]
 
 
-def _shifts(first, length: str, start: int, count: int, dtype) -> list:
-    """`first + i * length` for `i` in `start, ..., start + count - 1`, in calendar terms."""
+def _shifts(first, length: str, start: int, count: int, dtype, limit) -> list:
+    """`first + i * length` for `i` in `start, ..., start + count - 1`, in calendar terms, up
+    to `limit` (included)."""
     _, parts = _length_parts(length, "every")
     by = ["".join(f"{n * i}{u}" for n, u in parts) for i in range(start, start + count)]
     frame = pl.DataFrame({"t": pl.Series([first] * count, dtype=dtype), "by": by})
-    return frame.select(pl.col("t").dt.offset_by(pl.col("by")))["t"].to_list()
+    shifted = frame.select(pl.col("t").dt.offset_by(pl.col("by")))
+    # (filtered before they're Python values, which end at the year 9999)
+    return shifted.filter(pl.col("t") <= pl.lit(limit, dtype=dtype))["t"].to_list()
 
 
 # --- Windows ---------------------------------------------------------------------------------
@@ -455,6 +462,11 @@ def _journey_options(times: _Times, start, deadline, strict, min_wait, max_wait)
     """The options of a journey search, checked, as the Rust graph takes them."""
     start = times.bound(start, "start")
     deadline = times.bound(deadline, "deadline")
+    if start is not None and deadline is not None and deadline < start:
+        raise ValueError("deadline= can't be before start=")
+    if deadline is None and times.kind == "ordinal":
+        # Time ends at the last stage, and so does a span that's open
+        deadline = len(times.order) - 1
     if strict is None:
         # Events need strictly increasing times, unlike spans and stages
         strict = times.kind != "ordinal" and times.config.end is None
@@ -581,8 +593,10 @@ def set_time(
             whose = {
                 "source": "its source has" if one else "their sources have",
                 "target": "its target has" if one else "their targets have",
-                "later": "neither of its ends has" if one else "neither of their ends has",
+                "later": "one of its ends has" if one else "an end of each has",
             }[edge_time_from]
+            if edge_time_from == "later" and node_start_default == "beginning":
+                whose = "neither of its ends has" if one else "neither of their ends has"
             why = f"{'is' if one else 'are'} untimed, since {whose} no {node_time!r},"
         warnings.warn(
             f"{n} edge{'' if one else 's'} {why} and {'is' if one else 'are'} left out of every "
@@ -752,7 +766,7 @@ def from_events(
     graph_name: Optional[str] = None,
 ) -> "Graph":
     """Build a graph with time from a table, or files, of events (`Graph.from_events()`)."""
-    from edgecase.graph import _edge_columns
+    from edgecase.graph import _check_precision, _edge_columns
     from edgecase.steps import KIND_BUILD_NODES
 
     frame = _events(data)
@@ -783,6 +797,7 @@ def from_events(
             frame = frame.filter(condition)
     if isinstance(frame, pl.LazyFrame):
         frame = frame.collect()
+    _check_precision(frame)
     weighted = weight is not None or "weight" in schema
 
     def build(rows: pl.DataFrame) -> tuple:
@@ -1170,9 +1185,10 @@ class TimeAccessor:
         nodes
             Which nodes the view keeps: `"existing"` (the nodes whose lifetimes overlap the
             window, the default with `node_time=`), `"active"` (the endpoints of the view's
-            edges, the default otherwise) or `"all"`. Without declared lifetimes, a node's
-            lifetime starts at its first edge. A view always includes the endpoints of its
-            edges.
+            edges, the default otherwise) or `"all"`. Without a declared start, a node's
+            lifetime starts at its first edge, so a node with neither never exists (unless
+            `set_time()` has `node_start_default="beginning"`). A view always includes the
+            endpoints of its edges.
 
         Returns
         -------
@@ -1346,6 +1362,12 @@ class TimeAccessor:
         TimeWindows
             The sequence of windows.
 
+        Raises
+        ------
+        ValueError
+            If there would be more than 10 million windows (a year of `every="1s"`, say), or the
+            last would end after the year 9999.
+
         Examples
         --------
         ```{python}
@@ -1396,8 +1418,8 @@ class TimeAccessor:
         most `max_wait`. A journey leaves and reaches nodes only while they exist, by their
         declared lifetimes (`node_time=` in `set_time()`), unless `respect_nodes=False`. On an
         undirected graph, an edge can be crossed either way. Over stages, a transit span arrives
-        at its last stage, and waits are counted in stages, so `max_wait=0` keeps the journey
-        within one stage.
+        at its last stage, waits are counted in stages, so `max_wait=0` keeps the journey
+        within one stage, and time ends at the last stage, so an open span lasts until then.
 
         Parameters
         ----------
@@ -1435,6 +1457,8 @@ class TimeAccessor:
         ------
         NodeNotFoundError
             If the source isn't in the graph.
+        ValueError
+            If `deadline=` is before `start=`.
         NotImplementedError
             With `max_wait=` over presence spans, which journeys don't support yet.
 
@@ -1529,14 +1553,20 @@ class TimeAccessor:
             first: `id`, `label`, `departure` (the latest possible; for the target, `deadline`),
             `hops` and `via` (the ID of the journey's first edge; null for the target). A
             departure is null when there's no latest one (a presence span that's still open,
-            with no deadline). Nodes that can't reach the target have no row. Without
-            `max_wait=`, the `via` edges form a tree: following them on from a node gives a
-            journey that leaves as late as possible, and `hops` is its length.
+            with no deadline, though over stages it's the last stage). A presence span `[s, e)`
+            can be left at most at the last time before `e`: `e - 1` for integers and dates, a
+            microsecond before for datetimes and durations, and the float just below `e` (say,
+            `2.4999999999999996` for `2.5`); with `end_inclusive=`, at `e`. Nodes that can't
+            reach the target have no row. Without `max_wait=`, the `via` edges form a tree:
+            following them on from a node gives a journey that leaves as late as possible, and
+            `hops` is its length.
 
         Raises
         ------
         NodeNotFoundError
             If the target isn't in the graph.
+        ValueError
+            If `deadline=` is before `start=`.
         NotImplementedError
             With `max_wait=` over presence spans, which journeys don't support yet.
 
@@ -1570,7 +1600,8 @@ class TimeAccessor:
         dst = self._g._resolve_node_id(target, arg="target")
         options = _journey_options(times, start, deadline, strict, min_wait, max_wait)
         found = self._g._graph._time_journeys(dst, False, respect_nodes=respect_nodes, **options)
-        return _journey_frame(self._g, times, dst, options["deadline"], "departure", found)
+        shown = None if deadline is None else options["deadline"]
+        return _journey_frame(self._g, times, dst, shown, "departure", found)
 
     def path(
         self,
@@ -1618,14 +1649,17 @@ class TimeAccessor:
         pl.DataFrame
             A row for each edge of the journey, in order: `edge` (its ID), `source` and `target`
             (the IDs of the nodes it's crossed from and to), `departure` and `arrival`. With no
-            journey (or with the source as the target), the frame has no rows.
+            journey (or with the source as the target), the frame has no rows. With
+            `objective="latest"`, the times are null where there's no latest one (presence spans
+            still open, with no deadline), and a journey that leaves at the end of a presence
+            span leaves at the last time before it, as `latest_departure()` describes.
 
         Raises
         ------
         NodeNotFoundError
             If the source or the target isn't in the graph.
         ValueError
-            If `objective="fastest"` over stages.
+            If `deadline=` is before `start=`, or `objective="fastest"` over stages.
         NotImplementedError
             With `max_wait=`, or `objective="fastest"`, over presence spans, which journeys don't
             support yet.
@@ -1710,6 +1744,19 @@ def _window_bounds(times: _Times, every, period, start, end, offset, cumulative)
 
     if lo is None and not starts:
         return []
+
+    def check_count(first, step) -> None:
+        # Each window takes about 170 bytes before any metric, so 10 million take 1.7 GB
+        if hi is None and max_start is None:
+            return
+        limit = hi if hi is not None else max(t for t in (max_start, max_end) if t is not None)
+        if limit > first and (limit - first) / step > _MAX_WINDOWS:
+            raise ValueError(
+                f"windows() would give about {int((limit - first) / step):,} windows, more than "
+                f"{_MAX_WINDOWS:,}; give a longer every= (or a shorter range, with start= and "
+                "end=)"
+            )
+
     bounds = []
     if kind in ("date", "datetime"):
         dtype = times.dtype
@@ -1725,18 +1772,28 @@ def _window_bounds(times: _Times, every, period, start, end, offset, cumulative)
                 first = _shift(first, _negate(every_s), dtype)
         else:
             first = lo if offset_s is None else _shift(lo, offset_s, dtype)
+        if hi is None and max_start is None:
+            return []
+        limit = hi if hi is not None else max(t for t in (max_start, max_end) if t is not None)
+        check_count(first, _shift(first, every_s, dtype) - first)
         window_starts, i, chunk = [], 0, 64
         while True:
-            batch = _shifts(first, every_s, i, chunk, dtype)
-            taken = [ws for ws in batch if more(ws)]
+            taken = [ws for ws in _shifts(first, every_s, i, chunk, dtype, limit) if more(ws)]
             window_starts.extend(taken)
-            if len(taken) < len(batch):
+            if len(taken) < chunk:
                 break
             i += chunk
             chunk *= 2
         if not window_starts:
             return []
-        window_ends = pl.Series(window_starts, dtype=dtype).dt.offset_by(period_s).to_list()
+        window_ends = pl.Series(window_starts, dtype=dtype).dt.offset_by(period_s)
+        if window_ends.dt.year().max() > 9999:
+            raise ValueError(
+                "the last window would end after the year 9999, the last a date or datetime can "
+                "be; give an earlier end= (if an end such as 9999-12-31 means that a span is "
+                "still open, give set_time() open_end=)"
+            )
+        window_ends = window_ends.to_list()
     else:
         if kind == "duration":
             every_v = _fixed_length(every, "every") if isinstance(every, str) else every
@@ -1769,6 +1826,7 @@ def _window_bounds(times: _Times, every, period, start, end, offset, cumulative)
                 first -= every_v
         else:
             first = lo if offset_v is None else lo + offset_v
+        check_count(first, every_v)
         window_starts, i = [], 0
         while more(first + i * every_v):
             window_starts.append(first + i * every_v)
@@ -1844,7 +1902,8 @@ class TimeWindows:
         errors
             What to do when a metric fails on a window (a diameter of a disconnected graph, a
             metric of an empty one): `"null"` (the default) gives a null there, and `"raise"`
-            raises the error.
+            raises the error. An error raised in a function's own code (rather than by a method
+            it calls) is likelier a mistake, so with `"null"` it also gives a warning.
         **named
             Metrics as `name=metric`, for a column of that name.
 
@@ -1873,15 +1932,11 @@ class TimeWindows:
         )
         ```
         """
-        from edgecase.graph import Graph
-
         if errors not in ("null", "raise"):
             raise ValueError(f"errors= must be 'null' or 'raise', not {errors!r}")
         columns: list[tuple[str, Callable]] = []
         for metric in metrics:
             if isinstance(metric, str):
-                if metric.startswith("_") or not callable(getattr(Graph, metric, None)):
-                    raise ValueError(f"{metric!r} isn't a Graph method")
                 columns.append((metric, _method(metric)))
             elif callable(metric):
                 name = getattr(metric, "__name__", None)
@@ -1894,8 +1949,6 @@ class TimeWindows:
                 )
         for name, metric in named.items():
             if isinstance(metric, str):
-                if metric.startswith("_") or not callable(getattr(Graph, metric, None)):
-                    raise ValueError(f"{metric!r} isn't a Graph method")
                 metric = _method(metric)
             elif not callable(metric):
                 raise TypeError(
@@ -1909,6 +1962,7 @@ class TimeWindows:
             if name in bound_names or names.count(name) > 1:
                 raise ValueError(f"the column name {name!r} is used twice")
         values = {name: [] for name in names}
+        foreign: dict[str, tuple[Exception, int]] = {}  # errors not raised by edgecase
         starts, ends = [], []
         for ws, we, sub in self:
             starts.append(ws)
@@ -1916,11 +1970,20 @@ class TimeWindows:
             for name, metric in columns:
                 try:
                     value = metric(sub)
-                except Exception:
+                except Exception as err:
                     if errors == "raise":
                         raise
+                    if not _raised_here(err):
+                        first, count = foreign.get(name, (err, 0))
+                        foreign[name] = (first, count + 1)
                     value = None
                 values[name].append(value)
+        for name, (err, count) in foreign.items():
+            warnings.warn(
+                f"the metric {name!r} raised {type(err).__name__}({str(err)!r}) on {count} of "
+                f"{len(starts)} windows, which are null there; errors='raise' raises it",
+                stacklevel=user_stacklevel(),
+            )
         if ordinal:
             dtype = self._times.dtype
             frame = [pl.Series(n, v, dtype=dtype) for n, v in zip(bound_names, (starts, ends))]
@@ -1930,7 +1993,36 @@ class TimeWindows:
         return pl.DataFrame(frame)
 
 
+def _raised_here(err: Exception) -> bool:
+    """Whether an error was raised in edgecase (by a method failing on a window's graph), rather
+    than in the caller's own code."""
+    tb = err.__traceback__
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    return os.path.dirname(os.path.abspath(tb.tb_frame.f_code.co_filename)) == _PACKAGE
+
+
+_PACKAGE = os.path.dirname(os.path.abspath(__file__))
+
+
 def _method(name: str) -> Callable:
+    """A metric given as the name of a `Graph` method, which must take no arguments."""
+    from edgecase.graph import Graph
+
+    method = getattr(Graph, name, None)
+    if name.startswith("_") or not callable(method):
+        raise ValueError(f"{name!r} isn't a Graph method")
+    needed = [
+        p.name
+        for p in list(inspect.signature(method).parameters.values())[1:]
+        if p.default is p.empty and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
+    ]
+    if needed:
+        raise ValueError(
+            f"{name}() needs {', '.join(f'{n}=' for n in needed)}; give it as a function, "
+            f"as {name}=lambda sub: sub.{name}(...)"
+        )
+
     def call(sub):
         return getattr(sub, name)()
 
