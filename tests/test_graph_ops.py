@@ -143,6 +143,29 @@ class TestGraphUnion:
         result.set_node_attrs("x", {1: 99})
         assert g1.get_node_attrs("x") == {1: 1}
 
+    def test_union_pairs_parallel_edges_one_for_one(self):
+        """An edge twice in one graph and three times in the other is three times in both."""
+        g1 = Graph()
+        g1.add_edges([("A", "B"), ("A", "B")], auto_create_nodes=True)
+        g2 = Graph()
+        g2.add_edges([("A", "B"), ("A", "B"), ("A", "B"), ("B", "C")], auto_create_nodes=True)
+        assert g1.union(g2).count_edges() == 4
+        assert g2.union(g1).count_edges() == 4
+        assert g1.compose(g2).count_edges() == 4
+        assert g1.union(g1).count_edges() == 2
+
+    def test_union_matches_keyed_edges_by_key(self):
+        """On keyed graphs, two edges between the same nodes merge only if their keys match."""
+        g1 = Graph()
+        g1.add_edges([("A", "B", {"tx": 1}), ("A", "B", {"tx": 2})], auto_create_nodes=True)
+        g1.set_edge_key("tx")
+        g2 = Graph()
+        g2.add_edges([("A", "B", {"tx": 2}), ("A", "B", {"tx": 3})], auto_create_nodes=True)
+        g2.set_edge_key("tx")
+        result = g1.union(g2)
+        assert sorted(result.get_edge_attrs("tx").values()) == [1, 2, 3]
+        assert result.get_edge_key() == ("tx",)
+
 
 class TestGraphIntersection:
     """Tests for graph intersection operation."""
