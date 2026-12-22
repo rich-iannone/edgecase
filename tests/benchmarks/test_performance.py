@@ -95,8 +95,8 @@ def test_graph_from_df_1k_edges(benchmark):
     """Benchmark Graph constructor with DataFrame containing 1K edges"""
     df = pl.DataFrame(
         {
-            "from": [f"n{i}" for i in range(1000)],
-            "to": [f"n{(i + 1) % 1000}" for i in range(1000)],
+            "source": [f"n{i}" for i in range(1000)],
+            "target": [f"n{(i + 1) % 1000}" for i in range(1000)],
             "weight": [1.0] * 1000,
         }
     )
@@ -111,8 +111,8 @@ def test_graph_from_df_10k_edges(benchmark):
 
     df = pl.DataFrame(
         {
-            "from": [f"n{random.randint(0, 1000)}" for _ in range(10000)],
-            "to": [f"n{random.randint(0, 1000)}" for _ in range(10000)],
+            "source": [f"n{random.randint(0, 1000)}" for _ in range(10000)],
+            "target": [f"n{random.randint(0, 1000)}" for _ in range(10000)],
             "weight": [random.random() for _ in range(10000)],
         }
     )
