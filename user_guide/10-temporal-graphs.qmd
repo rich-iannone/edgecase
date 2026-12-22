@@ -78,7 +78,7 @@ each edge's time. This builds the same edges from the edge table:
 
 ```{python}
 same = ec.Graph(
-    edges_df=messages.rename({"sender": "from", "recipient": "to"}), directed=True
+    edges_df=messages.rename({"sender": "source", "recipient": "target"}), directed=True
 ).set_time("sent")
 same.get_edge_df(labels=True).equals(chat.get_edge_df(labels=True))
 ```
@@ -368,8 +368,8 @@ papers = pl.DataFrame(
 )
 citations = pl.DataFrame(
     {
-        "from": ["P2", "P3", "P3", "P4", "P4", "P5", "P5", "P6", "P2"],
-        "to": ["P1", "P1", "P2", "P2", "P3", "P4", "P1", "P5", "P6"],
+        "source": ["P2", "P3", "P3", "P4", "P4", "P5", "P5", "P6", "P2"],
+        "target": ["P1", "P1", "P2", "P2", "P3", "P4", "P1", "P5", "P6"],
     }
 )
 library = ec.Graph(nodes_df=papers, edges_df=citations, directed=True)
