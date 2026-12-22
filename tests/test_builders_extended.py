@@ -268,7 +268,7 @@ class TestCreateGraphDataFrames:
     def test_create_with_empty_dataframes(self):
         """Test with empty DataFrames."""
         nodes = pl.DataFrame({"id": []})
-        edges = pl.DataFrame({"from": [], "to": []})
+        edges = pl.DataFrame({"source": [], "target": []})
 
         g = ec.Graph(nodes_df=nodes, edges_df=edges)
         assert g.count_nodes() == 0
@@ -278,7 +278,7 @@ class TestCreateGraphDataFrames:
         """Test with integer node IDs."""
         nodes = pl.DataFrame({"id": [1, 2, 3], "type": ["a", "b", "c"]})
 
-        edges = pl.DataFrame({"from": [1, 2], "to": [2, 3]})
+        edges = pl.DataFrame({"source": [1, 2], "target": [2, 3]})
 
         g = ec.Graph(nodes_df=nodes, edges_df=edges)
         assert g.count_nodes() == 3
@@ -309,7 +309,7 @@ class TestCreateGraphDataFrames:
             {"id": ["A", "B", "C"], "type": ["user", None, "admin"], "label": [None, "B", "C"]}
         )
 
-        edges = pl.DataFrame({"from": ["A", "B"], "to": ["B", "C"], "weight": [1.0, None]})
+        edges = pl.DataFrame({"source": ["A", "B"], "target": ["B", "C"], "weight": [1.0, None]})
 
         g = ec.Graph(nodes_df=nodes, edges_df=edges)
         assert g.count_nodes() == 3
@@ -318,7 +318,7 @@ class TestCreateGraphDataFrames:
     def test_create_edges_create_nodes_automatically(self):
         """Test that edges create nodes if nodes_df not provided."""
         edges = pl.DataFrame(
-            {"from": ["X", "Y", "Z"], "to": ["Y", "Z", "X"], "weight": [1.0, 2.0, 3.0]}
+            {"source": ["X", "Y", "Z"], "target": ["Y", "Z", "X"], "weight": [1.0, 2.0, 3.0]}
         )
 
         g = ec.Graph(edges_df=edges, directed=True)
@@ -333,8 +333,8 @@ class TestCreateGraphDataFrames:
         """Test behavior with duplicate edges."""
         edges = pl.DataFrame(
             {
-                "from": ["A", "A", "B"],
-                "to": ["B", "B", "C"],
+                "source": ["A", "A", "B"],
+                "target": ["B", "B", "C"],
             }
         )
 
@@ -347,7 +347,7 @@ class TestCreateGraphDataFrames:
 
     def test_create_directed_vs_undirected(self):
         """Test that directed flag affects graph structure."""
-        edges = pl.DataFrame({"from": ["A", "B"], "to": ["B", "C"]})
+        edges = pl.DataFrame({"source": ["A", "B"], "target": ["B", "C"]})
 
         g_directed = ec.Graph(edges_df=edges, directed=True)
         g_undirected = ec.Graph(edges_df=edges, directed=False)

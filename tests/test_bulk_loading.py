@@ -116,15 +116,15 @@ class TestAddEdgesFrom:
 
 class TestGraphFromFrames:
     def test_nodes_are_made_in_sorted_order(self):
-        g = ec.Graph(edges_df=pl.DataFrame({"from": [10, 2, 33], "to": [2, 33, 2]}))
+        g = ec.Graph(edges_df=pl.DataFrame({"source": [10, 2, 33], "target": [2, 33, 2]}))
         assert [g.get_label_from_id(i) for i in (1, 2, 3)] == ["2", "10", "33"]
         assert g.get_edges_str_repr(use_labels=True) == ["10--2", "2--33", "33--2"]
 
     def test_attributes(self):
         edges = pl.DataFrame(
             {
-                "from": ["a", "b"],
-                "to": ["b", "c"],
+                "source": ["a", "b"],
+                "target": ["b", "c"],
                 "rel": ["r", None],
                 "weight": [2, None],
                 "id": [100, 200],
@@ -152,7 +152,7 @@ class TestGraphFromFrames:
                 "v": pl.Series([[1.0, 2.0], [3.0, 4.0]], dtype=pl.Array(pl.Float32, 2)),
             }
         )
-        g = ec.Graph(nodes_df=nodes, edges_df=pl.DataFrame({"from": [2], "to": [1]}))
+        g = ec.Graph(nodes_df=nodes, edges_df=pl.DataFrame({"source": [2], "target": [1]}))
         a, b = g.get_node(g.get_id_from_label("A")), g.get_node(g.get_id_from_label("B"))
         assert list(a.attributes) == ["age", "v", "type"]
         assert a.attributes["type"] == "p" and a.attributes["v"] == ec.Vector([1.0, 2.0])
@@ -163,9 +163,9 @@ class TestGraphFromFrames:
     def test_unknown_and_missing_ends(self):
         nodes = pl.DataFrame({"id": [1, 2]})
         with pytest.raises(NodeNotFoundError, match="label '3' not found"):
-            ec.Graph(nodes_df=nodes, edges_df=pl.DataFrame({"from": [1], "to": [3]}))
-        with pytest.raises(ValueError, match="missing values in its 'to' column"):
-            ec.Graph(edges_df=pl.DataFrame({"from": [1, 2], "to": [2, None]}))
+            ec.Graph(nodes_df=nodes, edges_df=pl.DataFrame({"source": [1], "target": [3]}))
+        with pytest.raises(ValueError, match="missing values in its 'target' column"):
+            ec.Graph(edges_df=pl.DataFrame({"source": [1, 2], "target": [2, None]}))
         with pytest.raises(ValueError, match="label '1' already exists"):
             ec.Graph(nodes_df=pl.DataFrame({"id": [1, 1]}))
 
@@ -173,8 +173,8 @@ class TestGraphFromFrames:
         monkeypatch.setattr(graph_module, "_BULK_ROWS", 3)
         edges = pl.DataFrame(
             {
-                "from": list(range(10)),
-                "to": list(range(1, 11)),
+                "source": list(range(10)),
+                "target": list(range(1, 11)),
                 "k": list(range(10)),
             }
         )
@@ -184,13 +184,13 @@ class TestGraphFromFrames:
         assert list(g.steps[-1].delta.edges_added) == [(str(i), str(i + 1)) for i in range(10)]
 
     def test_step(self):
-        g = ec.Graph(edges_df=pl.DataFrame({"from": ["b", "a"], "to": ["a", "c"]}))
+        g = ec.Graph(edges_df=pl.DataFrame({"source": ["b", "a"], "target": ["a", "c"]}))
         (step,) = g.steps
         assert step.code == "Graph(edges_df=<2 rows>)"
         assert step.delta.nodes_added == ["a", "b", "c"]
         assert isinstance(step.delta.edges_added, LabelPairs)
         assert step.delta.edges_added == [("b", "a"), ("a", "c")]
-        empty = ec.Graph(edges_df=pl.DataFrame({"from": [], "to": []}))
+        empty = ec.Graph(edges_df=pl.DataFrame({"source": [], "target": []}))
         assert empty.steps[-1].delta.edges_added == []
 
 
@@ -298,7 +298,7 @@ class TestLabelPairs:
         assert copy.deepcopy(self.pairs) == self.as_list
 
     def test_step_log_uses(self):
-        edges = pl.DataFrame({"from": ["a", "b"], "to": ["b", "c"]})
+        edges = pl.DataFrame({"source": ["a", "b"], "target": ["b", "c"]})
         g = ec.Graph(directed=True, edges_df=edges)
         (row,) = g.steps.to_dicts()
         assert row["edges_added"] == [("a", "b"), ("b", "c")]

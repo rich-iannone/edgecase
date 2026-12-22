@@ -18,7 +18,7 @@ N = 20_000
 def chain(n, directed, closed=False):
     """Nodes "0" to str(n - 1) joined in a path, or in a cycle if `closed`."""
     ends = [*range(1, n), *([0] if closed else [])]
-    edges = pl.DataFrame({"from": range(len(ends)), "to": ends})
+    edges = pl.DataFrame({"source": range(len(ends)), "target": ends})
     return ec.Graph(directed=directed, edges_df=edges)
 
 

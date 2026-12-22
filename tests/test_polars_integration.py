@@ -8,8 +8,7 @@ from edgecase import Graph
 
 def test_basic_conversion(sample_dataframe):
     """Test basic DataFrame to graph conversion"""
-    df = sample_dataframe.rename({"source": "from", "target": "to"})
-    G = Graph(edges_df=df)
+    G = Graph(edges_df=sample_dataframe)
 
     assert G.count_nodes() == 4  # A, B, C, D
     assert G.count_edges() == 4
@@ -17,8 +16,7 @@ def test_basic_conversion(sample_dataframe):
 
 def test_with_weights(sample_dataframe):
     """Test conversion with weight column"""
-    df = sample_dataframe.rename({"source": "from", "target": "to"})
-    G = Graph(edges_df=df, weighted=True)
+    G = Graph(edges_df=sample_dataframe, weighted=True)
 
     assert G.is_weighted()
     assert G.count_edges() == 4
@@ -28,8 +26,8 @@ def test_custom_column_names():
     """Test with custom column names"""
     df = pl.DataFrame(
         {
-            "from": ["A", "B"],
-            "to": ["B", "C"],
+            "source": ["A", "B"],
+            "target": ["B", "C"],
         }
     )
 
@@ -43,8 +41,8 @@ def test_empty_dataframe():
     """Test with empty DataFrame"""
     df = pl.DataFrame(
         {
-            "from": [],
-            "to": [],
+            "source": [],
+            "target": [],
         }
     )
 
@@ -58,8 +56,8 @@ def test_self_loops():
     """Test handling self-loops"""
     df = pl.DataFrame(
         {
-            "from": ["A", "A", "B"],
-            "to": ["A", "B", "B"],
+            "source": ["A", "A", "B"],
+            "target": ["A", "B", "B"],
         }
     )
 

@@ -742,7 +742,7 @@ CHAIN = "MATCH (a)-[r1]->(b)-[r2]->(c) WHERE r1.t < r2.t RETURN a.name AS a, c.n
 
 def calls(times, **columns):
     """Calls a -> b, b -> c and a -> c at `times`, the graph's time."""
-    df = pl.DataFrame({"from": ["a", "b", "a"], "to": ["b", "c", "c"], "t": times, **columns})
+    df = pl.DataFrame({"source": ["a", "b", "a"], "target": ["b", "c", "c"], "t": times, **columns})
     return ec.Graph(edges_df=df, directed=True)
 
 

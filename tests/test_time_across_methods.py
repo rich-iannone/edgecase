@@ -16,8 +16,8 @@ def base(directed=True):
     """Six edges among a, b, c and d at times 1 to 6, with the edge key `tx`."""
     df = pl.DataFrame(
         {
-            "from": ["a", "b", "c", "a", "d", "b"],
-            "to": ["b", "c", "a", "c", "a", "d"],
+            "source": ["a", "b", "c", "a", "d", "b"],
+            "target": ["b", "c", "a", "c", "a", "d"],
             "t": [1, 2, 3, 4, 5, 6],
             "tx": [1, 2, 3, 4, 5, 6],
         }
@@ -229,7 +229,11 @@ def test_merging_nodes_moves_keyed_edges():
 def timed(edges, directed=True):
     """A graph with an edge at each (source, target, t)."""
     df = pl.DataFrame(
-        {"from": [e[0] for e in edges], "to": [e[1] for e in edges], "t": [e[2] for e in edges]}
+        {
+            "source": [e[0] for e in edges],
+            "target": [e[1] for e in edges],
+            "t": [e[2] for e in edges],
+        }
     )
     return ec.Graph(edges_df=df, directed=directed).set_time("t")
 
@@ -243,7 +247,7 @@ def test_to_undirected_merges_only_edges_at_one_time():
 
 
 def test_to_undirected_compares_the_whole_interval():
-    df = pl.DataFrame({"from": ["A", "B"], "to": ["B", "A"], "s": [1, 1], "e": [2, 3]})
+    df = pl.DataFrame({"source": ["A", "B"], "target": ["B", "A"], "s": [1, 1], "e": [2, 3]})
     g = ec.Graph(edges_df=df).set_time("s", end="e")
     assert g.to_undirected().count_edges() == 2
 

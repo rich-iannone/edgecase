@@ -159,8 +159,7 @@ class TestBipartiteProjection:
 
         edge_weights = {}
         for row in edf.iter_rows(named=True):
-            src = row.get("from") or row.get("source")
-            tgt = row.get("to") or row.get("target")
+            src, tgt = row["source"], row["target"]
             w = row.get("weight", 1.0)
             edge_weights[(src, tgt)] = w
             edge_weights[(tgt, src)] = w

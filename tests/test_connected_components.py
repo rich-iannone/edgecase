@@ -261,7 +261,7 @@ class TestStronglyConnectedComponents:
     def test_long_cycle(self):
         """A search hundreds of thousands of nodes deep doesn't overflow the stack."""
         n = 300_000
-        edges = pl.DataFrame({"from": range(n), "to": [*range(1, n), 0]})
+        edges = pl.DataFrame({"source": range(n), "target": [*range(1, n), 0]})
         g = ec.Graph(directed=True, edges_df=edges)
         assert [len(c) for c in g.strongly_connected_components()] == [n]
         assert g.count_strongly_connected_components() == 1

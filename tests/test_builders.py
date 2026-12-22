@@ -167,7 +167,9 @@ class TestCreateGraph:
 
         nodes = pl.DataFrame({"id": ["A", "B", "C"], "type": ["user", "user", "user"]})
 
-        edges = pl.DataFrame({"from": ["A", "B"], "to": ["B", "C"], "rel": ["follows", "follows"]})
+        edges = pl.DataFrame(
+            {"source": ["A", "B"], "target": ["B", "C"], "rel": ["follows", "follows"]}
+        )
 
         g = ec.Graph(nodes_df=nodes, edges_df=edges, directed=True)
         assert g.count_nodes() == 3
@@ -177,7 +179,7 @@ class TestCreateGraph:
         """Test that edges automatically create missing nodes."""
         import polars as pl
 
-        edges = pl.DataFrame({"from": ["A", "B"], "to": ["B", "C"]})
+        edges = pl.DataFrame({"source": ["A", "B"], "target": ["B", "C"]})
 
         g = ec.Graph(edges_df=edges)
         assert g.count_nodes() == 3  # A, B, C created automatically
@@ -201,14 +203,11 @@ class TestCreateGraph:
         """Test error when edges DataFrame missing required columns."""
         import polars as pl
 
-        edges = pl.DataFrame(
-            {
-                "source": ["A"],  # Wrong column names
-                "target": ["B"],
-            }
-        )
-
-        with pytest.raises(ValueError, match="must contain 'from' and 'to' columns"):
+        edges = pl.DataFrame({"src": ["A"], "dst": ["B"]})  # Wrong column names
+        with pytest.raises(ValueError, match="must contain 'source' and 'target' columns$"):
+            ec.Graph(edges_df=edges)
+        edges = pl.DataFrame({"from": ["A"], "to": ["B"]})
+        with pytest.raises(ValueError, match=r"columns \(rename its 'from' and 'to'\)"):
             ec.Graph(edges_df=edges)
 
 

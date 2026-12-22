@@ -247,8 +247,8 @@ class TestSuppressionRestored:
         import polars as pl
 
         with pytest.raises(Exception):
-            ec.Graph(edges_df=pl.DataFrame({"from": ["a"], "nope": ["b"]}))
-        g = ec.Graph(edges_df=pl.DataFrame({"from": ["a"], "to": ["b"]}))
+            ec.Graph(edges_df=pl.DataFrame({"source": ["a"], "nope": ["b"]}))
+        g = ec.Graph(edges_df=pl.DataFrame({"source": ["a"], "target": ["b"]}))
         assert len(g._steps) == 1
         assert_recording_works(g)
 

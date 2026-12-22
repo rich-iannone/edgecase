@@ -39,14 +39,14 @@ def sparse(n, directed=False, seed=0, acyclic=False):
     pairs = [(s, t) for s, t in zip(src, dst) if s != t]
     if acyclic:
         pairs = [(min(s, t), max(s, t)) for s, t in pairs]
-    edges = pl.DataFrame({"from": [s for s, _ in pairs], "to": [t for _, t in pairs]})
+    edges = pl.DataFrame({"source": [s for s, _ in pairs], "target": [t for _, t in pairs]})
     return ec.Graph(directed=directed, edges_df=edges)
 
 
 def chain(n, directed=False, closed=False):
     """Nodes "0" to str(n - 1) joined in a path, or in a cycle if `closed`."""
     ends = [*range(1, n), *([0] if closed else [])]
-    edges = pl.DataFrame({"from": range(len(ends)), "to": ends})
+    edges = pl.DataFrame({"source": range(len(ends)), "target": ends})
     return ec.Graph(directed=directed, edges_df=edges)
 
 
@@ -105,7 +105,7 @@ def torus(n):
     cells = range(side * side)
     right = [r * side + (c + 1) % side for r in range(side) for c in range(side)]
     down = [(r + 1) % side * side + c for r in range(side) for c in range(side)]
-    return ec.Graph(edges_df=pl.DataFrame({"from": [*cells, *cells], "to": [*right, *down]}))
+    return ec.Graph(edges_df=pl.DataFrame({"source": [*cells, *cells], "target": [*right, *down]}))
 
 
 def doubled_torus(n):
@@ -119,7 +119,7 @@ def circulant(n):
     """Nodes 0 to n - 1 in a ring, each with arcs to the next three: 3-edge-connected, with
     every way back from a node to the ones before it a third of the way round."""
     pairs = [(i, (i + step) % n) for i in range(n) for step in (1, 2, 3)]
-    edges = pl.DataFrame({"from": [s for s, _ in pairs], "to": [t for _, t in pairs]})
+    edges = pl.DataFrame({"source": [s for s, _ in pairs], "target": [t for _, t in pairs]})
     return ec.Graph(directed=True, edges_df=edges)
 
 
@@ -130,7 +130,7 @@ def k5_chain(n):
     k5 = list(itertools.combinations(range(5), 2))
     pairs = [(5 * b + i, 5 * b + j) for b in range(blocks) for i, j in k5]
     pairs += [(5 * b + i, 5 * b + 5 + i) for b in range(blocks - 1) for i in (0, 1)]
-    edges = pl.DataFrame({"from": [s for s, _ in pairs], "to": [t for _, t in pairs]})
+    edges = pl.DataFrame({"source": [s for s, _ in pairs], "target": [t for _, t in pairs]})
     return ec.Graph(edges_df=edges)
 
 
@@ -310,7 +310,7 @@ def random_multigraph(seed, directed, n_max=12):
     rng = random.Random(seed)
     n = rng.randrange(2, n_max)
     pairs = [(rng.randrange(n), rng.randrange(n)) for _ in range(rng.randrange(1, 3 * n))]
-    edges = pl.DataFrame({"from": [s for s, _ in pairs], "to": [t for _, t in pairs]})
+    edges = pl.DataFrame({"source": [s for s, _ in pairs], "target": [t for _, t in pairs]})
     return ec.Graph(directed=directed, edges_df=edges)
 
 
@@ -339,7 +339,7 @@ def test_directed_bridges_are_edges_on_no_cycle(seed):
 
 
 def from_pairs(pairs, directed=False):
-    edges = pl.DataFrame({"from": [s for s, _ in pairs], "to": [t for _, t in pairs]})
+    edges = pl.DataFrame({"source": [s for s, _ in pairs], "target": [t for _, t in pairs]})
     return ec.Graph(directed=directed, edges_df=edges)
 
 
@@ -374,7 +374,7 @@ def test_reachable_nodes_is_the_weak_component(seed):
 def simple_graph(seed, n=14, m=30):
     rng = random.Random(seed)
     pairs = {tuple(sorted(rng.sample(range(n), 2))) for _ in range(m)}
-    edges = pl.DataFrame({"from": [s for s, _ in pairs], "to": [t for _, t in pairs]})
+    edges = pl.DataFrame({"source": [s for s, _ in pairs], "target": [t for _, t in pairs]})
     g = ec.Graph(edges_df=edges)
     h = nx.Graph()
     h.add_edges_from((str(s), str(t)) for s, t in pairs)
@@ -679,7 +679,7 @@ def test_arborescences_over_many_contractions_match_networkx():
         directed=True,
         weighted=True,
         edges_df=pl.DataFrame(
-            {"from": [s for s, _ in pairs], "to": [t for _, t in pairs], "weight": weights}
+            {"source": [s for s, _ in pairs], "target": [t for _, t in pairs], "weight": weights}
         ),
     )
     for ours, theirs in (
@@ -761,7 +761,7 @@ def test_local_bridge_spans_match_networkx(seed):
     pairs = [(rng.randrange(n), rng.randrange(n)) for _ in range(rng.randrange(n, 3 * n))]
     weights = [rng.random() * 5 for _ in pairs]
     edges = pl.DataFrame(
-        {"from": [s for s, _ in pairs], "to": [t for _, t in pairs], "weight": weights}
+        {"source": [s for s, _ in pairs], "target": [t for _, t in pairs], "weight": weights}
     )
     g = ec.Graph(weighted=True, edges_df=edges)
     h = nx.MultiGraph()
@@ -951,7 +951,7 @@ def test_matchings_have_the_networkx_weight(seed):
     g = ec.Graph(
         weighted=True,
         edges_df=pl.DataFrame(
-            {"from": [a for a, _ in pairs], "to": [b for _, b in pairs], "weight": weights}
+            {"source": [a for a, _ in pairs], "target": [b for _, b in pairs], "weight": weights}
         ),
     )
     rows = g.get_edge_df().select("id", "source", "target", "weight").rows()

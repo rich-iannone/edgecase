@@ -187,8 +187,8 @@ def build(case):
     if born is not None:
         nodes.update(born=born, died=died)
     columns = {
-        "from": [f"n{a}" for a, _ in edges],
-        "to": [f"n{b}" for _, b in edges],
+        "source": [f"n{a}" for a, _ in edges],
+        "target": [f"n{b}" for _, b in edges],
         "t": starts,
     }
     options = {}
@@ -354,7 +354,8 @@ def test_path_objectives_match_the_oracle(case):
 
 
 def graph(frm, to, directed=True, **columns):
-    return ec.Graph(edges_df=pl.DataFrame({"from": frm, "to": to, **columns}), directed=directed)
+    edges = pl.DataFrame({"source": frm, "target": to, **columns})
+    return ec.Graph(edges_df=edges, directed=directed)
 
 
 def trains():
@@ -553,7 +554,7 @@ class TestWaits:
 class TestLifetimes:
     def people(self, **options):
         nodes = pl.DataFrame({"id": ["A", "B", "C"], "born": [0, 5, 0], "died": [None, None, 8]})
-        edges = pl.DataFrame({"from": ["A", "B", "B"], "to": ["B", "C", "C"], "t": [3, 6, 9]})
+        edges = pl.DataFrame({"source": ["A", "B", "B"], "target": ["B", "C", "C"], "t": [3, 6, 9]})
         g = ec.Graph(nodes_df=nodes, edges_df=edges, directed=True)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")

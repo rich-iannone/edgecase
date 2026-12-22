@@ -130,8 +130,8 @@ class TestMultiEdgeGraphs:
         edges = pl.DataFrame(
             {
                 "id": [10, 20, 30],  # id column is ignored, edge IDs auto-assigned
-                "from": ["A", "B", "A"],
-                "to": ["B", "C", "B"],
+                "source": ["A", "B", "A"],
+                "target": ["B", "C", "B"],
                 "rel": ["follows", "follows", "likes"],
             }
         )
@@ -148,8 +148,8 @@ class TestMultiEdgeGraphs:
 
         edges = pl.DataFrame(
             {
-                "from": ["A", "B", "A"],
-                "to": ["B", "C", "B"],
+                "source": ["A", "B", "A"],
+                "target": ["B", "C", "B"],
             }
         )
 
