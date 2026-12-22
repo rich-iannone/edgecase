@@ -1,0 +1,531 @@
+---
+title: Temporal graphs
+guide-section: "Working with graphs"
+---
+
+```{python}
+#| echo: false
+#| output: false
+import great_docs as gd
+
+gd.enable_tbl_preview(n_head=8, n_tail=3)
+```
+
+Most networks come with times. A message is sent at a moment, a person holds a job from one date
+to another, a flight leaves at one time and lands at another, and a paper is published in a given
+year. Collapsing these into a single static graph throws away the order of events, and with it
+the answer to questions such as who could have heard a rumor from whom. If B told C something
+before A told B, then nothing A said can have reached C through B, though the static graph has a
+path from A to C.
+
+EdgeCase keeps the times on the graph. [`set_time()`](../reference/Graph.set_time.qmd) says which
+attributes hold them, which makes the graph a *temporal graph*, and the methods of
+[`Graph.time`](../reference/temporal.TimeAccessor.qmd) then read them: views of the graph over a
+window of time, metrics over a sequence of windows, and *journeys*, paths whose edges are crossed in
+time order. Everything else about the graph stays as it was, so every other method still works on
+it, and on each view. This page builds temporal graphs from four small examples, each constructed
+for this page: a log of messages, a record of jobs, a train timetable, and a set of citations.
+
+## A message log
+
+Data with times often comes as a log, with a row for each event: who sent a message, to whom, and
+when. Here are sixteen messages among nine colleagues over two weeks in March:
+
+```{python}
+import datetime as dt
+
+import edgecase as ec
+import polars as pl
+
+
+def at(day, hour, minute):
+    return dt.datetime(2024, 3, day, hour, minute)
+
+
+messages = pl.DataFrame(
+    [
+        ("Cal", "Ivy", at(4, 8, 50)), ("Ada", "Ben", at(4, 9, 15)), ("Cal", "Dee", at(4, 10, 5)),
+        ("Ben", "Cal", at(4, 11, 40)), ("Ben", "Ada", at(5, 8, 30)), ("Fin", "Gus", at(6, 13, 10)),
+        ("Cal", "Dee", at(6, 16, 30)), ("Dee", "Eve", at(7, 8, 10)), ("Eve", "Fin", at(7, 9, 0)),
+        ("Gus", "Hal", at(8, 15, 45)), ("Hal", "Ada", at(11, 10, 0)),
+        ("Fin", "Gus", at(12, 11, 20)), ("Eve", "Ada", at(12, 17, 5)),
+        ("Gus", "Hal", at(13, 9, 30)), ("Dee", "Cal", at(14, 12, 0)),
+        ("Ada", "Hal", at(15, 16, 0)),
+    ],
+    schema=["sender", "recipient", "sent"],
+    orient="row",
+)
+```
+
+[`Graph.from_events()`](../reference/Graph.from_events.qmd) turns a log into a graph in one call.
+Each row becomes an edge from its `source=` to its `target=`, the other columns become the edges'
+attributes, and the `time=` column becomes the graph's time. Since an event usually goes from one
+party to another, the graph is directed unless `directed=False`:
+
+```{python}
+chat = ec.Graph.from_events(messages, source="sender", target="recipient", time="sent")
+chat.time
+```
+
+The summary says what the times are: events (a message has a moment but no duration), naive
+datetimes, from the morning of 4 March to the afternoon of 15 March. Times can also be dates,
+time-zone-aware datetimes, durations, or plain numbers, such as years or seconds since the start
+of an experiment, but all the times of one graph are of one kind.
+
+A graph built another way gets its time from `set_time()`, which names the attribute that holds
+each edge's time. This builds the same edges from the edge table:
+
+```{python}
+same = ec.Graph(
+    edges_df=messages.rename({"sender": "from", "recipient": "to"}), directed=True
+).set_time("sent")
+same.get_edge_df(labels=True).equals(chat.get_edge_df(labels=True))
+```
+
+## Journeys
+
+A *journey* is a sequence of edges, each starting where the one before it ended, crossed in time
+order. It's what a path is in a temporal graph: the route by which something could travel, a piece
+of news, an infection or a parcel, given when the links between nodes existed.
+[`earliest_arrival()`](../reference/temporal.TimeAccessor.qmd#earliest_arrival) finds how early each
+node can be reached from a source by a journey:
+
+```{python}
+chat.time.earliest_arrival("Ada")
+```
+
+News from Ada could reach seven of the other eight. It reaches Ben at once, and Cal when Ben
+writes to Cal later the same morning. Cal's message to Dee at 10:05 on the 4th was too early to
+carry it, so it waits for Cal's next one, on the afternoon of the 6th, and travels on through Eve
+and Fin. Fin wrote to Gus on the 6th, before Fin had it, so it reaches Gus only on the 12th, and
+Hal on the 13th. `hops` counts the journey's edges, and `via` names its last edge, so following
+the `via` edges back from a node retraces the journey. The source's arrival is null, since no
+`start=` was given: Ada had the news from the beginning.
+
+Ivy has no row: Cal's only message to Ivy was sent at 8:50 on the 4th, before Cal heard anything
+from Ben. Seen as a static graph, ignoring the times, Ivy is three steps from Ada:
+
+```{python}
+chat.shortest_path_length("Ada", "Ivy")
+```
+
+[`path()`](../reference/temporal.TimeAccessor.qmd#path) gives one journey between two nodes, edge by
+edge, with each edge's departure and arrival:
+
+```{python}
+journey = chat.time.path("Ada", "Hal")
+journey
+```
+
+Its edges can be drawn with `highlight_edges=`, which takes edge IDs. Here each edge is labeled
+with the day and time of its message, from a second graph built with a column of labels:
+
+```{python}
+drawing = ec.Graph.from_events(
+    messages.with_columns(when=pl.col("sent").dt.strftime("%-d %H:%M")),
+    source="sender", target="recipient", time="sent",
+)
+drawing.plot(
+    label_by="label", edge_label_by="when", highlight_edges=journey["edge"].to_list(),
+    width=640, height=420, seed=2,
+)
+```
+
+The journey of seven messages arrives first, but it isn't the only one. Ada also wrote to Hal
+directly, on the 15th. `objective=` says which journey `path()` looks for: `"earliest"` (the
+default) arrives as early as possible, `"fewest_hops"` crosses the fewest edges, `"latest"` leaves
+the source as late as possible, and `"fastest"` takes the least time from its departure to its
+arrival. The direct message is the journey with the fewest edges:
+
+```{python}
+chat.time.path("Ada", "Hal", objective="fewest_hops")
+```
+
+[`latest_departure()`](../reference/temporal.TimeAccessor.qmd#latest_departure) runs time the other
+way. It finds, for each node, the latest moment a journey can leave it and still reach a target by a
+deadline: the last chance for each colleague to get a message to Hal before the 14th, say:
+
+```{python}
+chat.time.latest_departure("Hal", deadline="2024-03-14")
+```
+
+Ada has to start by 9:15 on the first morning, while Gus can wait until the morning of the 13th.
+A time can be given as a `datetime`, a `date`, or a string such as `"2024-03-14"` or
+`"2024-03-14T09:30"`, as the graph's times are.
+
+Between two edges of a journey, the next departure must come after the last arrival. For events,
+the default is `strict=True`, so two messages sent at the same moment can't be chained. With
+`min_wait=` and `max_wait=`, the wait between edges must be at least or at most a given length,
+which suits a message that must be read before it's passed on, or news that is forgotten if not
+passed on soon enough. Lengths of time are given as a `timedelta` or as a Polars duration string
+such as `"30m"`, `"2h"`, or `"1d"`:
+
+```{python}
+chat.time.earliest_arrival("Ada", max_wait="2d")
+```
+
+If each colleague passes the news on within two days of hearing it or not at all, it goes no
+further than Cal, whose next message, on the afternoon of the 6th, came more than two days after
+Cal heard it. The waits are between a journey's edges, so Hal still hears it from Ada, directly,
+on the 15th.
+
+## Windows of time
+
+[`window()`](../reference/temporal.TimeAccessor.qmd#window) gives the graph as it was over a period:
+a new graph with the edges in the window. Windows are half-open, `[start, end)`, so this is the
+first three days, the 4th, the 5th and the 6th:
+
+```{python}
+first_days = chat.time.window("2024-03-04", "2024-03-07")
+first_days.get_edge_df(labels=True)
+```
+
+A view is an ordinary graph, so any method can be used on it, and it keeps the edges' IDs and
+attributes and the time configuration, so views nest and results from different windows can be
+joined on `id`. In the first three days, the messages didn't yet join everyone up:
+
+```{python}
+first_days.count_nodes(), first_days.is_weakly_connected()
+```
+
+By default a view keeps only the nodes that have edges in it. `nodes="all"` keeps every node of the
+graph. [`until()`](../reference/temporal.TimeAccessor.qmd#until) gives the graph up to a time,
+including it, and [`at()`](../reference/temporal.TimeAccessor.qmd#at) the graph at one moment, which
+for events is the events at exactly that time:
+
+```{python}
+chat.time.until("2024-03-08").count_edges(), chat.time.at(at(7, 9, 0)).count_edges()
+```
+
+### A sequence of windows
+
+[`windows()`](../reference/temporal.TimeAccessor.qmd#windows) describes a sequence of windows, as
+Polars' `group_by_dynamic()` does: one starts every `every=`, lasts `period=` (by default, `every=`,
+so the windows don't overlap), and they're aligned by truncating the earliest time, so that weeks
+start on Mondays and months on the 1st. Its
+[`metrics()`](../reference/temporal.TimeWindows.qmd#metrics) method computes metrics of each
+window's graph, given as the names of `Graph` methods or as functions, and returns a table with a
+row per window:
+
+```{python}
+chat.time.windows(every="1w").metrics("count_nodes", "count_edges", "density")
+```
+
+A rolling window, longer than its step, smooths the series. Here each window covers three days
+and starts a day after the last. A metric given as a keyword argument is named by its keyword, and
+`senders` counts the people who sent a message in the window:
+
+```{python}
+chat.time.windows(every="1d", period="3d").metrics(
+    "count_edges", senders=lambda view: view.get_edge_df()["source"].n_unique()
+)
+```
+
+With `cumulative=True`, every window starts at the first window's start, so the windows grow:
+the graph of all the messages up to the end of each day. Windows with no edges are kept, so the
+time axis has no gaps, and a metric that fails on a window gives a null there, unless
+`errors="raise"`:
+
+```{python}
+chat.time.windows(every="1d", cumulative=True).metrics(
+    "count_edges", "is_strongly_connected", "diameter"
+)
+```
+
+Nothing is computed until the sequence is used. Iterating over it gives each window's start, end,
+and graph, for anything `metrics()` doesn't cover.
+
+## Spans
+
+Some edges last. A job runs from its first day to its last, a friendship from when it began to
+when it ended, and a flight from its departure to its arrival. An edge of this kind is a *span*,
+with its start in one attribute and its end in another, named by `end=`. Here are people's jobs at
+three companies, with the year 9999 standing for a job that hasn't ended, as it often does in
+data:
+
+```{python}
+jobs = pl.DataFrame(
+    [
+        ("Ann", "Acme", dt.date(2015, 1, 1), dt.date(2019, 12, 31)),
+        ("Bo", "Acme", dt.date(2018, 3, 1), dt.date(2022, 6, 30)),
+        ("Cy", "Bolt", dt.date(2020, 1, 1), dt.date(2021, 12, 31)),
+        ("Bo", "Bolt", dt.date(2022, 7, 1), dt.date(9999, 12, 31)),
+        ("Ed", "Core", dt.date(2016, 5, 1), dt.date(9999, 12, 31)),
+        ("Di", "Core", dt.date(2019, 1, 1), dt.date(2022, 12, 31)),
+        ("Di", "Bolt", dt.date(2023, 1, 1), dt.date(9999, 12, 31)),
+    ],
+    schema=["person", "company", "start", "end"],
+    orient="row",
+)
+careers = ec.Graph.from_events(
+    jobs, source="person", target="company", time="start", end="end", directed=False,
+    end_inclusive=True, open_end=dt.date(9999, 12, 31),
+)
+careers.time
+```
+
+Spans are half-open by default, like windows: a span that ends on 1 March isn't present on 1
+March. These ends are the last days of the jobs, so `end_inclusive=True` reads them as included.
+`open_end=` names the placeholder that means "not ended", so those three jobs are open spans,
+present from their start on. A null end leaves a span open too.
+
+`at()` gives the graph on one day, with the spans that contain it. In mid-2021, Bo was at Acme,
+Cy at Bolt, and Ed and Di at Core:
+
+```{python}
+careers.time.at("2021-06-01").get_edge_df(labels=True)
+```
+
+A span counts as in a window when it overlaps it, so `window()` and `windows()` treat spans as
+they do events, and the same views and metrics apply.
+
+### Journeys over spans
+
+By default, a span is a *presence*: the edge exists throughout its span, and a journey can cross
+it at any moment in between. That suits jobs, friendships, and contacts. Suppose a new way of
+working, started by Ann at Acme, spreads to whoever works alongside someone who has it, and stays
+with a company once it arrives:
+
+```{python}
+careers.time.earliest_arrival("Ann")
+```
+
+It reached Bo when Bo joined Acme in 2018, Bolt when Bo moved there in 2022, and Di when Di
+joined Bolt in 2023. It never reached Cy, who had left Bolt before Bo arrived, nor Core: Di had
+already left Core when the practice reached Di at Bolt. Journeys over spans aren't strict by
+default, so one can cross several spans at the same moment.
+
+### Transit spans
+
+A span can instead be a *transit*, an edge that takes the whole span to cross, leaving at its
+start and arriving at its end, as a train or a flight does. `span="transit"` says so. Here is a
+morning's timetable between four stations:
+
+```{python}
+def am(hour, minute):
+    return dt.datetime(2024, 5, 6, hour, minute)
+
+
+trains = pl.DataFrame(
+    [
+        ("Ashby", "Brook", am(8, 0), am(8, 20)),
+        ("Brook", "Dunmore", am(8, 22), am(8, 50)),
+        ("Brook", "Dunmore", am(8, 30), am(9, 0)),
+        ("Ashby", "Carden", am(8, 10), am(8, 35)),
+        ("Carden", "Dunmore", am(8, 45), am(9, 5)),
+        ("Ashby", "Dunmore", am(8, 35), am(9, 35)),
+    ],
+    schema=["from", "to", "departs", "arrives"],
+    orient="row",
+)
+rail = ec.Graph.from_events(
+    trains, source="from", target="to", time="departs", end="arrives", span="transit"
+)
+rail.time.path("Ashby", "Dunmore")
+```
+
+The quickest way to Dunmore changes at Brook with two minutes to spare. With five minutes needed
+to change trains, that connection is missed, and the earliest arrival is the next train from
+Brook, at 9:00:
+
+```{python}
+rail.time.path("Ashby", "Dunmore", min_wait="5m")
+```
+
+The objectives now differ. Leaving Ashby as late as possible means the slow direct train at 8:35,
+while the fastest journey, at 55 minutes from departure to arrival, changes at Carden:
+
+```{python}
+pl.concat(
+    [
+        rail.time.path("Ashby", "Dunmore", objective=objective, min_wait="5m")
+        .with_columns(objective=pl.lit(objective))
+        for objective in ["earliest", "latest", "fastest", "fewest_hops"]
+    ]
+)
+```
+
+To be in Dunmore by 9:05 with five minutes for each change, Ashby has to be left by 8:10:
+
+```{python}
+rail.time.latest_departure("Dunmore", deadline="2024-05-06T09:05", min_wait="5m")
+```
+
+## Node lifetimes
+
+Nodes can have times as well. A paper exists from the year it's published, a company from its
+founding to its closure, a user from the day their account opened. `node_time=` and `node_end=`
+name the node attributes that hold these lifetimes, and journeys then leave and reach nodes only
+while they exist.
+
+A citation, in turn, dates from the paper that makes it. `edge_time_from="source"` dates each edge
+by the start of its source node, so the citations need no times of their own:
+
+```{python}
+papers = pl.DataFrame(
+    {"id": ["P1", "P2", "P3", "P4", "P5", "P6"], "year": [2001, 2004, 2006, 2009, 2012, 2015]}
+)
+citations = pl.DataFrame(
+    {
+        "from": ["P2", "P3", "P3", "P4", "P4", "P5", "P5", "P6", "P2"],
+        "to": ["P1", "P1", "P2", "P2", "P3", "P4", "P1", "P5", "P6"],
+    }
+)
+library = ec.Graph(nodes_df=papers, edges_df=citations, directed=True)
+library.set_time(node_time="year", edge_time_from="source")
+library.time
+```
+
+`set_time()` warned that one edge is outside the lifetime of one of its ends, and the summary counts
+one *violation*. [`violations()`](../reference/temporal.TimeAccessor.qmd#violations) lists them:
+
+```{python}
+library.time.violations(labels=True)
+```
+
+P2, from 2004, can't cite P6, published in 2015: the edge is surely a mistake in the data, perhaps
+a citation the wrong way round. Views still include such edges, along with their ends, so a view
+of the literature up to 2006 includes P6, though journeys can't reach P6 before 2015. Deleting the
+edge fixes the view:
+
+```{python}
+library.delete_edge_by_id(9)
+library.time.until(2006).get_node_df()
+```
+
+With `violations="raise"`, `set_time()` raises instead, and so does any later change that would
+put an edge outside a lifetime, leaving the graph as it was. With lifetimes declared, a view keeps
+the nodes that exist in its window, whether or not they have edges there, so the cumulative
+windows of five years count the papers as they're published:
+
+```{python}
+library.time.windows(every=5, cumulative=True).metrics("count_nodes", "count_edges")
+```
+
+## Ordinal time
+
+Some times have an order but no lengths: the stages of an organism's development, the rounds of
+an experiment, the terms of a school year. With `order=`, the times are the labels of stages, in
+the order given. Here are friendships among pupils, by the term each began:
+
+```{python}
+friendships = pl.DataFrame(
+    {
+        "a": ["Kim", "Lou", "Max", "Kim", "Ned", "Oli", "Pat", "Lou"],
+        "b": ["Lou", "Max", "Ned", "Oli", "Oli", "Pat", "Kim", "Pat"],
+        "term": ["autumn", "autumn", "winter", "winter", "spring", "spring", "summer", "summer"],
+    }
+)
+school = ec.Graph.from_events(
+    friendships, source="a", target="b", time="term", directed=False,
+    order=["autumn", "winter", "spring", "summer"],
+)
+school.time
+```
+
+The stages compare in their order rather than alphabetically, where autumn would be followed by
+spring. Over stages, `windows()` counts stages, so `every=1` gives a window per term, and a window
+from one stage to another includes both:
+
+```{python}
+school.time.windows(every=1, cumulative=True).metrics("count_edges", "count_nodes", "diameter")
+```
+
+Journeys over stages aren't strict, since there's no order within a stage, and their waits are
+counted in stages. With `max_wait=0`, a journey has to stay within one term:
+
+```{python}
+school.time.earliest_arrival("Kim", max_wait=0)
+```
+
+The time columns of `get_edge_df()` are Polars `Enum`s of the stages, so they sort in the stages'
+order, and Cypher queries compare and sort stages in their order too (see
+[Cypher queries](cypher.qmd#dates-and-times)). What needs a length of time, such as a duration
+string or `objective="fastest"`, raises over stages.
+
+## Loading events
+
+Logs are often too large to load whole, or split into many files. `from_events()` also reads
+files: a path, a directory, a glob such as `"messages-*.parquet"`, or a URL, in Parquet, CSV,
+Arrow IPC, or NDJSON. With `between=`, it keeps the edges that `window()` would, and files are
+read lazily, so the rows outside the window are skipped as they're read.
+
+Here the message log is written as one Parquet file per day, with a message ID, and the second
+week is read back:
+
+```{python}
+import pathlib
+import tempfile
+
+folder = pathlib.Path(tempfile.mkdtemp())
+log = messages.with_row_index("msg", offset=101)
+for (day,), part in log.group_by(pl.col("sent").dt.date()):
+    part.write_parquet(folder / f"messages-{day}.parquet")
+
+week_2 = ec.Graph.from_events(
+    str(folder / "messages-*.parquet"), source="sender", target="recipient", time="sent",
+    between=("2024-03-11", None), key="msg",
+)
+week_2.count_edges()
+```
+
+`key="msg"` gives the graph an *edge key*, the attributes that identify each edge (see
+[`set_edge_key()`](../reference/Graph.set_edge_key.qmd)). The graph then checks that no two edges
+share one, so loading the same rows twice can't double them. More rows come in with
+[`add_edges_from_df()`](../reference/Graph.add_edges_from_df.qmd), whose `on_duplicate=` says what
+happens to a row whose key the graph already has: `"error"` (the default) raises, `"skip"` leaves
+the edge as it is, and `"update"` writes the row's values into it. Reloading the last two days, with
+one new message, adds only the new one:
+
+```{python}
+new = pl.DataFrame(
+    [(117, "Hal", "Eve", dt.datetime(2024, 3, 16, 9, 0))], schema=log.schema, orient="row"
+)
+latest = pl.concat([log.filter(pl.col("sent") >= dt.datetime(2024, 3, 14)), new])
+week_2.add_edges_from_df(latest, source="sender", target="recipient", on_duplicate="skip")
+week_2.count_edges()
+```
+
+The new edges' times are checked as they're added, as are later writes to the time attributes,
+through [`set_edge_attrs()`](../reference/Graph.set_edge_attrs.qmd) and the like: a value that
+isn't a time of the graph's kind raises, leaving the graph as it was.
+
+## Time and the rest of EdgeCase
+
+The time configuration stays with the graph through the methods that build new graphs from its
+edges: views, subsets such as `subgraph()` and `k_core()`, copies such as `reverse()` and
+`to_undirected()`, and merges such as `contract_nodes()`. Edges that such a method makes up, such as
+those of `transitive_closure()`, have no time, and graphs of new edges, such as `line_graph()`, have
+no time configuration. An edge with no time stays in the graph, and static methods see it, but no
+window, view, or journey includes it; [`untimed()`](../reference/temporal.TimeAccessor.qmd#untimed)
+lists them. `set_time(None)` makes the graph static again, leaving the attributes as they are.
+
+The times are ordinary attributes too, so the static methods, the edge table, and Cypher queries
+read them as any other. This finds the messages of the second week:
+
+```{python}
+chat.match(
+    "MATCH (a)-[m]->(b) WHERE m.sent >= localdatetime('2024-03-11T00:00') "
+    "RETURN a.name AS sender, b.name AS recipient, m.sent AS sent ORDER BY sent"
+)
+```
+
+## Summary
+
+| Task | Approach |
+|---|---|
+| Build a temporal graph from a log | `Graph.from_events(data, source=, target=, time=)` |
+| Give an existing graph time | `set_time("attribute")`, with `end=` for spans |
+| Spans crossed at any moment, or end to end | `span="presence"` (the default) or `span="transit"` |
+| Inclusive ends and placeholder ends | `end_inclusive=True`, `open_end=dt.date(9999, 12, 31)` |
+| The graph over a period, up to a time, at a time | `g.time.window()`, `until()`, `at()` |
+| A metric over time | `g.time.windows(every=, period=, cumulative=).metrics(...)` |
+| How early each node can be reached | `g.time.earliest_arrival(source)` |
+| How late each node can be left to reach a target | `g.time.latest_departure(target, deadline=)` |
+| One journey | `g.time.path(source, target, objective=)` |
+| Waits between edges | `min_wait=` and `max_wait=`, as a duration string or a `timedelta` |
+| Node lifetimes and edges dated by their ends | `node_time=`, `node_end=`, `edge_time_from=` |
+| Edges outside lifetimes, and edges with no time | `g.time.violations()`, `g.time.untimed()` |
+| Stages in an order | `order=[...]` |
+| Large or split logs | `from_events()` with a path or glob and `between=` |
+| Load batches without doubling edges | `key=` and `add_edges_from_df(on_duplicate="skip")` |
