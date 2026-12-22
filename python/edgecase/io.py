@@ -28,6 +28,8 @@ from edgecase.graph import (
     _is_count,
     _mixed_items,
     _report_texts,
+    _restore_types,
+    _type_record,
     _value_kind,
 )
 from edgecase.steps import KIND_BUILD_EDGES, KIND_BUILD_NODES, LabelPairs, StepDelta
@@ -2492,7 +2494,9 @@ def to_parquet(
 
     A Parquet column has one type. Integers beside floats are written as floats, and attributes
     holding dictionaries, or values of mixed types, are written as JSON strings, which
-    `from_parquet()` decodes again. The graph's direction, whether it's weighted, and its name are
+    `from_parquet()` decodes again. Attributes the graph read from a table are written with the
+    types their columns had (as `get_node_df()` gives them), so an `Int32` column stays `Int32`
+    in the file. The graph's direction, whether it's weighted, and its name are
     kept in the files' metadata, so `from_parquet()` gives back the same graph, with the same node
     and edge IDs.
 
@@ -2594,10 +2598,22 @@ def to_parquet(
             "written as JSON will read back as strings",
             stacklevel=user_stacklevel(),
         )
-    node_table, edge_table = pl.DataFrame(node_columns), pl.DataFrame(edge_columns)
-    node_settings = {**settings, "json": node_json, "vectors": _vector_names(node_attrs)}
+    node_vectors = _vector_names(node_attrs)
     edge_attrs = [edge.attributes or {} for edge in edges]
-    edge_settings = {**settings, "json": edge_json, "vectors": _vector_names(edge_attrs)}
+    edge_vectors = _vector_names(edge_attrs)
+    # Columns read from tables are written with the types they were read with, where that fits
+    node_table = _restore_types(
+        pl.DataFrame(node_columns),
+        graph._graph._types_of(True, [nid for nid, _, _ in nodes], True),
+        {"id", "label", *_LAYOUT_COLUMNS, *node_json, *node_vectors},
+    )
+    edge_table = _restore_types(
+        pl.DataFrame(edge_columns),
+        graph._graph._types_of(False, edge_ids, True),
+        {"id", "source", "target", "weight", *edge_json, *edge_vectors},
+    )
+    node_settings = {**settings, "json": node_json, "vectors": node_vectors}
+    edge_settings = {**settings, "json": edge_json, "vectors": edge_vectors}
     _write_parquet(node_table, nodes_path, node_settings)
     _write_parquet(edge_table, edges_path, edge_settings)
 
@@ -2864,6 +2880,8 @@ def _from_tables(
     keys_are_ids = True
     # The `id` values, in a `file_id` attribute, if they turn out not to be the IDs
     node_file_ids = None
+    # The type records of the attribute columns (but those written as JSON or from vectors)
+    records = [0, 0]
     if node_table is not None:
         table = node_table
         if "id" not in table.columns and "label" not in table.columns:
@@ -2876,6 +2894,8 @@ def _from_tables(
         ids = columns.pop("id", None)
         labels = columns.pop("label", None)
         layout = [columns.pop(name, None) for name in _LAYOUT_COLUMNS]
+        names = [n for n in columns if n not in node_json and n not in node_vectors]
+        records[0] = _type_record(table, names)
         keys = _key_column(table[key_column], labels if ids is None else ids)
         if ids is not None and labels is not None and _FILE_ID not in columns:
             node_file_ids = ids
@@ -2907,6 +2927,8 @@ def _from_tables(
         if "weight" in columns and table.schema["weight"].is_numeric():
             columns.pop("weight")
             weights = table["weight"].cast(pl.Float64).to_list()
+        names = [n for n in columns if n not in edge_json and n not in edge_vectors]
+        records[1] = _type_record(table, names)
         edge_attrs = _row_attrs(columns)
         if ids is not None and table["id"].n_unique() == table.height and _positive_ints(
             table["id"]
@@ -2920,7 +2942,7 @@ def _from_tables(
 
     if node_file_ids is not None and not keys_are_ids:
         node_attrs = _with_file_ids(node_attrs or [None] * len(node_file_ids), node_file_ids)
-    return _build_columns(
+    graph = _build_columns(
         keys,
         labels,
         node_attrs,
@@ -2935,6 +2957,8 @@ def _from_tables(
         keys_are_ids,
         edge_ids,
     )
+    graph._graph._stamp_types((0, 0, 0, 0), *records)
+    return graph
 
 
 def _key_column(column: pl.Series, values: list) -> list:
