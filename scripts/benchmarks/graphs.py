@@ -61,7 +61,7 @@ def build(family: str, n: int) -> ec.Graph:
         return ec.Graph()
     directed, pairs = edge_list(family, n)
     rng = random.Random(n + 1)
-    columns = {"from": [str(a) for a, _ in pairs], "to": [str(b) for _, b in pairs]}
+    columns = {"source": [str(a) for a, _ in pairs], "target": [str(b) for _, b in pairs]}
     weighted = family == "weighted"
     if weighted:
         columns["weight"] = [float(rng.randint(1, 10)) for _ in pairs]
