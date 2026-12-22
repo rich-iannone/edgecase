@@ -242,9 +242,9 @@ constructor accepts both as Polars DataFrames.
 - In `nodes_df=`, the `id` column holds each node's label (the node IDs are still assigned by
   EdgeCase). If the table also has a `label` column, that column is used for the labels instead. A
   `type` column sets node types, and every other column becomes an attribute.
-- In `edges_df=`, the `from` and `to` columns hold the labels of each edge's endpoints. A `weight`
-  column sets weights, a `rel` column sets relationship types, and every other column becomes an
-  attribute.
+- In `edges_df=`, the `source` and `target` columns hold the labels of each edge's endpoints, as
+  in the table [`get_edge_df()`](../reference/Graph.get_edge_df.qmd) gives. A `weight` column sets
+  weights, a `rel` column sets relationship types, and every other column becomes an attribute.
 
 ```{python}
 import polars as pl
@@ -256,8 +256,8 @@ stations = pl.DataFrame({
 })
 
 lines = pl.DataFrame({
-    "from": ["Central", "Central", "Museum"],
-    "to": ["Harbour", "Museum", "Park"],
+    "source": ["Central", "Central", "Museum"],
+    "target": ["Harbour", "Museum", "Park"],
     "rel": ["blue_line", "red_line", "red_line"],
     "weight": [4.0, 2.5, 6.0],
 })
@@ -289,7 +289,7 @@ loading a graph from any tabular source. A typical pattern renames the source's 
 EdgeCase expects:
 
 ```python
-edges = pl.read_csv("interactions.csv").rename({"protein_a": "from", "protein_b": "to"})
+edges = pl.read_csv("interactions.csv").rename({"protein_a": "source", "protein_b": "target"})
 graph = ec.Graph(edges_df=edges)
 ```
 
