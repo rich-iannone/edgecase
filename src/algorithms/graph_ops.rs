@@ -13,7 +13,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::edge_key::KeySpec;
+use crate::edge_key::{KeySpec, Sameness};
 use crate::graph::{Edge, Graph, Node};
 use crate::temporal::{merged_edge_time, merged_node_time, EdgeTime, NodeTime};
 
@@ -122,7 +122,7 @@ fn sorted_ids(ids: FxHashSet<u64>) -> Vec<u64> {
 
 /// Shared body of `union` (calling graph wins) and `compose` (other graph wins).
 ///
-/// Nodes merge by ID and duplicate edges collapse to one. Wherever both graphs
+/// Nodes merge by ID, and an edge of G2 merges with the same edge of G1. Wherever both graphs
 /// carry a value for the same node or edge (label, attributes, edge weight), the
 /// preferred graph's value wins and the other graph fills in what it lacks.
 fn merge_graphs(py: Python<'_>, g1: &Graph, g2: &Graph, prefer_g2: bool) -> PyResult<Graph> {
@@ -165,37 +165,48 @@ fn merge_graphs(py: Python<'_>, g1: &Graph, g2: &Graph, prefer_g2: bool) -> PyRe
         })?;
     }
 
-    // Edges: one per (normalized) endpoint pair, G1's first. A duplicate from the
-    // other graph only contributes values the kept edge lacks, unless it is the
-    // preferred graph, in which case its values win.
-    let mut order: Vec<(u64, u64)> = Vec::new();
-    let mut merged: FxHashMap<(u64, u64), MergedEdge> = FxHashMap::default();
+    // Edges: all of G1's, then those only G2 has. An edge of G2 merges with the edge of G1 that
+    // is the same edge: the same (normalized) endpoint pair, and the same edge key, or else
+    // the same time. Edges that are the same pair up one for one (G2's second with G1's
+    // second), so each graph's own parallel edges all stay. A merged edge takes values from
+    // G2 only where G1's lacks them, unless G2 is the preferred graph, whose values win.
+    let mut entries: Vec<MergedEdge> = Vec::new();
+    // For each pair and sameness, G1's entries, and how many of them G2's edges have merged
+    let mut g1_entries: FxHashMap<((u64, u64), Sameness), (Vec<usize>, usize)> =
+        FxHashMap::default();
     for (from_g1, g, is_hi) in [(true, g1, !prefer_g2), (false, g2, prefer_g2)] {
         for edge in g.get_edges_internal() {
             if !result.has_node_id(edge.source) || !result.has_node_id(edge.target) {
                 continue;
             }
-            let key = edge_key(edge.source, edge.target, directed);
-            match merged.get_mut(&key) {
+            let key = (
+                edge_key(edge.source, edge.target, directed),
+                g.sameness(py, edge, false)?,
+            );
+            let same = g1_entries.entry(key).or_default();
+            let found = if from_g1 {
+                same.0.push(entries.len());
+                None
+            } else {
+                same.0.get(same.1).copied().inspect(|_| same.1 += 1)
+            };
+            match found {
                 None => {
-                    order.push(key);
-                    // g1 is scanned first, so its edges keep their IDs and g2-only pairs get
+                    // g1 is scanned first, so its edges keep their IDs and g2-only edges get
                     // fresh IDs above every g1 ID
                     let id = if from_g1 { edge.id } else { 0 };
-                    merged.insert(
-                        key,
-                        (
-                            id,
-                            edge.source,
-                            edge.target,
-                            edge.weight,
-                            copy_attrs(py, &edge.attributes)?,
-                            vec![edge.time.as_deref()],
-                            edge.key.clone(),
-                        ),
-                    );
+                    entries.push((
+                        id,
+                        edge.source,
+                        edge.target,
+                        edge.weight,
+                        copy_attrs(py, &edge.attributes)?,
+                        vec![edge.time.as_deref()],
+                        edge.key.clone(),
+                    ));
                 }
-                Some(entry) => {
+                Some(index) => {
+                    let entry = &mut entries[index];
                     if is_hi {
                         entry.3 = edge.weight.or(entry.3);
                         entry.4 = merge_attrs(py, &entry.4, &edge.attributes)?;
@@ -212,9 +223,7 @@ fn merge_graphs(py: Python<'_>, g1: &Graph, g2: &Graph, prefer_g2: bool) -> PyRe
         }
     }
     let mut fresh_id = g1.next_edge_id_internal();
-    for key in order {
-        let (mut id, source, target, weight, attributes, times, edge_key) =
-            merged.remove(&key).unwrap();
+    for (mut id, source, target, weight, attributes, times, edge_key) in entries {
         if id == 0 {
             id = fresh_id;
             fresh_id += 1;
