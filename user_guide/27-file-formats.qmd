@@ -639,7 +639,9 @@ pl.read_parquet("lab-edges.parquet")
 Attributes that a Parquet column can't hold with one type, such as dictionaries or a mix of
 strings and numbers, are written as JSON strings. [`from_parquet()`](../reference/from_parquet.qmd)
 decodes them again, and reads the graph's direction, weighting, and name from the files' metadata,
-so the round trip gives back the same graph, down to its node and edge IDs:
+so the round trip gives back the same graph, down to its node and edge IDs. Attributes the graph
+read from a table keep their column types both ways, so an `Int32` column is still `Int32` after
+the trip:
 
 ```{python}
 lab2 = ec.from_parquet("lab-nodes.parquet", "lab-edges.parquet")
@@ -685,13 +687,13 @@ karate.get_edge_df().write_ipc("karate-edges.arrow")
 ```
 
 The `Graph` constructor then builds the graph from the tables again (see
-[Building graphs](building-graphs.qmd#building-a-graph-from-dataframes)). It expects the edge
-endpoints in columns named `from` and `to`, so the `source` and `target` columns need renaming, and
-the `degree` column, which EdgeCase computes rather than stores, is best dropped:
+[Building graphs](building-graphs.qmd#building-a-graph-from-dataframes)). It reads the edge
+endpoints from the `source` and `target` columns that `get_edge_df()` writes, and the `degree`
+column, which EdgeCase computes rather than stores, is best dropped:
 
 ```{python}
 nodes = pl.read_ipc("karate-nodes.arrow").drop("degree")
-edges = pl.read_ipc("karate-edges.arrow").rename({"source": "from", "target": "to"})
+edges = pl.read_ipc("karate-edges.arrow")
 
 restored = ec.Graph(nodes_df=nodes, edges_df=edges)
 same_nodes = restored.get_node_df().equals(karate.get_node_df())
@@ -701,14 +703,15 @@ same_nodes, same_edges
 
 The restored graph is identical to the original, with every attribute, including the PageRank
 scores, the colors, and the layout positions. This works because the node table has both an `id`
-and a `label` column: the labels become the node labels, and the `from` and `to` values are looked
-up in the `id` column, so the edges connect the right nodes. For a weighted graph, pass
+and a `label` column: the labels become the node labels, and the `source` and `target` values are
+looked up in the `id` column, so the edges connect the right nodes. For a weighted graph, pass
 `weighted=True` to the constructor so that the `weight` column sets the weights, and `directed=True`
 for a directed one.
 
 The same route reads tables that were never written by EdgeCase. An edge table from a database or
-a spreadsheet needs only its endpoint columns renamed to `from` and `to`, and a node table, if there
-is one, its identifier column to `id`; then the edge endpoints are matched against that column.
+a spreadsheet needs only its endpoint columns renamed to `source` and `target`, and a node table, if
+there is one, its identifier column to `id`; then the edge endpoints are matched against that
+column.
 
 ## Choosing a format
 
