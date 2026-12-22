@@ -467,7 +467,14 @@
         "wiener_index"
       ],
       "load_start": 2.32
+    },
+    {
+      "date": "2026-12-22",
+      "methods": [
+        "maximum_cut"
+      ],
+      "load_start": 3.5
     }
   ],
-  "load_end": 3.33
+  "load_end": 3.3
 }
