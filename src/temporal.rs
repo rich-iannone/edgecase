@@ -32,7 +32,7 @@ pub(crate) use journeys::{JourneyHops, JourneyRows};
 pub(crate) const NO_TIME: &str = "no time is set; call set_time() first";
 
 /// The type of a graph's times
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TimeKind {
     Datetime,
     Date,
@@ -728,10 +728,12 @@ fn outside(start: i64, end: Option<i64>, lifetime: (Option<i64>, Option<i64>)) -
 }
 
 /// The node that dates an edge from `source` to `target` under `derive`, with its start key,
-/// given each one's `(ID, declared start)`; `None` if that node has no start (for `Later`, if
-/// neither has one)
+/// given each one's `(ID, declared start)`; `None` if that node has no start. For `Later`,
+/// both need one, unless `from_beginning` has a node without one exist from the beginning,
+/// so that the other starts later.
 fn dating_node(
     derive: Derive,
+    from_beginning: bool,
     source: (u64, Option<i64>),
     target: (u64, Option<i64>),
 ) -> Option<(u64, i64)> {
@@ -741,7 +743,8 @@ fn dating_node(
         Derive::Target => with(target),
         Derive::Later => match (with(source), with(target)) {
             (Some(s), Some(t)) => Some(if t.1 > s.1 { t } else { s }),
-            (s, t) => s.or(t),
+            (s, t) if from_beginning => s.or(t),
+            _ => None,
         },
     }
 }
@@ -1304,7 +1307,8 @@ fn check_dated_value(
             let whose = match derive {
                 Derive::Source => "its source has",
                 Derive::Target => "its target has",
-                Derive::Later => "neither of its ends has",
+                Derive::Later if config.from_beginning => "neither of its ends has",
+                Derive::Later => "one of its ends has",
             };
             format!("leaves it untimed, since {whose} no {node_time}")
         }
@@ -1528,7 +1532,12 @@ impl Graph {
                 .as_ref()
                 .is_some_and(|c| c.derive.is_some() && c.start == config.start);
             for edge in &self.edges {
-                let dating = dating_node(derive, start_of(edge.source), start_of(edge.target));
+                let dating = dating_node(
+                    derive,
+                    config.from_beginning,
+                    start_of(edge.source),
+                    start_of(edge.target),
+                );
                 let node = dating.map(|(node, _)| node);
                 let value = match node {
                     Some(node) => node_value(py, &self.nodes[&node], node_time)?,
@@ -1640,7 +1649,8 @@ impl Graph {
                     let whose = match derive {
                         Derive::Source => "has a source with",
                         Derive::Target => "has a target with",
-                        Derive::Later => "has an end with",
+                        Derive::Later if config.from_beginning => "has an end with",
+                        Derive::Later => "has both ends with",
                     };
                     format!("no edge {whose} the attribute {}", repr(py, node_time)?)
                 }
@@ -1901,7 +1911,12 @@ impl Graph {
         overlay: &Overlay,
     ) -> Option<(u64, i64)> {
         let start_of = |id: u64| (id, self.declared(id, overlay).0);
-        dating_node(config.derive?, start_of(source), start_of(target))
+        dating_node(
+            config.derive?,
+            config.from_beginning,
+            start_of(source),
+            start_of(target),
+        )
     }
 
     /// Node `id`'s declared lifetime, or the one `overlay` gives it
@@ -2710,7 +2725,10 @@ impl Graph {
                 let mut keep: FxHashSet<u64> = FxHashSet::default();
                 if nodes == "existing" {
                     for (id, start, end) in self.lifetimes(py)? {
-                        if bounds.meets(start, end) {
+                        // A start that's unknown, with no edge to infer it from, means the
+                        // node never exists (unlike one from the beginning)
+                        let never = start.is_none() && !config.from_beginning;
+                        if !never && bounds.meets(start, end) {
                             keep.insert(id);
                         }
                     }
