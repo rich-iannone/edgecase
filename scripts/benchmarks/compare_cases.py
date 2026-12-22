@@ -51,8 +51,8 @@ class Data:
 
     def edgecase(self) -> ec.Graph:
         columns = {
-            "from": [self.labels[a] for a, _ in self.pairs],
-            "to": [self.labels[b] for _, b in self.pairs],
+            "source": [self.labels[a] for a, _ in self.pairs],
+            "target": [self.labels[b] for _, b in self.pairs],
         }
         if self.weights is not None:
             columns["weight"] = self.weights
