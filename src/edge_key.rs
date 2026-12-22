@@ -688,6 +688,42 @@ impl Graph {
         }
         Ok((holders, firsts))
     }
+
+    /// What makes `edge`, one of this graph's, the same edge as another between its ends, for
+    /// the methods that merge edges: its edge key, or without one, its time. With `undirected`,
+    /// the key has the edge's ends in ID order, as an undirected graph's would.
+    pub(crate) fn sameness(
+        &self,
+        py: Python<'_>,
+        edge: &Edge,
+        undirected: bool,
+    ) -> PyResult<Sameness> {
+        if let Some(spec) = edge.key.as_deref() {
+            let ends = if undirected && edge.source > edge.target {
+                (edge.target, edge.source)
+            } else {
+                (edge.source, edge.target)
+            };
+            let attrs = edge.attributes.as_ref().map(|a| a.bind(py).clone());
+            if let Some(value) = self.key_of(spec, ends, attrs.as_ref(), None)? {
+                return Ok(Sameness::Key(value));
+            }
+        }
+        Ok(match edge.time.as_deref() {
+            Some(time) => Sameness::Time(time.config.kind, time.start, time.end),
+            None => Sameness::Plain,
+        })
+    }
+}
+
+/// What makes two edges between the same ends the same edge, when `to_undirected()`,
+/// `union()` and `compose()` merge them: the same edge key, or the same time (two events of a
+/// pair at different times are two edges), or neither
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Sameness {
+    Key(KeyValue),
+    Time(crate::temporal::TimeKind, Option<i64>, Option<i64>),
+    Plain,
 }
 
 fn py_repr(value: &Bound<'_, PyAny>) -> String {
