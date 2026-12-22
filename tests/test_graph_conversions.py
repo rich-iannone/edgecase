@@ -112,6 +112,36 @@ class TestToUndirected:
         assert undirected.count_nodes() == 1
         assert undirected.count_edges() == 0
 
+    def test_each_reverse_edge_merges_with_one_edge(self):
+        """Parallel edges in one direction stay, and each reverse edge absorbs one of them."""
+        g = Graph(directed=True)
+        g.add_edges([("A", "B"), ("A", "B"), ("B", "A"), ("B", "C")], auto_create_nodes=True)
+        assert g.to_undirected().count_edges() == 3
+
+        g = Graph(directed=True)
+        g.add_edges(
+            [("A", "B"), ("B", "A"), ("B", "A"), ("A", "A"), ("A", "A")], auto_create_nodes=True
+        )
+        assert g.to_undirected().count_edges() == 4
+
+    def test_undirected_copy_keeps_parallel_edges(self):
+        """An undirected graph's copy keeps all its edges."""
+        g = Graph(directed=False)
+        g.add_edges([("A", "B"), ("B", "A"), ("A", "B")], auto_create_nodes=True)
+        assert g.to_undirected().count_edges() == 3
+
+    def test_keyed_edges_merge_only_with_the_same_key(self):
+        """On a keyed graph, an edge merges only with a reverse edge of the same key."""
+        g = Graph(directed=True)
+        g.add_edges(
+            [("A", "B", {"rel": "x"}), ("B", "A", {"rel": "x"}), ("B", "A", {"rel": "y"})],
+            auto_create_nodes=True,
+        )
+        g.set_edge_key(("source", "target", "rel"))
+        undirected = g.to_undirected()
+        assert sorted(undirected.get_edge_attrs("rel").values()) == ["x", "y"]
+        assert undirected.get_edge_key() == ("source", "target", "rel")
+
 
 class TestToDirected:
     """Test converting graphs to directed."""
