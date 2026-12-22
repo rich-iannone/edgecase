@@ -1010,9 +1010,11 @@ class TestRepositoryDatasetPages:
         assert (pgp.count_nodes(), pgp.count_edges(), pgp.is_directed()) == (10680, 24340, True)
         assert _labels(pgp) == (0, 10679)
         assert pgp.reciprocity() == 0.0
-        # the 24 pairs stored twice are parallel arcs, which `to_undirected()` merges
+        # the 24 pairs stored twice are parallel arcs, which `to_undirected()` keeps and
+        # `simplify()` merges
+        assert pgp.to_undirected().count_edges() == 24340
         assert pgp.count_edges() - pgp.simplify().count_edges() == 24
-        trust = ec.pgp().to_undirected()
+        trust = ec.pgp().to_undirected().simplify()
         assert (trust.count_edges(), trust.is_simple()) == (24316, True)
         assert round(trust.assortativity_degree(), 3) == 0.238
         assert round(trust.transitivity(), 3) == 0.378
