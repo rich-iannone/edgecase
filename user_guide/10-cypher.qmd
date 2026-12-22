@@ -674,7 +674,7 @@ import polars as pl
 
 moults = ec.Graph(
     edges_df=pl.DataFrame(
-        {"from": ["a", "b", "a"], "to": ["b", "c", "c"], "stage": ["larva", "pupa", "egg"]}
+        {"source": ["a", "b", "a"], "target": ["b", "c", "c"], "stage": ["larva", "pupa", "egg"]}
     ),
     directed=True,
 )
