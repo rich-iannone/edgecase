@@ -29,6 +29,9 @@ pub struct Node {
     pub label: Option<String>,
     #[pyo3(get, set)]
     pub attributes: Option<Py<PyDict>>,
+    /// Which type record (of the columns of the table the attributes were read from) the
+    /// attributes carry, 0 for none; `get_node_df()` and `get_edge_df()` look the records up
+    pub types: u32,
     /// The node's declared lifetime, on a graph with time (see `crate::temporal`)
     pub time: Option<Box<NodeTime>>,
 }
@@ -60,6 +63,7 @@ impl Clone for Node {
             id: self.id,
             label: self.label.clone(),
             attributes: copy_attrs(py, &self.attributes),
+            types: self.types,
             time: self.time.clone(),
         })
     }
@@ -74,6 +78,7 @@ impl Node {
             id,
             label,
             attributes,
+            types: 0,
             time: None,
         }
     }
@@ -105,6 +110,9 @@ pub struct Edge {
     pub weight: Option<f64>,
     #[pyo3(get, set)]
     pub attributes: Option<Py<PyDict>>,
+    /// Which type record (of the columns of the table the attributes were read from) the
+    /// attributes carry, 0 for none; `get_node_df()` and `get_edge_df()` look the records up
+    pub types: u32,
     /// The edge's time, on a graph with time (see `crate::temporal`)
     pub time: Option<Box<EdgeTime>>,
     /// The edge key of the graph holding the edge (see `crate::edge_key`)
@@ -119,6 +127,7 @@ impl Clone for Edge {
             target: self.target,
             weight: self.weight,
             attributes: copy_attrs(py, &self.attributes),
+            types: self.types,
             time: self.time.clone(),
             key: self.key.clone(),
         })
@@ -218,6 +227,7 @@ impl Edge {
             target,
             weight,
             attributes,
+            types: 0,
             time: None,
             key: None,
         }
@@ -1631,6 +1641,7 @@ impl Graph {
                 target,
                 weight,
                 attributes: None,
+                types: 0,
                 time: None,
                 key: None,
             });
@@ -1646,6 +1657,7 @@ impl Graph {
                     id,
                     label: None,
                     attributes: None,
+                    types: 0,
                     time: None,
                 },
             );
@@ -1737,6 +1749,7 @@ impl Graph {
                 id,
                 label,
                 attributes: attributes.as_mut().and_then(|a| a.next().flatten()),
+                types: 0,
                 time: None,
             });
         }
@@ -1773,6 +1786,7 @@ impl Graph {
                 id,
                 label: None,
                 attributes: attributes.as_mut().and_then(|a| a.next().flatten()),
+                types: 0,
                 time: None,
             })
             .collect();
@@ -1989,6 +2003,7 @@ impl Graph {
                 id,
                 label: Some(label.to_str()?.to_owned()),
                 attributes: attributes.as_mut().and_then(|a| a.next().flatten()),
+                types: 0,
                 time: None,
             });
         }
@@ -2099,6 +2114,7 @@ impl Graph {
                 target: targets[i],
                 weight: weights.as_mut().and_then(|w| w.next().flatten()),
                 attributes: attributes.as_mut().and_then(|a| a.next().flatten()),
+                types: 0,
                 time: None,
                 key: None,
             }
@@ -2191,6 +2207,7 @@ impl Graph {
                 id: 0,
                 label: Some(label.clone()),
                 attributes: None,
+                types: 0,
                 time: None,
             })?;
         }
@@ -2216,6 +2233,7 @@ impl Graph {
                 target,
                 weight: entries.values.as_ref().map(|values| values[i]),
                 attributes: None,
+                types: 0,
                 time: None,
                 key: None,
             })?;
@@ -2533,6 +2551,65 @@ impl Graph {
             self.deleted_edge_ids.retain(|&id| id < next_edge);
         }
         self.invalidate_edge_index();
+    }
+
+    /// Give the nodes and edges added since `_addition_mark()` returned `mark` the type records
+    /// `nodes` and `edges` (see `Node::types`)
+    #[pyo3(name = "_stamp_types")]
+    fn stamp_types(&mut self, mark: (usize, usize, u64, u64), nodes: u32, edges: u32) {
+        let (node_len, edge_len, _, next_edge) = mark;
+        for id in self.node_creation_order.get(node_len..).unwrap_or_default() {
+            if let Some(node) = self.nodes.get_mut(id) {
+                node.types = nodes;
+            }
+        }
+        // Added edges are at the end of `edges`, unless a removal since moved them
+        let mut left = self.edge_creation_order.len().saturating_sub(edge_len);
+        for edge in self.edges.iter_mut().rev() {
+            if left == 0 {
+                break;
+            }
+            if edge.id >= next_edge {
+                edge.types = edges;
+                left -= 1;
+            }
+        }
+    }
+
+    /// The type records of the nodes (or, with `nodes` false, the edges) with these IDs, 0 for
+    /// one without a record or a missing one; with `distinct`, each record once, in order
+    #[pyo3(name = "_types_of")]
+    fn types_of(&self, nodes: bool, ids: Vec<u64>, distinct: bool) -> Vec<u32> {
+        let mut types: Vec<u32> = ids
+            .iter()
+            .map(|&id| {
+                if nodes {
+                    self.nodes.get(&id).map_or(0, |n| n.types)
+                } else {
+                    self.edge_position(id).map_or(0, |p| self.edges[p].types)
+                }
+            })
+            .collect();
+        if distinct {
+            types.sort_unstable();
+            types.dedup();
+        }
+        types
+    }
+
+    /// Give the nodes (or, with `nodes` false, the edges) with these IDs the type records
+    /// `types`, one for each
+    #[pyo3(name = "_set_types")]
+    fn set_types(&mut self, nodes: bool, ids: Vec<u64>, types: Vec<u32>) {
+        for (id, types) in ids.into_iter().zip(types) {
+            if nodes {
+                if let Some(node) = self.nodes.get_mut(&id) {
+                    node.types = types;
+                }
+            } else if let Some(position) = self.edge_position(id) {
+                self.edges[position].types = types;
+            }
+        }
     }
 
     /// What was added since `_addition_mark()` returned `mark`, and is still there, for the step
@@ -6676,6 +6753,7 @@ impl Graph {
             let label = node.label.clone();
             let attrs = copy_attrs(py, &node.attributes);
             let mut node_obj = Node::new(*node_id, label, attrs);
+            node_obj.types = node.types;
             node_obj.time = node.time.clone();
             result.add_node(node_obj)?;
         }
@@ -6712,6 +6790,7 @@ impl Graph {
             let attrs = copy_attrs(py, &edge.attributes);
             // The kept edge keeps its ID, time and edge key
             let mut edge_obj = Edge::new(edge.id, edge.source, edge.target, weight, attrs);
+            edge_obj.types = edge.types;
             edge_obj.time = edge.time.clone();
             edge_obj.key = edge.key.clone();
             result.add_edge(edge_obj)?;
@@ -6736,6 +6815,7 @@ impl Graph {
             let label = node.label.clone();
             let attrs = copy_attrs(py, &node.attributes);
             let mut node_obj = Node::new(*node_id, label, attrs);
+            node_obj.types = node.types;
             node_obj.time = node.time.clone();
             result.add_node(node_obj)?;
         }
@@ -6744,6 +6824,7 @@ impl Graph {
         for edge in &self.edges {
             let attrs = copy_attrs(py, &edge.attributes);
             let mut copy = Edge::new(edge.id, edge.source, edge.target, edge.weight, attrs);
+            copy.types = edge.types;
             copy.time = edge.time.clone();
             copy.key = edge.key.clone();
             result.add_edge(copy)?;
@@ -6756,6 +6837,7 @@ impl Graph {
             for edge in &self.edges {
                 let attrs = copy_attrs(py, &edge.attributes);
                 let mut back = Edge::new(0, edge.target, edge.source, edge.weight, attrs);
+                back.types = edge.types;
                 back.time = edge.time.clone();
                 back.key = edge.key.clone();
                 result.add_edge(back)?;
@@ -6780,6 +6862,7 @@ impl Graph {
             let label = node.label.clone();
             let attrs = copy_attrs(py, &node.attributes);
             let mut node_obj = Node::new(*node_id, label, attrs);
+            node_obj.types = node.types;
             node_obj.time = node.time.clone();
             result.add_node(node_obj)?;
         }
@@ -6794,6 +6877,7 @@ impl Graph {
                 (edge.source, edge.target)
             };
             let mut edge_obj = Edge::new(edge.id, source, target, weight, attrs);
+            edge_obj.types = edge.types;
             edge_obj.time = edge.time.clone();
             edge_obj.key = edge.key.clone();
             result.add_edge(edge_obj)?;
@@ -6821,7 +6905,8 @@ impl Graph {
         for (node_id, node) in &self.nodes {
             let label = node.label.clone();
             let attrs = copy_attrs(py, &node.attributes);
-            let node_obj = Node::new(*node_id, label, attrs);
+            let mut node_obj = Node::new(*node_id, label, attrs);
+            node_obj.types = node.types;
             result.add_node(node_obj)?;
         }
 
@@ -6918,6 +7003,7 @@ impl Graph {
             let label = node.label.clone();
             let attrs = copy_attrs(py, &node.attributes);
             let mut node_obj = Node::new(*node_id, label, attrs);
+            node_obj.types = node.types;
             node_obj.time = node.time.clone();
             spanner.add_node(node_obj)?;
         }
@@ -6988,6 +7074,7 @@ impl Graph {
             if current_dist > limit {
                 let attrs = copy_attrs(py, &edge.attributes);
                 let mut edge_obj = Edge::new(0, edge.source, edge.target, Some(edge_weight), attrs);
+                edge_obj.types = edge.types;
                 edge_obj.time = edge.time.clone();
                 edge_obj.key = edge.key.clone();
                 spanner.add_edge(edge_obj)?;
@@ -10582,6 +10669,7 @@ impl Graph {
                 target,
                 weight: None,
                 attributes: None,
+                types: 0,
                 time,
                 key: None,
             });
@@ -12172,6 +12260,7 @@ impl Graph {
             id: 0,
             label: Some(label.into()),
             attributes: None,
+            types: 0,
             time: None,
         })
         .expect("add_test_node failed")
@@ -12184,6 +12273,7 @@ impl Graph {
             id,
             label: None,
             attributes: None,
+            types: 0,
             time: None,
         })
         .expect("add_test_node_with_id failed")
@@ -12197,6 +12287,7 @@ impl Graph {
             target,
             weight,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })
@@ -12248,6 +12339,7 @@ impl Graph {
             id: 0,
             label: None,
             attributes: None,
+            types: 0,
             time: None,
         })
         .expect("add_test_unlabeled_node failed")

@@ -375,6 +375,7 @@ pub fn node_percolation(graph: &Graph, q: f64, seed: Option<Seed>) -> PyResult<G
                 label,
                 // Node::clone copies the attributes dict
                 attributes: graph.get_nodes()[&node_id].clone().attributes,
+                types: graph.get_nodes()[&node_id].types,
                 time: graph.get_nodes()[&node_id].time.clone(),
             };
             result.add_node_rust(node)?;
@@ -390,6 +391,7 @@ pub fn node_percolation(graph: &Graph, q: f64, seed: Option<Seed>) -> PyResult<G
                 target: edge.target,
                 weight: edge.weight,
                 attributes: edge.clone().attributes,
+                types: edge.types,
                 time: edge.time.clone(),
                 key: edge.key.clone(),
             };
@@ -443,6 +445,7 @@ pub fn edge_percolation(graph: &Graph, q: f64, seed: Option<Seed>) -> PyResult<G
             label,
             // Node::clone copies the attributes dict
             attributes: graph.get_nodes()[&node_id].clone().attributes,
+            types: graph.get_nodes()[&node_id].types,
             time: graph.get_nodes()[&node_id].time.clone(),
         };
         result.add_node_rust(node)?;
@@ -478,6 +481,7 @@ pub fn edge_percolation(graph: &Graph, q: f64, seed: Option<Seed>) -> PyResult<G
                 target: edge.target,
                 weight: edge.weight,
                 attributes: edge.clone().attributes,
+                types: edge.types,
                 time: edge.time.clone(),
                 key: edge.key.clone(),
             };
@@ -665,6 +669,7 @@ mod tests {
                 id: i as u64 + 1,
                 label: None,
                 attributes: None,
+                types: 0,
                 time: None,
             };
             graph.add_node_rust(node).unwrap();
@@ -676,6 +681,7 @@ mod tests {
                 target: (i + 2) as u64,
                 weight: None,
                 attributes: None,
+                types: 0,
                 time: None,
                 key: None,
             };
@@ -691,6 +697,7 @@ mod tests {
                 id: i as u64 + 1,
                 label: None,
                 attributes: None,
+                types: 0,
                 time: None,
             };
             graph.add_node_rust(node).unwrap();
@@ -703,6 +710,7 @@ mod tests {
                     target: j as u64 + 1,
                     weight: None,
                     attributes: None,
+                    types: 0,
                     time: None,
                     key: None,
                 };
@@ -720,6 +728,7 @@ mod tests {
                 id: i as u64 + 1,
                 label: None,
                 attributes: None,
+                types: 0,
                 time: None,
             };
             graph.add_node_rust(node).unwrap();
@@ -731,6 +740,7 @@ mod tests {
                 target: i as u64 + 1,
                 weight: None,
                 attributes: None,
+                types: 0,
                 time: None,
                 key: None,
             };
@@ -753,6 +763,7 @@ mod tests {
             id: 1,
             label: None,
             attributes: None,
+            types: 0,
             time: None,
         };
         graph.add_node_rust(node).unwrap();
@@ -908,6 +919,7 @@ mod tests {
                 id: i,
                 label: None,
                 attributes: None,
+                types: 0,
                 time: None,
             };
             graph.add_node_rust(node).unwrap();
@@ -920,6 +932,7 @@ mod tests {
                 target: t,
                 weight: None,
                 attributes: None,
+                types: 0,
                 time: None,
                 key: None,
             };
@@ -931,6 +944,7 @@ mod tests {
                 id: i,
                 label: None,
                 attributes: None,
+                types: 0,
                 time: None,
             };
             graph.add_node_rust(node).unwrap();
@@ -943,6 +957,7 @@ mod tests {
                 target: t,
                 weight: None,
                 attributes: None,
+                types: 0,
                 time: None,
                 key: None,
             };

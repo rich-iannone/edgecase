@@ -94,6 +94,7 @@ pub fn line_graph(graph: &Graph, create_using_directed: Option<bool>) -> PyResul
                 id: 0, // Will be auto-assigned
                 label: Some(label),
                 attributes: Some(attrs.into()),
+                types: 0,
                 time: None,
             };
 
@@ -240,12 +241,14 @@ mod tests {
             id: 0,
             label: Some("A".to_string()),
             attributes: None,
+            types: 0,
             time: None,
         };
         let node2 = Node {
             id: 0,
             label: Some("B".to_string()),
             attributes: None,
+            types: 0,
             time: None,
         };
         let n1_id = g.add_node_rust(node1).unwrap();
@@ -258,6 +261,7 @@ mod tests {
             target: n2_id,
             weight: None,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         };
@@ -282,6 +286,7 @@ mod tests {
                 id: 0,
                 label: Some("A".to_string()),
                 attributes: None,
+                types: 0,
                 time: None,
             })
             .unwrap();
@@ -290,6 +295,7 @@ mod tests {
                 id: 0,
                 label: Some("B".to_string()),
                 attributes: None,
+                types: 0,
                 time: None,
             })
             .unwrap();
@@ -298,6 +304,7 @@ mod tests {
                 id: 0,
                 label: Some("C".to_string()),
                 attributes: None,
+                types: 0,
                 time: None,
             })
             .unwrap();
@@ -308,6 +315,7 @@ mod tests {
             target: n2,
             weight: None,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })
@@ -318,6 +326,7 @@ mod tests {
             target: n3,
             weight: None,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })
@@ -344,6 +353,7 @@ mod tests {
                 id: 0,
                 label: Some("A".to_string()),
                 attributes: None,
+                types: 0,
                 time: None,
             })
             .unwrap();
@@ -352,6 +362,7 @@ mod tests {
                 id: 0,
                 label: Some("B".to_string()),
                 attributes: None,
+                types: 0,
                 time: None,
             })
             .unwrap();
@@ -360,6 +371,7 @@ mod tests {
                 id: 0,
                 label: Some("C".to_string()),
                 attributes: None,
+                types: 0,
                 time: None,
             })
             .unwrap();
@@ -370,6 +382,7 @@ mod tests {
             target: n2,
             weight: None,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })
@@ -380,6 +393,7 @@ mod tests {
             target: n3,
             weight: None,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })
@@ -390,6 +404,7 @@ mod tests {
             target: n1,
             weight: None,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })
@@ -417,6 +432,7 @@ mod tests {
                 id: 0,
                 label: Some("center".to_string()),
                 attributes: None,
+                types: 0,
                 time: None,
             })
             .unwrap();
@@ -427,6 +443,7 @@ mod tests {
                     id: 0,
                     label: Some(format!("leaf{}", i)),
                     attributes: None,
+                    types: 0,
                     time: None,
                 })
                 .unwrap();
@@ -436,6 +453,7 @@ mod tests {
                 target: leaf,
                 weight: None,
                 attributes: None,
+                types: 0,
                 time: None,
                 key: None,
             })
@@ -464,6 +482,7 @@ mod tests {
                 id: 0,
                 label: Some("A".to_string()),
                 attributes: None,
+                types: 0,
                 time: None,
             })
             .unwrap();
@@ -472,6 +491,7 @@ mod tests {
                 id: 0,
                 label: Some("B".to_string()),
                 attributes: None,
+                types: 0,
                 time: None,
             })
             .unwrap();
@@ -480,6 +500,7 @@ mod tests {
                 id: 0,
                 label: Some("C".to_string()),
                 attributes: None,
+                types: 0,
                 time: None,
             })
             .unwrap();
@@ -490,6 +511,7 @@ mod tests {
             target: n2,
             weight: None,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })
@@ -500,6 +522,7 @@ mod tests {
             target: n3,
             weight: None,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })

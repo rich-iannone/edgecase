@@ -46,6 +46,7 @@ pub fn k_core(graph: &Graph, k: usize) -> PyResult<Graph> {
                 target: new_target,
                 weight: edge.weight,
                 attributes: edge.clone().attributes,
+                types: edge.types,
                 time: edge.time.clone(),
                 key: edge.key.clone(),
             };
@@ -95,6 +96,7 @@ pub fn k_shell(graph: &Graph, k: usize) -> PyResult<Graph> {
                 target: new_target,
                 weight: edge.weight,
                 attributes: edge.clone().attributes,
+                types: edge.types,
                 time: edge.time.clone(),
                 key: edge.key.clone(),
             };
@@ -144,6 +146,7 @@ pub fn k_crust(graph: &Graph, k: usize) -> PyResult<Graph> {
                 target: new_target,
                 weight: edge.weight,
                 attributes: edge.clone().attributes,
+                types: edge.types,
                 time: edge.time.clone(),
                 key: edge.key.clone(),
             };
@@ -196,6 +199,7 @@ pub fn k_truss(graph: &Graph, k: usize) -> PyResult<Graph> {
                 target: new_target,
                 weight: edge.weight,
                 attributes: edge.clone().attributes,
+                types: edge.types,
                 time: edge.time.clone(),
                 key: edge.key.clone(),
             };
@@ -357,6 +361,7 @@ pub fn k_corona(graph: &Graph, k: usize) -> PyResult<Graph> {
                 target: new_target,
                 weight: edge.weight,
                 attributes: edge.clone().attributes,
+                types: edge.types,
                 time: edge.time.clone(),
                 key: edge.key.clone(),
             };

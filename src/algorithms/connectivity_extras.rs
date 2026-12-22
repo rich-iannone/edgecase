@@ -2200,6 +2200,7 @@ pub fn reference_graph(
             id,
             label: node.label.clone(),
             attributes,
+            types: node.types,
             time: None,
         })?;
     }
@@ -2219,6 +2220,7 @@ pub fn reference_graph(
             target: ids[b],
             weight: None,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })?;

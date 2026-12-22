@@ -337,6 +337,7 @@ mod tests {
                         id,
                         label,
                         attributes: None,
+                        types: 0,
                         time: None,
                     })
                     .unwrap();
@@ -348,6 +349,7 @@ mod tests {
                 target: t,
                 weight: None,
                 attributes: None,
+                types: 0,
                 time: None,
                 key: None,
             })

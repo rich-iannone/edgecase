@@ -302,6 +302,7 @@ mod tests {
                     id: i,
                     label: Some(i.to_string()),
                     attributes: None,
+                    types: 0,
                     time: None,
                 })
                 .unwrap();
@@ -317,6 +318,7 @@ mod tests {
                     target: t,
                     weight: Some(1.0),
                     attributes: None,
+                    types: 0,
                     time: None,
                     key: None,
                 })
@@ -362,6 +364,7 @@ mod tests {
                     id: i,
                     label: Some(i.to_string()),
                     attributes: None,
+                    types: 0,
                     time: None,
                 })
                 .unwrap();
@@ -377,6 +380,7 @@ mod tests {
                         target: j,
                         weight: Some(1.0),
                         attributes: None,
+                        types: 0,
                         time: None,
                         key: None,
                     })

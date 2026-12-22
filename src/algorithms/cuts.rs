@@ -259,6 +259,7 @@ pub fn weighted_tree_graph(
             id,
             label: node.label.clone(),
             attributes,
+            types: node.types,
             time: None,
         })?;
     }
@@ -269,6 +270,7 @@ pub fn weighted_tree_graph(
             target: b,
             weight: Some(w),
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })?;

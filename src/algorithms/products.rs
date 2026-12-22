@@ -167,6 +167,7 @@ impl Builder {
             id,
             label,
             attributes,
+            types: 0,
             time: None,
         })?;
         Ok(())
@@ -188,6 +189,7 @@ impl Builder {
             target: b,
             weight,
             attributes,
+            types: from.types,
             time: None,
             key: None,
         })?;
@@ -210,6 +212,7 @@ impl Builder {
             target: b,
             weight,
             attributes,
+            types: 0,
             time: None,
             key: None,
         })?;
@@ -227,6 +230,7 @@ impl Builder {
             target: b,
             weight,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })?;
@@ -417,6 +421,7 @@ pub fn graph_power(py: Python, graph: &Graph, k: usize) -> PyResult<Graph> {
             id: g.ids[i],
             label: g.nodes[i].label.clone(),
             attributes: copy_attrs(py, &g.nodes[i].attributes)?,
+            types: g.nodes[i].types,
             time: None,
         })?;
     }
@@ -443,6 +448,7 @@ pub fn graph_power(py: Python, graph: &Graph, k: usize) -> PyResult<Graph> {
                     target: g.ids[t],
                     weight: None,
                     attributes: None,
+                    types: 0,
                     time: None,
                     key: None,
                 })?;

@@ -63,6 +63,7 @@ pub fn contract_nodes(
                 label,
                 // u keeps its own attributes; v's are dropped along with v
                 attributes: crate::graph::copy_attrs(py, &graph.get_nodes()[&node_id].attributes),
+                types: graph.get_nodes()[&node_id].types,
                 time: graph.get_nodes()[&node_id].time.clone(),
             };
             new_graph.add_node_rust(node)?;
@@ -111,6 +112,7 @@ pub fn contract_nodes(
             target,
             weight: edge.weight,
             attributes: crate::graph::copy_attrs(py, &edge.attributes),
+            types: edge.types,
             time: edge.time.clone(),
             key: edge.key.clone(),
         };
@@ -227,6 +229,7 @@ pub fn contract_nodes_multi(
                 id: node_id,
                 label: graph.label_from_id(node_id).ok().flatten(),
                 attributes: crate::graph::copy_attrs(py, &graph.get_nodes()[&node_id].attributes),
+                types: graph.get_nodes()[&node_id].types,
                 time: graph.get_nodes()[&node_id].time.clone(),
             };
             result.add_node_rust(node)?;
@@ -260,6 +263,7 @@ pub fn contract_nodes_multi(
             target: end,
             weight: edge.weight,
             attributes: crate::graph::copy_attrs(py, &edge.attributes),
+            types: edge.types,
             time: edge.time.clone(),
             key: edge.key.clone(),
         })?;
@@ -336,6 +340,7 @@ pub fn quotient_graph(py: Python<'_>, graph: &Graph, partition: Vec<Vec<u64>>) -
             id: block_idx as u64 + 1,
             label: Some(format!("block_{}", block_idx)),
             attributes: Some(attrs.unbind()),
+            types: 0,
             time: None,
         };
         quotient.add_node_rust(node)?;
@@ -377,6 +382,7 @@ pub fn quotient_graph(py: Python<'_>, graph: &Graph, partition: Vec<Vec<u64>>) -
             target: target_node,
             weight: edge.weight,
             attributes: crate::graph::copy_attrs(py, &edge.attributes),
+            types: edge.types,
             time: edge.time.clone(),
             key: edge.key.clone(),
         };
@@ -920,6 +926,7 @@ fn copy_graph(py: Python<'_>, graph: &Graph) -> PyResult<Graph> {
             id: node_id,
             label,
             attributes: crate::graph::copy_attrs(py, &graph.get_nodes()[&node_id].attributes),
+            types: graph.get_nodes()[&node_id].types,
             time: graph.get_nodes()[&node_id].time.clone(),
         };
         new_graph.add_node_rust(node)?;
@@ -933,6 +940,7 @@ fn copy_graph(py: Python<'_>, graph: &Graph) -> PyResult<Graph> {
             target: edge.target,
             weight: edge.weight,
             attributes: crate::graph::copy_attrs(py, &edge.attributes),
+            types: edge.types,
             time: edge.time.clone(),
             key: edge.key.clone(),
         };
@@ -954,6 +962,7 @@ mod tests {
                 id: i,
                 label: None,
                 attributes: None,
+                types: 0,
                 time: None,
             };
             graph.add_node_rust(node).unwrap();
@@ -968,6 +977,7 @@ mod tests {
                 target: t,
                 weight: None,
                 attributes: None,
+                types: 0,
                 time: None,
                 key: None,
             };
@@ -1014,6 +1024,7 @@ mod tests {
                     id: i,
                     label: None,
                     attributes: None,
+                    types: 0,
                     time: None,
                 };
                 graph.add_node_rust(node).unwrap();
@@ -1026,6 +1037,7 @@ mod tests {
                     target: t,
                     weight: None,
                     attributes: None,
+                    types: 0,
                     time: None,
                     key: None,
                 };
@@ -1055,6 +1067,7 @@ mod tests {
                     id: i,
                     label: None,
                     attributes: None,
+                    types: 0,
                     time: None,
                 };
                 graph.add_node_rust(node).unwrap();
@@ -1067,6 +1080,7 @@ mod tests {
                     target: t,
                     weight: None,
                     attributes: None,
+                    types: 0,
                     time: None,
                     key: None,
                 };
@@ -1166,6 +1180,7 @@ mod tests {
                 id: 5,
                 label: None,
                 attributes: None,
+                types: 0,
                 time: None,
             })
             .unwrap();
@@ -1176,6 +1191,7 @@ mod tests {
                 target: t,
                 weight: None,
                 attributes: None,
+                types: 0,
                 time: None,
                 key: None,
             };

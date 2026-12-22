@@ -545,6 +545,7 @@ pub fn retrieval_graph(
             id,
             label: node.label.clone(),
             attributes: copy_attrs(py, &node.attributes),
+            types: node.types,
             time: node.time.clone(),
         })?;
     }
@@ -557,6 +558,7 @@ pub fn retrieval_graph(
                 target: edge.target,
                 weight: edge.weight,
                 attributes: copy_attrs(py, &edge.attributes),
+                types: edge.types,
                 time: edge.time.clone(),
                 key: edge.key.clone(),
             })?;

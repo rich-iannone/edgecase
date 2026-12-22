@@ -812,6 +812,7 @@ pub fn eulerize(py: Python, graph: &Graph, weighted: bool) -> PyResult<(Graph, V
             id,
             label: node.label.clone(),
             attributes: copy_attrs(&node.attributes)?,
+            types: node.types,
             time: node.time.clone(),
         })?;
     }
@@ -834,6 +835,7 @@ pub fn eulerize(py: Python, graph: &Graph, weighted: bool) -> PyResult<(Graph, V
             target: e.target,
             weight: e.weight,
             attributes: Some(attrs),
+            types: e.types,
             time: e.time.clone(),
             key: e.key.clone(),
         })?;
@@ -852,6 +854,7 @@ pub fn eulerize(py: Python, graph: &Graph, weighted: bool) -> PyResult<(Graph, V
             target: e.target,
             weight: e.weight,
             attributes: Some(attrs),
+            types: e.types,
             time: e.time.clone(),
             key: e.key.clone(),
         })?;

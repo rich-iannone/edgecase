@@ -375,6 +375,7 @@ pub fn tree_graph(
             id,
             label: node.label.clone(),
             attributes: copy(&node.attributes)?,
+            types: node.types,
             time: node.time.clone(),
         })?;
     }
@@ -394,6 +395,7 @@ pub fn tree_graph(
             target: c,
             weight,
             attributes,
+            types: orig.map_or(0, |e| e.types),
             time: orig.and_then(|e| e.time.clone()),
             key: orig.and_then(|e| e.key.clone()),
         })?;

@@ -699,6 +699,7 @@ pub fn with_extra_edges(py: Python, graph: &Graph, edges: Vec<(u64, u64)>) -> Py
             id,
             label: node.label.clone(),
             attributes,
+            types: node.types,
             time: node.time.clone(),
         })?;
     }
@@ -715,6 +716,7 @@ pub fn with_extra_edges(py: Python, graph: &Graph, edges: Vec<(u64, u64)>) -> Py
             target: e.target,
             weight: e.weight,
             attributes,
+            types: e.types,
             time: e.time.clone(),
             key: e.key.clone(),
         })?;
@@ -727,6 +729,7 @@ pub fn with_extra_edges(py: Python, graph: &Graph, edges: Vec<(u64, u64)>) -> Py
             target: b,
             weight,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })?;

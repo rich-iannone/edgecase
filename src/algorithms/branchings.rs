@@ -1029,6 +1029,7 @@ pub fn spanning_subgraph(
             id,
             label: node.label.clone(),
             attributes,
+            types: node.types,
             time: node.time.clone(),
         })?;
     }
@@ -1045,6 +1046,7 @@ pub fn spanning_subgraph(
             target: e.target,
             weight: e.weight,
             attributes,
+            types: e.types,
             time: e.time.clone(),
             key: e.key.clone(),
         })?;
@@ -1483,6 +1485,7 @@ pub fn join_trees(
         id: 1,
         label: label(1),
         attributes: None,
+        types: 0,
         time: None,
     })?;
     let mut next = 2u64;
@@ -1518,6 +1521,7 @@ pub fn join_trees(
                 id,
                 label: label(id),
                 attributes,
+                types: node.types,
                 time: node.time.clone(),
             })?;
         }
@@ -1528,6 +1532,7 @@ pub fn join_trees(
                 target: next + idx[&e.target] as u64,
                 weight: e.weight,
                 attributes: crate::graph::copy_attrs(py, &e.attributes),
+                types: e.types,
                 time: e.time.clone(),
                 key: e.key.clone(),
             })?;
@@ -1542,6 +1547,7 @@ pub fn join_trees(
             target,
             weight,
             attributes: None,
+            types: 0,
             time: None,
             key: None,
         })?;
