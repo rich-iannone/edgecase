@@ -2550,8 +2550,8 @@ def pgp() -> Graph:
 
     The network was published as undirected, and the file stores each link once, so no arc is
     reciprocated and an arc's direction is only the order its pair is stored in. 24 pairs are
-    stored twice, and `to_undirected()` merges them, giving the published network of 24,316
-    links.
+    stored twice, as parallel arcs, which `to_undirected()` keeps and `simplify()` merges,
+    giving the published network of 24,316 links.
 
     Returns
     -------
@@ -2562,6 +2562,7 @@ def pgp() -> Graph:
     --------
     internet : A network of about the same size whose hubs avoid each other.
     Graph.to_undirected : Make the web undirected, as published.
+    Graph.simplify : Merge the pairs stored twice.
     Graph.assortativity_degree : Whether users with many links link to each other.
 
     Notes
@@ -2601,7 +2602,7 @@ def pgp() -> Graph:
     -0.182. A user's contacts often know each other too, with a transitivity of 0.378:
 
     ```{python}
-    trust = pgp.to_undirected()
+    trust = pgp.to_undirected().simplify()
     print(trust.count_edges())
 
     round(trust.assortativity_degree(), 3), round(trust.transitivity(), 3)
