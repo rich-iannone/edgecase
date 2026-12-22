@@ -709,15 +709,34 @@ def _edge_frame(data: Any, what: str = "edges") -> pl.DataFrame:
     """A table of edges given as a Polars DataFrame or LazyFrame, or a pandas DataFrame, as a
     Polars DataFrame."""
     if isinstance(data, pl.DataFrame):
-        return data
-    if isinstance(data, pl.LazyFrame):
-        return data.collect()
-    if _is_table(data):
-        return pl.from_pandas(data)
-    raise TypeError(
-        f"the {what} must be a Polars DataFrame or LazyFrame, or a pandas DataFrame, not "
-        f"{type(data).__name__}"
-    )
+        frame = data
+    elif isinstance(data, pl.LazyFrame):
+        frame = data.collect()
+    elif _is_table(data):
+        frame = pl.from_pandas(data)
+    else:
+        raise TypeError(
+            f"the {what} must be a Polars DataFrame or LazyFrame, or a pandas DataFrame, not "
+            f"{type(data).__name__}"
+        )
+    _check_precision(frame)
+    return frame
+
+
+def _check_precision(frame: pl.DataFrame) -> None:
+    """Warn of the columns of datetimes or durations in a table that are finer than the
+    microsecond that attributes keep them to (as Python's `datetime` and `timedelta` do)."""
+    for name, dtype in frame.schema.items():
+        if not isinstance(dtype, (pl.Datetime, pl.Duration)) or dtype.time_unit != "ns":
+            continue
+        if frame.select((pl.col(name).cast(pl.Int64) % 1000 != 0).any()).item():
+            import warnings
+
+            warnings.warn(
+                f"the {name!r} column has times finer than a microsecond, which are kept only "
+                "to the microsecond, so two less than a microsecond apart can become equal",
+                stacklevel=user_stacklevel(),
+            )
 
 
 def _edge_columns(
@@ -1398,6 +1417,7 @@ class Graph:
         """
         if "id" not in nodes_df.columns:
             raise ValueError("nodes_df must contain an 'id' column")
+        _check_precision(nodes_df)
 
         # Get attribute columns (everything except 'id')
         attr_cols = [col for col in nodes_df.columns if col != "id"]
@@ -1462,6 +1482,7 @@ class Graph:
         """
         if "from" not in edges_df.columns or "to" not in edges_df.columns:
             raise ValueError("edges_df must contain 'from' and 'to' columns")
+        _check_precision(edges_df)
 
         if id_to_label_map is None:
             id_to_label_map = {}
@@ -1991,8 +2012,10 @@ class Graph:
         window, view or journey includes it.
 
         The times can be datetimes (with or without a time zone), dates, durations or numbers,
-        but all of one kind. Once they're set, the methods of `Graph.time` read them: views of
-        a window of time, metrics over a sequence of windows, and journeys that respect time.
+        but all of one kind. Datetimes and durations are kept to the microsecond, as Python's
+        are, so a table's nanoseconds are lost, with a warning when the table is read. Once the
+        times are set, the methods of `Graph.time` read them: views of a window of time,
+        metrics over a sequence of windows, and journeys that respect time.
 
         With `order=`, the times are stages in a sequence (ordinal time), given by their labels:
         the stages of development of an organism, say, or the rounds of an experiment, which
@@ -2038,7 +2061,8 @@ class Graph:
             target's, and `"later"` by the later of the two (a friendship by when the second
             friend joined). The graph writes the time to the `start=` attribute, and keeps it up
             to date as the nodes' starts change. An edge whose dating end has no start is
-            untimed.
+            untimed, and for `"later"` so is one with an end without a start, unless that end
+            exists from the beginning (`node_start_default="beginning"`).
         violations
             `"allow"` (the default) or `"raise"`: whether an edge outside the lifetime of one of
             its ends is an error, now and on every later write (a new edge or node, or a change
@@ -59254,7 +59278,7 @@ class Graph:
 
         Creates a new graph with the same nodes and edges, but without edge direction. If the graph
         is already undirected, returns a new copy. For directed graphs, converts directed edges to
-        undirected edges, removing duplicate pairs.
+        undirected edges, merging each edge with its reverse.
 
         Many analyses are defined only for undirected graphs (cliques, the leading-eigenvector
         and other community methods, most clustering measures), and many relationships are
@@ -59270,8 +59294,12 @@ class Graph:
         Node IDs, labels, and node attributes are carried over unchanged. Every directed edge
         becomes an undirected edge with its weight and attributes. When both `A -> B` and
         `B -> A` exist, only the first one added is kept, so the weight and attributes of the
-        reverse edge are discarded rather than combined. Node and kept edge IDs are the same as
-        in the original. The original graph is not modified.
+        reverse edge are discarded rather than combined. Parallel edges in one direction all
+        stay (`simplify()` merges them), and each `B -> A` merges with one `A -> B`, so two
+        edges one way and one back become two. On a graph with an edge key or with time, an
+        edge merges only with a reverse edge of the same key, or else of the same time: a
+        message from A to B and a reply from B to A stay two edges. Node and kept edge IDs are
+        the same as in the original. The original graph is not modified.
 
         Returns
         -------
@@ -60551,7 +60579,10 @@ class Graph:
         rest. Duplicate edges are not added.
 
         Two edges count as the same edge when they join the same pair of node IDs (in the same
-        direction, for directed graphs). Union is the operation to reach for when two graphs
+        direction, for directed graphs) and, on graphs with an edge key, have the same key, or on
+        graphs with time and no key, the same time, so the events of two snapshots all stay.
+        Parallel edges pair up one for one: an edge this graph has twice and the other graph three
+        times is in the union three times. Union is the operation to reach for when two graphs
         describe parts of the same network and you want everything in one place, for example:
 
         - combining snapshots of a network taken at different times
@@ -61050,10 +61081,10 @@ class Graph:
         graph's. Useful when you want to merge updates from another graph.
 
         The result contains every node and edge from both graphs, matched exactly as in
-        `union()`: nodes by ID, edges by their pair of endpoint IDs. The only difference is who
-        wins a clash. Wherever both graphs have a label, an attribute, or an edge weight for the
-        same node or edge, `other`'s value is used, and this graph's value is kept only where
-        `other` has none. Typical uses:
+        `union()`: nodes by ID, edges by their pair of endpoint IDs (and their edge key or time,
+        if the graphs have one). The only difference is who wins a clash. Wherever both graphs
+        have a label, an attribute, or an edge weight for the same node or edge, `other`'s value
+        is used, and this graph's value is kept only where `other` has none. Typical uses:
 
         - applying a batch of corrections or updates (new labels, revised weights) to a base
           network
