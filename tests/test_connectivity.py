@@ -73,7 +73,13 @@ class TestNodeConnectivity:
             ):
                 g = ec.Graph(directed=G.is_directed()).add_nodes([str(v) for v in G])
                 g.add_edges([(str(u), str(v)) for u, v in G.edges])
-                assert g.node_connectivity() == nx.node_connectivity(G)
+                # A digraph that isn't strongly connected has a pair with no path, so its
+                # connectivity is 0; NetworkX before 3.7 can give more (1 for seed 3)
+                if G.is_directed() and not nx.is_strongly_connected(G):
+                    expected = 0
+                else:
+                    expected = nx.node_connectivity(G)
+                assert g.node_connectivity() == expected
 
 
 class TestEdgeConnectivity:
