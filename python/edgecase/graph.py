@@ -491,6 +491,102 @@ def _attr_column(name: str, values: list) -> pl.Series:
         return pl.Series(name, original, dtype=pl.Object)
 
 
+# The types of the attribute columns of the tables nodes and edges were read from, each set
+# once: a node or edge holds the number of its record (0 for none), and `_TYPE_RECORD_IDS`
+# finds a record's number
+_TYPE_RECORDS: list[dict[str, pl.DataType]] = [{}]
+_TYPE_RECORD_IDS: dict[tuple, int] = {}
+
+
+def _record_number(types: dict[str, pl.DataType]) -> int:
+    """The number of the record of the column types `types` (0 for none)."""
+    if not types:
+        return 0
+    key = tuple((name, repr(dtype)) for name, dtype in types.items())
+    number = _TYPE_RECORD_IDS.get(key)
+    if number is None:
+        number = _TYPE_RECORD_IDS[key] = len(_TYPE_RECORDS)
+        _TYPE_RECORDS.append(dict(types))
+    return number
+
+
+def _type_record(frame: pl.DataFrame, names: Iterable[str]) -> int:
+    """The number of the record of the types of `frame`'s columns `names` (0 for none)."""
+    schema = frame.schema
+    return _record_number({name: schema[name] for name in names})
+
+
+def _merged_record(old: int, new: int) -> int:
+    """The record of attributes that had the types of record `old` and took on new values for
+    the columns of record `new`."""
+    if old in (0, new):
+        return new
+    return _record_number({**_TYPE_RECORDS[old], **_TYPE_RECORDS[new]})
+
+
+def _same_kind(found: pl.DataType, wanted: pl.DataType) -> bool:
+    """Whether a column built from stored values, of type `found`, holds the kind of value a
+    column of type `wanted` does (integers, text, datetimes with or without a time zone, ...),
+    so casting it changes only the type, not what the values are."""
+    if found == pl.Null:
+        return True
+    if found.is_nested() or wanted.is_nested():
+        if isinstance(found, (pl.List, pl.Array)) and isinstance(wanted, (pl.List, pl.Array)):
+            return _same_kind(found.inner, wanted.inner)
+        if isinstance(found, pl.Struct) and isinstance(wanted, pl.Struct):
+            fields = {field.name: field.dtype for field in found.fields}
+            return set(fields) == {field.name for field in wanted.fields} and all(
+                _same_kind(fields[field.name], field.dtype) for field in wanted.fields
+            )
+        return False
+    if found.is_integer() or found.is_float():
+        return wanted.is_integer() if found.is_integer() else wanted.is_float()
+    if found == pl.String:
+        return wanted == pl.String or isinstance(wanted, (pl.Categorical, pl.Enum))
+    if isinstance(found, pl.Datetime):
+        return isinstance(wanted, pl.Datetime) and (found.time_zone is None) == (
+            wanted.time_zone is None
+        )
+    return type(found) is type(wanted) and found != pl.Object
+
+
+def _restored(column: pl.Series, dtype: pl.DataType) -> Optional[pl.Series]:
+    """`column` cast to `dtype`, the type it had in the table its values were read from, if
+    that's the same kind of value and the cast loses nothing (no value too big for it, no
+    precision dropped, no text outside an `Enum`); otherwise `None`."""
+    if column.dtype == dtype or not _same_kind(column.dtype, dtype):
+        return None
+    try:
+        restored = column.cast(dtype, strict=True)
+        if not restored.cast(column.dtype, strict=True).equals(column):
+            return None
+    except (TypeError, ValueError, OverflowError, pl.exceptions.PolarsError):
+        return None
+    return restored
+
+
+def _restore_types(frame: pl.DataFrame, records: list[int], skip: set) -> pl.DataFrame:
+    """
+    `frame`, a node or edge table, with its attribute columns given back the types they had in
+    the tables the nodes or edges were read from, numbered `records`, where those agree on a
+    column's type and the values fit it (see `_restored()`). The columns `skip` names aren't
+    attributes.
+    """
+    types: dict[str, list] = {}
+    for number in records:
+        for name, dtype in _TYPE_RECORDS[number].items():
+            seen = types.setdefault(name, [])
+            if all(repr(dtype) != repr(other) for other in seen):
+                seen.append(dtype)
+    columns = []
+    for name, dtypes in types.items():
+        if len(dtypes) == 1 and name in frame.columns and name not in skip:
+            restored = _restored(frame[name], dtypes[0])
+            if restored is not None:
+                columns.append(restored)
+    return frame.with_columns(columns) if columns else frame
+
+
 # the dtypes of the columns of match() that only hold temporal values of one kind (and nulls)
 _TEMPORAL_DTYPES = {
     "date": pl.Date,
@@ -1258,9 +1354,10 @@ class Graph:
         node identifiers. The values in the `id` column are used as node *labels* (not internal node
         IDs, which are auto-managed). Additional columns are treated as node attributes.
     edges_df
-        Optional Polars DataFrame to initialize edges. Should contain at minimum `from` and `to`
-        columns with node identifiers that reference the `id` values from `nodes_df`. Additional
-        columns are treated as edge attributes (including optional `weight` column).
+        Optional Polars DataFrame to initialize edges. Should contain at minimum `source` and
+        `target` columns with node identifiers that reference the `id` values from `nodes_df`, as
+        in `add_edges_from_df()` and `get_edge_df()`. Additional columns are treated as edge
+        attributes (including optional `weight` column), apart from an `id` column.
     graph_name
         Optional name for the graph (stored as a graph attribute).
 
@@ -1283,7 +1380,7 @@ class Graph:
     ```
 
     A graph can also be built from existing tabular data by passing Polars DataFrames. The
-    `id` column in `nodes_df` becomes each node's label, and `from`/`to` in `edges_df`
+    `id` column in `nodes_df` becomes each node's label, and `source`/`target` in `edges_df`
     reference those same labels:
 
     ```{python}
@@ -1296,8 +1393,8 @@ class Graph:
     })
 
     edges_df = pl.DataFrame({
-        "from": ["A", "B"],
-        "to": ["B", "C"],
+        "source": ["A", "B"],
+        "target": ["B", "C"],
         "weight": [1.5, 2.0],
         "relation": ["friend", "colleague"]
     })
@@ -1448,7 +1545,10 @@ class Graph:
                     attrs["type"] = node_type
             attributes = [attrs or None for attrs in attributes]
 
+        mark = self._graph._addition_mark()
         self._graph.add_nodes_from(labels, attributes)
+        record = _type_record(nodes_df, names + (["type"] if types is not None else []))
+        self._graph._stamp_types(mark, record, 0)
         return id_to_label, labels
 
     def _init_from_edges_df(
@@ -1462,13 +1562,14 @@ class Graph:
 
         Automatically creates nodes, in sorted order, if `node_labels` (the labels of the nodes
         made from a nodes_df, numbered from 1) isn't given. When nodes_df was provided with
-        id/label columns, edge 'from' and 'to' values are mapped through `id_to_label_map` to find
-        the actual node labels.
+        id/label columns, edge 'source' and 'target' values are mapped through `id_to_label_map`
+        to find the actual node labels.
 
         Parameters
         ----------
         edges_df
-            DataFrame with at minimum 'from' and 'to' columns. Other columns become edge attributes.
+            DataFrame with at minimum 'source' and 'target' columns. Other columns become edge
+            attributes.
         id_to_label_map
             Mapping from node ids to labels (from nodes_df processing).
         node_labels
@@ -1480,14 +1581,18 @@ class Graph:
             The labels of every node in the order they were added, and the label pairs of the
             edges, for the step log
         """
-        if "from" not in edges_df.columns or "to" not in edges_df.columns:
-            raise ValueError("edges_df must contain 'from' and 'to' columns")
+        columns = edges_df.columns
+        if "source" not in columns or "target" not in columns:
+            hint = ""
+            if "from" in columns and "to" in columns:
+                hint = " (rename its 'from' and 'to')"
+            raise ValueError(f"edges_df must contain 'source' and 'target' columns{hint}")
         _check_precision(edges_df)
 
         if id_to_label_map is None:
             id_to_label_map = {}
 
-        ends = [edges_df["from"], edges_df["to"]]
+        ends = [edges_df["source"], edges_df["target"]]
         for column in ends:
             if column.null_count():
                 raise ValueError(f"edges_df has missing values in its {column.name!r} column")
@@ -1518,14 +1623,15 @@ class Graph:
             ids.append(column.replace_strict(values, found, return_dtype=pl.UInt64))
         sources, targets = ids
 
-        # Get attribute columns (everything except 'from', 'to', and 'id'); 'weight' is the weight
-        # only if the graph is weighted, and 'rel' goes last
-        attr_cols = [col for col in edges_df.columns if col not in ["from", "to", "id"]]
+        # Get attribute columns (everything except 'source', 'target', and 'id'); 'weight' is the
+        # weight only if the graph is weighted, and 'rel' goes last
+        attr_cols = [col for col in edges_df.columns if col not in ["source", "target", "id"]]
         weights = edges_df["weight"] if self.is_weighted() and "weight" in attr_cols else None
         names = [c for c in attr_cols if c != "rel" and (c != "weight" or weights is None)]
         names += ["rel"] if "rel" in attr_cols else []
 
         # Add the edges a slice at a time, skipping None attribute values
+        mark = self._graph._addition_mark()
         typecode = "I" if self._graph.next_node_id <= 2**32 else "Q"
         pair_sources, pair_targets = array(typecode), array(typecode)
         for start in range(0, edges_df.height, _BULK_ROWS):
@@ -1545,6 +1651,7 @@ class Graph:
             )
             pair_sources.extend(source_ids)
             pair_targets.extend(target_ids)
+        self._graph._stamp_types(mark, 0, _type_record(edges_df, names))
         return node_labels, LabelPairs(node_labels, pair_sources, pair_targets, first)
 
     def __repr__(self) -> str:
@@ -2153,8 +2260,8 @@ class Graph:
         import edgecase as ec
 
         calls = pl.DataFrame({
-            "from": ["A", "B", "B", "C"],
-            "to": ["B", "C", "D", "D"],
+            "source": ["A", "B", "B", "C"],
+            "target": ["B", "C", "D", "D"],
             "day": [dt.date(2024, 1, 2), dt.date(2024, 1, 1), dt.date(2024, 1, 3),
                     dt.date(2024, 1, 4)],
         })
@@ -2175,8 +2282,8 @@ class Graph:
 
         ```{python}
         interactions = pl.DataFrame({
-            "from": ["P1", "P1", "P2", "P3"],
-            "to": ["P2", "P3", "P3", "P4"],
+            "source": ["P1", "P1", "P2", "P3"],
+            "target": ["P2", "P3", "P3", "P4"],
             "first": ["embryo", "larva", "larva", "pupa"],
             "last": ["larva", "adult", "pupa", "adult"],
         })
@@ -2198,8 +2305,8 @@ class Graph:
 
         ```{python}
         contracts = pl.DataFrame({
-            "from": ["Ana", "Ben", "Cy"],
-            "to": ["Acme", "Acme", "Bolt"],
+            "source": ["Ana", "Ben", "Cy"],
+            "target": ["Acme", "Acme", "Bolt"],
             "valid_from": [dt.date(2023, 1, 1), dt.date(2024, 1, 1), dt.date(2024, 3, 1)],
             "valid_to": [dt.date(2023, 12, 31), dt.date(9999, 12, 31), dt.date(2024, 6, 30)],
         })
@@ -2222,7 +2329,9 @@ class Graph:
 
         ```{python}
         papers = pl.DataFrame({"id": ["P1", "P2", "P3", "P4"], "year": [2001, 2003, 2003, 2006]})
-        citations = pl.DataFrame({"from": ["P2", "P3", "P3", "P4"], "to": ["P1", "P1", "P2", "P3"]})
+        citations = pl.DataFrame(
+            {"source": ["P2", "P3", "P3", "P4"], "target": ["P1", "P1", "P2", "P3"]}
+        )
         g = ec.Graph(nodes_df=papers, edges_df=citations, directed=True)
         g.set_time(node_time="year", edge_time_from="source", violations="raise")
         g.get_edge_df(labels=True)
@@ -2278,7 +2387,7 @@ class Graph:
         import polars as pl
         import edgecase as ec
 
-        edges = pl.DataFrame({"from": ["A", "B", "C"], "to": ["B", "C", "D"], "t": [3, 1, 4]})
+        edges = pl.DataFrame({"source": ["A", "B", "C"], "target": ["B", "C", "D"], "t": [3, 1, 4]})
         g = ec.Graph(edges_df=edges, directed=True).set_time("t")
         g.time
         ```
@@ -4056,6 +4165,7 @@ class Graph:
                 sources, targets = self._create_endpoints(sources, targets, new)
                 self._add_edge_frame(frame, names, sources, targets, shared)
                 n_added = frame.height
+        self._take_types(mark, False, _type_record(frame, names), merged)
 
         if self._recording_depth == 0:
             args = [f"<{n_rows} row{'' if n_rows == 1 else 's'}>"]
@@ -4092,6 +4202,16 @@ class Graph:
         self._warn_times(mark, range=True)
 
         return self
+
+    def _take_types(self, mark: tuple, nodes: bool, record: int, merged: Iterable = ()) -> None:
+        """Give the nodes (or, with `nodes` false, the edges) added since `_addition_mark()` gave
+        `mark` the type record `record`, of the table they were read from, and those `merged`
+        names (existing ones that took on values from it) their own record merged with it."""
+        self._graph._stamp_types(mark, record if nodes else 0, 0 if nodes else record)
+        merged = list(merged)
+        if merged:
+            old = self._graph._types_of(nodes, merged, False)
+            self._graph._set_types(nodes, merged, [_merged_record(o, record) for o in old])
 
     def _check_end_settings(self, end_inclusive: Any, open_end: Any) -> None:
         """
@@ -4571,6 +4691,9 @@ class Graph:
         mark = self._graph._addition_mark()
         with self._atomic():
             self._apply_upsert_nodes(added, merged, None if key == "label" else new_labels)
+        if what == "row":
+            names = [name for name in nodes.columns if name not in ("label", "id")]
+            self._take_types(mark, True, _type_record(nodes, names), merged)
 
         if self._recording_depth == 0:
             if key == "label":
@@ -5056,6 +5179,9 @@ class Graph:
         mark = self._graph._addition_mark()
         with self._atomic():
             self._apply_upsert_edges(new_nodes, added, merged)
+        if what == "row":
+            names = [name for name in edges.columns if name not in ("source", "target", "id")]
+            self._take_types(mark, False, _type_record(edges, names), merged)
 
         if self._recording_depth == 0:
 
@@ -29384,6 +29510,8 @@ class Graph:
             proj._graph.add_node(
                 rust.Node(id=node_id, label=node.label, attributes=node.attributes)
             )
+        kept = sorted(project_nodes)
+        proj._graph._set_types(True, kept, self._graph._types_of(True, kept, False))
 
         if weighting not in ("count", "collaboration", "jaccard", "overlap"):
             raise ValueError("weighting= must be 'count', 'collaboration', 'jaccard' or 'overlap'")
@@ -43518,6 +43646,14 @@ class Graph:
         other mix, such as a string beside a number, gives an `Object` column that holds the
         values unchanged.
 
+        Attributes read from a table (by `Graph(nodes_df=)`, `upsert_nodes()`, `from_parquet()`
+        and the like) come back with the types their columns had, so an `Int32` column reads as
+        `Int32` and a `Categorical` one as `Categorical`, and so do those of a graph derived from
+        it (a subgraph, a union, a time window). A column falls back to the type a Polars column
+        built from the values would have (`Int64` for integers, `Float64` for floats, `String`
+        for strings) when a value no longer fits its type, such as `1.5` written into an `Int32`
+        column, or when the nodes were read from tables that disagree on its type.
+
         The `id`, `label` and `degree` columns always hold the node IDs, labels and degrees: an
         attribute with one of those names (such as the `degree` that `degrees()` stores, or a
         Graphviz `label` read by `from_dot()`) is left out of the table. Read it with
@@ -43602,7 +43738,10 @@ class Graph:
         columns += [_attr_column(key, [a.get(key) for a in attrs]) for key in sorted(keys)]
         columns.append(pl.Series("degree", [self.get_degree(nid) for nid in node_ids]))
 
-        return _stage_columns(self, pl.DataFrame(columns), ("node_time", "node_end")).sort("id")
+        # the attributes read from tables get back the types their columns had
+        records = self._graph._types_of(True, node_ids, True)
+        frame = _restore_types(pl.DataFrame(columns), records, {"id", "label", "degree"})
+        return _stage_columns(self, frame, ("node_time", "node_end")).sort("id")
 
     def get_node_df_ws(self) -> "pl.DataFrame":
         """
@@ -43740,7 +43879,9 @@ class Graph:
         treated as a first-class attribute column rather than a bare number so it can be
         filtered and aggregated with the rest of the schema. Missing `rel` values appear as
         `None`. Attributes whose values differ in type from edge to edge are reconciled as in
-        `get_node_df()`. The `id`, `source` and `target` columns always hold the edge IDs and
+        `get_node_df()`, and those read from a table keep the types their columns had as they do
+        there, except the weights, which are always `Float64`. The `id`, `source` and `target`
+        columns always hold the edge IDs and
         endpoints, so an attribute with one of those names is left out of the table, and so
         is a `weight` attribute when any edge has a weight (`get_edge_attrs()` reads them).
 
@@ -43849,7 +43990,12 @@ class Graph:
             else:
                 columns.append(_attr_column(key, [a.get(key) for a in attrs]))
 
-        return _stage_columns(self, pl.DataFrame(columns), ("start", "end")).sort("id")
+        # the attributes read from tables get back the types their columns had (the weights
+        # are floats)
+        records = self._graph._types_of(False, edge_ids, True)
+        skip = {"id", "source", "target"} | ({"weight"} if weighted else set())
+        frame = _restore_types(pl.DataFrame(columns), records, skip)
+        return _stage_columns(self, frame, ("start", "end")).sort("id")
 
     def get_edge_df_ws(self) -> "pl.DataFrame":
         """
@@ -86281,6 +86427,7 @@ class Graph:
         for n in ids:
             node = self.get_node(n)
             result._graph.add_node(rust.Node(id=n, label=node.label, attributes=node.attributes))
+        result._graph._set_types(True, ids, self._graph._types_of(True, ids, False))
         seen = set()
         for eid, s, t in sorted(self.get_edges_as_tuples()):
             key = frozenset((s, t))
