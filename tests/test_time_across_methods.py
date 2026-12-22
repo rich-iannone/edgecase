@@ -224,3 +224,35 @@ def test_merging_nodes_moves_keyed_edges():
     assert edge_ids(g.time.window(6)) == [i for i, t in g.get_edge_attrs("t").items() if t == 6]
     with pytest.raises(ValueError, match="tx = 6"):
         g.add_edge("c", "d", tx=6)
+
+
+def timed(edges, directed=True):
+    """A graph with an edge at each (source, target, t)."""
+    df = pl.DataFrame(
+        {"from": [e[0] for e in edges], "to": [e[1] for e in edges], "t": [e[2] for e in edges]}
+    )
+    return ec.Graph(edges_df=df, directed=directed).set_time("t")
+
+
+def test_to_undirected_merges_only_edges_at_one_time():
+    # A message and a later reply stay two edges, and B -> A at 1 merges with A -> B at 1
+    g = timed([("A", "B", 1), ("A", "B", 5), ("B", "A", 3), ("B", "C", 7), ("B", "A", 1)])
+    u = g.to_undirected()
+    assert sorted(u.get_edge_attrs("t").values()) == [1, 3, 5, 7]
+    check_index(u)
+
+
+def test_to_undirected_compares_the_whole_interval():
+    df = pl.DataFrame({"from": ["A", "B"], "to": ["B", "A"], "s": [1, 1], "e": [2, 3]})
+    g = ec.Graph(edges_df=df).set_time("s", end="e")
+    assert g.to_undirected().count_edges() == 2
+
+
+@pytest.mark.parametrize("method", ["union", "compose"])
+def test_union_keeps_every_edge_at_another_time(method):
+    g = timed([("A", "B", 1), ("A", "B", 3)])
+    h = timed([("A", "B", 5), ("B", "C", 6), ("A", "B", 1)])
+    result = getattr(g, method)(h)
+    assert edge_ids(result) == [1, 2, 3, 4]
+    assert sorted(result.get_edge_attrs("t").values()) == [1, 3, 5, 6]
+    check_index(result)
