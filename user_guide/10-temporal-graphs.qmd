@@ -70,7 +70,8 @@ chat.time
 The summary says what the times are: events (a message has a moment but no duration), naive
 datetimes, from the morning of 4 March to the afternoon of 15 March. Times can also be dates,
 time-zone-aware datetimes, durations, or plain numbers, such as years or seconds since the start
-of an experiment, but all the times of one graph are of one kind.
+of an experiment, but all the times of one graph are of one kind. Datetimes and durations are
+kept to the microsecond, as Python keeps them, so a table's nanoseconds are lost, with a warning.
 
 A graph built another way gets its time from `set_time()`, which names the attribute that holds
 each edge's time. This builds the same edges from the edge table:
