@@ -146,6 +146,9 @@ votes.count_edges(), undirected.count_edges()
 The election network has 2,927 pairs of users who voted for each other, and each pair becomes a
 single edge. The kept edge is the one that was added first, with its weight and attributes; the
 weight of the reverse edge is not added to it, so combine weights beforehand if that matters.
+Parallel edges in one direction all stay, for `simplify()` to merge if wanted, and on a graph with
+time, an edge merges only with a reverse edge at the same time, so that a message and a later reply
+stay two edges.
 
 [`to_directed()`](../reference/Graph.to_directed.qmd) goes the other way, and replaces each
 undirected edge with a pair of opposite directed edges, so that the karate club's 78 friendships
@@ -392,8 +395,12 @@ differences drop nodes that are left without edges, while the union keeps every 
 graphs. Where both graphs give the same node or edge a label, an attribute, or a weight, `union()`
 keeps the value from the graph it is called on; [`compose()`](../reference/Graph.compose.qmd) is
 the same operation with the other graph's values taking precedence, which suits applying a batch of
-updates to a base network. [`union_all()`](../reference/Graph.union_all.qmd),
-[`compose_all()`](../reference/Graph.compose_all.qmd), and [`intersection_all()`](../reference/Graph.intersection_all.qmd)
+updates to a base network. Both keep parallel edges, pairing them one for one, and on graphs with
+an edge key or with time, two edges match only if their keys, or else their times, are the same,
+so that the union of two months of messages keeps every message.
+[`union_all()`](../reference/Graph.union_all.qmd),
+[`compose_all()`](../reference/Graph.compose_all.qmd), and
+[`intersection_all()`](../reference/Graph.intersection_all.qmd)
 combine any number of graphs, given as a list, as in `ec.Graph.union_all([march, june])`.
 
 ### Side by side
