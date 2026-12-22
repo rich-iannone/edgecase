@@ -57,8 +57,8 @@ def _calls():
     import polars as pl
 
     day = [dt.date(2024, 1, int(w[-1])) for _, _, w in CALLS_EDGES]
-    calls = pl.DataFrame({"from": [a for a, _, _ in CALLS_EDGES],
-                          "to": [b for _, b, _ in CALLS_EDGES], "day": day})
+    calls = pl.DataFrame({"source": [a for a, _, _ in CALLS_EDGES],
+                          "target": [b for _, b, _ in CALLS_EDGES], "day": day})
     return ec.Graph(edges_df=calls, directed=True).set_time("day")
 
 
@@ -66,8 +66,8 @@ def _trains():
     import edgecase as ec
     import polars as pl
 
-    trains = pl.DataFrame({"from": [a for a, _, _, _ in TRAINS_EDGES],
-                           "to": [b for _, b, _, _ in TRAINS_EDGES],
+    trains = pl.DataFrame({"source": [a for a, _, _, _ in TRAINS_EDGES],
+                           "target": [b for _, b, _, _ in TRAINS_EDGES],
                            "dep": [d for _, _, d, _ in TRAINS_EDGES],
                            "arr": [r for _, _, _, r in TRAINS_EDGES]})
     return ec.Graph(edges_df=trains, directed=True).set_time("dep", end="arr", span="transit")
@@ -121,8 +121,9 @@ def until(s: Scene) -> None:
     import edgecase as ec
     import polars as pl
 
-    edges = pl.DataFrame({"from": [a for a, _, _ in LINE_EDGES],
-                          "to": [b for _, b, _ in LINE_EDGES], "t": [t for *_, t in LINE_EDGES]})
+    edges = pl.DataFrame({"source": [a for a, _, _ in LINE_EDGES],
+                          "target": [b for _, b, _ in LINE_EDGES],
+                          "t": [t for *_, t in LINE_EDGES]})
     view = ec.Graph(edges_df=edges).set_time("t").time.until(2)
     assert view.count_edges() == 2
     left, right = transform(s, "g", "g.time.until(2)")
@@ -138,7 +139,8 @@ def at(s: Scene) -> None:
     import edgecase as ec
     import polars as pl
 
-    jobs = pl.DataFrame({"from": [a for a, *_ in JOBS_EDGES], "to": [b for _, b, *_ in JOBS_EDGES],
+    jobs = pl.DataFrame({"source": [a for a, *_ in JOBS_EDGES],
+                         "target": [b for _, b, *_ in JOBS_EDGES],
                          "since": [x for *_, x, _ in JOBS_EDGES],
                          "until": [y for *_, y in JOBS_EDGES]})
     g = ec.Graph(edges_df=jobs, directed=True).set_time("since", end="until")
