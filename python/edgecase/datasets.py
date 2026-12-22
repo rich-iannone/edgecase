@@ -808,7 +808,9 @@ def karate_club() -> Graph:
         (32, 33),
     ]
 
-    edges_df = pl.DataFrame({"from": [e[0] for e in edge_list], "to": [e[1] for e in edge_list]})
+    edges_df = pl.DataFrame(
+        {"source": [e[0] for e in edge_list], "target": [e[1] for e in edge_list]}
+    )
 
     # Build graph using the Graph constructor
     graph = Graph(
