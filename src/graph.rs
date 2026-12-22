@@ -1,7 +1,7 @@
 //! Graph data structure and core operations
 
 use crate::algorithms::sparse_eigen::{CsrMatrix, RankOneUpdate, SymmetricOperator};
-use crate::edge_key::{KeySpec, KeyValue};
+use crate::edge_key::{KeySpec, KeyValue, Sameness};
 use crate::temporal::{
     Derive, EdgeTime, Inclusive, JourneyHops, JourneyRows, Lifetimes, NodeTime, TimeConfig,
     TimeCounts, TimeIndex, TimeSpec, TimedEdges,
@@ -6680,23 +6680,33 @@ impl Graph {
             result.add_node(node_obj)?;
         }
 
-        // Copy all edges (removing directedness)
-        // For undirected graphs, this is already correct
-        // For directed graphs, we just change the graph type
-        let mut seen_pairs: FxHashSet<(u64, u64)> = FxHashSet::default();
+        // Copy all edges (removing directedness). A directed edge merges with an earlier one
+        // the other way that is the same edge (the same edge key, or else the same time), one
+        // for one, so a pair's parallel edges in one direction all stay. The counts are of
+        // the edges kept in each direction, ends in ID order first, not yet merged with one.
+        let mut unmatched: FxHashMap<((u64, u64), Sameness), (usize, usize)> = FxHashMap::default();
 
         for edge in &self.edges {
-            let pair = if edge.source < edge.target {
-                (edge.source, edge.target)
-            } else {
-                (edge.target, edge.source)
-            };
-
-            // Skip if we've already added this undirected edge
-            if seen_pairs.contains(&pair) {
-                continue;
+            if self.directed && edge.source != edge.target {
+                let forward = edge.source < edge.target;
+                let pair = if forward {
+                    (edge.source, edge.target)
+                } else {
+                    (edge.target, edge.source)
+                };
+                let same = self.sameness(py, edge, true)?;
+                let counts = unmatched.entry((pair, same)).or_default();
+                let (mine, theirs) = if forward {
+                    (&mut counts.0, &mut counts.1)
+                } else {
+                    (&mut counts.1, &mut counts.0)
+                };
+                if *theirs > 0 {
+                    *theirs -= 1;
+                    continue;
+                }
+                *mine += 1;
             }
-            seen_pairs.insert(pair);
 
             let weight = edge.weight;
             let attrs = copy_attrs(py, &edge.attributes);
