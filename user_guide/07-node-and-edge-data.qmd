@@ -62,6 +62,27 @@ beside lists becomes a one-item list. Other mixtures, such as strings beside num
 of Python objects that holds the values unchanged. Storing each attribute with one consistent type
 keeps the tables easy to work with.
 
+Attributes read from a table keep the types their columns had. A graph built from a DataFrame with
+an `Int16` column and a `Categorical` one gives them back with those types, and so does any graph
+derived from it, such as a subgraph or a union:
+
+```{python}
+pipes = pl.DataFrame(
+    {
+        "source": ["well", "pump", "pump"],
+        "target": ["pump", "tank", "mains"],
+        "diameter_mm": pl.Series([300, 200, 150], dtype=pl.Int16),
+        "material": pl.Series(["steel", "pvc", "pvc"], dtype=pl.Categorical),
+    }
+)
+network = ec.Graph(edges_df=pipes, directed=True)
+network.get_edge_df().schema
+```
+
+A column falls back to the wide type (`Int64`, `Float64` or `String`) once a value no longer fits
+its type, such as `1.5` written into an integer column. It also falls back when the elements were
+read from tables that give the column different types. Edge weights are always `Float64`.
+
 ## Reading attributes
 
 To read a single attribute, [`get_node_attrs()`](../reference/Graph.get_node_attrs.qmd) is lighter
