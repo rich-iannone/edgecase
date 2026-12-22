@@ -193,6 +193,18 @@ class TestToNetworkX:
         # Should only have one edge preserved (the last one)
         assert nx_graph.number_of_edges() == 1
 
+    def test_last_parallel_edge_keeps_only_its_own_attributes(self):
+        """An attribute of an earlier parallel edge doesn't carry over to the last one."""
+        G = Graph(directed=False)
+        G.add_edges(
+            [("A", "B", {"x": 1, "y": 10}), ("B", "A", {"x": 2}), ("B", "C")],
+            auto_create_nodes=True,
+        )
+        with pytest.warns(UserWarning, match="multiple edges"):
+            nx_graph = to_networkx(G)
+        assert nx_graph["A"]["B"] == {"x": 2}
+        assert nx_graph["B"]["C"] == {}
+
 
 class TestFromNetworkX:
     """Tests for converting NetworkX graph to EdgeCase Graph."""
