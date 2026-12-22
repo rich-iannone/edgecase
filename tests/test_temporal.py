@@ -18,8 +18,9 @@ UTC = dt.timezone.utc
 
 
 def graph(frm, to, directed=True, **columns):
-    """A graph from edge columns (`from`, `to` and attributes), with labels as node names."""
-    return ec.Graph(edges_df=pl.DataFrame({"from": frm, "to": to, **columns}), directed=directed)
+    """A graph from edge columns (sources, targets and attributes), with labels as node names."""
+    edges = pl.DataFrame({"source": frm, "target": to, **columns})
+    return ec.Graph(edges_df=edges, directed=directed)
 
 
 def calls():
@@ -298,7 +299,7 @@ class TestViews:
 
     def test_undirected_and_weighted(self):
         g = ec.Graph(
-            edges_df=pl.DataFrame({"from": ["A", "B"], "to": ["B", "C"], "t": [1, 2]}),
+            edges_df=pl.DataFrame({"source": ["A", "B"], "target": ["B", "C"], "t": [1, 2]}),
             weighted=True,
         ).set_time("t")
         view = g.time.until(1)
@@ -460,7 +461,7 @@ def papers(years, frm, to, **columns):
         {"id": [f"P{i}" for i in range(1, len(years) + 1)], "year": years},
         schema_overrides={"year": pl.Int64},
     )
-    edges = pl.DataFrame({"from": frm, "to": to, **columns})
+    edges = pl.DataFrame({"source": frm, "target": to, **columns})
     return ec.Graph(nodes_df=nodes, edges_df=edges, directed=True)
 
 
@@ -1307,9 +1308,8 @@ class TestTimeWarnings:
                 "d": ns.cast(pl.Duration("ns")),
             }
         )
-        edges = frame.rename({"source": "from", "target": "to"})
         for call in (
-            lambda: ec.Graph(edges_df=edges),
+            lambda: ec.Graph(edges_df=frame),
             lambda: ec.Graph().add_edges_from_df(frame),
             lambda: ec.Graph().add_edges_from_df(frame.to_pandas()),
             lambda: ec.Graph.from_events(frame.lazy(), "source", "target", time="t"),
@@ -1321,7 +1321,7 @@ class TestTimeWarnings:
             ]
             assert record[0].filename == __file__
         # Whole microseconds don't warn
-        whole = edges.with_columns(
+        whole = frame.with_columns(
             t=(ns * 1000).cast(pl.Datetime("ns")), d=(ns * 1000).cast(pl.Duration("ns"))
         )
         assert caught(lambda: ec.Graph(edges_df=whole)) == []
@@ -1852,7 +1852,7 @@ def lifetime_graph(born, died, edges, **columns):
         schema_overrides={"born": pl.Int64, "died": pl.Int64},
     )
     frame = pl.DataFrame(
-        {"from": [f"N{a}" for a, _ in edges], "to": [f"N{b}" for _, b in edges], **columns}
+        {"source": [f"N{a}" for a, _ in edges], "target": [f"N{b}" for _, b in edges], **columns}
     )
     return ec.Graph(nodes_df=nodes, edges_df=frame, directed=True)
 
