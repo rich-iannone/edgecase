@@ -766,7 +766,7 @@ def from_events(
     graph_name: Optional[str] = None,
 ) -> "Graph":
     """Build a graph with time from a table, or files, of events (`Graph.from_events()`)."""
-    from edgecase.graph import _check_precision, _edge_columns
+    from edgecase.graph import _check_precision, _edge_columns, _type_record
     from edgecase.steps import KIND_BUILD_NODES
 
     frame = _events(data)
@@ -813,6 +813,7 @@ def from_events(
         sources, targets, new = graph._endpoint_ids(table[source], table[target], True)
         sources, targets = graph._create_endpoints(sources, targets, new)
         graph._add_edge_frame(table, names, sources, targets, {})
+        graph._take_types(mark, False, _type_record(table, names))
         set_time(
             graph,
             time,
@@ -958,8 +959,8 @@ class TimeAccessor:
     import edgecase as ec
 
     calls = pl.DataFrame({
-        "from": ["A", "B", "B", "C"],
-        "to": ["B", "C", "D", "D"],
+        "source": ["A", "B", "B", "C"],
+        "target": ["B", "C", "D", "D"],
         "day": [dt.date(2024, 1, 2), dt.date(2024, 1, 1), dt.date(2024, 1, 3),
                 dt.date(2024, 1, 4)],
     })
@@ -1075,7 +1076,9 @@ class TimeAccessor:
         import polars as pl
         import edgecase as ec
 
-        edges = pl.DataFrame({"from": ["A", "B", "C"], "to": ["B", "C", "A"], "t": [1, None, 3]})
+        edges = pl.DataFrame(
+            {"source": ["A", "B", "C"], "target": ["B", "C", "A"], "t": [1, None, 3]}
+        )
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # set_time() warns about the untimed edge
             g = ec.Graph(edges_df=edges).set_time("t")
@@ -1120,8 +1123,8 @@ class TimeAccessor:
 
         papers = pl.DataFrame({"id": ["P1", "P2", "P3"], "year": [2001, 2003, 2005]})
         citations = pl.DataFrame({
-            "from": ["P2", "P3", "P3"],
-            "to": ["P1", "P2", "P1"],
+            "source": ["P2", "P3", "P3"],
+            "target": ["P1", "P2", "P1"],
             "year": [2003, 2005, 2000],
         })
         g = ec.Graph(nodes_df=papers, edges_df=citations, directed=True)
@@ -1203,8 +1206,8 @@ class TimeAccessor:
         import edgecase as ec
 
         calls = pl.DataFrame({
-            "from": ["A", "B", "B", "C"],
-            "to": ["B", "C", "D", "D"],
+            "source": ["A", "B", "B", "C"],
+            "target": ["B", "C", "D", "D"],
             "day": [dt.date(2024, 1, 2), dt.date(2024, 1, 1), dt.date(2024, 1, 3),
                     dt.date(2024, 1, 4)],
         })
@@ -1255,7 +1258,7 @@ class TimeAccessor:
         import polars as pl
         import edgecase as ec
 
-        edges = pl.DataFrame({"from": ["A", "B", "C"], "to": ["B", "C", "D"], "t": [1, 2, 3]})
+        edges = pl.DataFrame({"source": ["A", "B", "C"], "target": ["B", "C", "D"], "t": [1, 2, 3]})
         g = ec.Graph(edges_df=edges).set_time("t")
         g.time.until(2).count_edges()
         ```
@@ -1291,8 +1294,8 @@ class TimeAccessor:
         import edgecase as ec
 
         jobs = pl.DataFrame({
-            "from": ["Ann", "Bo", "Cy"],
-            "to": ["Acme", "Acme", "Bolt"],
+            "source": ["Ann", "Bo", "Cy"],
+            "target": ["Acme", "Acme", "Bolt"],
             "since": [2015, 2019, 2021],
             "until": [2020, 2023, None],
         })
@@ -1376,8 +1379,8 @@ class TimeAccessor:
         import edgecase as ec
 
         calls = pl.DataFrame({
-            "from": ["A", "B", "B", "C", "A"],
-            "to": ["B", "C", "D", "D", "C"],
+            "source": ["A", "B", "B", "C", "A"],
+            "target": ["B", "C", "D", "D", "C"],
             "day": [dt.date(2024, 1, 2), dt.date(2024, 1, 1), dt.date(2024, 1, 3),
                     dt.date(2024, 1, 9), dt.date(2024, 1, 10)],
         })
@@ -1475,8 +1478,8 @@ class TimeAccessor:
         import edgecase as ec
 
         calls = pl.DataFrame({
-            "from": ["A", "B", "B", "C"],
-            "to": ["B", "C", "D", "D"],
+            "source": ["A", "B", "B", "C"],
+            "target": ["B", "C", "D", "D"],
             "day": [dt.date(2024, 1, 2), dt.date(2024, 1, 1), dt.date(2024, 1, 3),
                     dt.date(2024, 1, 4)],
         })
@@ -1497,8 +1500,8 @@ class TimeAccessor:
 
         ```{python}
         friends = pl.DataFrame({
-            "from": ["A", "B", "C", "A"],
-            "to": ["B", "C", "D", "D"],
+            "source": ["A", "B", "C", "A"],
+            "target": ["B", "C", "D", "D"],
             "since": [2010, 2014, 2012, 2020],
             "until": [2016, 2018, 2014, None],
         })
@@ -1585,8 +1588,8 @@ class TimeAccessor:
         import edgecase as ec
 
         trains = pl.DataFrame({
-            "from": ["U", "V", "V", "U"],
-            "to": ["V", "W", "W", "W"],
+            "source": ["U", "V", "V", "U"],
+            "target": ["V", "W", "W", "W"],
             "dep": [0, 11, 14, 5],
             "arr": [10, 20, 22, 30],
         })
@@ -1674,8 +1677,8 @@ class TimeAccessor:
         import edgecase as ec
 
         trains = pl.DataFrame({
-            "from": ["U", "V", "V", "U"],
-            "to": ["V", "W", "W", "W"],
+            "source": ["U", "V", "V", "U"],
+            "target": ["V", "W", "W", "W"],
             "dep": [0, 11, 14, 5],
             "arr": [10, 20, 22, 30],
         })
@@ -1920,8 +1923,8 @@ class TimeWindows:
         import edgecase as ec
 
         edges = pl.DataFrame({
-            "from": ["A", "B", "C", "A", "B"],
-            "to": ["B", "C", "A", "D", "D"],
+            "source": ["A", "B", "C", "A", "B"],
+            "target": ["B", "C", "A", "D", "D"],
             "t": [1, 2, 3, 12, 14],
         })
         g = ec.Graph(edges_df=edges).set_time("t")
