@@ -2,6 +2,9 @@
 
 Thank you for your interest in contributing to EdgeCase! We welcome contributions from the community.
 
+Everyone taking part in the project is expected to follow its
+[Code of Conduct](.github/CODE_OF_CONDUCT.md) (the Contributor Covenant 3.0).
+
 ## Development Setup
 
 1. **Clone the repository**
