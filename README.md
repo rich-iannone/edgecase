@@ -11,10 +11,87 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/python-3.10%2B-3776ab" alt="Python 3.10+">
-  <img src="https://img.shields.io/badge/core-Rust-b7410e" alt="Rust core">
-  <img src="https://img.shields.io/badge/tables-Polars-0075ff" alt="Polars tables">
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
+  <a href="https://pypi.org/project/edgecase/"><img
+    src="https://img.shields.io/pypi/v/edgecase?logo=python&logoColor=white&color=orange"
+    alt="PyPI version"></a>
+  <a href="https://pypi.org/project/edgecase/"><img
+    src="https://img.shields.io/pypi/pyversions/edgecase?logo=python&logoColor=white"
+    alt="Supported Python versions"></a>
+  <a href="https://pypistats.org/packages/edgecase"><img
+    src="https://img.shields.io/pypi/dm/edgecase" alt="PyPI downloads per month"></a>
+  <a href="https://pypi.org/project/edgecase/#files"><img
+    src="https://img.shields.io/badge/wheels-Linux%20%7C%20macOS%20%7C%20Windows-informational"
+    alt="Wheels for Linux, macOS and Windows"></a>
+  <a href="https://github.com/rich-iannone/edgecase/blob/main/LICENSE"><img
+    src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/rich-iannone/edgecase/actions/workflows/ci.yml"><img
+    src="https://github.com/rich-iannone/edgecase/actions/workflows/ci.yml/badge.svg?branch=main"
+    alt="CI"></a>
+  <a href="https://github.com/rich-iannone/edgecase/actions/workflows/docs.yml"><img
+    src="https://github.com/rich-iannone/edgecase/actions/workflows/docs.yml/badge.svg?branch=main"
+    alt="CI Docs"></a>
+  <a href="https://www.repostatus.org/#active"><img
+    src="https://www.repostatus.org/badges/latest/active.svg"
+    alt="Project status: Active"></a>
+  <a href="#tested-and-validated"><img
+    src="https://img.shields.io/badge/tests-15%2C000%2B-7c3aed?logo=pytest&logoColor=white"
+    alt="Over 15,000 tests"></a>
+  <a href="https://github.com/astral-sh/ruff"><img
+    src="https://img.shields.io/badge/linter-Ruff-d7ff64?logo=ruff&logoColor=black"
+    alt="Linted with Ruff"></a>
+</p>
+
+<p align="center">
+  <a href="https://www.rust-lang.org"><img
+    src="https://img.shields.io/badge/core-Rust-b7410e?logo=rust&logoColor=white"
+    alt="Rust core"></a>
+  <a href="https://github.com/rich-iannone/edgecase/blob/main/Cargo.toml"><img
+    src="https://img.shields.io/badge/MSRV-1.85-b7410e?logo=rust&logoColor=white"
+    alt="Minimum supported Rust version 1.85"></a>
+  <a href="https://pyo3.rs"><img
+    src="https://img.shields.io/badge/bindings-PyO3-ef8a1e" alt="PyO3 bindings"></a>
+  <a href="https://www.maturin.rs"><img
+    src="https://img.shields.io/badge/built_with-maturin-ef8a1e" alt="Built with maturin"></a>
+  <a href="https://pola.rs"><img
+    src="https://img.shields.io/badge/tables-Polars-0075ff?logo=polars&logoColor=white"
+    alt="Polars tables"></a>
+</p>
+
+<p align="center">
+  <a href="https://rich-iannone.github.io/edgecase/reference/"><img
+    src="https://img.shields.io/badge/graph_methods-700%2B-0f766e" alt="Over 700 graph methods"></a>
+  <a href="https://rich-iannone.github.io/edgecase/user-guide/generators.html"><img
+    src="https://img.shields.io/badge/generators-85-0f766e" alt="85 graph generators"></a>
+  <a href="https://rich-iannone.github.io/edgecase/user-guide/cypher.html"><img
+    src="https://img.shields.io/badge/queries-Cypher-018bff?logo=neo4j&logoColor=white"
+    alt="Cypher queries"></a>
+  <a href="https://rich-iannone.github.io/edgecase/user-guide/networkx-backend.html"><img
+    src="https://img.shields.io/badge/NetworkX_backend-200%2B_functions-2c7fb8"
+    alt="NetworkX backend with over 200 functions"></a>
+  <a href="https://rich-iannone.github.io/edgecase/user-guide/benchmarks.html"><img
+    src="https://img.shields.io/badge/benchmarks-faster_than_NetworkX_on_64%2F64-2ea44f"
+    alt="Faster than NetworkX on all 64 shared benchmark tasks"></a>
+</p>
+
+<p align="center">
+  <a href="https://rich-iannone.github.io/edgecase/"><img
+    src="https://img.shields.io/badge/docs-project_website-blue.svg" alt="Documentation"></a>
+  <a href="https://rich-iannone.github.io/edgecase/user-guide/get-started.html"><img
+    src="https://img.shields.io/badge/User_Guide-30%2B_chapters-blue" alt="User Guide"></a>
+  <a href="https://github.com/rich-iannone/edgecase/releases"><img
+    src="https://img.shields.io/github/release-date/rich-iannone/edgecase" alt="Release date"></a>
+  <a href="https://github.com/rich-iannone/edgecase/commits/main"><img
+    src="https://img.shields.io/github/last-commit/rich-iannone/edgecase" alt="Last commit"></a>
+  <a href="https://github.com/rich-iannone/edgecase/graphs/contributors"><img
+    src="https://img.shields.io/github/contributors/rich-iannone/edgecase" alt="Contributors"></a>
+  <a href="https://github.com/rich-iannone/edgecase/blob/main/.github/CODE_OF_CONDUCT.md"><img
+    src="https://img.shields.io/badge/Contributor%20Covenant-v3.0%20adopted-ff69b4.svg"
+    alt="Contributor Covenant 3.0"></a>
+  <a href="https://github.com/rich-iannone/edgecase/blob/main/CITATION.cff"><img
+    src="https://img.shields.io/badge/cite-CITATION.cff-8a2be2" alt="Cite EdgeCase"></a>
 </p>
 
 <p align="center">
