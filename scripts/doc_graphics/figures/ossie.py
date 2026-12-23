@@ -16,7 +16,10 @@ OneToOne edge are `accent`, and the self-relationship, which is no step, is
 two paths to a date are `accent` and `g2` (store in the color of the path
 through it), the endpoints `soft` and the rest `muted`; join_path() sets the
 one path to a region beside the ambiguous pair, in the `contrast` layout of a
-call that succeeds and one that raises.
+call that succeeds and one that raises. check_reachability() draws a shop of
+orders and returns, each made by a customer, beside a query of both by region
+with a filter on orders; the pair that fails, and the filter it can't reach,
+are `accent`.
 """
 
 from core import SIZE_NOTE, Box, Scene, compute, contrast, figure, place, transform
@@ -293,3 +296,48 @@ def join_path(s: Scene) -> None:
                   ("sales", "region"), prefix="a_")
     _stores_graph(s, right, {"sale_date": "accent", "sale_store": "g2", "closing_date": "g2"},
                   ("sales", "date"), prefix="b_")
+
+
+@figure("check_reachability", "paths", "Check reachability",
+        "A directed graph of a shop's datasets, orders and returns each joined to customers, and "
+        "beneath it a query: the dimension customers.region, the metrics orders.revenue and "
+        "returns.returned, and the filter orders.amount > 100, in the accent color. "
+        "check_reachability() returns a table of each metric and the dataset it must reach: "
+        "revenue reaches customers and orders, returned reaches customers, but not orders, the "
+        "filter's dataset, and that row is in the accent color.")
+def check_reachability(s: Scene) -> None:
+    import edgecase as ec
+
+    model = _model("shop", [("orders", "order_id", "customer_id", "amount"),
+                            ("customers", "customer_id", "region"),
+                            ("returns", "return_id", "customer_id", "amount")],
+                   [("ordered_by", "orders", "customers", "customer_id", "customer_id", None),
+                    ("returned_by", "returns", "customers", "customer_id", "customer_id", None)])
+    for dataset, metric in ((0, "revenue"), (2, "returned")):
+        model["datasets"][dataset]["metrics"] = [{"name": metric,
+                                                  "expression": {"sql": "SUM(amount)"}}]
+    g = ec.from_ossie(model)
+    table = g.check_reachability(dimensions=["customers.region"],
+                                 metrics=["orders.revenue", "returns.returned"],
+                                 filters=["orders.amount > 100"])
+    rows = table.select("metric", "target", "reaches", "code").rows()
+    assert rows == [("orders.revenue", "customers", True, None),
+                    ("orders.revenue", "orders", True, None),
+                    ("returns.returned", "customers", True, None),
+                    ("returns.returned", "orders", False, "E_UNSUPPORTED_FILTER_PATH")]
+
+    left, right = compute(s, "g, query", "g.check_reachability(**query)")
+    top = Box(left.x0, left.y0, left.x1, 96)
+    pos = {"orders": (0, 0), "customers": (1.7, 0), "returns": (3.4, 0)}
+    s.graph(place(pos, top, unit=UNIT),
+            [("orders", "customers", {"weight": "M:1"}),
+             ("returns", "customers", {"weight": "M:1"})], directed=True, labels=False)
+    for k in pos:
+        _name(s, k, k, "n")
+    s.card_centered(Box(left.x0, 100, left.x1, 184),
+                    ["dimensions  customers.region",
+                     "metrics     orders.revenue, returns.returned",
+                     ("filters     orders.amount > 100", "accent")])
+    s.table_centered(right, [["metric", "target", "reaches"],
+                             *[[m.split(".")[1], t, str(r).lower()] for m, t, r, _ in rows]],
+                     [80, 84, 64], highlight={(4, j): "accent" for j in range(3)})
