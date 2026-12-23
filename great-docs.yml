@@ -1333,6 +1333,9 @@ reference:
         - to_graphrag
         - save_kg
         - load_kg
+        - read_ossie
+        - from_ossie
+        - to_ossie
 
     - title: Multiplex Networks
       desc: Multi-layer network container and cross-layer algorithms
@@ -1341,7 +1344,7 @@ reference:
           members: true
 
     - title: Exceptions
-      desc: Errors and warnings for missing nodes, edges and query names, mismatched comparisons and subquery scopes
+      desc: Errors and warnings for missing nodes, edges and query names, mismatched comparisons and subquery scopes, and invalid Ossie models
       contents:
         - NodeNotFoundError
         - EdgeNotFoundError
@@ -1349,6 +1352,7 @@ reference:
         - CypherTypeWarning
         - CypherScopeWarning
         - CypherSchemaError
+        - OssieError
 
     - title: Utilities
       desc: The color palettes of plots and stored colors
