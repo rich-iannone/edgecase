@@ -203,8 +203,9 @@ def test_other_kinds_are_turned_down(path):
             ec.read_ossie(path, kind=wanted)
         assert str(info.value).startswith("The document is")
         assert info.value.problems[0][0] == ""
-    with pytest.raises(ec.OssieError, match=f"is an Ossie {kind} .* not a semantic model"):
-        ec.from_ossie(path)
+    if kind == "mapping":
+        with pytest.raises(ec.OssieError, match="not a semantic model or an ontology"):
+            ec.from_ossie(path)
 
 
 def test_the_kind_argument():
@@ -1253,6 +1254,188 @@ def test_from_ossie_checks():
     model["relationships"][0]["to"] = "nowhere"
     with pytest.raises(ec.OssieError, match="'nowhere' isn't a dataset of the model"):
         ec.from_ossie(model)
+
+
+# =============================================================================
+# The ontology graph
+# =============================================================================
+
+
+def links(graph):
+    """Each edge of a graph, as its ends' labels and its attributes."""
+    label = graph.get_label_from_id
+    out = []
+    for edge_id in graph.get_edge_ids(limit=None):
+        edge = graph.get_edge(edge_id)
+        out.append((label(edge.source), label(edge.target), edge.attributes))
+    return out
+
+
+def test_ontology_graph():
+    graph = ec.from_ossie(SHOP_ONTOLOGY)
+    assert graph.is_directed()
+    assert graph.get_graph_name() == "shop_concepts"
+    assert ec.from_ossie(SHOP_ONTOLOGY, graph_name="other").get_graph_name() == "other"
+    nodes = graph.get_node_df()
+    assert nodes["label"].to_list() == [
+        "CustomerId", "Customer", "VIP", "Product", "Order", "Integer"
+    ]
+    assert nodes["type"].to_list() == [
+        ["Concept", "ValueType"], *[["Concept", "EntityType"]] * 4, ["Concept", "ValueType"]
+    ]
+    # Only the built-in concept an edge leads to is a node
+    assert nodes["built_in"].to_list() == [None] * 5 + [True]
+    assert [(source, target, attrs["rel"]) for source, target, attrs in links(graph)] == [
+        ("CustomerId", "Integer", "EXTENDS"),
+        ("VIP", "Customer", "EXTENDS"),
+        ("Product", "Customer", "maker"),
+        ("Order", "Customer", "placed_by"),
+        ("Order", "Customer", "shipped"),
+        ("Order", "Product", "delivered"),
+    ]
+
+
+def test_ontology_graph_attributes():
+    ontology = ec.read_ossie(SHOP_ONTOLOGY)
+    graph = ec.from_ossie(ontology)
+    order = graph.get_node("Order").attributes
+    assert order == {
+        "type": ["Concept", "EntityType"],
+        "identify_by": ["number"],
+        "requires": ["Order.number > 0"],
+        "relationships": [ontology["concepts"][4]["relationships"][0]],
+    }
+    assert graph.get_node("Customer").attributes["iri"] == "ex:Customer"
+    assert [r["name"] for r in graph.get_node("Product").attributes["relationships"]] == ["sku"]
+    assert "relationships" not in graph.get_node("VIP").attributes
+    assert graph.get_node("Integer").attributes == {
+        "type": ["Concept", "ValueType"], "built_in": True
+    }
+    edges = {attrs["rel"]: attrs for _, _, attrs in links(graph)}
+    assert edges["placed_by"] == {
+        "rel": "placed_by",
+        "verbalizes": ["{Order} was placed by {Customer}"],
+        "roles": [{"concept": "Customer"}],
+        "multiplicity": "ManyToOne",
+    }
+    assert edges["shipped"]["roles"] == [{"concept": "Customer"}, {"concept": "Date"}]
+    assert edges["EXTENDS"] == {"rel": "EXTENDS"}
+
+
+def test_ontology_graph_reified_relationships():
+    text = concepts((
+        "  - name: Order\n",
+        "  - name: Store\n"
+        "    type: EntityType\n"
+        "    relationships:\n"
+        "      - name: sold\n"
+        "        verbalizes: ['{Store} sold {Product} to {Customer} on {Date}']\n"
+        "        roles:\n"
+        "          - {concept: Product}\n"
+        "          - {concept: Customer, name: buyer, annotations: {k: v}}\n"
+        "          - {concept: Date}\n"
+        "        multiplicity: ManyToOne\n"
+        "  - name: Order\n",
+    ))
+    ontology = ec.read_ossie(text)
+    graph = ec.from_ossie(text)
+    sold = ontology["concepts"][4]["relationships"][0]
+    assert graph.get_node_df()["label"].to_list()[-1] == "Store.sold"
+    assert graph.get_node("Store.sold").attributes == {
+        "type": ["Relationship"],
+        "concept": "Store",
+        "name": "sold",
+        "verbalizes": sold["verbalizes"],
+        "roles": sold["roles"],
+        "multiplicity": "ManyToOne",
+    }
+    assert "relationships" not in graph.get_node("Store").attributes
+    roles = [(s, t, a) for s, t, a in links(graph) if a["rel"] == "ROLE"]
+    assert roles == [
+        ("Store.sold", "Store", {"rel": "ROLE", "position": 0}),
+        ("Store.sold", "Product", {"rel": "ROLE", "position": 1}),
+        ("Store.sold", "Customer",
+         {"rel": "ROLE", "position": 2, "name": "buyer", "annotations": {"k": "v"}}),
+    ]
+    found = graph.match(
+        "MATCH (r:Relationship)-[e:ROLE]->(c:EntityType) WHERE e.position > 0 "
+        "RETURN c.name AS concept ORDER BY e.position"
+    )
+    assert found["concept"].to_list() == ["Product", "Customer"]
+
+
+def test_ontology_graph_edge_cases():
+    text = concepts(
+        # A unary relationship and one whose roles are all value types stay on the node
+        ("        multiplicity: ManyToOne",
+         "        multiplicity: ManyToOne\n"
+         "      - {name: late, verbalizes: ['{Order} is late']}\n"
+         "      - name: weighed\n"
+         "        verbalizes: ['{Order} weighed {Float} on {Date}']\n"
+         "        roles: [{concept: Float}, {concept: Date}]\n"
+         "      - {name: for_anyone, verbalizes: ['{Order} is for {Any}'], "
+         "roles: [{concept: Any}]}\n"
+         "      - {name: replaces, verbalizes: ['{Order} replaces {Order}'], "
+         "roles: [{concept: Order, name: original}]}"),
+        # A value type with an entity role, and a built-in declared again
+        ("    extends: [Integer]\n",
+         "    extends: [Integer]\n"
+         "    relationships:\n"
+         "      - {name: issued_by, verbalizes: ['{CustomerId} is issued by {VIP}'], "
+         "roles: [{concept: VIP}]}\n"
+         "  - {name: Integer, type: ValueType}\n"),
+    )
+    graph = ec.from_ossie(text)
+    order = graph.get_node("Order").attributes
+    assert [r["name"] for r in order["relationships"]] == ["number", "late", "weighed"]
+    edges = [(s, t, a["rel"]) for s, t, a in links(graph)]
+    assert ("CustomerId", "VIP", "issued_by") in edges
+    assert ("Order", "Any", "for_anyone") in edges
+    assert ("Order", "Order", "replaces") in edges
+    labels = graph.get_node_df()["label"].to_list()
+    assert labels.count("Integer") == 1
+    assert labels[-1] == "Any"
+    assert graph.get_node("Any").attributes == {"type": ["Concept", "EntityType"],
+                                                "built_in": True}
+    assert graph.get_node("Integer").attributes == {"type": ["Concept", "ValueType"],
+                                                    "built_in": True}
+
+
+@pytest.mark.parametrize("path", ONTOLOGY_FILES, ids=lambda p: p.name)
+def test_ontology_graph_holds_every_concept_and_relationship(path):
+    ontology = ec.read_ossie(path)
+    graph = ec.from_ossie(path)
+    names = {concept["name"] for concept in ontology["concepts"]}
+    nodes = {row["label"]: row for row in graph.get_node_df().to_dicts()}
+    assert names <= set(nodes)
+    held, edges = [], []
+    for label, row in nodes.items():
+        if label not in names:
+            assert row.get("built_in") or row["type"] == ["Relationship"]
+        held += [(label, r["name"]) for r in row.get("relationships") or []]
+    for source, _, attrs in links(graph):
+        if attrs["rel"] == "ROLE":
+            if attrs["position"] == 0:
+                edges.append(tuple(source.split(".", 1)))
+        elif attrs["rel"] != "EXTENDS":
+            edges.append((source, attrs["rel"]))
+    declared = [(concept["name"], relationship["name"]) for concept in ontology["concepts"]
+                for relationship in concept.get("relationships", [])]
+    assert sorted(held + edges) == sorted(declared)
+    extends = [(s, t) for s, t, a in links(graph) if a["rel"] == "EXTENDS"]
+    assert extends == [(concept["name"], parent) for concept in ontology["concepts"]
+                       for parent in concept.get("extends", [])]
+
+
+def test_ontology_graph_of_an_ontology_with_mappings():
+    graph = ec.from_ossie(EXAMPLES / "flights.yaml")
+    assert graph.count_nodes() == ec.from_ossie(EXAMPLES / "flights.ontology.yaml").count_nodes()
+    assert "ontology_mappings" not in graph.get_node_df().columns
+
+
+def test_ontology_graph_checks():
+    with pytest.raises(ec.OssieError, match=f"'Client' {UNKNOWN}"):
+        ec.from_ossie(concepts(("extends: [Customer]", "extends: [Client]")))
 
 
 @pytest.mark.parametrize("path", MODEL_FILES, ids=lambda p: p.name)
