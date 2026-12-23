@@ -51,6 +51,7 @@ from edgecase.errors import (
     CypherScopeWarning,
     CypherTypeWarning,
     EdgeNotFoundError,
+    JoinPathError,
     NodeNotFoundError,
     OssieError,
 )
@@ -189,6 +190,7 @@ __all__ = [
     "CypherScopeWarning",
     "CypherSchemaError",
     "OssieError",
+    "JoinPathError",
     "Node",
     "Edge",
     "Context",
