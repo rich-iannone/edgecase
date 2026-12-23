@@ -7,9 +7,19 @@ is drawn as its relationships table (from, to, and the field), as the
 relationships are what become edges. The relationship read into an edge, or
 the edge added to the graph and written out as a relationship, is `accent`
 on both sides.
+
+The join paths of Layer 3 (Section 4) use the same names on the nodes.
+join_steps() turns a shop's relationships, labeled with their cardinality,
+into steps: the step against a OneToMany edge and the step back across a
+OneToOne edge are `accent`, and the self-relationship, which is no step, is
+`removed`. join_paths() and join_path() share STORES, a model of sales whose
+two paths to a date are `accent` and `g2` (store in the color of the path
+through it), the endpoints `soft` and the rest `muted`; join_path() sets the
+one path to a region beside the ambiguous pair, in the `contrast` layout of a
+call that succeeds and one that raises.
 """
 
-from core import SIZE_NOTE, Box, Scene, figure, place, transform
+from core import SIZE_NOTE, Box, Scene, compute, contrast, figure, place, transform
 
 from figures.similarity import _name
 
@@ -125,3 +135,161 @@ def to_ossie(s: Scene) -> None:
     left, right = transform(s, "graph", "ec.to_ossie(graph)")
     _shop_graph(s, left, _relationships(after), ("customers", "regions"))
     _relationships_table(s, right, _relationships(model), ("customers", "regions"))
+
+
+# --- join paths ----------------------------------------------------------------
+
+
+def _model(name: str, datasets: list, relationships: list) -> dict:
+    """A model of datasets, each a name and its fields (the first its key), and relationships,
+    each (name, from, to, column, key, cardinality or None)."""
+    return {
+        "version": "0.3.0.dev0",
+        "name": name,
+        "datasets": [{"name": d, "source": d, "primary_key": [fields[0]],
+                      "fields": [{"name": f, "expression": {"sql": f}} for f in fields]}
+                     for d, *fields in datasets],
+        "relationships": [{"name": r, "from": a, "to": b, "from_columns": [c],
+                           "to_columns": [k], **({"cardinality": card} if card else {})}
+                          for r, a, b, c, k, card in relationships],
+    }
+
+
+SHOP_STEPS = {"orders": (0, 0.9), "customers": (1.7, 0.9), "loyalty": (3.4, 0.3),
+              "visits": (3.4, 1.5)}
+STEP_NAMES = {"orders": "s", "loyalty": "n", "visits": "s"}
+CARD = {"ManyToOne": "M:1", "OneToMany": "1:M", "OneToOne": "1:1"}
+
+
+def _step_names(s: Scene) -> None:
+    for k, where in STEP_NAMES.items():
+        _name(s, k, k, where)
+    # Above the self-loop that customers has on the left
+    n = s.nodes["customers"]
+    s.text(n.x, n.y - 52, "customers", size=13, mono=False, weight=600, anchor="middle",
+           role="name")
+
+
+@figure("join_steps", "transforms", "Join steps",
+        "Before: a directed graph of a shop's datasets, an edge for each relationship, from its "
+        "from dataset to its to dataset and labeled with its cardinality: orders to customers "
+        "M:1, customers to visits 1:M, customers to loyalty 1:1, and a loop on customers, "
+        "for the customer who referred each one. After join_steps(), an edge for each "
+        "step towards a relationship's one side: orders to customers as before, visits to "
+        "customers in the accent color, against its 1:M edge, customers to loyalty and, in "
+        "the accent color, back from loyalty to customers, and the loop removed.")
+def join_steps(s: Scene) -> None:
+    import edgecase as ec
+
+    rels = [("ordered_by", "orders", "customers", "customer_id", "customer_id", None),
+            ("visits_of", "customers", "visits", "customer_id", "customer_id", "OneToMany"),
+            ("account_of", "customers", "loyalty", "customer_id", "customer_id", "OneToOne"),
+            ("referred_by", "customers", "customers", "referrer_id", "customer_id", None)]
+    g = ec.from_ossie(_model("shop", [("orders", "order_id", "customer_id"),
+                                      ("customers", "customer_id", "referrer_id"),
+                                      ("visits", "visit_id", "customer_id"),
+                                      ("loyalty", "customer_id", "tier")], rels))
+    got = g.join_steps().get_edge_df(labels=True).select("source", "target").rows()
+    assert got == [("orders", "customers"), ("visits", "customers"),
+                   ("customers", "loyalty"), ("loyalty", "customers")]
+
+    left, right = transform(s, "graph", "graph.join_steps()")
+    s.graph(place(SHOP_STEPS, left, unit=UNIT),
+            [(a, b, {"weight": CARD[card or "ManyToOne"]} if a != b else {})
+             for _, a, b, _, _, card in rels],
+            directed=True, labels=False)
+    _step_names(s)
+
+    right_steps = [("orders", "customers", {}), ("visits", "customers", {"style": "accent"}),
+                   ("customers", "loyalty", {"bend": -7}),
+                   ("loyalty", "customers", {"style": "accent", "bend": -7}),
+                   ("customers", "customers", {"style": "removed"})]
+    s.graph(place(SHOP_STEPS, right, unit=UNIT), right_steps, directed=True, labels=False,
+            prefix="r_")
+    for k, where in STEP_NAMES.items():
+        _name(s, "r_" + k, k, where)
+    n = s.nodes["r_customers"]
+    s.text(n.x, n.y - 52, "customers", size=13, mono=False, weight=600, anchor="middle",
+           role="name")
+
+
+STORES = {"sales": (0, 0), "date": (3, 0), "store": (1.3, 1.2), "region": (3.3, 1.2)}
+STORES_NAMES = {"sales": "n", "date": "n", "store": "s", "region": "s"}
+STORES_RELS = [("sale_date", "sales", "date", "date_id", "date_id", None),
+               ("sale_store", "sales", "store", "store_id", "store_id", None),
+               ("closing_date", "store", "date", "closing_date_id", "date_id", None),
+               ("store_region", "store", "region", "region_id", "region_id", None)]
+
+
+def _stores():
+    import edgecase as ec
+
+    return ec.from_ossie(_model("stores", [("sales", "sale_id", "date_id", "store_id"),
+                                           ("store", "store_id", "closing_date_id",
+                                            "region_id"),
+                                           ("date", "date_id"), ("region", "region_id")],
+                                STORES_RELS))
+
+
+def _stores_graph(s: Scene, box: Box, colors: dict, ends: tuple, prefix: str = "") -> None:
+    """The stores graph, each relationship in its color in `colors` (or muted) and labeled, and
+    store in the color of the path through it."""
+    styles = {k: "soft" if k in ends else "default" for k in STORES}
+    styles["store"] = colors.get("sale_store", "default")
+    s.graph(place(STORES, box, unit=UNIT),
+            [(a, b, {"weight": r, "style": colors.get(r, "muted")})
+             for r, a, b, *_ in STORES_RELS],
+            directed=True, labels=False, styles=styles, prefix=prefix)
+    for k, where in STORES_NAMES.items():
+        _name(s, prefix + k, k, where)
+
+
+@figure("join_paths", "paths", "Join paths",
+        "A directed graph of the datasets of a chain of stores: sales joins to date by "
+        "sale_date and to store by sale_store, and store joins to date by closing_date and to "
+        "region by store_region. join_paths() from sales to date finds two paths, drawn in "
+        "their own colors: sale_date in the accent color, and sale_store then closing_date, "
+        "through store, in teal. The table lists them a step to a row, with the path's "
+        "number, the step's and the relationship, each row in its path's color.")
+def join_paths(s: Scene) -> None:
+    g = _stores()
+    table = g.join_paths("sales", "date")
+    rows = table.select("path", "step", "relationship").rows()
+    assert rows == [(1, 1, "sale_date"), (2, 1, "sale_store"), (2, 2, "closing_date")]
+
+    left, right = compute(s, "g", 'g.join_paths("sales", "date")')
+    _stores_graph(s, left, {"sale_date": "accent", "sale_store": "g2", "closing_date": "g2"},
+                  ("sales", "date"))
+    color = {1: "accent", 2: "g2"}
+    s.table_centered(right, [["path", "step", "relationship"],
+                             *[[str(p), str(n), r] for p, n, r in rows]], [44, 44, 104],
+                     highlight={(i, j): color[p] for i, (p, _, _) in enumerate(rows, 1)
+                                for j in range(3)})
+
+
+@figure("join_path", "paths", "Join path",
+        "Two copies of a directed graph of the datasets of a chain of stores, in which sales "
+        "joins to date and to store, and store to date and to region. On the left, join_path() "
+        "from sales to region returns its one path, sale_store then store_region, in the "
+        "accent color, as a table of two steps. On the right, join_path() from sales to date "
+        "raises an E_AMBIGUOUS_PATH error, as two paths lead there: sale_date in the accent "
+        "color, and sale_store then closing_date in teal.")
+def join_path(s: Scene) -> None:
+    import edgecase as ec
+
+    g = _stores()
+    path = g.join_path("sales", "region")
+    assert path["relationship"].to_list() == ["sale_store", "store_region"]
+    try:
+        g.join_path("sales", "date")
+        raise AssertionError("sales to date is ambiguous")
+    except ec.JoinPathError as e:
+        assert e.code == "E_AMBIGUOUS_PATH"
+        assert e.paths == [["sale_date"], ["sale_store", "closing_date"]]
+
+    left, right = contrast(s, 'g.join_path("sales", "region")', 'g.join_path("sales", "date")',
+                           "2 steps", "E_AMBIGUOUS_PATH")
+    _stores_graph(s, left, {"sale_store": "accent", "store_region": "accent"},
+                  ("sales", "region"), prefix="a_")
+    _stores_graph(s, right, {"sale_date": "accent", "sale_store": "g2", "closing_date": "g2"},
+                  ("sales", "date"), prefix="b_")

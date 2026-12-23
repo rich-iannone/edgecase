@@ -83166,6 +83166,423 @@ class Graph:
         # Rust checks that both IDs exist
         return self._graph.all_simple_paths(source_id, target_id, cutoff)
 
+    def join_steps(self) -> "Graph":
+        """
+        Create the graph of the steps by which a semantic model's datasets join.
+
+        ![Join steps](../assets/graphs/join-steps.light.svg){.lightbox fig-alt="Before: a directed graph of a shop's datasets, an edge for each relationship, from its from dataset to its to dataset and labeled with its cardinality: orders to customers M:1, customers to visits 1:M, customers to loyalty 1:1, and a loop on customers, for the customer who referred each one. After join_steps(), an edge for each step towards a relationship's one side: orders to customers as before, visits to customers in the accent color, against its 1:M edge, customers to loyalty and, in the accent color, back from loyalty to customers, and the loop removed." width="100%"}
+
+        A relationship of an Apache Ossie semantic model says how two of its datasets join, and
+        its cardinality says which way a join can go without repeating rows. The model's wide
+        table interface (Layer 3 of the specification) joins one dataset to another only by
+        *steps* towards the one side of a relationship, where each row matches at most one row:
+        from each order to the one customer who made it, but not from a customer to all of their
+        orders, which would count the customer once for each. For a graph that `from_ossie()`
+        made, with an edge from each relationship's `from` dataset to its `to` dataset,
+        `join_steps()` gives a graph of those steps:
+
+        - a `ManyToOne` relationship, the default, is a step along its edge, from `from` to `to`;
+        - a `OneToMany` relationship is a step against its edge, from `to` to `from`;
+        - a `OneToOne` relationship is a step each way;
+        - a relationship of a dataset with itself (each employee's manager, say) is no step.
+
+        The nodes are the graph's own, with the same IDs, labels and attributes, so the methods
+        that follow edges answer questions about joins: `descendants()` gives the datasets that
+        a query starting from one dataset can join to, and `all_simple_edge_paths()` the paths
+        that `join_paths()` lists.
+
+        Returns
+        -------
+        Graph
+            A new directed graph with the same nodes and an edge for each step. Each edge has the
+            attributes `relationship` (the relationship's `name`), `source_columns` and
+            `target_columns` (its columns in the datasets the step leaves and reaches, so a
+            `OneToMany` step's `source_columns` are the relationship's `to_columns`),
+            `cardinality` and `edge` (the ID of the relationship's edge in this graph).
+
+        Raises
+        ------
+        ValueError
+            If the graph is undirected, or an edge's `cardinality` is not `"ManyToOne"`,
+            `"OneToMany"` or `"OneToOne"`.
+
+        See Also
+        --------
+        join_paths : Every path of steps from one dataset to another.
+        join_path : The one path of steps from one dataset to another.
+        from_ossie : Read a semantic model into a graph of its datasets and relationships.
+        reverse : Reverse every edge, to ask which datasets reach a dataset.
+
+        Notes
+        -----
+        An edge without a `cardinality` attribute is a `ManyToOne` relationship, as the
+        specification has it, so any directed graph has steps: one along each edge that isn't a
+        self-loop.
+
+        Examples
+        --------
+        A shop's model: each order is made by one customer, a customer can visit many times and
+        has one loyalty account, and a customer can be referred by another:
+
+        ```{python}
+        import edgecase as ec
+
+        def dataset(name, *fields):
+            return {
+                "name": name,
+                "source": name,
+                "primary_key": [fields[0]],
+                "fields": [{"name": f, "expression": {"sql": f}} for f in fields],
+            }
+
+        def relationship(name, source, target, column, key, cardinality="ManyToOne"):
+            return {
+                "name": name,
+                "from": source,
+                "to": target,
+                "from_columns": [column],
+                "to_columns": [key],
+                "cardinality": cardinality,
+            }
+
+        shop = ec.from_ossie({
+            "version": "0.3.0.dev0",
+            "name": "shop",
+            "datasets": [
+                dataset("orders", "order_id", "customer_id"),
+                dataset("customers", "customer_id", "referrer_id"),
+                dataset("visits", "visit_id", "customer_id"),
+                dataset("loyalty", "customer_id", "tier"),
+            ],
+            "relationships": [
+                relationship("ordered_by", "orders", "customers", "customer_id", "customer_id"),
+                relationship("visits_of", "customers", "visits", "customer_id", "customer_id",
+                             "OneToMany"),
+                relationship("account_of", "customers", "loyalty", "customer_id", "customer_id",
+                             "OneToOne"),
+                relationship("referred_by", "customers", "customers", "referrer_id",
+                             "customer_id"),
+            ],
+        })
+        steps = shop.join_steps()
+
+        steps.get_edge_df(labels=True).select(
+            "source", "target", "relationship", "source_columns", "target_columns"
+        )
+        ```
+
+        `visits_of` is declared from `customers`, but its step goes from `visits`, to the
+        customer each visit is of. `account_of` is a step each way, and `referred_by`, of
+        `customers` with itself, is none.
+
+        ### Where a query can go
+
+        A query of orders can join each order to its customer, and from the customer to their
+        loyalty account, but not to their visits: there can be many of them for each order.
+        `descendants()` on the steps gives the datasets that a query can join to:
+
+        ```{python}
+        label = steps.get_label_from_id
+
+        {
+            name: sorted(label(n) for n in steps.descendants(name))
+            for name in ["orders", "customers", "visits", "loyalty"]
+        }
+        ```
+
+        No dataset reaches `visits`: its one relationship is crossed from each visit to its
+        customer, so a query can start from the visits but can't join them to anything else.
+        """
+        from edgecase.ossie import _join_steps
+
+        result = _join_steps(self)
+
+        if self._recording_depth == 0:
+            self._record_step(KIND_TRANSFORM, "join_steps", "G.join_steps()")
+
+        return result
+
+    def join_paths(self, source: Union[int, str], target: Union[int, str]) -> "pl.DataFrame":
+        """
+        List every join path from one dataset of a semantic model to another.
+
+        ![Join paths](../assets/graphs/join-paths.light.svg){.lightbox fig-alt="A directed graph of the datasets of a chain of stores: sales joins to date by sale_date and to store by sale_store, and store joins to date by closing_date and to region by store_region. join_paths() from sales to date finds two paths, drawn in their own colors: sale_date in the accent color, and sale_store then closing_date, through store, in teal. The table lists them a step to a row, with the path's number, the step's and the relationship, each row in its path's color." width="100%"}
+
+        A query of an Apache Ossie semantic model joins each dataset it reads to the one it
+        starts from along a *path*: a sequence of steps, each across a relationship towards its
+        one side (see `join_steps()`), that repeats no dataset. Where one path leads from a
+        dataset to another, the join is settled. Where two or more do, the model's wide table
+        interface (Layer 3 of the specification) calls the join ambiguous, even when one path is
+        shorter, as each gives a different answer: sales by the date of the sale, or by the date
+        that their store closed. `join_paths()` lists every path, one row for each step, so that
+        a model's paths can be read before a query has to choose between them.
+
+        The paths come in the order of a depth-first search that tries the steps in the order of
+        their edges. The path from a dataset to itself has no steps, so its table is empty, as
+        it is when no path leads from `source=` to `target=`. `join_path()` gives the one path,
+        or an error saying why there isn't one.
+
+        Parameters
+        ----------
+        source
+            The dataset the paths start from, as an integer node ID or a string label (its name,
+            in a graph from `from_ossie()`).
+        target
+            The dataset the paths end at, as an integer node ID or a string label.
+
+        Returns
+        -------
+        pl.DataFrame
+            One row for each step of each path, with the columns `path` (the path's number,
+            from 1), `step` (the step's number in the path, from 1), `source` and `target` (the
+            datasets the step leaves and reaches), `relationship` (the relationship's `name`),
+            `source_columns` and `target_columns` (its columns in `source` and in `target`) and
+            `edge` (the ID of the relationship's edge).
+
+        Raises
+        ------
+        ValueError
+            If the graph is undirected, or an edge's `cardinality` is not `"ManyToOne"`,
+            `"OneToMany"` or `"OneToOne"`.
+        NodeNotFoundError
+            If `source=` or `target=` is not a node of the graph.
+
+        See Also
+        --------
+        join_path : The one path from one dataset to another, or an error.
+        join_steps : The graph of the steps that paths are made of.
+        all_simple_edge_paths : Every simple path of a graph, as lists of edge IDs.
+
+        Notes
+        -----
+        The number of paths can grow exponentially with the number of relationships, as for
+        `all_simple_paths()`, though few models have more than a handful between any two
+        datasets. The search follows only steps into datasets from which `target=` can be
+        reached.
+
+        Examples
+        --------
+        A model of a chain of stores: each sale is made on a date, at a store, and each store is
+        in a region and has a date on which it closed:
+
+        ```{python}
+        import edgecase as ec
+
+        def dataset(name, *fields):
+            return {
+                "name": name,
+                "source": name,
+                "primary_key": [fields[0]],
+                "fields": [{"name": f, "expression": {"sql": f}} for f in fields],
+            }
+
+        def relationship(name, source, target, column, key):
+            return {
+                "name": name,
+                "from": source,
+                "to": target,
+                "from_columns": [column],
+                "to_columns": [key],
+            }
+
+        stores = ec.from_ossie({
+            "version": "0.3.0.dev0",
+            "name": "stores",
+            "datasets": [
+                dataset("store_sales", "sale_id", "sale_date_id", "store_id"),
+                dataset("store", "store_id", "closing_date_id", "region_id"),
+                dataset("date_dim", "date_id"),
+                dataset("region", "region_id"),
+            ],
+            "relationships": [
+                relationship("sale_date", "store_sales", "date_dim", "sale_date_id", "date_id"),
+                relationship("sale_store", "store_sales", "store", "store_id", "store_id"),
+                relationship("closing_date", "store", "date_dim", "closing_date_id", "date_id"),
+                relationship("store_region", "store", "region", "region_id", "region_id"),
+            ],
+        })
+
+        stores.join_paths("store_sales", "date_dim")
+        ```
+
+        Two paths lead from a sale to a date: straight to the date of the sale, and through its
+        store to the date the store closed. A sale's region has only the one path, through its
+        store:
+
+        ```{python}
+        stores.join_paths("store_sales", "region")
+        ```
+
+        ### Every ambiguous pair
+
+        A query that joins two datasets with more than one path between them is an error, so the
+        pairs are worth finding before a query does. Counting the paths of every pair finds the
+        one:
+
+        ```{python}
+        names = [stores.get_label_from_id(n) for n in stores.get_node_ids()]
+
+        counts = {
+            (a, b): stores.join_paths(a, b)["path"].n_unique()
+            for a in names
+            for b in names
+            if a != b
+        }
+        {pair: n for pair, n in counts.items() if n > 1}
+        ```
+
+        Only sales and dates are ambiguous. A query of sales by region, or of stores by closing
+        date, has its one path.
+        """
+        from edgecase.ossie import _join_paths
+
+        return _join_paths(
+            self,
+            self._resolve_node_id(source, auto_create=False),
+            self._resolve_node_id(target, auto_create=False),
+        )
+
+    def join_path(self, source: Union[int, str], target: Union[int, str]) -> "pl.DataFrame":
+        """
+        Find the one join path from one dataset of a semantic model to another.
+
+        ![Join path](../assets/graphs/join-path.light.svg){.lightbox fig-alt="Two copies of a directed graph of the datasets of a chain of stores, in which sales joins to date and to store, and store to date and to region. On the left, join_path() from sales to region returns its one path, sale_store then store_region, in the accent color, as a table of two steps. On the right, join_path() from sales to date raises an E_AMBIGUOUS_PATH error, as two paths lead there: sale_date in the accent color, and sale_store then closing_date in teal." width="100%"}
+
+        A query of an Apache Ossie semantic model joins each dataset it reads to the one it
+        starts from along the one path of steps between them (see `join_paths()`). The model's
+        wide table interface (Layer 3 of the specification) rejects a query that has no path to
+        follow, or two or more to choose from, and `join_path()` does the same for a pair of
+        datasets: it gives the path's steps if it is the only one, and raises `JoinPathError`
+        otherwise, with the specification's code for the case:
+
+        - `E_NO_PATH` when no path leads from `source=` to `target=`. If a path leads the other
+          way, the message says so, as a step goes only towards a relationship's one side.
+        - `E_AMBIGUOUS_PATH` when two or more do, even if one is shorter. The message names two
+          of them, as the search stops at the second.
+
+        The path from a dataset to itself has no steps, so its table is empty.
+
+        Parameters
+        ----------
+        source
+            The dataset the path starts from, as an integer node ID or a string label (its name,
+            in a graph from `from_ossie()`).
+        target
+            The dataset the path ends at, as an integer node ID or a string label.
+
+        Returns
+        -------
+        pl.DataFrame
+            One row for each step, in order, with the columns of `join_paths()` but `path`:
+            `step` (from 1), `source`, `target`, `relationship`, `source_columns`,
+            `target_columns` and `edge`.
+
+        Raises
+        ------
+        JoinPathError
+            If no path leads from `source=` to `target=` (`E_NO_PATH`), or two or more do
+            (`E_AMBIGUOUS_PATH`).
+        ValueError
+            If the graph is undirected, or an edge's `cardinality` is not `"ManyToOne"`,
+            `"OneToMany"` or `"OneToOne"`.
+        NodeNotFoundError
+            If `source=` or `target=` is not a node of the graph.
+
+        See Also
+        --------
+        join_paths : Every path from one dataset to another.
+        join_steps : The graph of the steps that paths are made of.
+        JoinPathError : The error, with its code and the paths found.
+
+        Examples
+        --------
+        A model of a chain of stores: each sale is made on a date, at a store, and each store is
+        in a region and has a date on which it closed:
+
+        ```{python}
+        import edgecase as ec
+
+        def dataset(name, *fields):
+            return {
+                "name": name,
+                "source": name,
+                "primary_key": [fields[0]],
+                "fields": [{"name": f, "expression": {"sql": f}} for f in fields],
+            }
+
+        def relationship(name, source, target, column, key):
+            return {
+                "name": name,
+                "from": source,
+                "to": target,
+                "from_columns": [column],
+                "to_columns": [key],
+            }
+
+        stores = ec.from_ossie({
+            "version": "0.3.0.dev0",
+            "name": "stores",
+            "datasets": [
+                dataset("store_sales", "sale_id", "sale_date_id", "store_id"),
+                dataset("store", "store_id", "closing_date_id", "region_id"),
+                dataset("date_dim", "date_id"),
+                dataset("region", "region_id"),
+            ],
+            "relationships": [
+                relationship("sale_date", "store_sales", "date_dim", "sale_date_id", "date_id"),
+                relationship("sale_store", "store_sales", "store", "store_id", "store_id"),
+                relationship("closing_date", "store", "date_dim", "closing_date_id", "date_id"),
+                relationship("store_region", "store", "region", "region_id", "region_id"),
+            ],
+        })
+
+        stores.join_path("store_sales", "region")
+        ```
+
+        A sale reaches a date by two paths, its own date and its store's closing date, and a
+        region doesn't reach a sale at all:
+
+        ```{python}
+        import textwrap
+
+        for source, target in [("store_sales", "date_dim"), ("region", "store_sales")]:
+            try:
+                stores.join_path(source, target)
+            except ec.JoinPathError as e:
+                print(textwrap.fill(str(e), 72))
+        ```
+
+        ### Writing the joins
+
+        The steps hold what a query needs to join the datasets, in order, so the joins of sales
+        to their regions can be written out from them, as the specification's own lowering of a
+        query writes them:
+
+        ```{python}
+        path = stores.join_path("store_sales", "region")
+
+        joins = [
+            f"LEFT JOIN {step['target']} ON "
+            + " AND ".join(
+                f"{step['source']}.{a} = {step['target']}.{b}"
+                for a, b in zip(step["source_columns"], step["target_columns"])
+            )
+            for step in path.iter_rows(named=True)
+        ]
+        print("\\n".join(["FROM store_sales", *joins]))
+        ```
+
+        A `LEFT JOIN` keeps each sale whose store, or whose store's region, is missing, in a
+        group of its own.
+        """
+        from edgecase.ossie import _join_path
+
+        return _join_path(
+            self,
+            self._resolve_node_id(source, auto_create=False),
+            self._resolve_node_id(target, auto_create=False),
+        )
+
     def is_simple_path(self, nodes: list[Union[int, str]]) -> bool:
         """
         Check if a sequence of nodes forms a simple path in the graph.

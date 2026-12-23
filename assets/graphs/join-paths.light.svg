@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" width="760" height="220" role="img" xml:space="preserve">
+<title>Join paths</title>
+<rect width="760" height="220" fill="#ffffff"/>
+<rect x="528.0" y="58.0" width="192.0" height="80.0" rx="4" fill="#ffffff" stroke="#1f2328" stroke-opacity="0.35" stroke-width="1"/>
+<rect x="529.0" y="79.0" width="42.0" height="18.0" rx="2" fill="#f3d9ce"/>
+<rect x="573.0" y="79.0" width="42.0" height="18.0" rx="2" fill="#f3d9ce"/>
+<rect x="617.0" y="79.0" width="102.0" height="18.0" rx="2" fill="#f3d9ce"/>
+<rect x="529.0" y="99.0" width="42.0" height="18.0" rx="2" fill="#cfe3e9"/>
+<rect x="573.0" y="99.0" width="42.0" height="18.0" rx="2" fill="#cfe3e9"/>
+<rect x="617.0" y="99.0" width="102.0" height="18.0" rx="2" fill="#cfe3e9"/>
+<rect x="529.0" y="119.0" width="42.0" height="18.0" rx="2" fill="#cfe3e9"/>
+<rect x="573.0" y="119.0" width="42.0" height="18.0" rx="2" fill="#cfe3e9"/>
+<rect x="617.0" y="119.0" width="102.0" height="18.0" rx="2" fill="#cfe3e9"/>
+<line x1="452.0" y1="98.0" x2="480.0" y2="98.0" stroke="#1f2328" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<polygon points="488.0,98.0 479.0,102.5 479.0,93.5" fill="#1f2328" fill-opacity="1.0"/>
+<line x1="528.0" y1="78.0" x2="720.0" y2="78.0" stroke="#1f2328" stroke-opacity="0.5" stroke-width="1" stroke-linecap="round"/>
+<line x1="528.0" y1="98.0" x2="720.0" y2="98.0" stroke="#1f2328" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<line x1="528.0" y1="118.0" x2="720.0" y2="118.0" stroke="#1f2328" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<line x1="572.0" y1="58.0" x2="572.0" y2="138.0" stroke="#1f2328" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<line x1="616.0" y1="58.0" x2="616.0" y2="138.0" stroke="#1f2328" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<path d="M 110.00 50.00 L 130.65 50.00 L 151.30 50.00 L 171.95 50.00 L 192.60 50.00 L 213.25 50.00 L 233.90 50.00 L 254.55 50.00 L 275.20 50.00 L 295.85 50.00 L 309.32 50.00" fill="none" stroke="#c2410c" stroke-opacity="1" stroke-width="2.25" stroke-linecap="round"/>
+<polygon points="316.50,50.00 306.25,53.88 306.25,46.12" fill="#c2410c" fill-opacity="1"/>
+<rect x="180.06" y="42.00" width="66.39" height="16" rx="3" fill="#ffffff"/>
+<text x="213.25" y="50.00" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#c2410c" fill-opacity="1">sale_date</text>
+<path d="M 105.76 60.85 L 113.70 68.18 L 121.63 75.51 L 129.57 82.84 L 137.51 90.16 L 145.45 97.49 L 153.39 104.82 L 161.33 112.15 L 169.26 119.47 L 177.20 126.80 L 179.87 129.26" fill="none" stroke="#0e7490" stroke-opacity="1" stroke-width="2.25" stroke-linecap="round"/>
+<polygon points="185.14,134.13 174.98,130.03 180.24,124.33" fill="#0e7490" fill-opacity="1"/>
+<rect x="108.90" y="89.49" width="73.10" height="16" rx="3" fill="#ffffff"/>
+<text x="145.45" y="97.49" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#0e7490" fill-opacity="1">sale_store</text>
+<path d="M 211.07 136.77 L 221.93 129.10 L 232.80 121.44 L 243.66 113.77 L 254.52 106.10 L 265.39 98.43 L 276.25 90.76 L 287.11 83.10 L 297.98 75.43 L 308.84 67.76 L 313.84 64.23" fill="none" stroke="#0e7490" stroke-opacity="1" stroke-width="2.25" stroke-linecap="round"/>
+<polygon points="319.70,60.09 313.56,69.17 309.09,62.84" fill="#0e7490" fill-opacity="1"/>
+<rect x="222.13" y="90.43" width="86.52" height="16" rx="3" fill="#ffffff"/>
+<text x="265.39" y="98.43" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#0e7490" fill-opacity="1">closing_date</text>
+<path d="M 214.00 146.00 L 226.65 146.00 L 239.30 146.00 L 251.95 146.00 L 264.60 146.00 L 277.25 146.00 L 289.90 146.00 L 302.55 146.00 L 315.20 146.00 L 327.85 146.00 L 333.85 146.00" fill="none" stroke="#1f2328" stroke-opacity="0.35" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="340.50,146.00 331.00,149.50 331.00,142.50" fill="#1f2328" fill-opacity="0.35"/>
+<rect x="233.99" y="138.00" width="86.52" height="16" rx="3" fill="#ffffff"/>
+<text x="277.25" y="146.00" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#1f2328" fill-opacity="0.55">store_region</text>
+<circle cx="94.0" cy="50.0" r="16" fill="#ffffff" stroke="#c2410c" stroke-opacity="1" stroke-width="2.25"/>
+<circle cx="334.0" cy="50.0" r="16" fill="#ffffff" stroke="#c2410c" stroke-opacity="1" stroke-width="2.25"/>
+<circle cx="198.0" cy="146.0" r="16" fill="#ddecef" stroke="#0e7490" stroke-opacity="1" stroke-width="2.25"/>
+<circle cx="358.0" cy="146.0" r="16" fill="#ffffff" stroke="#1f2328" stroke-opacity="1" stroke-width="1.5"/>
+<text x="226.0" y="206.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1f2328" fill-opacity="0.72">g</text>
+<text x="624.0" y="206.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1f2328" fill-opacity="0.72">g.join_paths(&quot;sales&quot;, &quot;date&quot;)</text>
+<text x="94.0" y="24.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#1f2328" fill-opacity="1.0">sales</text>
+<text x="334.0" y="24.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#1f2328" fill-opacity="1.0">date</text>
+<text x="198.0" y="172.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#1f2328" fill-opacity="1.0">store</text>
+<text x="358.0" y="172.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#1f2328" fill-opacity="1.0">region</text>
+<text x="550.0" y="68.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#1f2328" fill-opacity="0.7">path</text>
+<text x="594.0" y="68.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#1f2328" fill-opacity="0.7">step</text>
+<text x="668.0" y="68.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#1f2328" fill-opacity="0.7">relationship</text>
+<text x="550.0" y="88.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#c2410c" fill-opacity="1">1</text>
+<text x="594.0" y="88.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#c2410c" fill-opacity="1">1</text>
+<text x="668.0" y="88.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#c2410c" fill-opacity="1">sale_date</text>
+<text x="550.0" y="108.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0e7490" fill-opacity="1">2</text>
+<text x="594.0" y="108.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0e7490" fill-opacity="1">1</text>
+<text x="668.0" y="108.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0e7490" fill-opacity="1">sale_store</text>
+<text x="550.0" y="128.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0e7490" fill-opacity="1">2</text>
+<text x="594.0" y="128.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0e7490" fill-opacity="1">2</text>
+<text x="668.0" y="128.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0e7490" fill-opacity="1">closing_date</text>
+</svg>
