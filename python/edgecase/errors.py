@@ -10,6 +10,7 @@ __all__ = [
     "CypherScopeWarning",
     "CypherSchemaError",
     "OssieError",
+    "JoinPathError",
 ]
 
 
@@ -466,3 +467,117 @@ class OssieError(ValueError):
                  for path, message in problems]
         super().__init__("\n".join(lines))
         self.problems = list(problems)
+
+
+class JoinPathError(ValueError):
+    """
+    No join path, or more than one, between two datasets of a semantic model.
+
+    Raised by `Graph.join_path()` when the datasets it's given aren't joined by exactly one
+    path, with the error code that the wide table interface of Apache Ossie (Layer 3) gives the
+    case: `E_NO_PATH` when no path leads from one dataset to the other, and `E_AMBIGUOUS_PATH`
+    when two or more do, so that a query joining them could take either. The message starts with
+    the code, as the Ossie project's own errors do, and names the paths. It is a `ValueError`,
+    as the other problems with a model are.
+
+    Attributes
+    ----------
+    code
+        `"E_NO_PATH"` or `"E_AMBIGUOUS_PATH"`.
+    source
+        The dataset the path would start from, by its label.
+    target
+        The dataset the path would end at, by its label.
+    paths
+        The paths found, each a list of the names of the relationships it crosses: none for
+        `E_NO_PATH`, and the first two for `E_AMBIGUOUS_PATH`, as the search stops at the second.
+
+    See Also
+    --------
+    Graph.join_path : The one path between two datasets, or this error.
+    Graph.join_paths : Every path between two datasets, which raises nothing.
+
+    Examples
+    --------
+    A store's sales, each made on a date and at a store, and the date each store closed:
+
+    ```{python}
+    import textwrap
+
+    import edgecase as ec
+
+    def dataset(name, *fields):
+        return {
+            "name": name,
+            "source": name,
+            "primary_key": [fields[0]],
+            "fields": [{"name": f, "expression": {"sql": f}} for f in fields],
+        }
+
+    def relationship(name, source, target, column, key):
+        return {
+            "name": name,
+            "from": source,
+            "to": target,
+            "from_columns": [column],
+            "to_columns": [key],
+        }
+
+    stores = ec.from_ossie({
+        "version": "0.3.0.dev0",
+        "name": "stores",
+        "datasets": [
+            dataset("store_sales", "sale_id", "sale_date_id", "store_id"),
+            dataset("store", "store_id", "closing_date_id"),
+            dataset("date_dim", "date_id"),
+        ],
+        "relationships": [
+            relationship("sale_date", "store_sales", "date_dim", "sale_date_id", "date_id"),
+            relationship("sale_store", "store_sales", "store", "store_id", "store_id"),
+            relationship("closing_date", "store", "date_dim", "closing_date_id", "date_id"),
+        ],
+    })
+    ```
+
+    A sale reaches a date by its own date, and by its store's closing date, so a query of sales
+    by date could mean either:
+
+    ```{python}
+    try:
+        stores.join_path("store_sales", "date_dim")
+    except ec.JoinPathError as e:
+        error = e
+
+    print(textwrap.fill(str(error), 72))
+    ```
+
+    `code` tells the two errors apart, and `paths` holds the paths the message names:
+
+    ```{python}
+    error.code, error.paths
+    ```
+
+    A date doesn't reach the stores at all, since each relationship is crossed from its many side
+    (many stores close on a date) to its one side:
+
+    ```{python}
+    try:
+        stores.join_path("date_dim", "store")
+    except ValueError as e:
+        print(textwrap.fill(str(e), 72))
+    ```
+    """
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        source: object = None,
+        target: object = None,
+        paths: list[list[object]] | None = None,
+    ):
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.source = source
+        self.target = target
+        self.paths = [list(p) for p in paths or []]
