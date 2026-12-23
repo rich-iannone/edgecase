@@ -84141,6 +84141,464 @@ class Graph:
 
         return _audit(self, max_paths)
 
+    def supertypes(self, concept: Union[int, str], direct: bool = False) -> list[str]:
+        """
+        Get the concepts that a concept of an ontology extends, nearest first.
+
+        ![Supertypes](../assets/graphs/supertypes.light.svg){.lightbox fig-alt="The concepts of a shop's ontology, in columns by depth, each EXTENDS edge pointing left to the concept extended: Person and Company extend Party, Customer and Member extend Person, VIP extends Customer and Member, and the value type PartyId extends the built-in Integer. VIP is outlined, and following its edges reaches Customer and Member, then Person, then Party, in the accent color with the edges used. The card lists them nearest first: one edge away Customer and Member, two edges Person, three edges Party." width="100%"}
+
+        In an Apache Ossie ontology, each concept lists the concepts it *extends*, its supertypes: a
+        `VIP` is a `Customer`, and so is everything a customer is. In the graph that `from_ossie()`
+        makes of an ontology, an `EXTENDS` edge leads from each concept to each concept it extends,
+        and `supertypes()` follows them up from a concept, breadth first: the concepts it extends,
+        in the order it lists them, then those they extend, and so on, each once. A concept has the
+        relationships and the identifier of each of its supertypes, so these are the concepts it
+        inherits from.
+
+        The concept itself isn't included. `Any`, which every entity type extends without listing
+        it, is a supertype only of the concepts that list it, as only an edge makes it a node.
+
+        Parameters
+        ----------
+        concept
+            The concept, as an integer ID or a string label (its name).
+        direct
+            Whether to give only the concepts that `concept=` lists in its `extends`, and not those
+            they extend in turn.
+
+        Returns
+        -------
+        list[str]
+            The supertypes' labels, nearest first: those one `EXTENDS` edge away, then two, and so
+            on. Empty for a concept that extends none.
+
+        Raises
+        ------
+        NodeNotFoundError
+            If the concept isn't in the graph.
+        ValueError
+            If the graph is undirected.
+
+        See Also
+        --------
+        subtypes : The concepts that extend a concept, nearest first.
+        concept_hierarchy : Each concept's depth, supertypes and subtypes, as a table.
+        ancestors : Every node that can reach a node, by any of its edges.
+
+        Notes
+        -----
+        Only the edges whose `rel` is `"EXTENDS"` are followed, the rest of the graph aside, so a
+        graph built by hand with such edges has supertypes too. A cycle of them, which an ontology
+        can't have, ends where it comes back to a concept already found.
+
+        Examples
+        --------
+        The concepts of a shop, whose parties are people and companies, some people being its
+        customers or the members of its club, and its VIPs both:
+
+        ```{python}
+        import edgecase as ec
+
+        shop = ec.from_ossie('''
+        version: 0.3.0.dev0
+        name: shop
+        concepts:
+          - {name: PartyId, type: ValueType, extends: [Integer]}
+          - name: Party
+            type: EntityType
+            identify_by: [id]
+            relationships:
+              - name: id
+                verbalizes: ["{Party} has {PartyId}"]
+                roles: [{concept: PartyId}]
+          - {name: Person, type: EntityType, extends: [Party]}
+          - {name: Company, type: EntityType, extends: [Party]}
+          - {name: Customer, type: EntityType, extends: [Person]}
+          - {name: Member, type: EntityType, extends: [Person]}
+          - {name: VIP, type: EntityType, extends: [Customer, Member]}
+        ''')
+
+        shop.supertypes("VIP")
+        ```
+
+        A VIP is a customer and a member, both of them people, and so parties. The two concepts that
+        `VIP` lists come first, in its order, and `direct=True` keeps only those:
+
+        ```{python}
+        shop.supertypes("VIP", direct=True)
+        ```
+
+        A value type's supertypes lead up to the built-in value type it's a kind of:
+
+        ```{python}
+        shop.supertypes("PartyId")
+        ```
+
+        ### What a concept inherits
+
+        `VIP` declares no identifier, and has those of its supertypes, of which only one declares
+        any:
+
+        ```{python}
+        [
+            c for c in shop.supertypes("VIP")
+            if shop.get_node(c).attributes.get("identify_by")
+        ]
+        ```
+
+        So a VIP is identified by its `id`, as every party is. A Cypher pattern of `EXTENDS` edges
+        of any length finds the same concepts, as a set rather than nearest first:
+
+        ```{python}
+        shop.match(
+            "MATCH ({name: 'VIP'})-[:EXTENDS*]->(s) RETURN DISTINCT s.name AS supertype"
+        )
+        ```
+        """
+        from edgecase.ossie import _lineage
+
+        return _lineage(self, self._resolve_node_id(concept, auto_create=False), True, direct)
+
+    def subtypes(self, concept: Union[int, str], direct: bool = False) -> list[str]:
+        """
+        Get the concepts that extend a concept of an ontology, nearest first.
+
+        ![Subtypes](../assets/graphs/subtypes.light.svg){.lightbox fig-alt="The concepts of a shop's ontology, in columns by depth, each EXTENDS edge pointing left to the concept extended: Person and Company extend Party, Customer and Member extend Person, VIP extends Customer and Member, and the value type PartyId extends the built-in Integer. Party is outlined, and following its edges back reaches Person and Company, then Customer and Member, then VIP, in the accent color with the edges used; PartyId and Integer aren't reached. The card lists them nearest first." width="100%"}
+
+        In an Apache Ossie ontology, each concept lists the concepts it *extends*, and the concepts
+        that list one, directly or through others, are its subtypes: a `VIP` that extends `Customer`
+        is a kind of customer. In the graph that `from_ossie()` makes of an ontology, an `EXTENDS`
+        edge leads from each concept to each concept it extends, and `subtypes()` follows them back
+        down from a concept, breadth first: the concepts that extend it, in the order of the
+        ontology, then those that extend them, and so on, each once. An object of a subtype is an
+        object of the concept too, so these are the concepts whose objects can play a role that the
+        concept plays.
+
+        The concept itself isn't included, and nor is every entity type under `Any`, which they all
+        extend without listing it: `Any`'s subtypes are only the concepts that list it.
+
+        Parameters
+        ----------
+        concept
+            The concept, as an integer ID or a string label (its name).
+        direct
+            Whether to give only the concepts that list `concept=` in their `extends`, and not those
+            that extend them in turn.
+
+        Returns
+        -------
+        list[str]
+            The subtypes' labels, nearest first: those one `EXTENDS` edge away, then two, and so on.
+            Empty for a concept that nothing extends.
+
+        Raises
+        ------
+        NodeNotFoundError
+            If the concept isn't in the graph.
+        ValueError
+            If the graph is undirected.
+
+        See Also
+        --------
+        supertypes : The concepts that a concept extends, nearest first.
+        concept_hierarchy : Each concept's depth, supertypes and subtypes, as a table.
+        descendants : Every node that a node can reach, by any of its edges.
+
+        Notes
+        -----
+        Only the edges whose `rel` is `"EXTENDS"` are followed, the rest of the graph aside, so a
+        graph built by hand with such edges has subtypes too. A cycle of them, which an ontology
+        can't have, ends where it comes back to a concept already found.
+
+        Examples
+        --------
+        The concepts of a shop, whose parties are people and companies, some people being its
+        customers or the members of its club, and its VIPs both:
+
+        ```{python}
+        import edgecase as ec
+
+        shop = ec.from_ossie('''
+        version: 0.3.0.dev0
+        name: shop
+        concepts:
+          - {name: PartyId, type: ValueType, extends: [Integer]}
+          - name: Party
+            type: EntityType
+            identify_by: [id]
+            relationships:
+              - name: id
+                verbalizes: ["{Party} has {PartyId}"]
+                roles: [{concept: PartyId}]
+          - {name: Person, type: EntityType, extends: [Party]}
+          - {name: Company, type: EntityType, extends: [Party]}
+          - {name: Customer, type: EntityType, extends: [Person]}
+          - {name: Member, type: EntityType, extends: [Person]}
+          - {name: VIP, type: EntityType, extends: [Customer, Member]}
+        ''')
+
+        shop.subtypes("Party")
+        ```
+
+        People and companies are parties, and so are the kinds of people under them. The VIPs come
+        once, though both customers and members lead to them. `direct=True` keeps the concepts that
+        list `Party` themselves:
+
+        ```{python}
+        shop.subtypes("Party", direct=True)
+        ```
+
+        ### The most specific kinds
+
+        The subtypes that nothing extends in turn are the leaves under a concept, the kinds of party
+        with nothing more specific below them:
+
+        ```{python}
+        [c for c in shop.subtypes("Party") if not shop.subtypes(c)]
+        ```
+
+        A Cypher pattern of `EXTENDS` edges of any length finds the subtypes too, as a set rather
+        than nearest first:
+
+        ```{python}
+        shop.match(
+            "MATCH (s)-[:EXTENDS*]->({name: 'Person'}) RETURN DISTINCT s.name AS subtype"
+        )
+        ```
+        """
+        from edgecase.ossie import _lineage
+
+        return _lineage(self, self._resolve_node_id(concept, auto_create=False), False, direct)
+
+    def concept_hierarchy(self) -> "pl.DataFrame":
+        """
+        Get the depth, supertypes and subtypes of each concept of an ontology, as a table.
+
+        ![Concept hierarchy](../assets/graphs/concept-hierarchy.light.svg){.lightbox fig-alt="The concepts of a shop's ontology, each EXTENDS edge pointing left to the concept extended, in a column for each depth, each in its own color and tinted region: the roots Party and the built-in Integer at depth 0 (accent), Person, Company and PartyId at 1 (teal), Customer and Member at 2 (violet), and VIP at 3 (gold). The table lists each concept, its depth and its parents, VIP's being Customer and Member." width="100%"}
+
+        In an Apache Ossie ontology, each concept lists the concepts it extends, and the `EXTENDS`
+        edges of the graph that `from_ossie()` makes of it lead from each concept to those.
+        `concept_hierarchy()` gives the shape they make, a row for each concept: its *depth*, the
+        most `EXTENDS` edges from it up to a concept that extends none (a root, at depth 0), and its
+        *parents* and *children*, the concepts it extends and those that extend it. Every concept's
+        supertypes are at smaller depths, so in the order of the rows, by depth, each concept comes
+        after all those it extends.
+
+        Value types have rows too, under the built-in value types they extend (`Integer`, say),
+        which have rows when a concept extends them. `Any`, which every entity type extends without
+        listing it, isn't counted: an entity type that lists no supertype is a root.
+
+        Returns
+        -------
+        pl.DataFrame
+            A row for each concept, by depth, then in the order of the graph's nodes (the ontology's
+            order, the built-in concepts last). The columns are `concept` (its label), `type`
+            (`"EntityType"` or `"ValueType"`), `depth`, `parents` and `children`, lists of labels in
+            the order of the edges.
+
+        Raises
+        ------
+        ValueError
+            If the graph is undirected, or its `EXTENDS` edges make a cycle, which leaves the
+            concepts on it without a depth.
+
+        See Also
+        --------
+        supertypes : The concepts that a concept extends, nearest first.
+        subtypes : The concepts that extend a concept, nearest first.
+        topological_generations : The layers of any directed acyclic graph.
+
+        Notes
+        -----
+        The rows are the nodes labeled `Concept` and any other node that an `EXTENDS` edge touches,
+        so a graph built by hand with such edges has a hierarchy too, its `type` null for a node
+        labeled neither `EntityType` nor `ValueType`. The node of a reified relationship, labeled
+        `Relationship`, has no row.
+
+        Examples
+        --------
+        The concepts of a shop, whose parties are people and companies, some people being its
+        customers or the members of its club, and its VIPs both:
+
+        ```{python}
+        import edgecase as ec
+        import polars as pl
+
+        shop = ec.from_ossie('''
+        version: 0.3.0.dev0
+        name: shop
+        concepts:
+          - {name: PartyId, type: ValueType, extends: [Integer]}
+          - name: Party
+            type: EntityType
+            identify_by: [id]
+            relationships:
+              - name: id
+                verbalizes: ["{Party} has {PartyId}"]
+                roles: [{concept: PartyId}]
+          - {name: Person, type: EntityType, extends: [Party]}
+          - {name: Company, type: EntityType, extends: [Party]}
+          - {name: Customer, type: EntityType, extends: [Person]}
+          - {name: Member, type: EntityType, extends: [Person]}
+          - {name: VIP, type: EntityType, extends: [Customer, Member]}
+        ''')
+
+        hierarchy = shop.concept_hierarchy()
+        hierarchy
+        ```
+
+        The parties and the built-in `Integer` are the roots. `VIP` is the deepest, three edges
+        below `Party` by either of its parents, and the only concept with two:
+
+        ```{python}
+        hierarchy.filter(pl.col("parents").list.len() > 1)
+        ```
+
+        ### Drawing the hierarchy
+
+        The depths make layers, one for each, to draw the concepts in, each a column with the roots
+        on the left and every `EXTENDS` edge pointing back towards them:
+
+        ```{python}
+        layers = {}
+        for concept, depth in hierarchy.select("concept", "depth").iter_rows():
+            layers.setdefault(depth, []).append(concept)
+
+        shop.layout_multipartite(subset_key=layers).plot(
+            layout="pos", label_by="label", height=300
+        )
+        ```
+
+        The diamond that `Customer` and `Member` make under `Person` is the one place where two
+        paths lead up from a concept, and so where what `VIP` inherits could come from two sides.
+        """
+        from edgecase.ossie import _hierarchy
+
+        return _hierarchy(self)
+
+    def audit_ontology(self) -> "pl.DataFrame":
+        """
+        Audit the concepts of an ontology for likely mistakes that its specification allows.
+
+        ![Audit an ontology](../assets/graphs/audit-ontology.light.svg){.lightbox fig-alt="The concepts of a shop's ontology: Customer extends Person, which extends Party, and extends Party directly too, by an edge in teal; the relationship Order.sold, a node, joins an order to a product and to a customer, its buyer, by that edge in the accent color; the value types PartyId and Email extend the built-in Integer and String. Product and Order are in the accent color, and Email in teal. audit_ontology() returns a table of findings: the warnings no_identifier for Product and for Order, and verbalization_mismatch for Order.sold, in the accent color, then the information redundant_extends for Customer and unused_value_type for Email, in teal." width="100%"}
+
+        An Apache Ossie ontology can meet its specification, which `read_ossie()` and `from_ossie()`
+        check, and still say what its author likely didn't mean. `audit_ontology()` looks for the
+        signs of it in the graph of the ontology's concepts, and lists what it finds as a table,
+        with a *kind* for each finding and a *severity*. The warnings are the following:
+
+        - `no_identifier`: an entity type that declares no `identify_by` and inherits none from the
+          concepts it extends, so nothing says which of its relationships tell its objects apart,
+          and a mapping can't map it by an expression alone.
+        - `identifier_conflict`: an entity type that declares no `identify_by` and inherits two or
+          more that differ, by different supertypes, so that the one it has depends on the order of
+          its `extends`.
+        - `verbalization_mismatch`: a pattern of a relationship's `verbalizes` whose placeholders
+          don't fit its roles: a role it leaves out, or a placeholder that names none. A role goes
+          by its concept's name, as `{Customer}`, or by the name it's given, as `{Customer:buyer}`.
+        - `shadowed_relationship`: a relationship that a concept declares with the name of one it
+          inherits, and which hides that one from the concept and its subtypes.
+
+        The rest are for information:
+
+        - `redundant_extends`: a concept that a concept lists in its `extends` and already extends
+          through another it lists, or `Any`, which every entity type extends without listing it.
+        - `unused_value_type`: a value type that plays no role in any relationship, and has no
+          subtype that does.
+        - `island`: one of two or more parts of the ontology's entity types that no relationship or
+          `extends` joins (value types and `Any` aside), whose objects no path of links connects.
+
+        Returns
+        -------
+        pl.DataFrame
+            A row for each finding, the warnings first, in the order of the kinds above, then in the
+            order of the concepts. The columns are `kind`, `severity` (`"warning"` or `"info"`),
+            `concepts` (a list of the concepts concerned), `relationships` (a list of the
+            relationships concerned, as `Concept.name`) and `message`, which describes the finding.
+
+        Raises
+        ------
+        ValueError
+            If the graph is undirected, or has no nodes labeled `Concept`.
+
+        See Also
+        --------
+        from_ossie : Read an ontology into a graph of its concepts, checking it first.
+        concept_hierarchy : Each concept's depth, supertypes and subtypes, as a table.
+        audit_semantic_model : The audit of a semantic model's relationships and join paths.
+
+        Notes
+        -----
+        The audit reads the ontology back from the graph as `from_ossie()` lays it out: the concepts
+        from the nodes labeled `Concept`, what they extend from the `EXTENDS` edges, and their
+        relationships from the nodes' `relationships`, the other edges from them, and the nodes
+        labeled `Relationship`. The expressions of `derived_by` and `requires` aren't read, so a
+        value type that only they name is unused.
+
+        Examples
+        --------
+        A shop's concepts, its orders each selling a product to a customer, and a few slips:
+
+        ```{python}
+        import textwrap
+
+        import edgecase as ec
+
+        ontology = '''
+        version: 0.3.0.dev0
+        name: shop
+        concepts:
+          - {name: PartyId, type: ValueType, extends: [Integer]}
+          - {name: Email, type: ValueType, extends: [String]}
+          - name: Party
+            type: EntityType
+            identify_by: [id]
+            relationships:
+              - {name: id, verbalizes: ["{Party} has {PartyId}"],
+                 roles: [{concept: PartyId}]}
+          - {name: Person, type: EntityType, extends: [Party]}
+          - {name: Customer, type: EntityType, extends: [Person, Party]}
+          - {name: Product, type: EntityType}
+          - name: Order
+            type: EntityType
+            relationships:
+              - name: sold
+                verbalizes: ["{Order} sold {Product} to {Customer}"]
+                roles: [{concept: Product}, {concept: Customer, name: buyer}]
+        '''
+
+        audit = ec.from_ossie(ontology).audit_ontology()
+
+        for kind, message in audit.select("kind", "message").iter_rows():
+            print(f"{kind}:")
+            print(textwrap.fill(message, 72, initial_indent="  ", subsequent_indent="  "))
+        ```
+
+        Neither products nor orders say what identifies them. The customer who buys plays a role
+        named `buyer`, which its placeholder leaves out, and a customer is a person, and so a party
+        already. No relationship has a role that an email plays.
+
+        ### Fixing the findings
+
+        Naming the role in the pattern, and leaving `Party` to come through `Person`, clears two of
+        them:
+
+        ```{python}
+        fixed = ec.from_ossie(
+            ontology.replace("to {Customer}", "to {Customer:buyer}")
+            .replace("[Person, Party]", "[Person]")
+        )
+
+        fixed.audit_ontology().select("kind", "severity", "concepts")
+        ```
+
+        The rest need more of the shop's design: what numbers its orders and products, and what an
+        email address belongs to.
+        """
+        from edgecase.ossie import _ontology_audit
+
+        return _ontology_audit(self)
+
     def is_simple_path(self, nodes: list[Union[int, str]]) -> bool:
         """
         Check if a sequence of nodes forms a simple path in the graph.
