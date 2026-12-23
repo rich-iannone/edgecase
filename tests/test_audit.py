@@ -118,6 +118,23 @@ def test_the_retail_model():
     ]
 
 
+def test_the_converter_models():
+    # The models the NVIDIA Auto Ontology converter imports: its own sample, and the TPC-DS model
+    # after a round trip through Auto Ontology, which renames the relationships but finds the same
+    nvidia = OSSIE / "converters" / "nvidia"
+    audit = ec.from_ossie(nvidia / "sales.semantic_model.yaml").audit_semantic_model()
+    assert _found(audit) == [("unreached", ["orders"], [])]
+    original = ec.from_ossie(OSSIE / "examples" / "tpcds_semantic_model.yaml")
+    imported = ec.from_ossie(nvidia / "tpcds.semantic_model.yaml")
+    assert original.audit_semantic_model().equals(imported.audit_semantic_model())
+    assert [imported.get_edge(e).attributes["name"] for e in imported.get_edge_ids()] == [
+        "store_sales_ss_sold_date_sk_to_date_dim",
+        "store_sales_ss_customer_sk_to_customer",
+        "store_sales_ss_item_sk_to_item",
+        "store_sales_ss_store_sk_to_store",
+    ]
+
+
 # =============================================================================
 # Random graphs, against join_paths() and the graph's own methods
 # =============================================================================
