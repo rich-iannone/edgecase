@@ -1111,6 +1111,11 @@ def test_mapping_references_that_lead_nowhere(shop_files, tmp_path):
     [(at, message)] = problems(path)
     assert at == "semantic_model_ref.iri"
     assert message.startswith(f"names {tmp_path / 'bad.yaml'}, which can't be read: ")
+    # A path with a Windows drive is a path, not a URL with a one-letter scheme
+    for iri in ("C:/nowhere/shop.yaml", "C:\\nowhere\\shop.yaml"):
+        [(at, message)] = problems(shop_files(("iri: shop.yaml", f"iri: '{iri}'")))
+        assert at == "semantic_model_ref.iri"
+        assert message.endswith("which doesn't exist")
 
 
 def test_mapping_references_to_the_wrong_document(shop_files, tmp_path):
