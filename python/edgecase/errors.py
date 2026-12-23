@@ -476,25 +476,31 @@ class JoinPathError(ValueError):
     Raised by `Graph.join_path()` when the datasets it's given aren't joined by exactly one
     path, with the error code that the wide table interface of Apache Ossie (Layer 3) gives the
     case: `E_NO_PATH` when no path leads from one dataset to the other, and `E_AMBIGUOUS_PATH`
-    when two or more do, so that a query joining them could take either. The message starts with
-    the code, as the Ossie project's own errors do, and names the paths. It is a `ValueError`,
-    as the other problems with a model are.
+    when two or more do, so that a query joining them could take either. `Graph.join_tree()`
+    raises it for a query that can't be answered, with the code of the first error the
+    specification's Section 8 gives the query, which can also be
+    `E_PARTIAL_DIMENSION_REACHABILITY`, `E_NO_ANCHOR` or `E_UNSUPPORTED_FILTER_PATH`. The
+    message starts with the code, as the Ossie project's own errors do. It is a `ValueError`, as
+    the other problems with a model are.
 
     Attributes
     ----------
     code
-        `"E_NO_PATH"` or `"E_AMBIGUOUS_PATH"`.
+        The error's code, such as `"E_NO_PATH"` or `"E_AMBIGUOUS_PATH"`.
     source
-        The dataset the path would start from, by its label.
+        The dataset the path would start from, by its label (None for `E_NO_ANCHOR`).
     target
-        The dataset the path would end at, by its label.
+        The dataset the path would end at, by its label (None for `E_NO_ANCHOR`).
     paths
-        The paths found, each a list of the names of the relationships it crosses: none for
-        `E_NO_PATH`, and the first two for `E_AMBIGUOUS_PATH`, as the search stops at the second.
+        The paths found, each a list of the names of the relationships it crosses: none, unless
+        the code is `E_AMBIGUOUS_PATH`. Then `join_path()` gives the first two, as its search
+        stops at the second, and `join_tree()` gives them all, as its message counts them
+        (or none, when what is ambiguous is the query's anchor).
 
     See Also
     --------
     Graph.join_path : The one path between two datasets, or this error.
+    Graph.join_tree : The joins of each branch of a query, or this error.
     Graph.join_paths : Every path between two datasets, which raises nothing.
 
     Examples
