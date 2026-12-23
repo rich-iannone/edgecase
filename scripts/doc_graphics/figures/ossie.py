@@ -19,7 +19,11 @@ one path to a region beside the ambiguous pair, in the `contrast` layout of a
 call that succeeds and one that raises. check_reachability() draws a shop of
 orders and returns, each made by a customer, beside a query of both by region
 with a filter on orders; the pair that fails, and the filter it can't reach,
-are `accent`.
+are `accent`. join_tree() draws a row of returns, orders, customers and
+regions beside a query of both metrics by region, each home and its branch's
+rows in its color (orders `accent`, returns `g2`). audit_semantic_model()
+draws STORES with both paths of the ambiguous pair `accent` beside the table
+of findings, the warning `accent`.
 """
 
 from core import SIZE_NOTE, Box, Scene, compute, contrast, figure, place, transform
@@ -341,3 +345,76 @@ def check_reachability(s: Scene) -> None:
     s.table_centered(right, [["metric", "target", "reaches"],
                              *[[m.split(".")[1], t, str(r).lower()] for m, t, r, _ in rows]],
                      [80, 84, 64], highlight={(4, j): "accent" for j in range(3)})
+
+
+@figure("join_tree", "paths", "Join tree",
+        "A directed graph of a shop's datasets in a row: returns joins to orders by return_of, "
+        "orders to customers by ordered_by, and customers to regions by lives_in; orders is in "
+        "the accent color and returns in teal. Beneath it, a query of the revenue of orders and "
+        "the returns by region. join_tree() returns a branch for each metric's home: from "
+        "orders, in the accent color, joining customers by ordered_by and regions by lives_in, "
+        "and from returns, in teal, joining orders by return_of, then customers and regions.")
+def join_tree(s: Scene) -> None:
+    import edgecase as ec
+
+    model = _model("shop", [("returns", "return_id", "order_id", "amount"),
+                            ("orders", "order_id", "customer_id", "amount"),
+                            ("customers", "customer_id", "region_id"),
+                            ("regions", "region_id", "name")],
+                   [("return_of", "returns", "orders", "order_id", "order_id", None),
+                    ("ordered_by", "orders", "customers", "customer_id", "customer_id", None),
+                    ("lives_in", "customers", "regions", "region_id", "region_id", None)])
+    for dataset, metric in ((1, "revenue"), (0, "returned")):
+        model["datasets"][dataset]["metrics"] = [{"name": metric,
+                                                  "expression": {"sql": "SUM(amount)"}}]
+    g = ec.from_ossie(model)
+    tree = g.join_tree(dimensions=["regions.name"], metrics=["orders.revenue", "returns.returned"])
+    rows = tree.select("home", "target", "relationship").rows()
+    assert rows == [("orders", "orders", None), ("orders", "customers", "ordered_by"),
+                    ("orders", "regions", "lives_in"), ("returns", "returns", None),
+                    ("returns", "orders", "return_of"), ("returns", "customers", "ordered_by"),
+                    ("returns", "regions", "lives_in")]
+
+    left, right = compute(s, "g, query", "g.join_tree(**query)")
+    top = Box(left.x0, left.y0, left.x1, 96)
+    pos = {"returns": (0, 0), "orders": (1.5, 0), "customers": (3, 0), "regions": (4.5, 0)}
+    s.graph(place(pos, top, unit=UNIT),
+            [("returns", "orders", {"weight": "return_of"}),
+             ("orders", "customers", {"weight": "ordered_by"}),
+             ("customers", "regions", {"weight": "lives_in"})], directed=True, labels=False,
+            styles={"orders": "accent", "returns": "g2"})
+    for k in pos:
+        _name(s, k, k, "n")
+    s.card_centered(Box(left.x0, 100, left.x1, 184),
+                    ["dimensions  regions.name", "metrics     orders.revenue, returns.returned"])
+    color = {"orders": "accent", "returns": "g2"}
+    s.table_centered(right, [["home", "target", "relationship"],
+                             *[[h, t, r or "—"] for h, t, r in rows]], [64, 80, 92],
+                     highlight={(i, 0): color[h] for i, (h, _, _) in enumerate(rows, 1)})
+
+
+@figure("audit_semantic_model", "paths", "Audit a semantic model",
+        "A directed graph of the datasets of a chain of stores: sales joins to date by "
+        "sale_date and to store by sale_store, and store joins to date by closing_date and to "
+        "region by store_region. The two paths from sales to date, sale_date and sale_store "
+        "then closing_date, are in the accent color. audit_semantic_model() returns a table of "
+        "findings: the warning ambiguous_path for sales and date, in the accent color, then "
+        "the information that store is a bridge and that no dataset reaches sales.")
+def audit_semantic_model(s: Scene) -> None:
+    g = _stores()
+    audit = g.audit_semantic_model()
+    rows = [(k, sev, ", ".join(d)) for k, sev, d in audit.select("kind", "severity",
+                                                                    "datasets").rows()]
+    assert rows == [("ambiguous_path", "warning", "sales, date"), ("bridge", "info", "store"),
+                    ("unreached", "info", "sales")]
+
+    left, right = compute(s, "g", "g.audit_semantic_model()")
+    # Both paths in the accent color, the pair's ends soft, and store, on one of them, plain
+    s.graph(place(STORES, left, unit=UNIT),
+            [(a, b, {"weight": r, "style": "muted" if r == "store_region" else "accent"})
+             for r, a, b, *_ in STORES_RELS],
+            directed=True, labels=False, styles={"sales": "soft", "date": "soft"})
+    for k, where in STORES_NAMES.items():
+        _name(s, k, k, where)
+    s.table_centered(right, [["kind", "severity", "datasets"], *[list(r) for r in rows]],
+                     [100, 62, 82], highlight={(1, j): "accent" for j in range(3)})

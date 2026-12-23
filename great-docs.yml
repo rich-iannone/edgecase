@@ -677,12 +677,14 @@ reference:
         - Graph.enumerate_trails
 
     - title: Join Paths
-      desc: The steps and paths by which the datasets of an Ossie semantic model join, and whether a query's metrics reach the datasets it reads
+      desc: The steps and paths by which the datasets of an Ossie semantic model join, whether a query's metrics reach the datasets it reads, the joins that answer it, and an audit of the model's paths
       contents:
         - Graph.join_steps
         - Graph.join_paths
         - Graph.join_path
         - Graph.check_reachability
+        - Graph.join_tree
+        - Graph.audit_semantic_model
 
     - title: Directed Acyclic Graphs
       desc: Methods for reachability, ordering, and longest paths in DAGs
