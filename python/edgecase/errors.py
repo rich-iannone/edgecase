@@ -9,6 +9,7 @@ __all__ = [
     "CypherTypeWarning",
     "CypherScopeWarning",
     "CypherSchemaError",
+    "OssieError",
 ]
 
 
@@ -387,3 +388,81 @@ class CypherSchemaError(ValueError):
         super().__init__("\n".join(message for _, _, message in problems))
         self.problems = list(problems)
         self.line, self.column = (problems[0][0], problems[0][1]) if problems else (0, 0)
+
+
+class OssieError(ValueError):
+    """
+    An Apache Ossie semantic model that isn't valid.
+
+    Raised by `read_ossie()` and `from_ossie()` for a model that doesn't meet the core
+    specification, and by `to_ossie()` for a graph that wouldn't make one. The message lists
+    every problem, a line each, with the path to the value that has it: `datasets[1]
+    (customers).primary_key[0]`, say, for the first field of the `customers` dataset's primary
+    key. It is a `ValueError`, as the other problems with a file are.
+
+    Attributes
+    ----------
+    problems
+        One `(path, message)` pair for each problem, the path `""` for the model itself.
+
+    See Also
+    --------
+    read_ossie : Read and check a model.
+    to_ossie : Write a graph of datasets and relationships as a model.
+
+    Examples
+    --------
+    A model whose relationship names a dataset it doesn't have, and joins on two fields of
+    `orders` but one of the other dataset's:
+
+    ```{python}
+    import edgecase as ec
+
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "shop.public.orders",
+                "fields": [
+                    {"name": "customer_id", "expression": {"sql": "customer_id"}},
+                    {"name": "region_id", "expression": {"sql": "region_id"}},
+                ],
+            }
+        ],
+        "relationships": [
+            {
+                "name": "orders_to_customers",
+                "from": "orders",
+                "to": "customer",
+                "from_columns": ["customer_id", "region_id"],
+                "to_columns": ["customer_id"],
+            }
+        ],
+    }
+
+    try:
+        ec.read_ossie(model)
+    except ec.OssieError as e:
+        print(e)
+    ```
+
+    `problems` holds the same as pairs, a path and a message, to be looked up or shown in a
+    table:
+
+    ```{python}
+    try:
+        ec.read_ossie(model)
+    except ValueError as e:
+        problems = e.problems
+
+    problems
+    ```
+    """
+
+    def __init__(self, problems: list[tuple[str, str]]):
+        lines = [f"{path}: {message}" if path else f"The document {message}"
+                 for path, message in problems]
+        super().__init__("\n".join(lines))
+        self.problems = list(problems)
