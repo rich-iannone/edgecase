@@ -83793,6 +83793,354 @@ class Graph:
 
         return _check_reachability(self, dimensions, metrics, filters, model)
 
+    def join_tree(
+        self,
+        dimensions: Union[str, dict, list, None] = None,
+        metrics: Union[str, dict, list, None] = None,
+        filters: Union[str, list[str], None] = None,
+        model: Union[dict, str, os.PathLike, None] = None,
+    ) -> "pl.DataFrame":
+        """
+        Find the joins of each branch of a query of a semantic model, or the error it raises.
+
+        ![Join tree](../assets/graphs/join-tree.light.svg){.lightbox fig-alt="A directed graph of a shop's datasets in a row: returns joins to orders by return_of, orders to customers by ordered_by, and customers to regions by lives_in; orders is in the accent color and returns in teal. Beneath it, a query of the revenue of orders and the returns by region. join_tree() returns a branch for each metric's home: from orders, in the accent color, joining customers by ordered_by and regions by lives_in, and from returns, in teal, joining orders by return_of, then customers and regions." width="100%"}
+
+        The wide table interface of an Apache Ossie semantic model (Layer 3 of the
+        specification) answers a query in *branches*, one for each home dataset of its metrics
+        (`orders`, for `orders.revenue`). A branch starts from its home dataset, joins to it the
+        dataset of each dimension and of the filter, along the one join path from the home to
+        each (see `join_path()`), and evaluates the metrics of that home. The branches' results
+        are then joined on the dimensions. A query without metrics has a single branch, from its
+        anchor, the one dataset of its dimensions that reaches the others.
+
+        `join_tree()` gives the joins of each branch, the ones a query engine makes for the
+        query, or raises the error the specification gives a query that can't be answered: the
+        first of those `check_reachability()` finds, in the order of the specification's
+        Section 8, or else `E_AMBIGUOUS_PATH`, if two or more paths lead from a home dataset to
+        a dataset its branch reads. The error's message is that of the specification's own
+        reference lowering, such as `E_AMBIGUOUS_PATH: 2 paths lead from orders to regions`.
+
+        Each dataset a branch reads has one path from its home, so the joins of a branch make a
+        tree: the paths share their first steps, and each dataset is joined once, the first time
+        a path crosses to it. As in `check_reachability()`, the query's parts are given as its
+        JSON writes them, so `join_tree(**query)` plans a query as it stands.
+
+        Parameters
+        ----------
+        dimensions
+            The query's dimensions, each a reference to a field as `dataset.field`, or an
+            object with the reference as `field`, as in a query's JSON. A single reference can be
+            given alone.
+        metrics
+            The query's metrics, each a reference to a dataset-scoped metric as
+            `dataset.metric`, or the name of a model-scoped metric, or an object with the
+            reference as `metric`. A model-scoped metric that reads several datasets has a home,
+            and so a branch, in each.
+        filters
+            The query's filter, as a list of at most one SQL expression, or the expression
+            alone. Each branch joins the dataset its `dataset.field` references name.
+        model
+            The model the graph was read from, as `from_ossie()` takes it, to look up
+            model-scoped metrics in.
+
+        Returns
+        -------
+        pl.DataFrame
+            A row for each dataset each branch reads, the branches in the order of the metrics'
+            home datasets. A branch's first row is its home dataset, with null join columns, and
+            its others the datasets it joins, in the order of the joins: those of the
+            dimensions, in their order, then the filter's, each with the datasets on its path.
+            The columns are `home` (the branch's home dataset or anchor), `source` (the dataset
+            joined to), `target` (the dataset joined), `relationship`, `source_columns` and
+            `target_columns` (the columns joined on, of `source` and of `target`) and `edge` (the
+            relationship's edge ID).
+
+        Raises
+        ------
+        JoinPathError
+            If the query can't be answered, with the code of the first error in the order of
+            Section 8: `E_NO_PATH`, `E_PARTIAL_DIMENSION_REACHABILITY` or `E_NO_ANCHOR` for a
+            dimension, `E_UNSUPPORTED_FILTER_PATH` for the filter, and `E_AMBIGUOUS_PATH` for an
+            ambiguous anchor or path. `source` and `target` are the datasets that fail (none for
+            `E_NO_ANCHOR`), and `paths`, for an ambiguous path, holds every path between them.
+        ValueError
+            If a reference doesn't resolve or the query is malformed, as for
+            `check_reachability()`, or if the graph is undirected.
+        NodeNotFoundError
+            If a reference names a dataset the graph doesn't have.
+
+        See Also
+        --------
+        check_reachability : Every pair of datasets a query must join, and whether it reaches.
+        join_path : The one path from one dataset to another, or an error.
+        audit_semantic_model : The ambiguous pairs, islands and other findings of a model.
+
+        Notes
+        -----
+        Counting a pair's paths follows each of them, so a model whose datasets are joined in
+        very many ways can be slow to plan; the models of practice have few. The errors of
+        Section 8 that come before reachability are raised only as far as `check_reachability()`
+        checks them, as a `ValueError`: an aggregate in a filter, for example, isn't detected.
+
+        Examples
+        --------
+        A shop's model, in which orders and returns are each made by a customer, and each
+        customer lives in a region:
+
+        ```{python}
+        import edgecase as ec
+
+        def dataset(name, *fields, metrics=()):
+            return {
+                "name": name,
+                "source": name,
+                "primary_key": [fields[0]],
+                "fields": [{"name": f, "expression": {"sql": f}} for f in fields],
+                "metrics": [{"name": m, "expression": {"sql": sql}} for m, sql in metrics],
+            }
+
+        def relationship(name, source, target, column):
+            return {
+                "name": name,
+                "from": source,
+                "to": target,
+                "from_columns": [column],
+                "to_columns": [column],
+            }
+
+        model = {
+            "version": "0.3.0.dev0",
+            "name": "shop",
+            "datasets": [
+                dataset("orders", "order_id", "customer_id", "region_id", "amount",
+                        metrics=[("revenue", "SUM(amount)")]),
+                dataset("customers", "customer_id", "region_id", "segment"),
+                dataset("regions", "region_id", "name"),
+                dataset("returns", "return_id", "customer_id", "amount",
+                        metrics=[("returned", "SUM(amount)")]),
+            ],
+            "relationships": [
+                relationship("ordered_by", "orders", "customers", "customer_id"),
+                relationship("lives_in", "customers", "regions", "region_id"),
+                relationship("returned_by", "returns", "customers", "customer_id"),
+            ],
+        }
+        shop = ec.from_ossie(model)
+
+        shop.join_tree(
+            dimensions=["regions.name"],
+            metrics=["orders.revenue", "returns.returned"],
+        ).select("home", "source", "target", "relationship")
+        ```
+
+        Each metric has its branch: the revenue is summed over the orders, joined to their
+        customers and the customers to their regions, and the returns in the same way. A filter
+        on the amount of each order can't be joined to the returns, and the query raises the
+        error `check_reachability()` finds in its table:
+
+        ```{python}
+        try:
+            shop.join_tree(
+                dimensions=["regions.name"],
+                metrics=["orders.revenue", "returns.returned"],
+                filters=["orders.amount > 100"],
+            )
+        except ec.JoinPathError as e:
+            print(e)
+        ```
+
+        ### Ambiguous paths
+
+        Say each order also records the region it ships to. An order then reaches a region two
+        ways, by its customer and by its shipping address, and a query of the revenue by region
+        can't tell which is meant:
+
+        ```{python}
+        model["relationships"].append(relationship("ships_to", "orders", "regions", "region_id"))
+        shop = ec.from_ossie(model)
+
+        try:
+            shop.join_tree(dimensions=["regions.name"], metrics=["orders.revenue"])
+        except ec.JoinPathError as e:
+            error = e
+        print(error)
+        error.paths
+        ```
+
+        The returns have only the one path, so a query of theirs is unaffected:
+
+        ```{python}
+        shop.join_tree("regions.name", "returns.returned").select("home", "target", "relationship")
+        ```
+
+        ### Queries without metrics
+
+        A query of dimensions alone has one branch, from its anchor, here the customers, which
+        reach the regions:
+
+        ```{python}
+        shop.join_tree(["customers.segment", "regions.name"]).select("home", "source", "target")
+        ```
+        """
+        from edgecase.ossie import _join_tree
+
+        return _join_tree(self, dimensions, metrics, filters, model)
+
+    def audit_semantic_model(self, max_paths: int = 1000) -> "pl.DataFrame":
+        """
+        Audit the relationships of a semantic model for problems with its join paths.
+
+        ![Audit a semantic model](../assets/graphs/audit-semantic-model.light.svg){.lightbox fig-alt="A directed graph of the datasets of a chain of stores: sales joins to date by sale_date and to store by sale_store, and store joins to date by closing_date and to region by store_region. The two paths from sales to date, sale_date and sale_store then closing_date, are in the accent color. audit_semantic_model() returns a table of findings: the warning ambiguous_path for sales and date, in the accent color, then the information that store is a bridge and that no dataset reaches sales." width="100%"}
+
+        A query of an Apache Ossie semantic model joins its datasets along the paths of steps
+        its relationships make (see `join_paths()`), and the wide table interface (Layer 3 of
+        the specification) rejects a query that would have two paths to choose from, or none.
+        A model can be correct by its schema and still trip its queries up in these ways, and
+        `audit_semantic_model()` looks for the causes, listing what it finds as a table, with a
+        *kind* for each finding and a *severity*. The warnings are the following:
+
+        - `ambiguous_path`: two or more paths lead from one dataset to another, so that a query
+          joining them raises `E_AMBIGUOUS_PATH`. There is a row for each such pair, in each
+          direction that has two paths.
+        - `duplicate_relationships`: two or more relationships join one pair of datasets, as
+          when a dataset plays two roles, such as the date of a sale and the date it shipped.
+        - `cycle`: steps that lead from a dataset back to itself, so that each dataset on the
+          cycle joins one row of the next (the two steps of a `OneToOne` relationship aside).
+        - `island`: one of two or more parts of the model that no relationship joins, whose
+          datasets no query can read together.
+        - `search_stopped`: the search for paths from a dataset, or for cycles through it,
+          stopped at `max_paths=`, so the findings it gives may not be all of them.
+
+        The rest are for information:
+
+        - `self_relationship`: a relationship from a dataset to itself, which takes no part in
+          join paths.
+        - `bridge`: a dataset that is the only link between two or more parts of the model (an
+          articulation point of its relationships, taken undirected).
+        - `unreached`: a dataset that no other one reaches, as a fact table usually is, so that
+          only a query whose metrics are its own, or which it anchors, can group by its fields.
+
+        Parameters
+        ----------
+        max_paths
+            The most paths the search follows from each dataset, for the ambiguous pairs, and
+            again for the cycles through it. A search that reaches the limit stops, and says so
+            in a `search_stopped` finding.
+
+        Returns
+        -------
+        pl.DataFrame
+            A row for each finding, the warnings first, in the order of the kinds above, then
+            in the order of the datasets. The columns are `kind`, `severity` (`"warning"` or
+            `"info"`), `datasets` (a list of the datasets concerned), `relationships` (a list of
+            the relationships concerned, by name: those on an ambiguous pair's paths, say) and
+            `message`, which describes the finding.
+
+        Raises
+        ------
+        ValueError
+            If the graph is undirected, an edge's `cardinality` isn't one of the three, or
+            `max_paths=` is less than 1.
+
+        See Also
+        --------
+        join_paths : Every path from one dataset to another.
+        join_tree : The joins of each branch of a query, or the error it raises.
+        from_ossie : Read a semantic model into a graph of its datasets and relationships.
+
+        Notes
+        -----
+        The audit needs only the datasets and relationships, as nodes and edges with the
+        relationships' `name` and `cardinality` attributes (an edge without one is
+        `ManyToOne`), so a graph built by hand can be audited. A relationship's columns are
+        checked by `read_ossie()` instead, when a model is read. Counting a pair's paths follows
+        each of them, which `max_paths=` bounds: the models of practice have few, but the number
+        can grow exponentially with the number of datasets.
+
+        Examples
+        --------
+        A chain of stores, whose sales are each made on a date and at a store, and whose stores
+        each have the date they closed on and a region:
+
+        ```{python}
+        import edgecase as ec
+        import polars as pl
+
+        def dataset(name, *fields):
+            return {
+                "name": name,
+                "source": name,
+                "primary_key": [fields[0]],
+                "fields": [{"name": f, "expression": {"sql": f}} for f in fields],
+            }
+
+        def relationship(name, source, target, column, key):
+            return {
+                "name": name,
+                "from": source,
+                "to": target,
+                "from_columns": [column],
+                "to_columns": [key],
+            }
+
+        model = {
+            "version": "0.3.0.dev0",
+            "name": "stores",
+            "datasets": [
+                dataset("sales", "sale_id", "date_id", "store_id"),
+                dataset("store", "store_id", "closing_date_id", "region_id"),
+                dataset("date", "date_id", "year"),
+                dataset("region", "region_id", "name"),
+            ],
+            "relationships": [
+                relationship("sale_date", "sales", "date", "date_id", "date_id"),
+                relationship("sale_store", "sales", "store", "store_id", "store_id"),
+                relationship("closing_date", "store", "date", "closing_date_id", "date_id"),
+                relationship("store_region", "store", "region", "region_id", "region_id"),
+            ],
+        }
+        stores = ec.from_ossie(model)
+
+        with pl.Config(fmt_str_lengths=200, tbl_width_chars=200):
+            print(stores.audit_semantic_model().select("kind", "severity", "message"))
+        ```
+
+        A sale reaches a date by its own date and by its store's closing date, so any query of
+        the sales by date, or by year, is ambiguous. The store is all that joins the regions to
+        the rest, and nothing reaches the sales, as is usual for the dataset of the facts a
+        model measures.
+
+        ### Fixing an ambiguous pair
+
+        The closing date is a date in another role, and giving it a dataset of its own, on the
+        same source, gives each role its own path:
+
+        ```{python}
+        model["datasets"].append(dataset("closing", "date_id", "year"))
+        model["relationships"][2] = relationship(
+            "closing_date", "store", "closing", "closing_date_id", "date_id"
+        )
+        fixed = ec.from_ossie(model).audit_semantic_model()
+
+        fixed.filter(pl.col("severity") == "warning")
+        ```
+
+        ### Beyond the audit
+
+        The graph is a graph like any other, so its other methods apply too. The datasets that
+        the most paths pass through, for example, by betweenness on the undirected graph of the
+        relationships:
+
+        ```{python}
+        undirected = stores.to_undirected()
+        scores = undirected.betweenness_centrality(return_dict=True)
+        {undirected.get_label_from_id(n): round(s, 2) for n, s in scores.items()}
+        ```
+        """
+        from edgecase.ossie import _audit
+
+        return _audit(self, max_paths)
+
     def is_simple_path(self, nodes: list[Union[int, str]]) -> bool:
         """
         Check if a sequence of nodes forms a simple path in the graph.
