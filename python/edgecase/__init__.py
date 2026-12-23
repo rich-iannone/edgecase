@@ -143,7 +143,7 @@ from edgecase.io import (
     to_tsv_edge_list,
 )
 from edgecase.multiplex import MultiplexGraph
-from edgecase.ossie import from_ossie, read_ossie, to_ossie, write_ossie
+from edgecase.ossie import from_ossie, materialize, read_ossie, to_ossie, write_ossie
 from edgecase.retrieval import Retrieval
 from edgecase.svg_renderer import StepPlayer, runtime_tags, set_runtime, write_runtime
 
@@ -277,6 +277,7 @@ __all__ = [
     "write_ossie",
     "from_ossie",
     "to_ossie",
+    "materialize",
     # Datasets
     "from_matrix_market",
     "load_dataset",
