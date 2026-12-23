@@ -8,10 +8,13 @@ structure its JSON Schema describes, then the rules the schema can't express (un
 and relationship columns that name declared fields, matching column counts). `from_ossie()` reads
 a model into a directed graph of its datasets and relationships, the graph a query engine walks
 to join them, and `to_ossie()` writes such a graph back out as a model. The graph's
-`join_steps()`, `join_paths()` and `join_path()` methods, which call the functions at the end of
-this module, follow the paths of the specification's wide table interface (Layer 3).
+`join_steps()`, `join_paths()`, `join_path()` and `check_reachability()` methods, which call the
+functions at the end of this module, follow the paths of the specification's wide table
+interface (Layer 3).
 
-Expressions (a field's or metric's SQL) are kept as they are, and not parsed or checked.
+Expressions (a field's or metric's SQL) are kept as they are, and not parsed or checked;
+`check_reachability()` only scans a filter's or a model-scoped metric's for the `dataset.field`
+references that name the datasets it reads.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ import polars as pl
 import yaml12
 
 from edgecase._arguments import check_module, user_stacklevel
-from edgecase.errors import JoinPathError, OssieError
+from edgecase.errors import JoinPathError, NodeNotFoundError, OssieError
 from edgecase.graph import Graph
 from edgecase.io import _build_graph, _code, _edges_of, _nodes_of
 
@@ -1243,6 +1246,248 @@ def _join_path(graph: Graph, source: int, target: int) -> pl.DataFrame:
         target=label(target),
         paths=[[steps[i]["relationship"] for i in path] for path in found],
     )
+
+
+# =============================================================================
+# Reachability: which datasets a query's metrics, or its anchor, reach (Layer 3, Sections 5.3
+# and 5.6)
+# =============================================================================
+
+# An identifier of Layer 1: regular, or in double quotes, in which "" is a quote
+_REGULAR = r"[A-Za-z_][A-Za-z0-9_$]*"
+_IDENTIFIER = rf'{_REGULAR}|"(?:[^"]|"")+"'
+_REFERENCE = re.compile(rf"(?:{_IDENTIFIER})(?:\.(?:{_IDENTIFIER}))*")
+
+# The parts of an expression to look for references in: string literals, comments and numbers
+# are matched only to be skipped, so that `'a.b'` and `1.5e3` aren't read as references
+_SQL_TOKENS = re.compile(
+    rf"'(?:[^']|'')*'|--[^\n]*|/\*.*?\*/|[0-9][0-9A-Za-z_.]*"
+    rf"|(?P<reference>(?:{_IDENTIFIER})(?:\s*\.\s*(?:{_IDENTIFIER}))*)",
+    re.S,
+)
+
+_REACHABILITY_SCHEMA = {
+    "metric": pl.String,
+    "home": pl.String,
+    "part": pl.String,
+    "entry": pl.String,
+    "target": pl.String,
+    "reaches": pl.Boolean,
+    "code": pl.String,
+}
+
+
+def _normal(identifier: str) -> str:
+    """An identifier in its normalized form (Layer 1): a regular one upper-cased, a quoted one
+    without its quotes."""
+    if identifier.startswith('"'):
+        return identifier[1:-1].replace('""', '"')
+    return identifier.upper()
+
+
+def _normal_name(name: str) -> str:
+    """A name of the model, as the normalized form of the identifier that would write it."""
+    return name.upper() if re.fullmatch(_REGULAR, name) else name
+
+
+def _references(sql: str) -> list[list[str]]:
+    """The qualified references of an expression (`dataset.field`, say), each as its parts."""
+    return [
+        parts
+        for found in _SQL_TOKENS.finditer(sql)
+        if found.group("reference") and len(parts := re.findall(_IDENTIFIER, found.group(0))) > 1
+    ]
+
+
+def _entries(value: Any, key: str, part: str) -> list[str]:
+    """The references of a query's `dimensions` or `metrics`, each a string or, as in a query's
+    JSON, an object with the reference under `key` and an alias."""
+    if value is None:
+        return []
+    items = [value] if isinstance(value, (str, dict)) else list(value)
+    out = []
+    for item in items:
+        reference = item.get(key) if isinstance(item, dict) else item
+        if not isinstance(reference, str) or not _REFERENCE.fullmatch(reference):
+            raise ValueError(
+                f"Each entry of `{part}=` must be a reference such as 'orders.amount', or an "
+                f"object with the reference as {key!r}; got {item!r}"
+            )
+        out.append(reference)
+    return out
+
+
+class _Resolver:
+    """The datasets of a graph, and the fields and metrics they declare, by their normalized
+    names, to resolve a query's references against, with the model's own metrics if given."""
+
+    def __init__(self, graph: Graph, model: Optional[dict]):
+        self.graph = graph
+        self.datasets: dict[str, int] = {}
+        for node in graph.get_node_ids():
+            label = graph.get_label_from_id(node)
+            if isinstance(label, str):
+                self.datasets.setdefault(_normal_name(label), node)
+        self.model = model
+        self.metrics = {_normal_name(m["name"]): m for m in (model or {}).get("metrics", [])}
+
+    def dataset(self, identifier: str, reference: str) -> int:
+        node = self.datasets.get(_normal(identifier))
+        if node is None:
+            raise NodeNotFoundError(
+                f"{reference} does not resolve: the graph has no dataset {identifier}"
+            )
+        return node
+
+    def member(self, parts: list[str], reference: str) -> tuple[int, Optional[str]]:
+        """The dataset of a `dataset.member` reference, and whether the member is a "field" or a
+        "metric" (None for a dataset without `fields` or `metrics` attributes to say)."""
+        if len(parts) != 2:
+            raise ValueError(
+                f"{reference} is not a reference to a field or metric, as dataset.name"
+            )
+        node = self.dataset(parts[0], reference)
+        attrs = self.graph.get_node(node).attributes or {}
+        if "fields" not in attrs and "metrics" not in attrs:
+            return node, None
+        name = _normal(parts[1])
+        for kind in ("field", "metric"):
+            for item in attrs.get(kind + "s") or []:
+                if isinstance(item, dict) and _normal_name(str(item.get("name"))) == name:
+                    return node, kind
+        raise ValueError(
+            f"{reference} does not resolve: the dataset {self.graph.get_label_from_id(node)} "
+            f"has no field or metric {parts[1]}"
+        )
+
+    def dimension(self, reference: str) -> int:
+        node, kind = self.member(re.findall(_IDENTIFIER, reference), reference)
+        if kind == "metric":
+            raise ValueError(f"The dimension {reference} is a metric; a dimension names a field")
+        return node
+
+    def homes(self, reference: str) -> list[int]:
+        """The home datasets of a metric: its own dataset, for a dataset-scoped metric, or the
+        datasets its expression reads, for a model-scoped one (Section 5.2)."""
+        parts = re.findall(_IDENTIFIER, reference)
+        if len(parts) > 1:
+            node, kind = self.member(parts, reference)
+            if kind == "field":
+                raise ValueError(f"The metric {reference} is a field; a metric names a metric")
+            return [node]
+        if self.model is None:
+            raise ValueError(
+                f"{reference} is a model-scoped metric, which the graph doesn't hold; pass the "
+                "model as `model=` to resolve it"
+            )
+        metric = self.metrics.get(_normal(parts[0]))
+        if metric is None:
+            raise ValueError(f"{reference} does not resolve: the model has no metric {parts[0]}")
+        sql = metric["expression"].get("sql")
+        if sql is None:
+            raise ValueError(
+                f"The metric {reference} has no `sql` expression, only nonportable dialects, so "
+                "the datasets it reads aren't known"
+            )
+        homes = list(dict.fromkeys(self.dataset(p[0], f"{reference} ({sql})")
+                                   for p in _references(sql)))
+        if not homes:
+            raise ValueError(
+                f"The metric {reference} reads no dataset ({sql}), so it has no home dataset"
+            )
+        return homes
+
+    def filter_dataset(self, sql: str) -> Optional[int]:
+        """The dataset whose fields a filter reads, or None for a filter that reads none."""
+        datasets: dict[int, None] = {}
+        for parts in _references(sql):
+            node, kind = self.member(parts[:2], ".".join(parts))
+            if kind == "metric":
+                raise ValueError(
+                    f"The filter reads the metric {'.'.join(parts)}; a filter reads fields only: "
+                    f"{sql}"
+                )
+            datasets[node] = None
+        if len(datasets) > 1:
+            names = ", ".join(self.graph.get_label_from_id(n) for n in datasets)
+            raise ValueError(
+                f"The filter reads the datasets {names}; a filter reads the fields of one: {sql}"
+            )
+        return next(iter(datasets), None)
+
+
+def _check_reachability(
+    graph: Graph, dimensions: Any, metrics: Any, filters: Any, model: Any
+) -> pl.DataFrame:
+    if filters is None:
+        filters = []
+    elif isinstance(filters, str):
+        filters = [filters]
+    else:
+        filters = list(filters)
+    if len(filters) > 1:
+        raise ValueError(
+            f"The query has {len(filters)} filters; the wide table interface takes at most one"
+        )
+    dimensions = _entries(dimensions, "field", "dimensions")
+    metrics = _entries(metrics, "metric", "metrics")
+    if not dimensions and not metrics:
+        raise ValueError("A query needs a dimension or a metric")
+
+    names = _Resolver(graph, None if model is None else read_ossie(model))
+    dims = [(reference, names.dimension(reference)) for reference in dimensions]
+    homes = [(reference, names.homes(reference)) for reference in metrics]
+    target = names.filter_dataset(filters[0]) if filters else None
+
+    out: dict[int, set[int]] = {}
+    for step in _steps(graph):
+        out.setdefault(step["source"], set()).add(step["target"])
+    reached: dict[int, set[int]] = {}
+
+    def reaches(source: int, dataset: int) -> bool:
+        if source not in reached:
+            seen, stack = {source}, [source]
+            while stack:
+                for node in out.get(stack.pop(), ()):
+                    if node not in seen:
+                        seen.add(node)
+                        stack.append(node)
+            reached[source] = seen
+        return dataset in reached[source]
+
+    label = graph.get_label_from_id
+    rows = []
+
+    def row(metric, home, part, entry, dataset, code):
+        """A row for a home dataset and a dataset it must reach, with `code` if it doesn't."""
+        ok = reaches(home, dataset)
+        rows.append((metric, label(home), part, entry, label(dataset), ok, None if ok else code))
+
+    if homes:
+        # A metric reaches a dataset only if each of its home datasets does
+        some = {d for _, d in dims if any(all(reaches(h, d) for h in hs) for _, hs in homes)}
+        for metric, hs in homes:
+            for home in hs:
+                for entry, d in dims:
+                    row(metric, home, "dimension", entry, d,
+                        "E_PARTIAL_DIMENSION_REACHABILITY" if d in some else "E_NO_PATH")
+                if target is not None:
+                    row(metric, home, "filter", filters[0], target, "E_UNSUPPORTED_FILTER_PATH")
+    else:
+        # The anchor is the dimension dataset that reaches the others. Failing one, the rows of
+        # every dimension dataset show why none does; with several, each reaches the others
+        datasets = list(dict.fromkeys(d for _, d in dims))
+        anchors = [a for a in datasets if all(reaches(a, d) for d in datasets)]
+        for home in anchors or datasets:
+            for entry, d in dims:
+                if len(anchors) > 1 and d != home and d in anchors:
+                    rows.append((None, label(home), "dimension", entry, label(d), True,
+                                 "E_AMBIGUOUS_PATH"))
+                else:
+                    row(None, home, "dimension", entry, d, "E_NO_ANCHOR")
+            if target is not None and len(anchors) == 1:
+                row(None, home, "filter", filters[0], target, "E_UNSUPPORTED_FILTER_PATH")
+    return pl.DataFrame(rows, schema=_REACHABILITY_SCHEMA, orient="row")
 
 
 check_module(__name__)
