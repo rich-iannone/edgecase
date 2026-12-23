@@ -393,22 +393,24 @@ class CypherSchemaError(ValueError):
 
 class OssieError(ValueError):
     """
-    An Apache Ossie semantic model that isn't valid.
+    An Apache Ossie document (a semantic model, an ontology or a mapping) that isn't valid.
 
-    Raised by `read_ossie()` and `from_ossie()` for a model that doesn't meet the core
-    specification, and by `to_ossie()` for a graph that wouldn't make one. The message lists
-    every problem, a line each, with the path to the value that has it: `datasets[1]
-    (customers).primary_key[0]`, say, for the first field of the `customers` dataset's primary
-    key. It is a `ValueError`, as the other problems with a file are.
+    Raised by `read_ossie()` and `write_ossie()` for a document that doesn't meet its
+    specification, by `from_ossie()` for a semantic model that doesn't, and by `to_ossie()` for a
+    graph that wouldn't make one. The message lists every problem, a line each, with the path to
+    the value that has it: `datasets[1] (customers).primary_key[0]`, say, for the first field of
+    the `customers` dataset's primary key. It is a `ValueError`, as the other problems with a
+    file are.
 
     Attributes
     ----------
     problems
-        One `(path, message)` pair for each problem, the path `""` for the model itself.
+        One `(path, message)` pair for each problem, the path `""` for the document itself.
 
     See Also
     --------
-    read_ossie : Read and check a model.
+    read_ossie : Read and check a document.
+    write_ossie : Check a document and write it to a file.
     to_ossie : Write a graph of datasets and relationships as a model.
 
     Examples
