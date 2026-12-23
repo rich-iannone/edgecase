@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" width="760" height="220" role="img" xml:space="preserve">
+<title>Write an Ossie model</title>
+<rect width="760" height="220" fill="#0d1117"/>
+<rect x="458.0" y="56.0" width="240.0" height="100.0" rx="4" fill="#0d1117" stroke="#e6edf3" stroke-opacity="0.35" stroke-width="1"/>
+<rect x="459.0" y="137.0" width="80.0" height="18.0" rx="2" fill="#3c2517"/>
+<rect x="541.0" y="137.0" width="74.0" height="18.0" rx="2" fill="#3c2517"/>
+<rect x="617.0" y="137.0" width="80.0" height="18.0" rx="2" fill="#3c2517"/>
+<line x1="362.0" y1="98.0" x2="390.0" y2="98.0" stroke="#e6edf3" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<polygon points="398.0,98.0 389.0,102.5 389.0,93.5" fill="#e6edf3" fill-opacity="1.0"/>
+<line x1="458.0" y1="76.0" x2="698.0" y2="76.0" stroke="#e6edf3" stroke-opacity="0.5" stroke-width="1" stroke-linecap="round"/>
+<line x1="458.0" y1="96.0" x2="698.0" y2="96.0" stroke="#e6edf3" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<line x1="458.0" y1="116.0" x2="698.0" y2="116.0" stroke="#e6edf3" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<line x1="458.0" y1="136.0" x2="698.0" y2="136.0" stroke="#e6edf3" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<line x1="540.0" y1="56.0" x2="540.0" y2="156.0" stroke="#e6edf3" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<line x1="616.0" y1="56.0" x2="616.0" y2="156.0" stroke="#e6edf3" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<path d="M 70.00 50.00 L 77.85 50.00 L 85.70 50.00 L 93.55 50.00 L 101.40 50.00 L 109.25 50.00 L 117.10 50.00 L 124.95 50.00 L 132.80 50.00 L 140.65 50.00 L 141.85 50.00" fill="none" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="148.50,50.00 139.00,53.50 139.00,46.50" fill="#e6edf3" fill-opacity="1"/>
+<rect x="79.41" y="42.00" width="59.68" height="16" rx="3" fill="#0d1117"/>
+<text x="109.25" y="50.00" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#e6edf3" fill-opacity="1">order_id</text>
+<path d="M 54.00 66.00 L 54.00 72.25 L 54.00 78.50 L 54.00 84.75 L 54.00 91.00 L 54.00 97.25 L 54.00 103.50 L 54.00 109.75 L 54.00 116.00 L 54.00 121.85" fill="none" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="54.00,128.50 50.50,119.00 57.50,119.00" fill="#e6edf3" fill-opacity="1"/>
+<rect x="17.45" y="89.25" width="73.10" height="16" rx="3" fill="#0d1117"/>
+<text x="54.00" y="97.25" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#e6edf3" fill-opacity="1">product_id</text>
+<path d="M 182.00 50.00 L 193.05 50.00 L 204.10 50.00 L 215.15 50.00 L 226.20 50.00 L 237.25 50.00 L 248.30 50.00 L 259.35 50.00 L 270.40 50.00 L 281.45 50.00 L 285.85 50.00" fill="none" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="292.50,50.00 283.00,53.50 283.00,46.50" fill="#e6edf3" fill-opacity="1"/>
+<rect x="197.34" y="42.00" width="79.81" height="16" rx="3" fill="#0d1117"/>
+<text x="237.25" y="50.00" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#e6edf3" fill-opacity="1">customer_id</text>
+<path d="M 310.00 66.00 L 310.00 72.25 L 310.00 78.50 L 310.00 84.75 L 310.00 91.00 L 310.00 97.25 L 310.00 103.50 L 310.00 109.75 L 310.00 116.00 L 310.00 121.33" fill="none" stroke="#f97316" stroke-opacity="1" stroke-width="2.25" stroke-linecap="round"/>
+<polygon points="310.00,128.50 306.12,118.25 313.88,118.25" fill="#f97316" fill-opacity="1"/>
+<rect x="276.81" y="89.25" width="66.39" height="16" rx="3" fill="#0d1117"/>
+<text x="310.00" y="97.25" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#f97316" fill-opacity="1">region_id</text>
+<circle cx="54.0" cy="50.0" r="16" fill="#0d1117" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5"/>
+<circle cx="166.0" cy="50.0" r="16" fill="#0d1117" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5"/>
+<circle cx="310.0" cy="50.0" r="16" fill="#0d1117" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5"/>
+<circle cx="54.0" cy="146.0" r="16" fill="#0d1117" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5"/>
+<circle cx="310.0" cy="146.0" r="16" fill="#0d1117" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5"/>
+<text x="182.0" y="206.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#e6edf3" fill-opacity="0.72">graph</text>
+<text x="578.0" y="206.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#e6edf3" fill-opacity="0.72">ec.to_ossie(graph)</text>
+<text x="54.0" y="24.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e6edf3" fill-opacity="1.0">order_lines</text>
+<text x="166.0" y="24.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e6edf3" fill-opacity="1.0">orders</text>
+<text x="310.0" y="24.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e6edf3" fill-opacity="1.0">customers</text>
+<text x="54.0" y="172.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e6edf3" fill-opacity="1.0">products</text>
+<text x="310.0" y="172.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e6edf3" fill-opacity="1.0">regions</text>
+<text x="578.0" y="45.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#e6edf3" fill-opacity="0.6">relationships</text>
+<text x="499.0" y="66.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#e6edf3" fill-opacity="0.7">from</text>
+<text x="578.0" y="66.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#e6edf3" fill-opacity="0.7">to</text>
+<text x="657.0" y="66.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#e6edf3" fill-opacity="0.7">on</text>
+<text x="499.0" y="86.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#e6edf3" fill-opacity="1">order_lines</text>
+<text x="578.0" y="86.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#e6edf3" fill-opacity="1">orders</text>
+<text x="657.0" y="86.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#e6edf3" fill-opacity="1">order_id</text>
+<text x="499.0" y="106.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#e6edf3" fill-opacity="1">order_lines</text>
+<text x="578.0" y="106.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#e6edf3" fill-opacity="1">products</text>
+<text x="657.0" y="106.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#e6edf3" fill-opacity="1">product_id</text>
+<text x="499.0" y="126.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#e6edf3" fill-opacity="1">orders</text>
+<text x="578.0" y="126.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#e6edf3" fill-opacity="1">customers</text>
+<text x="657.0" y="126.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#e6edf3" fill-opacity="1">customer_id</text>
+<text x="499.0" y="146.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#f97316" fill-opacity="1">customers</text>
+<text x="578.0" y="146.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#f97316" fill-opacity="1">regions</text>
+<text x="657.0" y="146.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#f97316" fill-opacity="1">region_id</text>
+</svg>

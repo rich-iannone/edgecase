@@ -52,6 +52,7 @@ from edgecase.errors import (
     CypherTypeWarning,
     EdgeNotFoundError,
     NodeNotFoundError,
+    OssieError,
 )
 from edgecase.example_networks import (
     causal,
@@ -141,6 +142,7 @@ from edgecase.io import (
     to_tsv_edge_list,
 )
 from edgecase.multiplex import MultiplexGraph
+from edgecase.ossie import from_ossie, read_ossie, to_ossie
 from edgecase.retrieval import Retrieval
 from edgecase.svg_renderer import StepPlayer, runtime_tags, set_runtime, write_runtime
 
@@ -186,6 +188,7 @@ __all__ = [
     "CypherTypeWarning",
     "CypherScopeWarning",
     "CypherSchemaError",
+    "OssieError",
     "Node",
     "Edge",
     "Context",
@@ -268,6 +271,9 @@ __all__ = [
     "to_graphrag",
     "save_kg",
     "load_kg",
+    "read_ossie",
+    "from_ossie",
+    "to_ossie",
     # Datasets
     "from_matrix_market",
     "load_dataset",

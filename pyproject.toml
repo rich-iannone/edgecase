@@ -37,6 +37,7 @@ dependencies = [
     "great-tables>=0.10.0",
     "anywidget>=0.9.0",
     "numpy>=1.24",
+    "py-yaml12>=0.2.1",  # YAML 1.2, for Ossie semantic models
 ]
 
 [project.optional-dependencies]
@@ -53,6 +54,7 @@ test = [
     "pyarrow>=14.0",  # pandas's parquet engine, for the tables GraphRAG writes with pandas
     "ipython>=8.0",
     "graspologic-native>=1.2.1",  # the Leiden that GraphRAG clusters with
+    "jsonschema>=4.18",  # the Ossie JSON Schema, which the Ossie reader's checks must agree with
     # the apps' frameworks, whose adapters' tests skip a framework that isn't installed; the
     # lowest Streamlit and Panel need Python 3.11 and 3.12
     "edgecase[shiny,solara]",
