@@ -8,13 +8,13 @@ structure its JSON Schema describes, then the rules the schema can't express (un
 and relationship columns that name declared fields, matching column counts). `from_ossie()` reads
 a model into a directed graph of its datasets and relationships, the graph a query engine walks
 to join them, and `to_ossie()` writes such a graph back out as a model. The graph's
-`join_steps()`, `join_paths()`, `join_path()` and `check_reachability()` methods, which call the
-functions at the end of this module, follow the paths of the specification's wide table
-interface (Layer 3).
+`join_steps()`, `join_paths()`, `join_path()`, `check_reachability()`, `join_tree()` and
+`audit_semantic_model()` methods, which call the functions at the end of this module, follow the
+paths of the specification's wide table interface (Layer 3).
 
 Expressions (a field's or metric's SQL) are kept as they are, and not parsed or checked;
-`check_reachability()` only scans a filter's or a model-scoped metric's for the `dataset.field`
-references that name the datasets it reads.
+`check_reachability()` and `join_tree()` only scan a filter's or a model-scoped metric's for the
+`dataset.field` references that name the datasets it reads.
 """
 
 from __future__ import annotations
@@ -1324,7 +1324,7 @@ class _Resolver:
     def __init__(self, graph: Graph, model: Optional[dict]):
         self.graph = graph
         self.datasets: dict[str, int] = {}
-        for node in graph.get_node_ids():
+        for node in sorted(graph.get_node_ids(limit=None)):
             label = graph.get_label_from_id(node)
             if isinstance(label, str):
                 self.datasets.setdefault(_normal_name(label), node)
@@ -1416,45 +1416,63 @@ class _Resolver:
         return next(iter(datasets), None)
 
 
-def _check_reachability(
-    graph: Graph, dimensions: Any, metrics: Any, filters: Any, model: Any
-) -> pl.DataFrame:
-    if filters is None:
-        filters = []
-    elif isinstance(filters, str):
-        filters = [filters]
-    else:
-        filters = list(filters)
-    if len(filters) > 1:
-        raise ValueError(
-            f"The query has {len(filters)} filters; the wide table interface takes at most one"
-        )
-    dimensions = _entries(dimensions, "field", "dimensions")
-    metrics = _entries(metrics, "metric", "metrics")
-    if not dimensions and not metrics:
-        raise ValueError("A query needs a dimension or a metric")
+class _Query:
+    """A query of the wide table interface, its references resolved: the dataset of each
+    dimension, the home datasets of each metric and the filter's dataset, with the steps that
+    lead between datasets."""
 
-    names = _Resolver(graph, None if model is None else read_ossie(model))
-    dims = [(reference, names.dimension(reference)) for reference in dimensions]
-    homes = [(reference, names.homes(reference)) for reference in metrics]
-    target = names.filter_dataset(filters[0]) if filters else None
+    def __init__(self, graph: Graph, dimensions: Any, metrics: Any, filters: Any, model: Any):
+        if filters is None:
+            filters = []
+        elif isinstance(filters, str):
+            filters = [filters]
+        else:
+            filters = list(filters)
+        if len(filters) > 1:
+            raise ValueError(
+                f"The query has {len(filters)} filters; the wide table interface takes at most "
+                "one"
+            )
+        dimensions = _entries(dimensions, "field", "dimensions")
+        metrics = _entries(metrics, "metric", "metrics")
+        if not dimensions and not metrics:
+            raise ValueError("A query needs a dimension or a metric")
 
-    out: dict[int, set[int]] = {}
-    for step in _steps(graph):
-        out.setdefault(step["source"], set()).add(step["target"])
-    reached: dict[int, set[int]] = {}
+        names = _Resolver(graph, None if model is None else read_ossie(model))
+        self.graph = graph
+        self.dims = [(reference, names.dimension(reference)) for reference in dimensions]
+        self.homes = [(reference, names.homes(reference)) for reference in metrics]
+        self.filter = filters[0] if filters else None
+        self.target = names.filter_dataset(self.filter) if filters else None
+        self.steps = _steps(graph)
+        self.out: dict[int, set[int]] = {}
+        for step in self.steps:
+            self.out.setdefault(step["source"], set()).add(step["target"])
+        self.reached: dict[int, set[int]] = {}
 
-    def reaches(source: int, dataset: int) -> bool:
-        if source not in reached:
+    def reaches(self, source: int, dataset: int) -> bool:
+        if source not in self.reached:
             seen, stack = {source}, [source]
             while stack:
-                for node in out.get(stack.pop(), ()):
+                for node in self.out.get(stack.pop(), ()):
                     if node not in seen:
                         seen.add(node)
                         stack.append(node)
-            reached[source] = seen
-        return dataset in reached[source]
+            self.reached[source] = seen
+        return dataset in self.reached[source]
 
+    def anchors(self) -> tuple[list[int], list[int]]:
+        """The datasets of the dimensions, and those of them that reach the others (Section
+        5.6)."""
+        datasets = list(dict.fromkeys(d for _, d in self.dims))
+        return datasets, [a for a in datasets if all(self.reaches(a, d) for d in datasets)]
+
+
+def _check_reachability(
+    graph: Graph, dimensions: Any, metrics: Any, filters: Any, model: Any
+) -> pl.DataFrame:
+    query = _Query(graph, dimensions, metrics, filters, model)
+    dims, homes, target, reaches = query.dims, query.homes, query.target, query.reaches
     label = graph.get_label_from_id
     rows = []
 
@@ -1472,12 +1490,11 @@ def _check_reachability(
                     row(metric, home, "dimension", entry, d,
                         "E_PARTIAL_DIMENSION_REACHABILITY" if d in some else "E_NO_PATH")
                 if target is not None:
-                    row(metric, home, "filter", filters[0], target, "E_UNSUPPORTED_FILTER_PATH")
+                    row(metric, home, "filter", query.filter, target, "E_UNSUPPORTED_FILTER_PATH")
     else:
         # The anchor is the dimension dataset that reaches the others. Failing one, the rows of
         # every dimension dataset show why none does; with several, each reaches the others
-        datasets = list(dict.fromkeys(d for _, d in dims))
-        anchors = [a for a in datasets if all(reaches(a, d) for d in datasets)]
+        datasets, anchors = query.anchors()
         for home in anchors or datasets:
             for entry, d in dims:
                 if len(anchors) > 1 and d != home and d in anchors:
@@ -1486,8 +1503,364 @@ def _check_reachability(
                 else:
                     row(None, home, "dimension", entry, d, "E_NO_ANCHOR")
             if target is not None and len(anchors) == 1:
-                row(None, home, "filter", filters[0], target, "E_UNSUPPORTED_FILTER_PATH")
+                row(None, home, "filter", query.filter, target, "E_UNSUPPORTED_FILTER_PATH")
     return pl.DataFrame(rows, schema=_REACHABILITY_SCHEMA, orient="row")
+
+
+# =============================================================================
+# Join trees: the joins of each branch of a query's lowering (Layer 3, Sections 5.4 to 5.6)
+# =============================================================================
+
+_TREE_SCHEMA = {"home": pl.String, **{k: v for k, v in _STEP_SCHEMA.items() if k != "step"}}
+
+
+def _reachability_error(query: _Query) -> Optional[JoinPathError]:
+    """The first error of rows 13 to 17 of Section 8 that the query's reachability raises, with
+    the message of the reference lowering, or None."""
+    label = query.graph.get_label_from_id
+    dims, homes, reaches = query.dims, query.homes, query.reaches
+
+    def miss(hs: list[int], dataset: int) -> Optional[int]:
+        """The first home dataset of a metric that doesn't reach `dataset`, or None."""
+        return next((h for h in hs if not reaches(h, dataset)), None)
+
+    def error(code, message, source=None, target=None):
+        return JoinPathError(code, message, source=source, target=target)
+
+    target = query.target
+    if homes:
+        for entry, d in dims:
+            if all(miss(hs, d) is not None for _, hs in homes):
+                metric, hs = homes[0]
+                return error(
+                    "E_NO_PATH",
+                    f"metric {metric} does not reach {label(d)}, the dataset of dimension "
+                    f"{entry}, and nor does any other metric",
+                    label(miss(hs, d)), label(d),
+                )
+        for entry, d in dims:
+            for metric, hs in homes:
+                if (home := miss(hs, d)) is not None:
+                    return error(
+                        "E_PARTIAL_DIMENSION_REACHABILITY",
+                        f"metric {metric} does not reach {label(d)}, the dataset of dimension "
+                        f"{entry}",
+                        label(home), label(d),
+                    )
+        if target is not None:
+            for metric, hs in homes:
+                if (home := miss(hs, target)) is not None:
+                    return error(
+                        "E_UNSUPPORTED_FILTER_PATH",
+                        f"metric {metric} does not reach {label(target)}, the dataset of the "
+                        "filter",
+                        label(home), label(target),
+                    )
+        return None
+    datasets, anchors = query.anchors()
+    if not anchors:
+        names = ", ".join(label(d) for d in datasets)
+        return error("E_NO_ANCHOR", f"none of the datasets {names} reaches the others")
+    if len(anchors) > 1:
+        names = ", ".join(label(d) for d in anchors)
+        return error(
+            "E_AMBIGUOUS_PATH",
+            f"each of the datasets {names} reaches the others, so the query's anchor is "
+            "ambiguous",
+            label(anchors[0]), label(anchors[1]),
+        )
+    if target is not None and not reaches(anchors[0], target):
+        return error(
+            "E_UNSUPPORTED_FILTER_PATH",
+            f"the anchor {label(anchors[0])} does not reach {label(target)}, the dataset of the "
+            "filter",
+            label(anchors[0]), label(target),
+        )
+    return None
+
+
+def _join_tree(
+    graph: Graph, dimensions: Any, metrics: Any, filters: Any, model: Any
+) -> pl.DataFrame:
+    query = _Query(graph, dimensions, metrics, filters, model)
+    if (error := _reachability_error(query)) is not None:
+        raise error
+    label = graph.get_label_from_id
+    steps = query.steps
+    # A branch for each home dataset, in the order of the metrics, or one from the anchor
+    if query.homes:
+        homes = list(dict.fromkeys(h for _, hs in query.homes for h in hs))
+    else:
+        homes = query.anchors()[1]
+    needed = [d for _, d in query.dims]
+    if query.target is not None:
+        needed.append(query.target)
+    needed = list(dict.fromkeys(needed))
+
+    trees = []
+    for home in homes:
+        paths = []
+        for dataset in needed:
+            found = list(_paths(steps, home, dataset))
+            if len(found) > 1:
+                raise JoinPathError(
+                    "E_AMBIGUOUS_PATH",
+                    f"{len(found)} paths lead from {label(home)} to {label(dataset)}",
+                    source=label(home),
+                    target=label(dataset),
+                    paths=[[steps[i]["relationship"] for i in path] for path in found],
+                )
+            paths.append(found[0])
+        trees.append((home, paths))
+
+    rows = []
+    for home, paths in trees:
+        rows.append({"home": label(home), "target": label(home)})
+        # The one path to each dataset makes the branch a tree, so each dataset it reads is
+        # joined once, by the first path that crosses to it
+        joined = {home}
+        for path in paths:
+            for i in path:
+                if steps[i]["target"] not in joined:
+                    joined.add(steps[i]["target"])
+                    row = _step_rows(graph, steps, [i])[0]
+                    del row["step"]
+                    rows.append({"home": label(home), **row})
+    return pl.DataFrame(rows, schema=_TREE_SCHEMA)
+
+
+# =============================================================================
+# The audit of a model's relationships
+# =============================================================================
+
+_AUDIT_SCHEMA = {
+    "kind": pl.String,
+    "severity": pl.String,
+    "datasets": pl.List(pl.String),
+    "relationships": pl.List(pl.String),
+    "message": pl.String,
+}
+
+# The order of the findings, each kind with its severity
+_KINDS = {
+    "ambiguous_path": "warning",
+    "duplicate_relationships": "warning",
+    "cycle": "warning",
+    "island": "warning",
+    "search_stopped": "warning",
+    "self_relationship": "info",
+    "bridge": "info",
+    "unreached": "info",
+}
+
+
+def _names(labels: list) -> str:
+    return ", ".join(str(x) for x in labels)
+
+
+def _search(steps: list[dict], out: dict[int, list[int]], source: int, budget: int,
+            back: bool) -> tuple[dict[int, list[list[int]]], int, bool]:
+    """Each path from `source`, depth first, as the indices of its steps, by the dataset it ends
+    at; or, if `back`, each cycle through `source` and datasets after it in node order. Stops
+    after `budget` paths, and says whether it did."""
+    found: dict[int, list[list[int]]] = {}
+    count = 0
+    path: list[int] = []
+    seen = {source}
+    branches = [iter(out.get(source, ()))]
+    while branches:
+        i = next(branches[-1], None)
+        if i is None:
+            branches.pop()
+            if path:
+                seen.discard(steps[path.pop()]["target"])
+            continue
+        node = steps[i]["target"]
+        if back:
+            if node == source:
+                found.setdefault(node, []).append([*path, i])
+                continue
+            if node < source or node in seen:
+                continue
+        elif node in seen:
+            continue
+        count += 1
+        if count > budget:
+            return found, count - 1, True
+        if not back:
+            found.setdefault(node, []).append([*path, i])
+        path.append(i)
+        seen.add(node)
+        branches.append(iter(out.get(node, ())))
+    return found, count, False
+
+
+def _parts(nodes: list[int], links: list[tuple[int, int]]) -> list[list[int]]:
+    """The connected parts of an undirected graph, each in node order, in the order of their
+    first nodes."""
+    parent = {n: n for n in nodes}
+
+    def root(n: int) -> int:
+        while parent[n] != n:
+            parent[n] = parent[parent[n]]
+            n = parent[n]
+        return n
+
+    for a, b in links:
+        parent[root(a)] = root(b)
+    parts: dict[int, list[int]] = {}
+    for n in nodes:
+        parts.setdefault(root(n), []).append(n)
+    return list(parts.values())
+
+
+def _bridges(nodes: list[int], links: list[tuple[int, int]]) -> list[int]:
+    """The articulation points of an undirected graph (Tarjan's lowpoints, without recursion)."""
+    adjacent: dict[int, set[int]] = {n: set() for n in nodes}
+    for a, b in links:
+        adjacent[a].add(b)
+        adjacent[b].add(a)
+    depth: dict[int, int] = {}
+    low: dict[int, int] = {}
+    cut = set()
+    for start in nodes:
+        if start in depth:
+            continue
+        depth[start] = low[start] = 0
+        children = 0
+        stack = [(start, None, iter(sorted(adjacent[start])))]
+        while stack:
+            node, parent, rest = stack[-1]
+            nxt = next(rest, None)
+            if nxt is None:
+                stack.pop()
+                if parent is not None:
+                    low[parent] = min(low[parent], low[node])
+                    if parent != start and low[node] >= depth[parent]:
+                        cut.add(parent)
+                continue
+            if nxt == parent:
+                continue
+            if nxt in depth:
+                low[node] = min(low[node], depth[nxt])
+            else:
+                depth[nxt] = low[nxt] = depth[node] + 1
+                if node == start:
+                    children += 1
+                stack.append((nxt, node, iter(sorted(adjacent[nxt]))))
+        if children > 1:
+            cut.add(start)
+    return [n for n in nodes if n in cut]
+
+
+def _audit(graph: Graph, max_paths: int) -> pl.DataFrame:
+    if max_paths < 1:
+        raise ValueError(f"`max_paths=` must be at least 1; got {max_paths}")
+    steps = _steps(graph)
+    label = graph.get_label_from_id
+    nodes = sorted(graph.get_node_ids(limit=None))
+    edges = [graph.get_edge(eid) for eid, _, _ in sorted(graph._graph.edges())]
+
+    def name(edge) -> str:
+        return (edge.attributes or {}).get("name") or f"edge {edge.id}"
+
+    def step_names(path: list[int]) -> list[str]:
+        return [steps[i]["relationship"] or f"edge {steps[i]['edge']}" for i in path]
+
+    findings: dict[str, list[tuple[list, list, str]]] = {kind: [] for kind in _KINDS}
+
+    def add(kind: str, datasets: list[int], relationships: list[str], message: str) -> None:
+        findings[kind].append(([label(d) for d in datasets], relationships, message))
+
+    out: dict[int, list[int]] = {}
+    for i, step in enumerate(steps):
+        out.setdefault(step["source"], []).append(i)
+
+    for source in nodes:
+        found, _, stopped = _search(steps, out, source, max_paths, back=False)
+        for target in sorted(found, key=nodes.index):
+            paths = found[target]
+            if len(paths) < 2:
+                continue
+            n = f"{'at least ' if stopped else ''}{len(paths)}"
+            message = (
+                f"{n} paths lead from {label(source)} to {label(target)}, so a query that joins "
+                f"them raises E_AMBIGUOUS_PATH: {_describe(steps, paths[0])}; or "
+                f"{_describe(steps, paths[1])}"
+            )
+            if len(paths) > 2:
+                message += f"; and {len(paths) - 2} more"
+            used = list(dict.fromkeys(r for path in paths for r in step_names(path)))
+            add("ambiguous_path", [source, target], used, message)
+        if stopped:
+            add("search_stopped", [source], [],
+                f"The search for paths from {label(source)} stopped after {max_paths} paths "
+                f"(`max_paths=`), so the paths it reports from {label(source)} may not be all")
+
+    pairs: dict[frozenset, list] = {}
+    for edge in edges:
+        if edge.source != edge.target:
+            pairs.setdefault(frozenset((edge.source, edge.target)), []).append(edge)
+    for joining in pairs.values():
+        if len(joining) > 1:
+            ends = sorted({joining[0].source, joining[0].target}, key=nodes.index)
+            add("duplicate_relationships", ends, [name(e) for e in joining],
+                f"{len(joining)} relationships join {label(ends[0])} and {label(ends[1])}: "
+                f"{_names(name(e) for e in joining)}")
+
+    order = {n: k for k, n in enumerate(nodes)}
+    ranked = [{**step, "source": order[step["source"]], "target": order[step["target"]]}
+              for step in steps]
+    ranked_out: dict[int, list[int]] = {}
+    for i, step in enumerate(ranked):
+        ranked_out.setdefault(step["source"], []).append(i)
+    for source in range(len(nodes)):
+        found, _, stopped = _search(ranked, ranked_out, source, max_paths, back=True)
+        for cycle in found.get(source, []):
+            # A OneToOne relationship's two steps go there and back, which is no cycle
+            if len(cycle) == 2 and steps[cycle[0]]["edge"] == steps[cycle[1]]["edge"]:
+                continue
+            route = " → ".join(label(nodes[ranked[i]["source"]]) for i in cycle)
+            add("cycle", [nodes[ranked[i]["source"]] for i in cycle], step_names(cycle),
+                f"The steps {_describe(steps, cycle)} lead from {label(nodes[source])} back to "
+                f"itself ({route} → {label(nodes[source])})")
+        if stopped:
+            add("search_stopped", [nodes[source]], [],
+                f"The search for cycles through {label(nodes[source])} stopped after "
+                f"{max_paths} paths (`max_paths=`), so the cycles it reports may not be all")
+
+    links = [(e.source, e.target) for e in edges if e.source != e.target]
+    parts = _parts(nodes, links)
+    if len(parts) > 1:
+        for part in parts:
+            add("island", part, [name(e) for e in edges if e.source in part],
+                f"The model falls into {len(parts)} parts that no relationship joins; this one "
+                f"has {_names(label(d) for d in part)}")
+
+    for edge in edges:
+        if edge.source == edge.target:
+            add("self_relationship", [edge.source], [name(edge)],
+                f"{name(edge)} joins {label(edge.source)} to itself, so it takes no part in join "
+                "paths")
+
+    for bridge in _bridges(nodes, links):
+        rest = [n for n in nodes if n != bridge]
+        around = [p for p in _parts(rest, [(a, b) for a, b in links if bridge not in (a, b)])
+                  if any((a == bridge and b in p) or (b == bridge and a in p) for a, b in links)]
+        add("bridge", [bridge], [],
+            f"{label(bridge)} is the one link between {len(around)} parts of the model: "
+            + "; ".join(_names(label(d) for d in p) for p in around))
+
+    into = {step["target"] for step in steps}
+    for node in nodes:
+        if node not in into:
+            add("unreached", [node], [],
+                f"No other dataset reaches {label(node)}, so a query groups by its fields only "
+                f"if {label(node)} is the home of its metrics, or its anchor")
+
+    rows = [(kind, severity, *finding) for kind, severity in _KINDS.items()
+            for finding in findings[kind]]
+    return pl.DataFrame(rows, schema=_AUDIT_SCHEMA, orient="row")
 
 
 check_module(__name__)
