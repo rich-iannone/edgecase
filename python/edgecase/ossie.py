@@ -7,25 +7,30 @@ one from YAML or JSON and checks it against the core specification, version 0.3.
 structure its JSON Schema describes, then the rules the schema can't express (unique names, keys
 and relationship columns that name declared fields, matching column counts). `from_ossie()` reads
 a model into a directed graph of its datasets and relationships, the graph a query engine walks
-to join them, and `to_ossie()` writes such a graph back out as a model.
+to join them, and `to_ossie()` writes such a graph back out as a model. The graph's
+`join_steps()`, `join_paths()` and `join_path()` methods, which call the functions at the end of
+this module, follow the paths of the specification's wide table interface (Layer 3).
 
 Expressions (a field's or metric's SQL) are kept as they are, and not parsed or checked.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import re
 import secrets
 import warnings
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
+import polars as pl
 import yaml12
 
 from edgecase._arguments import check_module, user_stacklevel
-from edgecase.errors import OssieError
+from edgecase.errors import JoinPathError, OssieError
 from edgecase.graph import Graph
 from edgecase.io import _build_graph, _code, _edges_of, _nodes_of
 
@@ -1071,6 +1076,173 @@ def to_ossie(
             text = _yaml(out)
         path.write_text(text, encoding="utf-8")
     return out
+
+
+# =============================================================================
+# Join paths: the steps of the wide table interface (Layer 3, Section 4) and the paths they make
+# =============================================================================
+
+# The ways a step crosses a relationship of each cardinality: forward, from its `from` dataset to
+# its `to` dataset, and back, always towards the one side
+_CROSSINGS = {"ManyToOne": (True,), "OneToMany": (False,), "OneToOne": (True, False)}
+
+_STEP_SCHEMA = {
+    "step": pl.Int64,
+    "source": pl.String,
+    "target": pl.String,
+    "relationship": pl.String,
+    "source_columns": pl.List(pl.String),
+    "target_columns": pl.List(pl.String),
+    "edge": pl.Int64,
+}
+
+
+def _steps(graph: Graph) -> list[dict]:
+    """The steps of the graph's join paths, in the order of the edges they cross (a OneToOne
+    relationship's forward step first), each with the node IDs it goes between."""
+    if not graph.is_directed():
+        raise ValueError(
+            "Join paths need a directed graph, with an edge from each relationship's `from` "
+            "dataset to its `to` dataset, as from_ossie() gives"
+        )
+    steps = []
+    for eid, _, _ in sorted(graph._graph.edges()):
+        edge = graph.get_edge(eid)
+        attrs = edge.attributes or {}
+        cardinality = attrs.get("cardinality", "ManyToOne")
+        if cardinality not in _CROSSINGS:
+            raise ValueError(
+                f"Edge {eid} has the cardinality {cardinality!r}; a relationship's is "
+                "'ManyToOne', 'OneToMany' or 'OneToOne'"
+            )
+        if edge.source == edge.target:
+            continue
+        for forward in _CROSSINGS[cardinality]:
+            ends = [
+                (edge.source, attrs.get("from_columns")),
+                (edge.target, attrs.get("to_columns")),
+            ]
+            (source, source_columns), (target, target_columns) = ends if forward else ends[::-1]
+            steps.append({
+                "source": source,
+                "target": target,
+                "relationship": attrs.get("name"),
+                "source_columns": source_columns,
+                "target_columns": target_columns,
+                "cardinality": cardinality,
+                "edge": eid,
+            })
+    return steps
+
+
+def _paths(steps: list[dict], source: int, target: int) -> Iterator[list[int]]:
+    """Each path from `source` to `target`, as the indices of its steps, depth first in the order
+    of the steps. A path repeats no dataset, so that from a dataset to itself is empty."""
+    if source == target:
+        yield []
+        return
+    out: dict[int, list[int]] = {}
+    into: dict[int, list[int]] = {}
+    for i, step in enumerate(steps):
+        out.setdefault(step["source"], []).append(i)
+        into.setdefault(step["target"], []).append(step["source"])
+    # Only the datasets that reach the target can be on a path to it
+    useful, stack = {target}, [target]
+    while stack:
+        for node in into.get(stack.pop(), ()):
+            if node not in useful:
+                useful.add(node)
+                stack.append(node)
+    if source not in useful:
+        return
+    path: list[int] = []
+    seen = {source}
+    branches = [iter(out.get(source, ()))]
+    while branches:
+        i = next(branches[-1], None)
+        if i is None:
+            branches.pop()
+            if path:
+                seen.discard(steps[path.pop()]["target"])
+            continue
+        node = steps[i]["target"]
+        if node in seen or node not in useful:
+            continue
+        if node == target:
+            yield [*path, i]
+            continue
+        path.append(i)
+        seen.add(node)
+        branches.append(iter(out.get(node, ())))
+
+
+def _step_rows(graph: Graph, steps: list[dict], path: list[int]) -> list[dict]:
+    label = graph.get_label_from_id
+    return [
+        {
+            "step": n,
+            "source": label(steps[i]["source"]),
+            "target": label(steps[i]["target"]),
+            **{key: steps[i][key] for key in ("relationship", "source_columns", "target_columns",
+                                              "edge")},
+        }
+        for n, i in enumerate(path, 1)
+    ]
+
+
+def _join_steps(graph: Graph) -> Graph:
+    keys = ("relationship", "source_columns", "target_columns", "cardinality", "edge")
+    return _build_graph(
+        _nodes_of(graph),
+        [(step["source"], step["target"], None, {key: step[key] for key in keys})
+         for step in _steps(graph)],
+        directed=True,
+        weighted=False,
+        graph_name=graph.get_graph_name(),
+        code="G.join_steps()",
+        keys_are_ids=True,
+    )
+
+
+def _join_paths(graph: Graph, source: int, target: int) -> pl.DataFrame:
+    steps = _steps(graph)
+    rows = [{"path": n, **row} for n, path in enumerate(_paths(steps, source, target), 1)
+            for row in _step_rows(graph, steps, path)]
+    return pl.DataFrame(rows, schema={"path": pl.Int64, **_STEP_SCHEMA})
+
+
+def _describe(steps: list[dict], path: list[int]) -> str:
+    """A path in a message, by the names of its relationships."""
+    names = [steps[i]["relationship"] or f"edge {steps[i]['edge']}" for i in path]
+    return ", then ".join(names)
+
+
+def _join_path(graph: Graph, source: int, target: int) -> pl.DataFrame:
+    steps = _steps(graph)
+    found = list(itertools.islice(_paths(steps, source, target), 2))
+    if len(found) == 1:
+        return pl.DataFrame(_step_rows(graph, steps, found[0]), schema=_STEP_SCHEMA)
+    label = graph.get_label_from_id
+    ends = f"from {label(source)} to {label(target)}"
+    if not found:
+        message = f"no path leads {ends}"
+        if next(_paths(steps, target, source), None) is not None:
+            message += (
+                f"; one leads from {label(target)} to {label(source)}, but a step crosses a "
+                "relationship only towards its one side"
+            )
+    else:
+        message = (
+            f"two or more paths lead {ends}, so a join of the two is ambiguous: "
+            f"{_describe(steps, found[0])}; or {_describe(steps, found[1])}"
+        )
+    raise JoinPathError(
+        "E_AMBIGUOUS_PATH" if found else "E_NO_PATH",
+        message,
+        source=label(source),
+        target=label(target),
+        paths=[[steps[i]["relationship"] for i in path] for path in found],
+    )
 
 
 check_module(__name__)
