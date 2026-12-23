@@ -1,0 +1,1005 @@
+version: 0.3.0.dev0
+name: tpcds
+datasets:
+- name: store_sales
+  source: tpcds.public.store_sales
+  description: Fact table containing all store sales transactions
+  primary_key:
+  - ss_item_sk
+  - ss_ticket_number
+  fields:
+  - name: ss_sold_date_sk
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: ss_sold_date_sk
+    datatype: Integer
+    description: Foreign key to date dimension
+  - name: ss_item_sk
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: ss_item_sk
+    datatype: Integer
+    description: Foreign key to item dimension
+  - name: ss_ticket_number
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: ss_ticket_number
+    datatype: Integer
+    description: Ticket number identifying the sales transaction
+  - name: ss_customer_sk
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: ss_customer_sk
+    datatype: Integer
+    description: Foreign key to customer dimension
+  - name: ss_store_sk
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: ss_store_sk
+    datatype: Integer
+    description: Foreign key to store dimension
+  - name: ss_quantity
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: ss_quantity
+    datatype: Integer
+    description: Quantity of items sold
+  - name: ss_sales_price
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: ss_sales_price
+    datatype: Decimal
+    description: Sales price per unit
+  - name: ss_ext_sales_price
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: ss_ext_sales_price
+    datatype: Decimal
+    description: Extended sales price (quantity * price)
+  - name: ss_net_profit
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: ss_net_profit
+    datatype: Decimal
+    description: Net profit from the sale
+- name: date_dim
+  source: tpcds.public.date_dim
+  description: Date dimension with calendar attributes
+  primary_key:
+  - d_date_sk
+  fields:
+  - name: d_date_sk
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: d_date_sk
+    datatype: Integer
+    description: Surrogate key for date
+  - name: d_date
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: d_date
+    datatype: Date
+    description: Actual date value
+  - name: d_year
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: d_year
+    datatype: Integer
+    description: Year
+  - name: d_quarter_name
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: d_quarter_name
+    description: Quarter name (e.g., 2024Q1)
+  - name: d_moy
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: d_moy
+    description: Month of year (1-12)
+- name: customer
+  source: tpcds.public.customer
+  description: Customer dimension with demographic information
+  primary_key:
+  - c_customer_sk
+  fields:
+  - name: c_customer_sk
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: c_customer_sk
+    datatype: Integer
+    description: Surrogate key for customer
+  - name: c_customer_id
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: c_customer_id
+    datatype: String
+    description: Business key for customer
+  - name: c_first_name
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: c_first_name
+    datatype: String
+    description: Customer first name
+  - name: c_last_name
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: c_last_name
+    datatype: String
+    description: Customer last name
+  - name: c_email_address
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: c_email_address
+    datatype: String
+    description: Customer email address
+  - name: customer_full_name
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: c_first_name || ' ' || c_last_name
+    nonportable_extensions:
+    - vendor_name: NVIDIA_AUTO_ONTOLOGY
+      data:
+        entity: sql_attribute
+        id: bd5e5133-6d4b-54c2-8086-f91656f9a702
+        ossie_expression: c_first_name || ' ' || c_last_name
+        sql: SELECT c_first_name || ' ' || c_last_name AS "customer_full_name" FROM
+          "tpcds"."public"."customer" AS "customer"
+        sql_column_is:
+        - 051255f0-b366-59e3-9d5d-5b5391dcd70d
+        - 4693658e-38f8-5950-9e5d-3259ce9c7ab5
+        sql_source: manual
+        term_id: 781ee874-91fc-5747-9790-6b2e5fd82dc2
+    description: Customer full name (computed field)
+- name: item
+  source: tpcds.public.item
+  description: Item/Product dimension with product attributes
+  primary_key:
+  - i_item_sk
+  fields:
+  - name: i_item_sk
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: i_item_sk
+    datatype: Integer
+    description: Surrogate key for item
+  - name: i_item_id
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: i_item_id
+    datatype: String
+    description: Business key for item
+  - name: i_item_desc
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: i_item_desc
+    datatype: String
+    description: Item description
+  - name: i_brand
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: i_brand
+    datatype: String
+    description: Brand name
+  - name: i_category
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: i_category
+    datatype: String
+    description: Item category
+  - name: i_current_price
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: i_current_price
+    datatype: Decimal
+    description: Current price of the item
+- name: store
+  source: tpcds.public.store
+  description: Store dimension with location and store attributes
+  primary_key:
+  - s_store_sk
+  fields:
+  - name: s_store_sk
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: s_store_sk
+    datatype: Integer
+    description: Surrogate key for store
+  - name: s_store_id
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: s_store_id
+    datatype: String
+    description: Business key for store
+  - name: s_store_name
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: s_store_name
+    datatype: String
+    description: Store name
+  - name: s_city
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: s_city
+    datatype: String
+    description: City where store is located
+  - name: s_state
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: s_state
+    datatype: String
+    description: State where store is located
+  - name: s_number_employees
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: s_number_employees
+    datatype: Integer
+    description: Number of employees at the store
+nonportable_extensions:
+- vendor_name: NVIDIA_AUTO_ONTOLOGY
+  data:
+    model_name: tpcds
+    native_document:
+      data_layer:
+        databases:
+        - dialect: ''
+          id: 8bd213b7-b9c1-5376-8ee8-0a4b2f4d900d
+          schemas:
+          - database_name: tpcds
+            id: 73078af7-b2d9-5a2e-8c85-488c979db04e
+            name: public
+            tables:
+            - columns:
+              - description: ''
+                id: 5dbda1db-43be-50f3-9307-e944e37f20a7
+                is_nullable: false
+                is_unique: true
+                name: c_customer_sk
+                sample_values: []
+                type: BIGINT
+              - description: ''
+                id: 5120a47c-f5aa-5466-a599-51fb6f1b76f6
+                is_nullable: true
+                is_unique: true
+                name: c_customer_id
+                sample_values: []
+                type: TEXT
+              - description: ''
+                id: 4693658e-38f8-5950-9e5d-3259ce9c7ab5
+                is_nullable: true
+                is_unique: false
+                name: c_first_name
+                sample_values: []
+                type: TEXT
+              - description: ''
+                id: 051255f0-b366-59e3-9d5d-5b5391dcd70d
+                is_nullable: true
+                is_unique: false
+                name: c_last_name
+                sample_values: []
+                type: TEXT
+              - description: ''
+                id: 6af420f9-02b4-5369-a3a0-68529022148e
+                is_nullable: true
+                is_unique: false
+                name: c_email_address
+                sample_values: []
+                type: TEXT
+              description: Customer dimension with demographic information
+              id: 50e5fcaa-0b00-5162-83c2-0e8b28beca36
+              name: customer
+              pk:
+              - c_customer_sk
+              type: ''
+            - columns:
+              - description: ''
+                id: abc1560c-c27f-507b-9f91-e4a2c25f1273
+                is_nullable: false
+                is_unique: true
+                name: d_date_sk
+                sample_values: []
+                type: BIGINT
+              - description: ''
+                id: 2c8253be-4137-55f0-a68e-adddfd8e6c6b
+                is_nullable: true
+                is_unique: false
+                name: d_date
+                sample_values: []
+                type: DATE
+              - description: ''
+                id: 05b2389b-57ca-5e69-a209-1959ccb3a77d
+                is_nullable: true
+                is_unique: false
+                name: d_year
+                sample_values: []
+                type: BIGINT
+              - description: ''
+                id: 2463b9ca-1549-580d-82db-d4e7541bc595
+                is_nullable: true
+                is_unique: false
+                name: d_quarter_name
+                sample_values: []
+                type: ''
+              - description: ''
+                id: 7deff228-0051-5191-8a80-e29dfe6e840f
+                is_nullable: true
+                is_unique: false
+                name: d_moy
+                sample_values: []
+                type: ''
+              description: Date dimension with calendar attributes
+              id: 46eb1137-8a6c-59fa-962f-3af6829bab1e
+              name: date_dim
+              pk:
+              - d_date_sk
+              type: ''
+            - columns:
+              - description: ''
+                id: 0e795817-b86c-53c1-bfe0-9f79833d3e52
+                is_nullable: false
+                is_unique: true
+                name: i_item_sk
+                sample_values: []
+                type: BIGINT
+              - description: ''
+                id: 53dcb961-a8fb-572f-bee5-7b7a40a96728
+                is_nullable: true
+                is_unique: false
+                name: i_item_id
+                sample_values: []
+                type: TEXT
+              - description: ''
+                id: 5fff6eb2-52b6-556c-94b8-e01794044a16
+                is_nullable: true
+                is_unique: false
+                name: i_item_desc
+                sample_values: []
+                type: TEXT
+              - description: ''
+                id: cbec62e5-5efe-5632-8e70-c8e7b8b0f145
+                is_nullable: true
+                is_unique: false
+                name: i_brand
+                sample_values: []
+                type: TEXT
+              - description: ''
+                id: 8cf42598-1198-57eb-b055-75317de749aa
+                is_nullable: true
+                is_unique: false
+                name: i_category
+                sample_values: []
+                type: TEXT
+              - description: ''
+                id: b52e26eb-84e9-5ea8-b730-8f8780cf00fe
+                is_nullable: true
+                is_unique: false
+                name: i_current_price
+                sample_values: []
+                type: DECIMAL
+              description: Item/Product dimension with product attributes
+              id: c189983f-96f0-5ed5-9199-c027181f6ea2
+              name: item
+              pk:
+              - i_item_sk
+              type: ''
+            - columns:
+              - description: ''
+                id: b49f568c-640a-5e4e-9d3f-0bbb30189a95
+                is_nullable: false
+                is_unique: true
+                name: s_store_sk
+                sample_values: []
+                type: BIGINT
+              - description: ''
+                id: 028f82c5-8f2e-538c-bc13-02829cc13b1f
+                is_nullable: true
+                is_unique: false
+                name: s_store_id
+                sample_values: []
+                type: TEXT
+              - description: ''
+                id: c7f403b2-3fc1-51f4-a5a7-e0b2ee1022ef
+                is_nullable: true
+                is_unique: false
+                name: s_store_name
+                sample_values: []
+                type: TEXT
+              - description: ''
+                id: 6d14f4b9-e7fc-5576-8158-49b6f414336e
+                is_nullable: true
+                is_unique: false
+                name: s_city
+                sample_values: []
+                type: TEXT
+              - description: ''
+                id: 280ee866-710d-5df0-b8a7-bd5d5340eaeb
+                is_nullable: true
+                is_unique: false
+                name: s_state
+                sample_values: []
+                type: TEXT
+              - description: ''
+                id: b201e278-71f9-5cc9-a283-4dc472f7088e
+                is_nullable: true
+                is_unique: false
+                name: s_number_employees
+                sample_values: []
+                type: BIGINT
+              description: Store dimension with location and store attributes
+              id: 1ab45fa1-ff3e-53e5-a538-a6cf565b4157
+              name: store
+              pk:
+              - s_store_sk
+              type: ''
+            - columns:
+              - description: ''
+                id: dd46ffc1-80f3-5a41-86b6-d7a942970137
+                is_nullable: true
+                is_unique: false
+                name: ss_sold_date_sk
+                sample_values: []
+                type: BIGINT
+              - description: ''
+                id: 3b8b0351-113e-5609-8325-d26a9046f152
+                is_nullable: true
+                is_unique: false
+                name: ss_customer_sk
+                sample_values: []
+                type: BIGINT
+              - description: ''
+                id: 2ec65af4-d32f-5f82-b13a-26c6496f54c5
+                is_nullable: false
+                is_unique: false
+                name: ss_item_sk
+                sample_values: []
+                type: BIGINT
+              - description: ''
+                id: e7671c56-9838-5750-a550-90afae59b154
+                is_nullable: true
+                is_unique: false
+                name: ss_store_sk
+                sample_values: []
+                type: BIGINT
+              - description: ''
+                id: 9d11a790-8de0-5d79-8054-1ac6844351d6
+                is_nullable: false
+                is_unique: false
+                name: ss_ticket_number
+                sample_values: []
+                type: BIGINT
+              - description: ''
+                id: 4125a29e-27d9-5a0e-be34-a086b35e60d2
+                is_nullable: true
+                is_unique: false
+                name: ss_quantity
+                sample_values: []
+                type: BIGINT
+              - description: ''
+                id: a23ed5b9-68c8-52ff-85c2-081661dabfc6
+                is_nullable: true
+                is_unique: false
+                name: ss_sales_price
+                sample_values: []
+                type: DECIMAL
+              - description: ''
+                id: d0ec2aa7-5570-50b4-8da7-98681bb62d8e
+                is_nullable: true
+                is_unique: false
+                name: ss_ext_sales_price
+                sample_values: []
+                type: DECIMAL
+              - description: ''
+                id: 9e66f09d-4e4c-5887-9e9d-8593d6fb22e8
+                is_nullable: true
+                is_unique: false
+                name: ss_net_profit
+                sample_values: []
+                type: DECIMAL
+              description: Fact table containing all store sales transactions
+              id: 2966df42-0c77-52e7-a48a-8902d347ee70
+              name: store_sales
+              pk:
+              - ss_item_sk
+              - ss_ticket_number
+              type: ''
+        foreign_keys:
+        - source_column_id: dd46ffc1-80f3-5a41-86b6-d7a942970137
+          target_column_id: abc1560c-c27f-507b-9f91-e4a2c25f1273
+        - source_column_id: 3b8b0351-113e-5609-8325-d26a9046f152
+          target_column_id: 5dbda1db-43be-50f3-9307-e944e37f20a7
+        - source_column_id: 2ec65af4-d32f-5f82-b13a-26c6496f54c5
+          target_column_id: 0e795817-b86c-53c1-bfe0-9f79833d3e52
+        - source_column_id: e7671c56-9838-5750-a550-90afae59b154
+          target_column_id: b49f568c-640a-5e4e-9d3f-0bbb30189a95
+        joins:
+        - join_columns:
+          - source: ss_sold_date_sk
+            target: d_date_sk
+          source_table_id: 2966df42-0c77-52e7-a48a-8902d347ee70
+          target_table_id: 46eb1137-8a6c-59fa-962f-3af6829bab1e
+        - join_columns:
+          - source: ss_customer_sk
+            target: c_customer_sk
+          source_table_id: 2966df42-0c77-52e7-a48a-8902d347ee70
+          target_table_id: 50e5fcaa-0b00-5162-83c2-0e8b28beca36
+        - join_columns:
+          - source: ss_item_sk
+            target: i_item_sk
+          source_table_id: 2966df42-0c77-52e7-a48a-8902d347ee70
+          target_table_id: c189983f-96f0-5ed5-9199-c027181f6ea2
+        - join_columns:
+          - source: ss_store_sk
+            target: s_store_sk
+          source_table_id: 2966df42-0c77-52e7-a48a-8902d347ee70
+          target_table_id: 1ab45fa1-ff3e-53e5-a538-a6cf565b4157
+      semantic_layer:
+        custom_analyses:
+        - description: Total sales revenue across all transactions
+          id: 48d8f1c0-ffa3-51e6-b38a-5e4aa02d5aca
+          name: total_sales
+          sql: SELECT SUM(store_sales.ss_ext_sales_price) AS "total_sales" FROM "tpcds"."public"."store_sales"
+            AS "store_sales"
+          sql_column_is:
+          - d0ec2aa7-5570-50b4-8da7-98681bb62d8e
+        - description: Total net profit from store sales
+          id: 38534e11-2c13-5078-990f-4eb30fefbdcd
+          name: total_profit
+          sql: SELECT SUM(store_sales.ss_net_profit) AS "total_profit" FROM "tpcds"."public"."store_sales"
+            AS "store_sales"
+          sql_column_is:
+          - 9e66f09d-4e4c-5887-9e9d-8593d6fb22e8
+        - description: Average lifetime sales value per customer
+          id: 78279283-8e03-52af-b51d-3724861d9fca
+          name: customer_lifetime_value
+          sql: SELECT SUM(store_sales.ss_ext_sales_price) / COUNT(DISTINCT customer.c_customer_sk)
+            AS "customer_lifetime_value" FROM "tpcds"."public"."store_sales" AS "store_sales"
+            JOIN "tpcds"."public"."customer" AS "customer" ON "store_sales"."ss_customer_sk"
+            = "customer"."c_customer_sk"
+          sql_column_is:
+          - d0ec2aa7-5570-50b4-8da7-98681bb62d8e
+          - 5dbda1db-43be-50f3-9307-e944e37f20a7
+        - description: Total sales by brand (requires grouping by item.i_brand)
+          id: bc4547f0-03e0-5ab2-89ee-73bad51728c6
+          name: sales_by_brand
+          sql: SELECT SUM(store_sales.ss_ext_sales_price) AS "sales_by_brand" FROM
+            "tpcds"."public"."store_sales" AS "store_sales"
+          sql_column_is:
+          - d0ec2aa7-5570-50b4-8da7-98681bb62d8e
+        - description: Sales per employee across stores
+          id: 8c1f2e60-a129-580b-b58e-eecb0a60f1de
+          name: store_productivity
+          sql: SELECT SUM(store_sales.ss_ext_sales_price) / NULLIF(SUM(store.s_number_employees),
+            0) AS "store_productivity" FROM "tpcds"."public"."store_sales" AS "store_sales"
+            JOIN "tpcds"."public"."store" AS "store" ON "store_sales"."ss_store_sk"
+            = "store"."s_store_sk"
+          sql_column_is:
+          - d0ec2aa7-5570-50b4-8da7-98681bb62d8e
+          - b201e278-71f9-5cc9-a283-4dc472f7088e
+        - description: Running total of sales revenue by date (requires grouping by
+            date_dim.d_date)
+          id: d5467629-4725-5b46-8543-97070758b667
+          name: cumulative_sales
+          sql: SELECT SUM(SUM(store_sales.ss_ext_sales_price)) OVER (ORDER BY date_dim.d_date
+            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS "cumulative_sales"
+            FROM "tpcds"."public"."store_sales" AS "store_sales" JOIN "tpcds"."public"."date_dim"
+            AS "date_dim" ON "store_sales"."ss_sold_date_sk" = "date_dim"."d_date_sk"
+          sql_column_is:
+          - d0ec2aa7-5570-50b4-8da7-98681bb62d8e
+          - 2c8253be-4137-55f0-a68e-adddfd8e6c6b
+        - description: Rank of each brand by sales within a store, 1 = highest (requires
+            grouping by store.s_store_sk and item.i_brand)
+          id: 2bb4d599-04ff-5326-9ebb-719900ca3041
+          name: brand_rank_in_store
+          sql: SELECT RANK() OVER (PARTITION BY store.s_store_sk ORDER BY SUM(store_sales.ss_ext_sales_price)
+            DESC) AS "brand_rank_in_store" FROM "tpcds"."public"."store" AS "store"
+            JOIN "tpcds"."public"."store_sales" AS "store_sales" ON "store_sales"."ss_store_sk"
+            = "store"."s_store_sk"
+          sql_column_is:
+          - b49f568c-640a-5e4e-9d3f-0bbb30189a95
+          - d0ec2aa7-5570-50b4-8da7-98681bb62d8e
+        - description: Sales revenue change versus the previous month (requires grouping
+            by date_dim.d_year and date_dim.d_moy)
+          id: c0539d8c-b4b8-5288-92ff-7b550dc0604d
+          name: monthly_sales_change
+          sql: SELECT SUM(store_sales.ss_ext_sales_price) - LAG(SUM(store_sales.ss_ext_sales_price),
+            1) OVER (ORDER BY date_dim.d_year, date_dim.d_moy) AS "monthly_sales_change"
+            FROM "tpcds"."public"."store_sales" AS "store_sales" JOIN "tpcds"."public"."date_dim"
+            AS "date_dim" ON "store_sales"."ss_sold_date_sk" = "date_dim"."d_date_sk"
+          sql_column_is:
+          - d0ec2aa7-5570-50b4-8da7-98681bb62d8e
+          - 05b2389b-57ca-5e69-a209-1959ccb3a77d
+          - 7deff228-0051-5191-8a80-e29dfe6e840f
+        semantic_fks:
+        - column_attribute_id: 2da0da46-8f0e-5fc6-88d8-852928981037
+          column_id: dd46ffc1-80f3-5a41-86b6-d7a942970137
+        - column_attribute_id: 912294eb-4bf3-580b-8d8e-67546a9fed22
+          column_id: 3b8b0351-113e-5609-8325-d26a9046f152
+        - column_attribute_id: 036c3ba9-2fb1-5912-bd74-7ba652f30d5c
+          column_id: 2ec65af4-d32f-5f82-b13a-26c6496f54c5
+        - column_attribute_id: 6d49f5bf-03f3-58b6-ba39-8ff0c4df87dc
+          column_id: e7671c56-9838-5750-a550-90afae59b154
+        sql_attributes:
+          bridge_table: []
+          manual:
+          - description: Customer full name (computed field)
+            id: bd5e5133-6d4b-54c2-8086-f91656f9a702
+            name: customer_full_name
+            sql: SELECT c_first_name || ' ' || c_last_name AS "customer_full_name"
+              FROM "tpcds"."public"."customer" AS "customer"
+            sql_column_is:
+            - 051255f0-b366-59e3-9d5d-5b5391dcd70d
+            - 4693658e-38f8-5950-9e5d-3259ce9c7ab5
+            term_id: 781ee874-91fc-5747-9790-6b2e5fd82dc2
+          sql: []
+          table: []
+        terms:
+        - columns_attributes:
+          - column_id: dd46ffc1-80f3-5a41-86b6-d7a942970137
+            description: Foreign key to date dimension
+            id: 7d73b8e5-3e2b-531c-9cab-fedebab89404
+            name: ss_sold_date_sk
+          - column_id: 2ec65af4-d32f-5f82-b13a-26c6496f54c5
+            description: Foreign key to item dimension
+            id: 3f884fd7-0cb6-51b2-b07d-c3640e94aeb9
+            name: ss_item_sk
+          - column_id: 9d11a790-8de0-5d79-8054-1ac6844351d6
+            description: Ticket number identifying the sales transaction
+            id: 3a317177-6a99-5c39-b797-3b8349937f17
+            name: ss_ticket_number
+          - column_id: 3b8b0351-113e-5609-8325-d26a9046f152
+            description: Foreign key to customer dimension
+            id: ee993635-db43-5d20-8ad1-ccb83688113c
+            name: ss_customer_sk
+          - column_id: e7671c56-9838-5750-a550-90afae59b154
+            description: Foreign key to store dimension
+            id: c39a5f97-7ba8-5959-8505-ee9269085781
+            name: ss_store_sk
+          - column_id: 4125a29e-27d9-5a0e-be34-a086b35e60d2
+            description: Quantity of items sold
+            id: f60d45ea-bc74-5e4e-bbf8-2f95e878d507
+            name: ss_quantity
+          - column_id: a23ed5b9-68c8-52ff-85c2-081661dabfc6
+            description: Sales price per unit
+            id: 2499a9a6-fc19-5b70-a4c5-04f1f84bac26
+            name: ss_sales_price
+          - column_id: d0ec2aa7-5570-50b4-8da7-98681bb62d8e
+            description: Extended sales price (quantity * price)
+            id: 9e2dc092-8643-520a-a1c9-cda24f4d7a3d
+            name: ss_ext_sales_price
+          - column_id: 9e66f09d-4e4c-5887-9e9d-8593d6fb22e8
+            description: Net profit from the sale
+            id: 1eca64f5-6dc1-5850-be10-0d544e0bf784
+            name: ss_net_profit
+          description: Fact table containing all store sales transactions
+          id: 3f35628c-7850-566c-9478-85925b4b70e4
+          name: store_sales
+          represents:
+          - 2966df42-0c77-52e7-a48a-8902d347ee70
+        - columns_attributes:
+          - column_id: abc1560c-c27f-507b-9f91-e4a2c25f1273
+            description: Surrogate key for date
+            id: 2da0da46-8f0e-5fc6-88d8-852928981037
+            name: d_date_sk
+          - column_id: 2c8253be-4137-55f0-a68e-adddfd8e6c6b
+            description: Actual date value
+            id: 0cd0efdc-c6db-548d-b5c9-44651951e0f9
+            name: d_date
+          - column_id: 05b2389b-57ca-5e69-a209-1959ccb3a77d
+            description: Year
+            id: a214fdcc-9c69-58f0-a993-b5719be25690
+            name: d_year
+          - column_id: 2463b9ca-1549-580d-82db-d4e7541bc595
+            description: Quarter name (e.g., 2024Q1)
+            id: 61f076b8-77a3-5e0c-b3e1-4bc22a460d22
+            name: d_quarter_name
+          - column_id: 7deff228-0051-5191-8a80-e29dfe6e840f
+            description: Month of year (1-12)
+            id: ba3e2cbf-582a-5547-a3bc-cf83c31220d7
+            name: d_moy
+          description: Date dimension with calendar attributes
+          id: 945a154a-02ae-5b6d-b6e2-238ddd33714e
+          name: date_dim
+          represents:
+          - 46eb1137-8a6c-59fa-962f-3af6829bab1e
+        - columns_attributes:
+          - column_id: 5dbda1db-43be-50f3-9307-e944e37f20a7
+            description: Surrogate key for customer
+            id: 912294eb-4bf3-580b-8d8e-67546a9fed22
+            name: c_customer_sk
+          - column_id: 5120a47c-f5aa-5466-a599-51fb6f1b76f6
+            description: Business key for customer
+            id: 5b5a1f8c-7537-5f70-a852-95cd3a9bf000
+            name: c_customer_id
+          - column_id: 4693658e-38f8-5950-9e5d-3259ce9c7ab5
+            description: Customer first name
+            id: 03e767bc-f14e-5058-a0fc-846497bfff7b
+            name: c_first_name
+          - column_id: 051255f0-b366-59e3-9d5d-5b5391dcd70d
+            description: Customer last name
+            id: ae144c75-4b88-558b-a994-38d6c94bf82a
+            name: c_last_name
+          - column_id: 6af420f9-02b4-5369-a3a0-68529022148e
+            description: Customer email address
+            id: 994cd026-1ee9-531d-b579-0a2346c5c5da
+            name: c_email_address
+          description: Customer dimension with demographic information
+          id: 781ee874-91fc-5747-9790-6b2e5fd82dc2
+          name: customer
+          represents:
+          - 50e5fcaa-0b00-5162-83c2-0e8b28beca36
+        - columns_attributes:
+          - column_id: 0e795817-b86c-53c1-bfe0-9f79833d3e52
+            description: Surrogate key for item
+            id: 036c3ba9-2fb1-5912-bd74-7ba652f30d5c
+            name: i_item_sk
+          - column_id: 53dcb961-a8fb-572f-bee5-7b7a40a96728
+            description: Business key for item
+            id: 315af29b-95b2-579d-8c18-2088d8cf9a2f
+            name: i_item_id
+          - column_id: 5fff6eb2-52b6-556c-94b8-e01794044a16
+            description: Item description
+            id: 13cbe26c-40d6-5e40-853f-adc80ce1d1e5
+            name: i_item_desc
+          - column_id: cbec62e5-5efe-5632-8e70-c8e7b8b0f145
+            description: Brand name
+            id: 7ba81ede-0aaa-5af8-8a36-822ed3142a54
+            name: i_brand
+          - column_id: 8cf42598-1198-57eb-b055-75317de749aa
+            description: Item category
+            id: 097571d6-12be-50cf-9bef-7223a1164daf
+            name: i_category
+          - column_id: b52e26eb-84e9-5ea8-b730-8f8780cf00fe
+            description: Current price of the item
+            id: 4e5085fc-a55d-5e02-a5ab-565ba5f489f6
+            name: i_current_price
+          description: Item/Product dimension with product attributes
+          id: 0db795b9-20e2-57ab-a6b1-9d340e187065
+          name: item
+          represents:
+          - c189983f-96f0-5ed5-9199-c027181f6ea2
+        - columns_attributes:
+          - column_id: b49f568c-640a-5e4e-9d3f-0bbb30189a95
+            description: Surrogate key for store
+            id: 6d49f5bf-03f3-58b6-ba39-8ff0c4df87dc
+            name: s_store_sk
+          - column_id: 028f82c5-8f2e-538c-bc13-02829cc13b1f
+            description: Business key for store
+            id: 6bcfb077-2ee3-5c07-a3e0-be69d20671f4
+            name: s_store_id
+          - column_id: c7f403b2-3fc1-51f4-a5a7-e0b2ee1022ef
+            description: Store name
+            id: 79b25faf-e5bc-5888-8032-0fc1ae847b9e
+            name: s_store_name
+          - column_id: 6d14f4b9-e7fc-5576-8158-49b6f414336e
+            description: City where store is located
+            id: 3d95a206-05be-5490-95b7-332f790d74f2
+            name: s_city
+          - column_id: 280ee866-710d-5df0-b8a7-bd5d5340eaeb
+            description: State where store is located
+            id: 5a231398-91aa-5f5b-89e7-3d41d851e295
+            name: s_state
+          - column_id: b201e278-71f9-5cc9-a283-4dc472f7088e
+            description: Number of employees at the store
+            id: fa8ea48d-5aaa-5f76-9e69-94be7064a6d8
+            name: s_number_employees
+          description: Store dimension with location and store attributes
+          id: ca9429b0-a079-5bd5-bad5-25888e74a4f7
+          name: store
+          represents:
+          - 1ab45fa1-ff3e-53e5-a538-a6cf565b4157
+      zones: []
+relationships:
+- name: store_sales_ss_sold_date_sk_to_date_dim
+  from: store_sales
+  to: date_dim
+  from_columns:
+  - ss_sold_date_sk
+  to_columns:
+  - d_date_sk
+- name: store_sales_ss_customer_sk_to_customer
+  from: store_sales
+  to: customer
+  from_columns:
+  - ss_customer_sk
+  to_columns:
+  - c_customer_sk
+- name: store_sales_ss_item_sk_to_item
+  from: store_sales
+  to: item
+  from_columns:
+  - ss_item_sk
+  to_columns:
+  - i_item_sk
+- name: store_sales_ss_store_sk_to_store
+  from: store_sales
+  to: store
+  from_columns:
+  - ss_store_sk
+  to_columns:
+  - s_store_sk
+metrics:
+- name: total_sales
+  expression:
+    nonportable_dialects:
+    - dialect: ANSI_SQL
+      expression: SUM(store_sales.ss_ext_sales_price)
+  nonportable_extensions:
+  - vendor_name: NVIDIA_AUTO_ONTOLOGY
+    data:
+      entity: custom_analysis
+      id: 48d8f1c0-ffa3-51e6-b38a-5e4aa02d5aca
+      ossie_expression: SUM(store_sales.ss_ext_sales_price)
+      sql: SELECT SUM(store_sales.ss_ext_sales_price) AS "total_sales" FROM "tpcds"."public"."store_sales"
+        AS "store_sales"
+      sql_column_is:
+      - d0ec2aa7-5570-50b4-8da7-98681bb62d8e
+  description: Total sales revenue across all transactions
+- name: total_profit
+  expression:
+    nonportable_dialects:
+    - dialect: ANSI_SQL
+      expression: SUM(store_sales.ss_net_profit)
+  nonportable_extensions:
+  - vendor_name: NVIDIA_AUTO_ONTOLOGY
+    data:
+      entity: custom_analysis
+      id: 38534e11-2c13-5078-990f-4eb30fefbdcd
+      ossie_expression: SUM(store_sales.ss_net_profit)
+      sql: SELECT SUM(store_sales.ss_net_profit) AS "total_profit" FROM "tpcds"."public"."store_sales"
+        AS "store_sales"
+      sql_column_is:
+      - 9e66f09d-4e4c-5887-9e9d-8593d6fb22e8
+  description: Total net profit from store sales
+- name: customer_lifetime_value
+  expression:
+    nonportable_dialects:
+    - dialect: ANSI_SQL
+      expression: SUM(store_sales.ss_ext_sales_price) / COUNT(DISTINCT customer.c_customer_sk)
+  nonportable_extensions:
+  - vendor_name: NVIDIA_AUTO_ONTOLOGY
+    data:
+      entity: custom_analysis
+      id: 78279283-8e03-52af-b51d-3724861d9fca
+      ossie_expression: SUM(store_sales.ss_ext_sales_price) / COUNT(DISTINCT customer.c_customer_sk)
+      sql: SELECT SUM(store_sales.ss_ext_sales_price) / COUNT(DISTINCT customer.c_customer_sk)
+        AS "customer_lifetime_value" FROM "tpcds"."public"."store_sales" AS "store_sales"
+        JOIN "tpcds"."public"."customer" AS "customer" ON "store_sales"."ss_customer_sk"
+        = "customer"."c_customer_sk"
+      sql_column_is:
+      - d0ec2aa7-5570-50b4-8da7-98681bb62d8e
+      - 5dbda1db-43be-50f3-9307-e944e37f20a7
+  description: Average lifetime sales value per customer
+- name: sales_by_brand
+  expression:
+    nonportable_dialects:
+    - dialect: ANSI_SQL
+      expression: SUM(store_sales.ss_ext_sales_price)
+  nonportable_extensions:
+  - vendor_name: NVIDIA_AUTO_ONTOLOGY
+    data:
+      entity: custom_analysis
+      id: bc4547f0-03e0-5ab2-89ee-73bad51728c6
+      ossie_expression: SUM(store_sales.ss_ext_sales_price)
+      sql: SELECT SUM(store_sales.ss_ext_sales_price) AS "sales_by_brand" FROM "tpcds"."public"."store_sales"
+        AS "store_sales"
+      sql_column_is:
+      - d0ec2aa7-5570-50b4-8da7-98681bb62d8e
+  description: Total sales by brand (requires grouping by item.i_brand)
+- name: store_productivity
+  expression:
+    nonportable_dialects:
+    - dialect: ANSI_SQL
+      expression: SUM(store_sales.ss_ext_sales_price) / NULLIF(SUM(store.s_number_employees),
+        0)
+  nonportable_extensions:
+  - vendor_name: NVIDIA_AUTO_ONTOLOGY
+    data:
+      entity: custom_analysis
+      id: 8c1f2e60-a129-580b-b58e-eecb0a60f1de
+      ossie_expression: SUM(store_sales.ss_ext_sales_price) / NULLIF(SUM(store.s_number_employees),
+        0)
+      sql: SELECT SUM(store_sales.ss_ext_sales_price) / NULLIF(SUM(store.s_number_employees),
+        0) AS "store_productivity" FROM "tpcds"."public"."store_sales" AS "store_sales"
+        JOIN "tpcds"."public"."store" AS "store" ON "store_sales"."ss_store_sk" =
+        "store"."s_store_sk"
+      sql_column_is:
+      - d0ec2aa7-5570-50b4-8da7-98681bb62d8e
+      - b201e278-71f9-5cc9-a283-4dc472f7088e
+  description: Sales per employee across stores
+- name: cumulative_sales
+  expression:
+    nonportable_dialects:
+    - dialect: ANSI_SQL
+      expression: SUM(SUM(store_sales.ss_ext_sales_price)) OVER (ORDER BY date_dim.d_date
+        ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+  nonportable_extensions:
+  - vendor_name: NVIDIA_AUTO_ONTOLOGY
+    data:
+      entity: custom_analysis
+      id: d5467629-4725-5b46-8543-97070758b667
+      ossie_expression: SUM(SUM(store_sales.ss_ext_sales_price)) OVER (ORDER BY date_dim.d_date
+        ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+      sql: SELECT SUM(SUM(store_sales.ss_ext_sales_price)) OVER (ORDER BY date_dim.d_date
+        ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS "cumulative_sales" FROM
+        "tpcds"."public"."store_sales" AS "store_sales" JOIN "tpcds"."public"."date_dim"
+        AS "date_dim" ON "store_sales"."ss_sold_date_sk" = "date_dim"."d_date_sk"
+      sql_column_is:
+      - d0ec2aa7-5570-50b4-8da7-98681bb62d8e
+      - 2c8253be-4137-55f0-a68e-adddfd8e6c6b
+  description: Running total of sales revenue by date (requires grouping by date_dim.d_date)
+- name: brand_rank_in_store
+  expression:
+    nonportable_dialects:
+    - dialect: ANSI_SQL
+      expression: RANK() OVER (PARTITION BY store.s_store_sk ORDER BY SUM(store_sales.ss_ext_sales_price)
+        DESC)
+  nonportable_extensions:
+  - vendor_name: NVIDIA_AUTO_ONTOLOGY
+    data:
+      entity: custom_analysis
+      id: 2bb4d599-04ff-5326-9ebb-719900ca3041
+      ossie_expression: RANK() OVER (PARTITION BY store.s_store_sk ORDER BY SUM(store_sales.ss_ext_sales_price)
+        DESC)
+      sql: SELECT RANK() OVER (PARTITION BY store.s_store_sk ORDER BY SUM(store_sales.ss_ext_sales_price)
+        DESC) AS "brand_rank_in_store" FROM "tpcds"."public"."store" AS "store" JOIN
+        "tpcds"."public"."store_sales" AS "store_sales" ON "store_sales"."ss_store_sk"
+        = "store"."s_store_sk"
+      sql_column_is:
+      - b49f568c-640a-5e4e-9d3f-0bbb30189a95
+      - d0ec2aa7-5570-50b4-8da7-98681bb62d8e
+  description: Rank of each brand by sales within a store, 1 = highest (requires grouping
+    by store.s_store_sk and item.i_brand)
+- name: monthly_sales_change
+  expression:
+    nonportable_dialects:
+    - dialect: ANSI_SQL
+      expression: SUM(store_sales.ss_ext_sales_price) - LAG(SUM(store_sales.ss_ext_sales_price),
+        1) OVER (ORDER BY date_dim.d_year, date_dim.d_moy)
+  nonportable_extensions:
+  - vendor_name: NVIDIA_AUTO_ONTOLOGY
+    data:
+      entity: custom_analysis
+      id: c0539d8c-b4b8-5288-92ff-7b550dc0604d
+      ossie_expression: SUM(store_sales.ss_ext_sales_price) - LAG(SUM(store_sales.ss_ext_sales_price),
+        1) OVER (ORDER BY date_dim.d_year, date_dim.d_moy)
+      sql: SELECT SUM(store_sales.ss_ext_sales_price) - LAG(SUM(store_sales.ss_ext_sales_price),
+        1) OVER (ORDER BY date_dim.d_year, date_dim.d_moy) AS "monthly_sales_change"
+        FROM "tpcds"."public"."store_sales" AS "store_sales" JOIN "tpcds"."public"."date_dim"
+        AS "date_dim" ON "store_sales"."ss_sold_date_sk" = "date_dim"."d_date_sk"
+      sql_column_is:
+      - d0ec2aa7-5570-50b4-8da7-98681bb62d8e
+      - 05b2389b-57ca-5e69-a209-1959ccb3a77d
+      - 7deff228-0051-5191-8a80-e29dfe6e840f
+  description: Sales revenue change versus the previous month (requires grouping by
+    date_dim.d_year and date_dim.d_moy)

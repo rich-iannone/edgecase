@@ -1,0 +1,10 @@
+version: 0.3.0.dev0
+name: analytics_mapping
+description: Maps the analytics_ontology onto the analytics semantic model
+ontology_ref:
+  name: analytics_ontology
+  iri: ./sales.ontology.yaml
+semantic_model_ref:
+  name: analytics
+  iri: ./sales.semantic_model.yaml
+concept_mappings: []

@@ -1,0 +1,149 @@
+version: 0.3.0.dev0
+name: tpcds_mapping
+description: Maps the tpcds_ontology onto the tpcds semantic model
+ontology_ref:
+  name: tpcds_ontology
+  iri: ./tpcds.ontology.yaml
+semantic_model_ref:
+  name: tpcds
+  iri: ./tpcds.semantic_model.yaml
+concept_mappings:
+- concept: StoreSales
+  object_mappings:
+  - referent_mappings:
+    - relationship: item
+      referent_mappings:
+      - relationship: i_item_sk
+        expression: store_sales.ss_item_sk
+    - relationship: ss_ticket_number
+      expression: store_sales.ss_ticket_number
+  link_mappings:
+  - object_mapping:
+      referent_mappings:
+      - relationship: item
+        referent_mappings:
+        - relationship: i_item_sk
+          expression: store_sales.ss_item_sk
+      - relationship: ss_ticket_number
+        expression: store_sales.ss_ticket_number
+    children:
+    - object_mapping:
+        concept: Integer
+        expression: store_sales.ss_quantity
+      relationship: ss_quantity
+    - object_mapping:
+        concept: Decimal
+        expression: store_sales.ss_sales_price
+      relationship: ss_sales_price
+    - object_mapping:
+        concept: Decimal
+        expression: store_sales.ss_ext_sales_price
+      relationship: ss_ext_sales_price
+    - object_mapping:
+        concept: Decimal
+        expression: store_sales.ss_net_profit
+      relationship: ss_net_profit
+    - object_mapping:
+        concept: DateDim
+        expression: store_sales.ss_sold_date_sk
+      relationship: date_dim
+    - object_mapping:
+        concept: Customer
+        expression: store_sales.ss_customer_sk
+      relationship: customer
+    - object_mapping:
+        concept: Store
+        expression: store_sales.ss_store_sk
+      relationship: store
+- concept: DateDim
+  object_mappings:
+  - expression: date_dim.d_date_sk
+  link_mappings:
+  - object_mapping:
+      expression: date_dim.d_date_sk
+    children:
+    - object_mapping:
+        concept: Date
+        expression: date_dim.d_date
+      relationship: d_date
+    - object_mapping:
+        concept: Integer
+        expression: date_dim.d_year
+      relationship: d_year
+- concept: Customer
+  object_mappings:
+  - expression: customer.c_customer_sk
+  link_mappings:
+  - object_mapping:
+      expression: customer.c_customer_sk
+    children:
+    - object_mapping:
+        concept: String
+        expression: customer.c_customer_id
+      relationship: c_customer_id
+    - object_mapping:
+        concept: String
+        expression: customer.c_first_name
+      relationship: c_first_name
+    - object_mapping:
+        concept: String
+        expression: customer.c_last_name
+      relationship: c_last_name
+    - object_mapping:
+        concept: String
+        expression: customer.c_email_address
+      relationship: c_email_address
+- concept: Item
+  object_mappings:
+  - expression: item.i_item_sk
+  link_mappings:
+  - object_mapping:
+      expression: item.i_item_sk
+    children:
+    - object_mapping:
+        concept: String
+        expression: item.i_item_id
+      relationship: i_item_id
+    - object_mapping:
+        concept: String
+        expression: item.i_item_desc
+      relationship: i_item_desc
+    - object_mapping:
+        concept: String
+        expression: item.i_brand
+      relationship: i_brand
+    - object_mapping:
+        concept: String
+        expression: item.i_category
+      relationship: i_category
+    - object_mapping:
+        concept: Decimal
+        expression: item.i_current_price
+      relationship: i_current_price
+- concept: Store
+  object_mappings:
+  - expression: store.s_store_sk
+  link_mappings:
+  - object_mapping:
+      expression: store.s_store_sk
+    children:
+    - object_mapping:
+        concept: String
+        expression: store.s_store_id
+      relationship: s_store_id
+    - object_mapping:
+        concept: String
+        expression: store.s_store_name
+      relationship: s_store_name
+    - object_mapping:
+        concept: String
+        expression: store.s_city
+      relationship: s_city
+    - object_mapping:
+        concept: String
+        expression: store.s_state
+      relationship: s_state
+    - object_mapping:
+        concept: Integer
+        expression: store.s_number_employees
+      relationship: s_number_employees
