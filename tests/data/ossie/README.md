@@ -11,9 +11,11 @@ These files, but for `converters/`, are copied unchanged from
 - `examples/`: the example semantic models, ontologies and mappings. The semantic models
   (`minimal`, `renamed_fields`, `dataset_sources`, `flights.semantic_model`,
   `people.semantic_model`, `sap_business_partner.semantic_model`, `tpcds_semantic_model`, and the
-  models inside `flights.yaml`) are read and round-tripped; the ontologies and mappings are
-  documents the reader must turn down.
-- `ontology/`: the JSON Schemas of ontologies and mappings.
+  models inside `flights.yaml`) are read and round-tripped; the ontologies (`flights.yaml`
+  among them) and the mappings are read and checked, each mapping against the ontology and the
+  model it references.
+- `ontology/`: the JSON Schemas of ontologies and mappings, which `test_ossie.py` checks the
+  reader's structural checks of those documents against.
 - `compliance/wide_table/`: the compliance cases of the wide table interface (`.ost` scripts)
   and the retail and stores models they run on.
 
