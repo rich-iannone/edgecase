@@ -16,6 +16,7 @@ from edgecase.ossie import _structure_problems
 OSSIE = Path(__file__).parent / "data" / "ossie"
 EXAMPLES = OSSIE / "examples"
 COMPLIANCE = OSSIE / "compliance" / "wide_table"
+NVIDIA = OSSIE / "converters" / "nvidia"
 
 # The semantic models among the vendored files; the others are ontologies and mappings
 MODEL_FILES = [
@@ -30,6 +31,8 @@ MODEL_FILES = [
     COMPLIANCE / "retail" / "retail_model.ossie.yaml",
     COMPLIANCE / "stores" / "stores_model.ossie.yaml",
     COMPLIANCE / "stores" / "stores_ambiguous_model.ossie.yaml",
+    NVIDIA / "sales.semantic_model.yaml",
+    NVIDIA / "tpcds.semantic_model.yaml",
 ]
 ONTOLOGY_FILES = [
     EXAMPLES / "flights.ontology.yaml",
@@ -37,11 +40,15 @@ ONTOLOGY_FILES = [
     EXAMPLES / "foaf_owl_import.yaml",
     EXAMPLES / "people.ontology.yaml",
     EXAMPLES / "sap_business_partner.ontology.yaml",
+    NVIDIA / "sales.ontology.yaml",
+    NVIDIA / "tpcds.ontology.yaml",
 ]
 MAPPING_FILES = [
     EXAMPLES / "flights.mapping.yaml",
     EXAMPLES / "people.mapping.yaml",
     EXAMPLES / "sap_business_partner.mapping.yaml",
+    NVIDIA / "sales.mapping.yaml",
+    NVIDIA / "tpcds.mapping.yaml",
 ]
 
 
