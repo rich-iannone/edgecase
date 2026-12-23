@@ -1155,6 +1155,11 @@ def _mapping_relationship_problems(mapping: dict, path: str, known: _Concepts, o
         link(node, concept, _item(_key(path, "link_mappings"), index, node), 1)
 
 
+# A Windows path that starts with a drive (`C:\shop\model.yaml`), which would otherwise read as a
+# URL with the scheme `c`
+_WINDOWS_DRIVE = re.compile(r"[A-Za-z]:[\\/]")
+
+
 def _referenced(
     reference: dict, base: Optional[Path], label: str, kind: str, out: list, notes: list
 ) -> Optional[dict]:
@@ -1170,15 +1175,18 @@ def _referenced(
         notes.append((label, f"has no iri, {unchecked}"))
         return None
     at = _key(label, "iri")
-    try:
-        parts = urlsplit(iri)
-    except ValueError as error:
-        out.append((at, f"isn't a valid IRI: {error}"))
-        return None
-    if parts.scheme or parts.netloc:
-        notes.append((at, f"is a URL, which isn't followed, {unchecked}"))
-        return None
-    path = Path(unquote(parts.path))
+    if _WINDOWS_DRIVE.match(iri):
+        path = Path(iri)
+    else:
+        try:
+            parts = urlsplit(iri)
+        except ValueError as error:
+            out.append((at, f"isn't a valid IRI: {error}"))
+            return None
+        if parts.scheme or parts.netloc:
+            notes.append((at, f"is a URL, which isn't followed, {unchecked}"))
+            return None
+        path = Path(unquote(parts.path))
     if not path.is_absolute():
         if base is None:
             notes.append((at, f"is a relative path, and the mapping wasn't read from a file to "
