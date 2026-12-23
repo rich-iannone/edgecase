@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" width="760" height="220" role="img" xml:space="preserve">
+<title>Verbalize an ontology</title>
+<rect width="760" height="220" fill="#0d1117"/>
+<rect x="412.3" y="18.0" width="331.3" height="160.0" rx="8" fill="#0d1117" stroke="#e6edf3" stroke-opacity="0.35" stroke-width="1"/>
+<line x1="362.0" y1="98.0" x2="390.0" y2="98.0" stroke="#e6edf3" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<polygon points="398.0,98.0 389.0,102.5 389.0,93.5" fill="#e6edf3" fill-opacity="1.0"/>
+<path d="M 198.00 99.00 L 206.01 99.00 L 214.02 99.00 L 222.03 99.00 L 230.04 99.00 L 238.05 99.00 L 246.06 99.00 L 254.07 99.00 L 262.08 99.00 L 270.09 99.00 L 270.93 99.00" fill="none" stroke="#f97316" stroke-opacity="1" stroke-width="2.25" stroke-linecap="round"/>
+<polygon points="278.10,99.00 267.85,102.88 267.85,95.12" fill="#f97316" fill-opacity="1"/>
+<path d="M 82.90 52.76 L 91.22 56.65 L 99.55 60.53 L 107.87 64.42 L 116.20 68.30 L 124.52 72.18 L 132.84 76.07 L 141.17 79.95 L 149.49 83.83 L 157.82 87.72 L 160.11 88.79" fill="none" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="166.14,91.60 156.05,90.76 159.01,84.41" fill="#e6edf3" fill-opacity="1"/>
+<path d="M 82.90 145.24 L 91.22 141.35 L 99.55 137.47 L 107.87 133.58 L 116.20 129.70 L 124.52 125.82 L 132.84 121.93 L 141.17 118.05 L 149.49 114.17 L 157.82 110.28 L 160.11 109.21" fill="none" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="166.14,106.40 159.01,113.59 156.05,107.24" fill="#e6edf3" fill-opacity="1"/>
+<circle cx="68.4" cy="46.0" r="16" fill="#0d1117" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5"/>
+<circle cx="68.4" cy="152.0" r="16" fill="#0d1117" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5"/>
+<circle cx="182.0" cy="99.0" r="16" fill="#0d1117" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5"/>
+<circle cx="295.6" cy="99.0" r="16" fill="#0d1117" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5"/>
+<text x="182.0" y="206.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#e6edf3" fill-opacity="0.72">g</text>
+<text x="578.0" y="206.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#e6edf3" fill-opacity="0.72">g.verbalize()</text>
+<text x="68.4" y="20.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e6edf3" fill-opacity="1.0">Cat</text>
+<text x="68.4" y="178.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e6edf3" fill-opacity="1.0">Dog</text>
+<text x="182.0" y="73.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e6edf3" fill-opacity="1.0">Pet</text>
+<text x="295.6" y="73.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e6edf3" fill-opacity="1.0">Person</text>
+<text x="238.8" y="91.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#f97316" fill-opacity="1.0">owner</text>
+<text x="182.0" y="133.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#e6edf3" fill-opacity="1.0">name: String</text>
+<text x="426.3" y="38.0" text-anchor="start" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="400" fill="#e6edf3" fill-opacity="1.0">Each Pet is identified by its name.</text>
+<text x="426.3" y="58.0" text-anchor="start" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="400" fill="#e6edf3" fill-opacity="1.0">Pet has name String.</text>
+<text x="426.3" y="78.0" text-anchor="start" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="400" fill="#e6edf3" fill-opacity="1.0">Each Pet has at most one name String.</text>
+<text x="426.3" y="98.0" text-anchor="start" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="600" fill="#f97316" fill-opacity="1.0">Pet has owner Person.</text>
+<text x="426.3" y="118.0" text-anchor="start" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="600" fill="#f97316" fill-opacity="1.0">Each Pet has at most one owner Person.</text>
+<text x="426.3" y="138.0" text-anchor="start" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="400" fill="#e6edf3" fill-opacity="1.0">Each Cat is a Pet.</text>
+<text x="426.3" y="158.0" text-anchor="start" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="400" fill="#e6edf3" fill-opacity="1.0">Each Dog is a Pet.</text>
+</svg>
