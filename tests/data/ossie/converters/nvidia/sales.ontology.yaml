@@ -1,0 +1,16 @@
+version: 0.3.0.dev0
+name: analytics_ontology
+description: Business concepts of the analytics semantic model
+concepts:
+- name: Orders
+  type: EntityType
+  description: Orders
+  relationships:
+  - name: customers
+    roles:
+    - concept: Customers
+    multiplicity: ManyToOne
+    verbalizes:
+    - '{Orders} has {Customers}'
+- name: Customers
+  type: EntityType
