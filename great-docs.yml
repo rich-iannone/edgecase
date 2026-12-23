@@ -1344,6 +1344,7 @@ reference:
         - save_kg
         - load_kg
         - read_ossie
+        - write_ossie
         - from_ossie
         - to_ossie
 
@@ -1354,7 +1355,7 @@ reference:
           members: true
 
     - title: Exceptions
-      desc: Errors and warnings for missing names, Cypher queries, Ossie models and join paths
+      desc: Errors and warnings for missing names, Cypher queries, Ossie documents and join paths
       contents:
         - NodeNotFoundError
         - EdgeNotFoundError

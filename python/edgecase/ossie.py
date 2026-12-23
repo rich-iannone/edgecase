@@ -1,20 +1,27 @@
 """
-Apache Ossie semantic models: reading and checking them, and going between them and graphs.
+Apache Ossie documents: reading, checking and writing them, and going between semantic models and
+graphs.
 
 An Ossie semantic model describes the datasets of a database (tables, views or queries), the
-fields and metrics defined on them, and the relationships that join them. `read_ossie()` reads
-one from YAML or JSON and checks it against the core specification, version 0.3.0.dev0: the
-structure its JSON Schema describes, then the rules the schema can't express (unique names, keys
-and relationship columns that name declared fields, matching column counts). `from_ossie()` reads
-a model into a directed graph of its datasets and relationships, the graph a query engine walks
-to join them, and `to_ossie()` writes such a graph back out as a model. The graph's
-`join_steps()`, `join_paths()`, `join_path()`, `check_reachability()`, `join_tree()` and
+fields and metrics defined on them, and the relationships that join them; an ontology describes
+the concepts of a domain and the relationships among them, and a mapping how a model's datasets
+hold an ontology's concepts. `read_ossie()` reads any of the three from YAML or JSON and checks
+it against its specification, version 0.3.0.dev0: the structure its JSON Schema describes, then
+the rules the schema can't express (for a model, unique names, keys and relationship columns
+that name declared fields, matching column counts; for an ontology, declared concepts, sound
+`extends` and identifiers; for a mapping, the concepts, relationships and fields it names, in the
+ontology and the model it references). `write_ossie()` writes one out once it passes.
+`from_ossie()` reads a model into a directed graph of its datasets and relationships, the graph a
+query engine walks to join them, or an ontology into a graph of its concepts, and `to_ossie()`
+writes a graph of datasets back out as a model. The model graph's `join_steps()`,
+`join_paths()`, `join_path()`, `check_reachability()`, `join_tree()` and
 `audit_semantic_model()` methods, which call the functions at the end of this module, follow the
 paths of the specification's wide table interface (Layer 3).
 
-Expressions (a field's or metric's SQL) are kept as they are, and not parsed or checked;
-`check_reachability()` and `join_tree()` only scan a filter's or a model-scoped metric's for the
-`dataset.field` references that name the datasets it reads.
+Expressions (a field's or metric's SQL, an ontology's rules) are kept as they are, and not parsed
+or checked; `check_reachability()` and `join_tree()` only scan a filter's or a model-scoped
+metric's for the `dataset.field` references that name the datasets it reads, and `read_ossie()`
+a mapping's for the fields it names.
 """
 
 from __future__ import annotations
@@ -27,7 +34,8 @@ import secrets
 import warnings
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Callable, Optional, Union
+from typing import Any, Callable, Literal, Optional, Union
+from urllib.parse import unquote, urlsplit
 
 import polars as pl
 import yaml12
@@ -37,7 +45,7 @@ from edgecase.errors import JoinPathError, NodeNotFoundError, OssieError
 from edgecase.graph import Graph
 from edgecase.io import _build_graph, _code, _edges_of, _nodes_of
 
-__all__ = ["read_ossie", "from_ossie", "to_ossie"]
+__all__ = ["read_ossie", "write_ossie", "from_ossie", "to_ossie"]
 
 VERSION = "0.3.0.dev0"
 
@@ -79,9 +87,16 @@ def _key(path: str, key: Any) -> str:
 
 
 def _item(path: str, index: int, value: Any) -> str:
-    """`datasets[2] (store_sales)`: a list item's path, with its name when it has one."""
-    name = value.get("name") if isinstance(value, dict) else None
-    return f"{path}[{index}]" + (f" ({name})" if isinstance(name, str) and name else "")
+    """`datasets[2] (store_sales)`: a list item's path, with its name when it has one, or else
+    the concept or the relationship it maps."""
+    name = None
+    if isinstance(value, dict):
+        name = next(
+            (value[key] for key in ("name", "concept", "relationship")
+             if isinstance(value.get(key), str) and value[key]),
+            None,
+        )
+    return f"{path}[{index}]" + (f" ({name})" if name else "")
 
 
 def _string(min_length: int = 0) -> _Check:
@@ -382,11 +397,179 @@ _MODEL = _object(
 )
 
 
-def _structure_problems(model: Any) -> list[tuple[str, str]]:
-    """The problems the core specification's JSON Schema finds, as `(path, message)` pairs,
+def _any_of(check: _Check, *keys: str) -> _Check:
+    """An object that `check` checks and that has at least one of `keys`."""
+
+    def wrapped(value: Any, path: str, out: list) -> None:
+        check(value, path, out)
+        if isinstance(value, dict) and not any(key in value for key in keys):
+            out.append((path, f"needs {' or '.join(keys)}"))
+
+    return wrapped
+
+
+def _values(item: _Check) -> _Check:
+    """An object whose every value `item` checks, as `prefixes` is."""
+
+    def check(value: Any, path: str, out: list) -> None:
+        if not isinstance(value, dict):
+            out.append((path, f"must be an object, not {_what(value)}"))
+            return
+        for key, entry in value.items():
+            item(entry, _key(path, key), out)
+
+    return check
+
+
+# The ontology schema (ontology/ontology.json), and the mapping schema (ontology/mapping.json)
+_EXPRESSIONS = _array(_string(1), unique=True)
+_NAMES = _array(_string(1), unique=True)
+_ANNOTATIONS = _object({}, extra=True)
+_ROLE = _object(
+    {"concept": _string(1), "name": _string(1), "annotations": _ANNOTATIONS},
+    required=("concept",),
+)
+_ONTOLOGY_RELATIONSHIP = _object(
+    {
+        "name": _string(1),
+        "description": _string(),
+        "roles": _array(_ROLE),
+        "multiplicity": _enum("ManyToOne", "OneToOne"),
+        "derived_by": _EXPRESSIONS,
+        "requires": _EXPRESSIONS,
+        "verbalizes": _NAMES,
+        "annotations": _ANNOTATIONS,
+        "iri": _string(1),
+    },
+    required=("name", "verbalizes"),
+)
+_CONCEPT = _object(
+    {
+        "name": _string(1),
+        "type": _enum("EntityType", "ValueType"),
+        "description": _string(),
+        "extends": _NAMES,
+        "derived_by": _EXPRESSIONS,
+        "identify_by": _NAMES,
+        "requires": _EXPRESSIONS,
+        "relationships": _array(_ONTOLOGY_RELATIONSHIP),
+        "annotations": _ANNOTATIONS,
+        "iri": _string(1),
+    },
+    required=("name", "type"),
+)
+
+
+def _referent_mapping(value: Any, path: str, out: list) -> None:
+    _REFERENT_MAPPING(value, path, out)
+
+
+def _link_mapping(value: Any, path: str, out: list) -> None:
+    _LINK_MAPPING(value, path, out)
+
+
+_REFERENT_MAPPINGS = _array(_referent_mapping, min_items=1)
+_REFERENT_MAPPING = _any_of(
+    _object(
+        {
+            "relationship": _string(1),
+            "expression": _string(1),
+            "referent_mappings": _REFERENT_MAPPINGS,
+        },
+        required=("relationship",),
+    ),
+    "expression", "referent_mappings",
+)
+_OBJECT_MAPPING = _any_of(
+    _object(
+        {"concept": _string(1), "referent_mappings": _REFERENT_MAPPINGS, "expression": _string(1)}
+    ),
+    "expression", "referent_mappings",
+)
+_LINK_MAPPING = _object(
+    {
+        "relationship": _string(1),
+        "object_mapping": _OBJECT_MAPPING,
+        "children": _array(_link_mapping),
+    },
+    required=("object_mapping",),
+)
+_CONCEPT_MAPPING = _any_of(
+    _object(
+        {
+            "concept": _string(1),
+            "object_mappings": _array(_OBJECT_MAPPING, min_items=1),
+            "link_mappings": _array(_LINK_MAPPING, min_items=1),
+        },
+        required=("concept",),
+    ),
+    "object_mappings", "link_mappings",
+)
+_ONTOLOGY = _object(
+    {
+        "version": _version,
+        "name": _string(1),
+        "description": _string(),
+        "ai_context": _ai_context,
+        "requires": _EXPRESSIONS,
+        "concepts": _array(_CONCEPT, min_items=1),
+        "ontology_mappings": _array(
+            _object(
+                {
+                    "name": _string(1),
+                    "description": _string(),
+                    "semantic_model": _MODEL,
+                    "concept_mappings": _array(_CONCEPT_MAPPING),
+                },
+                required=("semantic_model", "concept_mappings"),
+            )
+        ),
+        "annotations": _ANNOTATIONS,
+        "prefixes": _values(_string(1)),
+    },
+    required=("version", "name", "concepts"),
+)
+_DOCUMENT_REFERENCE = _object({"name": _string(1), "iri": _string(1)}, required=("name",))
+_MAPPING = _object(
+    {
+        "version": _version,
+        "name": _string(1),
+        "description": _string(),
+        "ontology_ref": _DOCUMENT_REFERENCE,
+        "semantic_model_ref": _DOCUMENT_REFERENCE,
+        "concept_mappings": _array(_CONCEPT_MAPPING),
+        "nonportable_extensions": _EXTENSIONS,
+    },
+    required=("version", "name", "ontology_ref", "semantic_model_ref", "concept_mappings"),
+    hints=_RENAMED,
+)
+
+# The three kinds of document, each with its schema, the name it goes by and the root key that
+# marks it
+_DOCUMENTS = {
+    "model": (_MODEL, "semantic model", "datasets"),
+    "ontology": (_ONTOLOGY, "ontology", "concepts"),
+    "mapping": (_MAPPING, "mapping", "concept_mappings"),
+}
+
+
+def _kind_of(document: Any) -> Optional[str]:
+    """The kind of a document, told from its root keys as the reference validator tells it, or
+    `None` if it has none of them."""
+    if isinstance(document, dict):
+        for kind, (_, _, key) in _DOCUMENTS.items():
+            if key in document:
+                return kind
+        if "ontology_ref" in document or "semantic_model_ref" in document:
+            return "mapping"
+    return None
+
+
+def _structure_problems(document: Any, kind: str = "model") -> list[tuple[str, str]]:
+    """The problems the JSON Schema of the document's kind finds, as `(path, message)` pairs,
     with the values under `nonportable_extensions` data that JSON can't represent."""
     out: list[tuple[str, str]] = []
-    _MODEL(model, "", out)
+    _DOCUMENTS[kind][0](document, "", out)
     return out
 
 
@@ -520,24 +703,564 @@ def _rule_problems(model: dict) -> tuple[list[tuple[str, str]], list[tuple[str, 
     return out, notes
 
 
-def _check(model: Any) -> None:
-    """Raise `OssieError` for a model that isn't valid; warn of its notes, if it has any."""
-    if isinstance(model, dict) and "datasets" not in model:
-        kinds = (("concepts", "an Ossie ontology"), ("concept_mappings", "an Ossie mapping"))
-        for key, kind in kinds:
-            if key in model:
-                message = f"is {kind} (it has {key}), not a semantic model, the only kind read here"
-                raise OssieError([("", message)])
-    problems = _structure_problems(model)
+# =============================================================================
+# The rules of ontologies and mappings
+# =============================================================================
+
+# The concepts every ontology has without declaring them, with their types
+_BUILT_IN = {
+    "Any": "EntityType",
+    **dict.fromkeys(
+        ("Boolean", "Date", "DateTime", "Decimal", "Float", "Integer", "String"), "ValueType"
+    ),
+}
+_A_KIND = {"model": "a semantic model", "ontology": "an ontology", "mapping": "a mapping"}
+_A_TYPE = {"EntityType": "an entity type", "ValueType": "a value type"}
+_UNKNOWN_CONCEPT = "isn't a concept of the ontology, nor a built-in one"
+
+# URI schemes whose IRIs have no `//` and may have a single colon (`mailto:a@b.org`), which
+# would otherwise read as QNames
+_URI_SCHEMES = frozenset({
+    "http", "https", "urn", "mailto", "tel", "file", "ftp", "data", "did", "doi", "geo", "ldap",
+    "news", "sms", "tag",
+})
+_IRI_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
+
+# What an expression can hold and still hold nothing
+_NOTHING = re.compile(r"--[^\n]*|/\*.*?\*/|;", re.S)
+_EMPTY = "holds no expression, only whitespace, comments or semicolons"
+
+
+def _is_empty(expression: str) -> bool:
+    return not _NOTHING.sub("", expression).strip()
+
+
+def _undeclared_prefix(iri: str, prefixes: dict) -> Optional[str]:
+    """The prefix of a QName (`foaf:Person`) that `prefixes` doesn't declare. An IRI with `//`
+    after its scheme, a second colon (`urn:isbn:...`) or a scheme of `_URI_SCHEMES` is a full
+    IRI, and has none."""
+    if ":" not in iri:
+        return None
+    prefix, local = iri.split(":", 1)
+    if local.startswith("//") or ":" in local or prefix.lower() in _URI_SCHEMES:
+        return None
+    return None if prefix in prefixes else prefix
+
+
+def _extends_cycles(supertypes: dict[str, list[str]]) -> list[list[str]]:
+    """The cycles of `extends`, each once, as the concepts around it and the first again."""
+    cycles = []
+    state: dict[str, str] = {}
+    for concept in supertypes:
+        if concept in state:
+            continue
+        state[concept] = "active"
+        path = [concept]
+        pending = [(concept, iter(supertypes.get(concept, [])))]
+        while pending:
+            current, parents = pending[-1]
+            parent = next(parents, None)
+            if parent is None:
+                pending.pop()
+                path.pop()
+                state[current] = "done"
+            elif state.get(parent) == "active":
+                cycles.append(path[path.index(parent):] + [parent])
+            elif parent not in state:
+                state[parent] = "active"
+                path.append(parent)
+                pending.append((parent, iter(supertypes.get(parent, []))))
+    return cycles
+
+
+class _Concepts:
+    """The concepts of an ontology, with their types and relationships, looked up through
+    `extends` as the reference validator looks them up."""
+
+    def __init__(self, concepts: list[dict]):
+        # A concept declared as both types has `None`
+        self.types: dict[str, Optional[str]] = dict(_BUILT_IN)
+        self.supertypes: dict[str, list[str]] = {}
+        self.relationships: dict[str, dict[str, dict]] = {}
+        self.identifiers: dict[str, list[str]] = {}
+        for concept in concepts:
+            name, kind = concept["name"], concept["type"]
+            self.relationships.setdefault(name, {}).update(
+                (relationship["name"], relationship)
+                for relationship in concept.get("relationships", [])
+            )
+            self.supertypes.setdefault(name, []).extend(concept.get("extends", []))
+            if self.types.setdefault(name, kind) != kind and name not in _BUILT_IN:
+                self.types[name] = None
+            if kind == "EntityType":
+                self.identifiers[name] = concept.get("identify_by", [])
+        self.names = set(self.supertypes) | set(_BUILT_IN)
+
+    def ancestors(self, concept: str) -> list[str]:
+        """The concept and each concept it extends, directly or not, depth first."""
+        found, pending, seen = [], [concept], set()
+        while pending:
+            current = pending.pop()
+            if current not in seen:
+                seen.add(current)
+                found.append(current)
+                pending.extend(reversed(self.supertypes.get(current, [])))
+        return found
+
+    def related(self, one: str, other: str) -> bool:
+        """Whether one concept is the other or extends it, either way (and every entity type
+        extends `Any`)."""
+        if "Any" in (one, other):
+            return self.types.get(other if one == "Any" else one) == "EntityType"
+        return one in self.ancestors(other) or other in self.ancestors(one)
+
+    def find(self, concept: str, name: str) -> Optional[dict]:
+        """The relationship `name` of the concept or of a concept it extends."""
+        for current in self.ancestors(concept):
+            if name in self.relationships.get(current, {}):
+                return self.relationships[current][name]
+        return None
+
+    def simply_identified(self, concept: str) -> bool:
+        """Whether an expression alone can identify an object of the concept: a value type, or
+        an entity type identified (its own `identify_by` or the nearest it inherits) by one
+        binary relationship to a value type."""
+        if self.types.get(concept) == "ValueType":
+            return True
+        declaring = next((c for c in self.ancestors(concept) if self.identifiers.get(c)), None)
+        if declaring is None or len(self.identifiers[declaring]) != 1:
+            return False
+        relationship = self.find(declaring, self.identifiers[declaring][0])
+        roles = relationship.get("roles", []) if relationship else []
+        return len(roles) == 1 and self.types.get(roles[0]["concept"]) == "ValueType"
+
+
+def _value_type_roots(known: _Concepts) -> set[str]:
+    """The value types that reach no built-in value type through `extends`, but for those
+    below another such value type (a cycle's are all kept)."""
+    subtypes: dict[str, list[str]] = {}
+    for name, parents in known.supertypes.items():
+        for parent in parents:
+            subtypes.setdefault(parent, []).append(name)
+    # What extends an undeclared concept, or one of both types, is taken to reach a built-in
+    reach = {name for name, kind in _BUILT_IN.items() if kind == "ValueType"}
+    reach |= {n for n in subtypes.keys() | known.supertypes.keys() if known.types.get(n) is None}
+    pending = list(reach)
+    while pending:
+        for child in subtypes.get(pending.pop(), ()):
+            if child not in reach and known.types.get(child) == "ValueType":
+                reach.add(child)
+                pending.append(child)
+    on_cycle = {name for cycle in _extends_cycles(known.supertypes) for name in cycle}
+
+    def rootless(name: str) -> bool:
+        return known.types.get(name) == "ValueType" and name not in reach
+
+    return {
+        name
+        for name, parents in known.supertypes.items()
+        if rootless(name) and (name in on_cycle or not any(rootless(p) for p in parents))
+    }
+
+
+def _ontology_relationship_problems(
+    relationship: dict, concept: str, path: str, known: _Concepts, prefixes: dict, out: list
+) -> None:
+    roles = relationship.get("roles", [])
+    arity = 1 + len(roles)
+    multiplicity = relationship.get("multiplicity")
+    if multiplicity == "ManyToOne" and arity < 2:
+        out.append((_key(path, "multiplicity"), "is ManyToOne, which needs at least one role, "
+                    "but the relationship has none"))
+    elif multiplicity == "OneToOne" and arity != 2:
+        out.append((_key(path, "multiplicity"), f"is OneToOne, which needs a binary "
+                    f"relationship (one role), but this one has arity {arity}"))
+    # The first role is the concept's, and goes by its name; a role without a name goes by its
+    # concept's
+    seen = {concept: f"the first role, {concept}'s,"}
+    for index, role in enumerate(roles):
+        at = _item(_key(path, "roles"), index, role)
+        if role["concept"] not in known.names:
+            out.append((_key(at, "concept"), f"{role['concept']!r} {_UNKNOWN_CONCEPT}"))
+        name = role.get("name", role["concept"])
+        if name in seen:
+            out.append((at, f"goes by {name!r}, as {seen[name]} does; the roles of a "
+                        "relationship need distinct names (a role without a name goes by its "
+                        "concept's)"))
+        else:
+            seen[name] = f"roles[{index}]"
+    if "iri" in relationship and (prefix := _undeclared_prefix(relationship["iri"], prefixes)):
+        out.append((_key(path, "iri"), f"uses the prefix {prefix!r}, which prefixes doesn't "
+                    "declare"))
+
+
+def _ontology_problems(ontology: dict) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """The problems and the notes that the rules of the ontology specification give for an
+    ontology whose structure is valid, and those of its embedded mappings."""
+    out: list[tuple[str, str]] = []
+    notes: list[tuple[str, str]] = []
+    concepts = ontology["concepts"]
+    prefixes = ontology.get("prefixes", {})
+    for prefix, iri in prefixes.items():
+        if not _IRI_SCHEME.match(iri) or any(character.isspace() for character in iri):
+            out.append((_key("prefixes", prefix), f"{_short(iri)} isn't an absolute IRI, which "
+                        "starts with a scheme (such as https:) and has no whitespace"))
+    _repeats(concepts, "concepts", "concepts", out)
+    known = _Concepts(concepts)
+    paths = [_item("concepts", index, concept) for index, concept in enumerate(concepts)]
+    for path, concept in zip(paths, concepts):
+        name, kind = concept["name"], concept["type"]
+        if _BUILT_IN.get(name, kind) != kind:
+            out.append((_key(path, "type"), f"must be {_BUILT_IN[name]}, the type of the "
+                        f"built-in concept {name}"))
+        _repeats(concept.get("relationships", []), _key(path, "relationships"), "relationships",
+                 out)
+
+    roots = _value_type_roots(known)
+    built_in_values = ", ".join(n for n, k in _BUILT_IN.items() if k == "ValueType")
+    for path, concept in zip(paths, concepts):
+        name, kind = concept["name"], concept["type"]
+        for index, parent in enumerate(concept.get("extends", [])):
+            at = f"{_key(path, 'extends')}[{index}]"
+            if parent not in known.names:
+                out.append((at, f"{parent!r} {_UNKNOWN_CONCEPT}"))
+            elif known.types.get(parent) not in (None, kind):
+                out.append((at, f"{parent!r} is {_A_TYPE[known.types[parent]]}, which "
+                            f"{_A_TYPE[kind]} can't extend"))
+        if name in roots:
+            roots.remove(name)
+            out.append((path, f"is a value type that doesn't extend a built-in one "
+                        f"({built_in_values}), directly or through the value types it extends"))
+        if kind == "ValueType":
+            if "identify_by" in concept and known.types.get(name) == "ValueType":
+                out.append((_key(path, "identify_by"), "can't be declared by a value type, as "
+                            "only an entity type is identified by its relationships"))
+        else:
+            for index, identifier in enumerate(concept.get("identify_by", [])):
+                at = f"{_key(path, 'identify_by')}[{index}]"
+                relationship = known.find(name, identifier)
+                if relationship is None:
+                    out.append((at, f"{identifier!r} isn't a relationship of {name}, nor of a "
+                                "concept it extends"))
+                elif len(relationship.get("roles", [])) != 1:
+                    out.append((at, f"names {identifier}, a relationship of arity "
+                                f"{1 + len(relationship.get('roles', []))}; an identifying "
+                                "relationship must be binary (one role)"))
+        if "iri" in concept and (prefix := _undeclared_prefix(concept["iri"], prefixes)):
+            out.append((_key(path, "iri"), f"uses the prefix {prefix!r}, which prefixes doesn't "
+                        "declare"))
+        for index, relationship in enumerate(concept.get("relationships", [])):
+            at = _item(_key(path, "relationships"), index, relationship)
+            _ontology_relationship_problems(relationship, name, at, known, prefixes, out)
+
+    first = {}
+    for path, concept in zip(paths, concepts):
+        first.setdefault(concept["name"], path)
+    for cycle in _extends_cycles(known.supertypes):
+        out.append((_key(first[cycle[0]], "extends"), f"leads from {cycle[0]} back to itself: "
+                    f"{' → '.join(cycle)}"))
+
+    holders = [("", ontology, ("requires",))]
+    for path, concept in zip(paths, concepts):
+        holders.append((path, concept, ("derived_by", "requires")))
+        for index, relationship in enumerate(concept.get("relationships", [])):
+            at = _item(_key(path, "relationships"), index, relationship)
+            holders.append((at, relationship, ("derived_by", "requires")))
+    for path, holder, keys in holders:
+        for key in keys:
+            for index, expression in enumerate(holder.get(key, [])):
+                if _is_empty(expression):
+                    out.append((f"{_key(path, key)}[{index}]", _EMPTY))
+
+    # The deprecated embedded mappings: each model is checked as a model, and its concept
+    # mappings against this ontology and that model
+    for index, mapping in enumerate(ontology.get("ontology_mappings", [])):
+        path = _item("ontology_mappings", index, mapping)
+        model = mapping["semantic_model"]
+        at = _key(path, "semantic_model")
+        problems, model_notes = _rule_problems(model)
+        out += [(f"{at}.{p}", message) for p, message in problems]
+        notes += [(f"{at}.{p}", message) for p, message in model_notes]
+        out += _mapping_problems(mapping["concept_mappings"], ontology, model,
+                                 _key(path, "concept_mappings"))
+    return out, notes
+
+
+def _expression_problems(expression: str, path: str, datasets: Optional[dict]) -> list:
+    """An empty mapping expression, or the `dataset.field` references in one that name no field
+    of the model's `datasets`. An expression with a subquery, whose references may be to the
+    subquery's own tables, isn't scanned."""
+    if _is_empty(expression):
+        return [(path, _EMPTY)]
+    if datasets is None:
+        return []
+    found = [m.group("reference") for m in _SQL_TOKENS.finditer(expression) if m.group("reference")]
+    if any(reference.upper() == "SELECT" for reference in found):
+        return []
+    out = []
+    for parts in dict.fromkeys(tuple(p) for p in _references(expression) if len(p) == 2):
+        text = ".".join(parts)
+        dataset = datasets.get(_normal(parts[0]))
+        if dataset is None:
+            out.append((path, f"names {text}, but the semantic model has no dataset {parts[0]}"))
+        elif _normal(parts[1]) not in dataset[1]:
+            out.append((path, f"names {text}, but {dataset[0]} has no field {parts[1]}"))
+    return out
+
+
+def _mapping_problems(
+    concept_mappings: list, ontology: Optional[dict], model: Optional[dict], root: str
+) -> list[tuple[str, str]]:
+    """The problems of concept mappings, checked against an ontology and a semantic model whose
+    structures are valid (either `None` if it couldn't be read, which leaves its checks out)."""
+    out: list[tuple[str, str]] = []
+    known = None if ontology is None else _Concepts(ontology["concepts"])
+    # The datasets by their normalized names, each its first name and its fields' normalized
+    # names; datasets whose names differ only in case are one dataset to a regular identifier
+    datasets = None
+    if model is not None:
+        datasets = {}
+        for dataset in model["datasets"]:
+            key = _normal_name(dataset["name"])
+            name, fields = datasets.get(key, (dataset["name"], set()))
+            datasets[key] = name, fields | {_normal_name(f["name"]) for f in
+                                            dataset.get("fields", [])}
+
+    def visit(node: Any, path: str) -> None:
+        if isinstance(node, list):
+            for index, item in enumerate(node):
+                visit(item, _item(path, index, item))
+        elif isinstance(node, dict):
+            concept = node.get("concept")
+            if known is not None and isinstance(concept, str) and concept not in known.names:
+                out.append((_key(path, "concept"), f"{concept!r} {_UNKNOWN_CONCEPT}"))
+            if isinstance(node.get("expression"), str):
+                out.extend(_expression_problems(node["expression"], _key(path, "expression"),
+                                                datasets))
+            for key, value in node.items():
+                visit(value, _key(path, key))
+
+    visit(concept_mappings, root)
+    paths = [_item(root, index, mapping) for index, mapping in enumerate(concept_mappings)]
+    if known is not None:
+        for path, mapping in zip(paths, concept_mappings):
+            if mapping["concept"] in known.names:
+                _mapping_relationship_problems(mapping, path, known, out)
+    return out
+
+
+def _mapping_relationship_problems(mapping: dict, path: str, known: _Concepts, out: list) -> None:
+    """The relationships and identifiers of a concept mapping that don't fit the ontology, as
+    the reference validator finds them: a referent mapping names a binary relationship of the
+    entity type it maps, its nested referent mappings ones of the concept of that relationship's
+    role, and a link mapping one of the mapped concept at the level of its arity (1 at the root
+    and one more for each level of `children`), the concept its object mapping names playing the
+    role it fills."""
+
+    def last_role(relationship: Optional[dict]) -> Optional[str]:
+        roles = relationship.get("roles", []) if relationship else []
+        return roles[-1]["concept"] if roles else None
+
+    def resolve(concept: Optional[str], node: dict, at: str) -> Optional[dict]:
+        name = node.get("relationship")
+        if concept is None or name is None:
+            return None
+        written, at = name, _key(at, "relationship")
+        if "." in name:
+            # `Concept.name`, a relationship of the mapped concept or one it extends
+            prefix, name = name.split(".", 1)
+            if prefix not in known.names:
+                out.append((at, f"names the concept {prefix!r}, which isn't a concept of the "
+                            "ontology"))
+                return None
+            if prefix not in known.ancestors(concept):
+                out.append((at, f"names the concept {prefix!r}, but the mapping maps {concept}, "
+                            f"which isn't {prefix} and doesn't extend it"))
+                return None
+            concept = prefix
+        relationship = known.find(concept, name)
+        if relationship is None:
+            out.append((at, f"{written!r} isn't a relationship of {concept}, nor of a concept "
+                        "it extends"))
+        return relationship
+
+    def identifier(node: dict, concept: Optional[str], at: str) -> None:
+        if "referent_mappings" not in node:
+            if ("expression" in node and concept in known.names
+                    and not known.simply_identified(concept)):
+                out.append((_key(at, "expression"), f"maps {concept} by an expression alone, "
+                            f"but {concept} has no simple identifier (one identify_by "
+                            "relationship to a value type), so it needs referent_mappings"))
+            return
+        if concept in known.names and known.types.get(concept) == "ValueType":
+            out.append((_key(at, "referent_mappings"), f"can't map {concept}, a value type, "
+                        "which an expression maps"))
+            return
+        for index, referent in enumerate(node["referent_mappings"]):
+            here = _item(_key(at, "referent_mappings"), index, referent)
+            relationship = resolve(concept, referent, here)
+            if relationship is None:
+                continue
+            arity = 1 + len(relationship.get("roles", []))
+            if arity != 2:
+                out.append((_key(here, "relationship"), f"names {referent['relationship']}, a "
+                            f"relationship of arity {arity}; a referent mapping needs a binary "
+                            "one"))
+                continue
+            identifier(referent, last_role(relationship), here)
+
+    def object_mapping(node: dict, concept: Optional[str], at: str) -> None:
+        named = node.get("concept")
+        if named is not None:
+            if named not in known.names:
+                return  # reported as an unknown concept
+            concept = named
+        identifier(node, concept, at)
+
+    def link(node: dict, concept: str, at: str, level: int, above: tuple = ()) -> None:
+        relationship = resolve(concept, node, at)
+        tuple_here = above
+        fits = False
+        if relationship is not None:
+            arity = 1 + len(relationship.get("roles", []))
+            if arity != level:
+                out.append((_key(at, "relationship"), f"names {node['relationship']}, a "
+                            f"relationship of arity {arity}, at level {level} of the link "
+                            f"mapping; it belongs at level {arity}"))
+            else:
+                fits = True
+                tuple_here = (concept, *(role["concept"] for role in relationship.get("roles", [])))
+                if above and not all(known.related(a, b) for a, b in zip(above, tuple_here)):
+                    out.append((_key(at, "relationship"), f"names {node['relationship']}, whose "
+                                f"roles ({', '.join(tuple_here)}) don't extend those of the link "
+                                f"mapping above it ({', '.join(above)})"))
+        expected = concept if level == 1 else last_role(relationship)
+        mapped = node["object_mapping"]
+        named = mapped.get("concept")
+        at_object = _key(at, "object_mapping")
+        if ((level == 1 or fits) and named in known.names and expected
+                and not known.related(named, expected)):
+            out.append((_key(at_object, "concept"), f"is {named}, which neither is {expected}, "
+                        f"the concept of the role it fills, nor extends it or is extended by "
+                        "it"))
+        object_mapping(mapped, expected, at_object)
+        for index, child in enumerate(node.get("children", [])):
+            link(child, concept, _item(_key(at, "children"), index, child), level + 1,
+                 tuple_here)
+
+    concept = mapping["concept"]
+    for index, node in enumerate(mapping.get("object_mappings", [])):
+        object_mapping(node, concept, _item(_key(path, "object_mappings"), index, node))
+    for index, node in enumerate(mapping.get("link_mappings", [])):
+        link(node, concept, _item(_key(path, "link_mappings"), index, node), 1)
+
+
+# A Windows path that starts with a drive (`C:\shop\model.yaml`), which would otherwise read as a
+# URL with the scheme `c`
+_WINDOWS_DRIVE = re.compile(r"[A-Za-z]:[\\/]")
+
+
+def _referenced(
+    reference: dict, base: Optional[Path], label: str, kind: str, out: list, notes: list
+) -> Optional[dict]:
+    """The document a mapping's `ontology_ref` or `semantic_model_ref` (`label`) refers to, if
+    it can be followed and holds a valid structure of its `kind`. Its `iri` is followed if it's
+    a path, relative to `base`, the mapping's directory; one that isn't, or is relative to a
+    mapping read from no file, is a note, and one that leads nowhere valid is a problem."""
+    checks = {"ontology": "the concepts and relationships the mapping names",
+              "model": "the fields the mapping's expressions name"}[kind]
+    unchecked = f"so {checks} aren't checked against {_A_KIND[kind]}"
+    iri = reference.get("iri")
+    if not iri:
+        notes.append((label, f"has no iri, {unchecked}"))
+        return None
+    at = _key(label, "iri")
+    if _WINDOWS_DRIVE.match(iri):
+        path = Path(iri)
+    else:
+        try:
+            parts = urlsplit(iri)
+        except ValueError as error:
+            out.append((at, f"isn't a valid IRI: {error}"))
+            return None
+        if parts.scheme or parts.netloc:
+            notes.append((at, f"is a URL, which isn't followed, {unchecked}"))
+            return None
+        path = Path(unquote(parts.path))
+    if not path.is_absolute():
+        if base is None:
+            notes.append((at, f"is a relative path, and the mapping wasn't read from a file to "
+                          f"resolve it against, {unchecked}"))
+            return None
+        path = base / path
+    try:
+        if not path.is_file():
+            out.append((at, f"names {path}, which {'isn' if path.exists() else 'doesn'}'t "
+                        f"{'a file' if path.exists() else 'exist'}"))
+            return None
+        document, _ = _parse(path)
+    except (OSError, ValueError, RecursionError) as error:
+        out.append((at, f"names {path}, which can't be read: {error}"))
+        return None
+    if not isinstance(document, dict):
+        out.append((at, f"names {path}, which holds {_what(document)}, not {_A_KIND[kind]}"))
+        return None
+    if document.get("name") != reference["name"]:
+        out.append((_key(label, "name"), f"is {reference['name']!r}, but the document at {iri} "
+                    f"is named {_short(document.get('name'))}"))
+    found = _kind_of(document)
+    if found not in (None, kind):
+        out.append((at, f"names {path}, which holds an Ossie {_DOCUMENTS[found][1]}, not "
+                    f"{_A_KIND[kind]}, {unchecked}"))
+        return None
+    problems = _structure_problems(document, kind)
+    if problems:
+        first = ": ".join(problems[0]) if problems[0][0] else problems[0][1]
+        out.append((at, f"names {path}, which isn't a valid {_DOCUMENTS[kind][1]} ({len(problems)} "
+                    f"problem{'s' * (len(problems) > 1)}, the first {first}), {unchecked}"))
+        return None
+    return document
+
+
+def _mapping_document_problems(
+    mapping: dict, base: Optional[Path]
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    out: list[tuple[str, str]] = []
+    notes: list[tuple[str, str]] = []
+    ontology = _referenced(mapping["ontology_ref"], base, "ontology_ref", "ontology", out, notes)
+    model = _referenced(mapping["semantic_model_ref"], base, "semantic_model_ref", "model", out,
+                        notes)
+    out += _mapping_problems(mapping["concept_mappings"], ontology, model, "concept_mappings")
+    return out, notes
+
+
+def _check(document: Any, kind: Optional[str] = None, base: Optional[Path] = None) -> str:
+    """Raise `OssieError` for a document that isn't valid, or isn't of `kind` if given; warn of
+    its notes, if it has any. Returns its kind. A mapping's references are followed from `base`,
+    the directory it was read from."""
+    found = _kind_of(document)
+    if kind is not None and found not in (None, kind):
+        key = next(k for k in (_DOCUMENTS[found][2], "ontology_ref", "semantic_model_ref")
+                   if k in document)
+        raise OssieError([("", f"is an Ossie {_DOCUMENTS[found][1]} (it has {key}), not "
+                               f"{_A_KIND[kind]}")])
+    kind = found or kind or "model"
+    problems = _structure_problems(document, kind)
     if problems:
         raise OssieError(problems)
-    problems, notes = _rule_problems(model)
+    if kind == "model":
+        problems, notes = _rule_problems(document)
+    elif kind == "ontology":
+        problems, notes = _ontology_problems(document)
+    else:
+        problems, notes = _mapping_document_problems(document, base)
     if problems:
         raise OssieError(problems)
     if notes:
         lines = "\n".join(f"{path}: {message}" for path, message in notes)
-        warnings.warn(f"The Ossie semantic model is valid, but:\n{lines}",
+        warnings.warn(f"The Ossie {_DOCUMENTS[kind][1]} is valid, but:\n{lines}",
                       stacklevel=user_stacklevel())
+    return kind
 
 
 # =============================================================================
@@ -557,80 +1280,141 @@ def _reject_constant(name: str) -> None:
     raise ValueError(f"The JSON has {name}, which isn't a JSON number")
 
 
-def _parse(source: Union[dict, str, Path]) -> Any:
+def _parse(source: Union[dict, str, Path]) -> tuple[Any, Optional[Path]]:
+    """The document a source holds, with the directory of the file it was read from (`None` for
+    a dict or text), which a mapping's relative references are followed from."""
     if isinstance(source, dict):
-        return source
+        return source, None
     if isinstance(source, str) and ("\n" in source or source.lstrip().startswith("{")):
-        return yaml12.parse_yaml(source)
+        return yaml12.parse_yaml(source), None
     path = Path(source)
     text = path.read_text(encoding="utf-8-sig")
     if path.suffix.lower() == ".json":
-        return json.loads(text, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
-    return yaml12.parse_yaml(text)
+        document = json.loads(text, object_pairs_hook=_unique_pairs,
+                              parse_constant=_reject_constant)
+    else:
+        document = yaml12.parse_yaml(text)
+    return document, path.parent
 
 
-def read_ossie(source: Union[dict, str, Path]) -> dict:
+def _kind_argument(kind: Optional[str]) -> None:
+    if kind is not None and kind not in _DOCUMENTS:
+        raise ValueError(f"kind must be 'model', 'ontology' or 'mapping', not {kind!r}")
+
+
+def _write(document: dict, filepath: Union[str, Path]) -> None:
+    """Write a document as JSON to a `.json` file, otherwise as YAML."""
+    path = Path(filepath)
+    if path.suffix.lower() == ".json":
+        text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+    else:
+        text = _yaml(document)
+    path.write_text(text, encoding="utf-8")
+
+
+def read_ossie(
+    source: Union[dict, str, Path],
+    kind: Optional[Literal["model", "ontology", "mapping"]] = None,
+) -> dict:
     """
-    Read an Apache Ossie semantic model and check it against the specification.
+    Read an Apache Ossie document and check it against the specification.
 
     Apache Ossie is an open format for semantic models: the datasets of a database (tables, views
     or queries), the fields and metrics defined on them, and the relationships that join them,
     written as YAML or JSON so that BI tools, semantic layers and AI agents can share one model.
-    `read_ossie()` reads a model and checks it against version 0.3.0.dev0 of the core
-    specification, so that whatever reads the model next can trust it:
+    Besides the semantic model, Ossie has two other kinds of document: an ontology, of the
+    concepts of a domain (the entity types, such as customers, and the value types, such as
+    their IDs) and the relationships among them, and a mapping, of how a semantic model's
+    datasets hold an ontology's concepts. `read_ossie()` reads any of the three and checks it
+    against version 0.3.0.dev0 of its specification, so that whatever reads it next can trust
+    it:
 
     - its structure, as the specification's JSON Schema describes it: the properties each
       object needs and can have, and the type of each, and that a list that can't be empty
       isn't, and a key doesn't name a field twice. Values under a `nonportable_extensions`
       entry's `data` must be ones JSON can represent.
-    - the rules the schema can't express: the datasets, the relationships and the metrics of
-      the model each have unique names, as do a dataset's fields and metrics, which share one
-      namespace. A relationship joins two datasets of the model, on as many fields of one as of
-      the other. Its `from_columns` and `to_columns`, and a dataset's `primary_key` and
-      `unique_keys`, name fields the dataset declares, matched without regard to case, and a key
-      names each of its fields once.
+    - for a semantic model, the rules the schema can't express: the datasets, the relationships
+      and the metrics of the model each have unique names, as do a dataset's fields and metrics,
+      which share one namespace. A relationship joins two datasets of the model, on as many
+      fields of one as of the other. Its `from_columns` and `to_columns`, and a dataset's
+      `primary_key` and `unique_keys`, name fields the dataset declares, matched without regard
+      to case, and a key names each of its fields once.
+    - for an ontology, its rules: the concepts have unique names, as do a concept's
+      relationships and a relationship's roles (a role without a name goes by its concept's).
+      The concepts a concept extends, and those that play a relationship's roles, are declared
+      or built in (`Any`, and the value types `Boolean`, `Date`, `DateTime`, `Decimal`, `Float`,
+      `Integer` and `String`). An entity type extends only entity types and a value type only
+      value types, each value type comes down from a built-in one, and no concept extends
+      itself, through any chain. Only an entity type has an `identify_by`, which names binary
+      relationships (of one role) of it or of a concept it extends. A `ManyToOne` relationship
+      has a role and a `OneToOne` one exactly one, a prefix is an absolute IRI, an `iri` uses
+      only declared prefixes, and no `derived_by` or `requires` expression is empty.
+    - for a mapping, the documents its `ontology_ref` and `semantic_model_ref` reference, whose
+      `iri` is followed if it's a path, relative to the mapping's own file. Each must be valid,
+      and have the name the reference gives it. Every concept the mapping names is declared in
+      the ontology, or built in, and every relationship a referent or a link mapping names is
+      one of the concept it maps or of one that concept extends: a binary one for a referent
+      mapping, and for a link mapping one whose arity is the level it's at (1 at the top, and one
+      more for each level of `children`), played by the concept the object mapping maps. An
+      expression alone maps only a value type, or an entity type identified by one relationship
+      to a value type, and each `dataset.field` an expression names is a field of the semantic
+      model.
 
-    Every problem is reported at once, each with the path to the value that has it. A model
-    that passes but declares one unique key twice, or has a relationship whose "one" side (the
-    `to` side of a `ManyToOne`, the default) doesn't join on a whole key of its dataset, gets a
-    warning, as such a model is valid but likely not what was meant.
+    Every problem is reported at once, each with the path to the value that has it. A document
+    that passes gets a warning if it's likely not what was meant, or if it couldn't be checked in
+    full: a model that declares one unique key twice, or has a relationship whose "one" side (the
+    `to` side of a `ManyToOne`, the default) doesn't join on a whole key of its dataset, and a
+    mapping whose reference has no `iri`, or one that is a URL, or a relative path in a mapping
+    read from text or a dict, which has no file to follow it from. Those checks are left out.
 
     Parameters
     ----------
     source
-        The model: a path to a YAML or JSON file (a `.json` file is read as JSON), a string of
+        The document: a path to a YAML or JSON file (a `.json` file is read as JSON), a string of
         YAML or JSON (a string with a line break, or starting with `{`, is read as text, any
         other as a path), or a dict, which is checked as it is.
+    kind
+        The kind of document to require: `"model"`, `"ontology"` or `"mapping"`. By default, any
+        is read, its kind told by its keys: a model has `datasets`, an ontology `concepts` and a
+        mapping `concept_mappings`.
 
     Returns
     -------
     dict
-        The model, as YAML 1.2 reads it: `no` and `2024-01-01` are strings, as JSON would have
+        The document, as YAML 1.2 reads it: `no` and `2024-01-01` are strings, as JSON would have
         them.
 
     Raises
     ------
     OssieError
-        If the model isn't valid. The error is a `ValueError`, and its `problems` hold a
-        `(path, message)` pair for each problem.
+        If the document isn't valid, or isn't of `kind`. The error is a `ValueError`, and its
+        `problems` hold a `(path, message)` pair for each problem.
     ValueError
-        If the YAML or JSON can't be parsed, or the JSON has a key twice in an object.
+        If the YAML or JSON can't be parsed, or the JSON has a key twice in an object, or `kind`
+        isn't one of the three.
     FileNotFoundError
         If `source` is a path to a file that doesn't exist.
 
     See Also
     --------
-    from_ossie : Read a model into a graph of its datasets and relationships.
+    write_ossie : Check a document and write it to a file.
+    from_ossie : Read a model or an ontology into a graph.
     to_ossie : Write a graph of datasets and relationships as a model.
 
     Notes
     -----
-    A field's or metric's expression is kept as it is, so its SQL isn't checked. A YAML mapping
-    with a key written twice keeps the last value, as YAML 1.2 parsers commonly do; a JSON file
-    with one is an error.
+    Expressions are kept as they are, so a field's or metric's SQL isn't checked, nor is an
+    ontology's `derived_by` or `requires` expression, past its having something in it. A
+    mapping's expressions are scanned for the `dataset.field` names in them, outside string
+    literals and comments, rather than parsed, and one with a subquery (a `SELECT`), whose
+    names may be its own tables', isn't scanned.
 
-    Ontology and mapping documents, the other two kinds of Ossie document, aren't semantic models
-    and are reported as such.
+    An ontology's `ontology_mappings`, which the specification deprecates in favor of mapping
+    documents, are checked in full: each `semantic_model` as a semantic model, and its
+    `concept_mappings` as a mapping of the ontology to that model.
+
+    A YAML mapping with a key written twice keeps the last value, as YAML 1.2 parsers commonly
+    do; a JSON file with one is an error. The comments of a YAML file aren't kept.
 
     Examples
     --------
@@ -705,16 +1489,225 @@ def read_ossie(source: Union[dict, str, Path]) -> dict:
 
     problems
     ```
+
+    ### Ontologies
+
+    The concepts behind the shop's data: customers, each identified by a customer ID, and
+    orders, each identified by its number and placed by a customer. `kind="ontology"` turns down
+    any other kind of document:
+
+    ```{python}
+    concepts = '''
+    version: 0.3.0.dev0
+    name: shop_concepts
+    concepts:
+      - name: CustomerId
+        type: ValueType
+        extends: [Integer]
+      - name: Customer
+        type: EntityType
+        identify_by: [id]
+        relationships:
+          - name: id
+            verbalizes: ["{Customer} has {CustomerId}"]
+            roles: [{concept: CustomerId}]
+            multiplicity: OneToOne
+      - name: Order
+        type: EntityType
+        identify_by: [number]
+        relationships:
+          - name: number
+            verbalizes: ["{Order} has number {Integer}"]
+            roles: [{concept: Integer}]
+            multiplicity: OneToOne
+          - name: placed_by
+            verbalizes: ["{Order} was placed by {Customer}"]
+            roles: [{concept: Customer}]
+            multiplicity: ManyToOne
+    '''
+    ontology = ec.read_ossie(concepts, kind="ontology")
+
+    [concept["name"] for concept in ontology["concepts"]]
+    ```
+
+    A value type that extends an entity type is an error, and so is each value type that, as a
+    result, comes down from no built-in one:
+
+    ```{python}
+    try:
+        ec.read_ossie(concepts.replace("extends: [Integer]", "extends: [Customer]"))
+    except ec.OssieError as e:
+        print(e)
+    ```
+
+    ### Mappings
+
+    A mapping says which values of the model's datasets are the objects of each concept, and
+    which pairs of them the relationships hold between. It references the ontology and the model
+    by name and, here, by the files they're in, which `write_ossie()` writes:
+
+    ```{python}
+    import tempfile
+    from pathlib import Path
+
+    folder = Path(tempfile.mkdtemp())
+    ec.write_ossie(model, folder / "shop.yaml")
+    ec.write_ossie(ontology, folder / "shop_concepts.yaml")
+
+    mapping = '''
+    version: 0.3.0.dev0
+    name: shop_mapping
+    ontology_ref: {name: shop_concepts, iri: shop_concepts.yaml}
+    semantic_model_ref: {name: shop, iri: shop.yaml}
+    concept_mappings:
+      - concept: Customer
+        object_mappings:
+          - expression: customers.customer_id
+      - concept: Order
+        object_mappings:
+          - expression: orders.order_id
+        link_mappings:
+          - object_mapping: {expression: orders.order_id}
+            children:
+              - relationship: placed_by
+                object_mapping: {concept: Customer, expression: orders.customer_id}
+    '''
+    (folder / "shop_mapping.yaml").write_text(mapping)
+
+    ec.read_ossie(folder / "shop_mapping.yaml")["ontology_ref"]
+    ```
+
+    The mapping is checked against both documents. Here it names a relationship the ontology
+    doesn't declare, and a field the model doesn't:
+
+    ```{python}
+    (folder / "shop_mapping.yaml").write_text(
+        mapping.replace("placed_by", "made_by").replace("orders.customer_id", "orders.customer")
+    )
+
+    try:
+        ec.read_ossie(folder / "shop_mapping.yaml")
+    except ec.OssieError as e:
+        print(e)
+    ```
     """
-    model = _parse(source)
-    _check(model)
-    return model
+    _kind_argument(kind)
+    document, base = _parse(source)
+    _check(document, kind, base)
+    return document
+
+
+def write_ossie(document: dict, filepath: Union[str, Path]) -> None:
+    """
+    Check an Apache Ossie document and write it to a YAML or JSON file.
+
+    The counterpart of `read_ossie()`: a semantic model, an ontology or a mapping, as a dict, is
+    checked as `read_ossie()` checks one, and written only if it passes, so that what
+    `write_ossie()` writes reads back. Its kind is told by its keys, as `read_ossie()` tells it. A
+    mapping's references are followed from the directory it's written to, so the ontology and
+    the semantic model it references should be written first.
+
+    Parameters
+    ----------
+    document
+        The document, as a dict: one that `read_ossie()` returns, say, or one built in code.
+    filepath
+        The file to write: as JSON for a `.json` file, otherwise as YAML.
+
+    Returns
+    -------
+    None
+        The document is written to `filepath`.
+
+    Raises
+    ------
+    OssieError
+        If the document isn't valid, in which case nothing is written.
+
+    See Also
+    --------
+    read_ossie : Read and check a document.
+    to_ossie : Write a graph of datasets and relationships as a model.
+
+    Notes
+    -----
+    The keys are written in the dict's order. The YAML has the strings that older YAML parsers
+    read as something else (`yes`, `off`, `2024-01-01`) in double quotes, so that it reads the
+    same in any parser. A document read from YAML loses its comments, as the dict has none.
+
+    A mapping is checked against the documents it references as they are on disk when it's
+    written, and written with a warning if a reference can't be followed (one without an `iri`,
+    say), as `read_ossie()` reads one.
+
+    Examples
+    --------
+    An ontology of a library's books, each identified by its ISBN, written as YAML:
+
+    ```{python}
+    import tempfile
+    from pathlib import Path
+
+    import edgecase as ec
+
+    library = {
+        "version": "0.3.0.dev0",
+        "name": "library",
+        "concepts": [
+            {"name": "Isbn", "type": "ValueType", "extends": ["String"]},
+            {
+                "name": "Book",
+                "type": "EntityType",
+                "identify_by": ["isbn"],
+                "relationships": [
+                    {
+                        "name": "isbn",
+                        "verbalizes": ["{Book} has {Isbn}"],
+                        "roles": [{"concept": "Isbn"}],
+                        "multiplicity": "OneToOne",
+                    }
+                ],
+            },
+        ],
+    }
+
+    folder = Path(tempfile.mkdtemp())
+    ec.write_ossie(library, folder / "library.yaml")
+
+    print((folder / "library.yaml").read_text())
+    ```
+
+    It reads back as it was written:
+
+    ```{python}
+    ec.read_ossie(folder / "library.yaml") == library
+    ```
+
+    A document that isn't valid isn't written. Here a relationship of books to their authors
+    has a role played by a concept the ontology doesn't declare:
+
+    ```{python}
+    library["concepts"][1]["relationships"].append(
+        {"name": "written_by", "verbalizes": ["{Book} is written by {Author}"],
+         "roles": [{"concept": "Author"}]}
+    )
+
+    try:
+        ec.write_ossie(library, folder / "library.json")
+    except ec.OssieError as e:
+        print(e)
+
+    (folder / "library.json").exists()
+    ```
+    """
+    path = Path(filepath)
+    _check(document, base=path.parent)
+    _write(document, path)
 
 
 def from_ossie(source: Union[dict, str, Path], graph_name: Optional[str] = None) -> Graph:
     """
-    Create a graph of an Apache Ossie semantic model's datasets and the relationships that join
-    them.
+    Create a graph of an Apache Ossie semantic model's datasets, or of an ontology's concepts,
+    and the relationships between them.
 
     ![Read an Ossie model](../assets/graphs/from-ossie.light.svg){.lightbox fig-alt="Before: the relationships of a shop's Ossie semantic model, as a table: order_lines to orders on order_id, order_lines to products on product_id, and orders to customers on customer_id, that row in the accent color. After from_ossie(), a directed graph of the four datasets, with an edge for each relationship, from order_lines to orders and to products and from orders to customers, each labeled with the field it joins on; the orders to customers edge is in the accent color." width="100%"}
 
@@ -738,23 +1731,51 @@ def from_ossie(source: Union[dict, str, Path], graph_name: Optional[str] = None)
     The model's own `description`, `ai_context`, `metrics` and `nonportable_extensions` aren't
     the graph's; pass the model to `to_ossie()`, as `model=`, to write them back out.
 
+    An ontology's concepts make a graph too: the entity types of a domain (customers, orders),
+    the value types that describe them (a customer's ID, a date) and the relationships among
+    them. From an ontology, `from_ossie()` gives a directed graph of its concepts, with the
+    labels in `type` and the relationship types in `rel`, as `match()` reads them:
+
+    - each concept becomes a node, labeled with its name, of type `["Concept", "EntityType"]` or
+      `["Concept", "ValueType"]`, with its other properties as attributes: `description`,
+      `identify_by`, `requires`, `derived_by`, `annotations` and `iri`. A built-in concept
+      (`Any`, `String`, `Integer` and the other value types) becomes a node when an edge leads
+      to it, with `built_in` set to `True`.
+    - each concept a concept extends gets an `EXTENDS` edge, from the concept to it.
+    - a relationship with no roles, or whose roles are all value types (an order's number, an
+      `Integer`), describes its concept, and is kept in the node's `relationships` attribute, as
+      a dict, the way a dataset's fields are kept.
+    - a relationship with one role an entity type becomes an edge from its concept to that
+      entity type, its name in `rel` and its other properties as attributes: `roles` (the value
+      roles among them, such as the date an order was shipped on), `multiplicity`, `verbalizes`
+      and the rest.
+    - a relationship with two roles or more that are entity types becomes a node of its own, of
+      type `["Relationship"]`, labeled `Concept.name`, with its properties and its `concept` as
+      attributes. It has a `ROLE` edge to its concept, at `position` 0, and one to each entity
+      type among its roles, at the role's position in the relationship and with the role's
+      `name`, if it has one.
+
+    A relationship leads from the concept that declares it, not from those that extend it. The
+    ontology's own `prefixes`, rules and `ontology_mappings` aren't the graph's.
+
     Parameters
     ----------
     source
-        The model: a path to a YAML or JSON file, a string of YAML or JSON, or a dict, as for
-        `read_ossie()`.
+        The model or ontology: a path to a YAML or JSON file, a string of YAML or JSON, or a
+        dict, as for `read_ossie()`.
     graph_name
-        Name for the graph. If `None`, the model's `name`.
+        Name for the graph. If `None`, the document's `name`.
 
     Returns
     -------
     Graph
-        A directed graph of the datasets and relationships, built as a single step.
+        A directed graph of the datasets and relationships, or of the concepts and
+        relationships, built as a single step.
 
     Raises
     ------
     OssieError
-        If the model isn't valid, as `read_ossie()` raises.
+        If the document isn't valid, as `read_ossie()` raises, or is a mapping.
     ValueError
         If the YAML or JSON can't be parsed.
     FileNotFoundError
@@ -765,6 +1786,7 @@ def from_ossie(source: Union[dict, str, Path], graph_name: Optional[str] = None)
     read_ossie : Read and check a model, as a dict.
     to_ossie : Write a graph of datasets and relationships as a model.
     from_triples : Create a graph from subject, predicate, object triples.
+    match : Find the matches of a Cypher `MATCH` pattern, as a table.
 
     Examples
     --------
@@ -838,9 +1860,83 @@ def from_ossie(source: Union[dict, str, Path], graph_name: Optional[str] = None)
 
     paths(graph), paths(ec.from_ossie(shipped))
     ```
+
+    ### Ontologies
+
+    The shop's concepts: customers, who may be VIPs, identified by an ID; products; orders,
+    each placed by one customer and shipped to a customer on a date; and stores, each of which
+    sells products to customers:
+
+    ```{python}
+    concepts = ec.from_ossie('''
+    version: 0.3.0.dev0
+    name: shop_concepts
+    concepts:
+      - name: CustomerId
+        type: ValueType
+        extends: [Integer]
+      - name: Customer
+        type: EntityType
+        identify_by: [id]
+        relationships:
+          - {name: id, verbalizes: ["{Customer} has {CustomerId}"], roles: [{concept: CustomerId}]}
+      - name: VIP
+        type: EntityType
+        extends: [Customer]
+      - name: Product
+        type: EntityType
+      - name: Order
+        type: EntityType
+        relationships:
+          - {name: number, verbalizes: ["{Order} has {Integer}"], roles: [{concept: Integer}]}
+          - name: placed_by
+            verbalizes: ["{Order} was placed by {Customer}"]
+            roles: [{concept: Customer}]
+            multiplicity: ManyToOne
+          - name: shipped
+            verbalizes: ["{Order} was shipped to {Customer} on {Date}"]
+            roles: [{concept: Customer}, {concept: Date}]
+      - name: Store
+        type: EntityType
+        relationships:
+          - name: sold
+            verbalizes: ["{Store} sold {Product} to {Customer}"]
+            roles: [{concept: Product}, {concept: Customer, name: buyer}]
+    ''')
+
+    concepts.get_edge_df(labels=True).select("source", "target", "rel", "position", "name")
+    ```
+
+    `VIP` extends `Customer`, and `CustomerId` the built-in `Integer`. An order's `placed_by`
+    and `shipped` lead to the customer, the date it was shipped on among the latter's `roles`,
+    while its `number`, whose role is a value type, stays on the order's node:
+
+    ```{python}
+    [r["name"] for r in concepts.get_node("Order").attributes["relationships"]]
+    ```
+
+    A store's sale involves a product and a customer, and so is a node, `Store.sold`, with an
+    edge to each of the three concepts it relates. The concepts' labels and the relationships'
+    types make Cypher patterns, here for the relationships that lead from one entity type to
+    another:
+
+    ```{python}
+    concepts.match(
+        "MATCH (a:EntityType)-[r]->(b:EntityType) WHERE type(r) <> 'EXTENDS' "
+        "RETURN a.name AS concept, type(r) AS relationship, b.name AS other"
+    )
+    ```
     """
-    model = _parse(source)
-    _check(model)
+    model, _ = _parse(source)
+    if _kind_of(model) == "mapping":
+        raise OssieError([("", "is an Ossie mapping (it has concept_mappings), not a semantic "
+                               "model or an ontology, the two kinds that make a graph")])
+    if _check(model, "ontology" if _kind_of(model) == "ontology" else "model") == "ontology":
+        return _ontology_graph(
+            model,
+            graph_name=model["name"] if graph_name is None else graph_name,
+            code=_code("from_ossie", source),
+        )
     nodes = []
     for dataset in model["datasets"]:
         attrs = {key: value for key, value in dataset.items() if key not in ("name", "source")}
@@ -861,6 +1957,72 @@ def from_ossie(source: Union[dict, str, Path], graph_name: Optional[str] = None)
         weighted=False,
         graph_name=model["name"] if graph_name is None else graph_name,
         code=_code("from_ossie", source),
+    )
+
+
+def _ontology_graph(ontology: dict, graph_name: Optional[str], code: str) -> Graph:
+    """The graph of an ontology's concepts, as `from_ossie()` describes it: a node per concept,
+    an `EXTENDS` edge per supertype, and each relationship on its concept's node, as an edge or
+    as a node of its own, by the entity types among its roles."""
+    types = dict(_BUILT_IN)
+    types.update((concept["name"], concept["type"]) for concept in ontology["concepts"])
+    declared = {concept["name"] for concept in ontology["concepts"]}
+    nodes: list[tuple[Any, Optional[str], dict]] = []
+    edges: list[tuple[Any, Any, Optional[float], dict]] = []
+    reified: list[tuple[Any, Optional[str], dict]] = []
+    built_in: list[str] = []
+
+    def node(name: str) -> tuple[str, str]:
+        if name not in declared and name not in built_in:
+            built_in.append(name)
+        return ("concept", name)
+
+    for concept in ontology["concepts"]:
+        name = concept["name"]
+        attrs: dict[str, Any] = {"type": ["Concept", concept["type"]]}
+        if name in _BUILT_IN:
+            attrs["built_in"] = True
+        for supertype in concept.get("extends", []):
+            edges.append((("concept", name), node(supertype), None, {"rel": "EXTENDS"}))
+        held = []
+        for relationship in concept.get("relationships", []):
+            roles = relationship.get("roles", [])
+            entities = [i for i, role in enumerate(roles)
+                        if types[role["concept"]] == "EntityType"]
+            rest = {key: value for key, value in relationship.items() if key != "name"}
+            if not entities:
+                held.append(relationship)
+            elif len(entities) == 1:
+                target = node(roles[entities[0]]["concept"])
+                edges.append((("concept", name), target, None,
+                              {"rel": relationship["name"], **rest}))
+            else:
+                key = ("relationship", name, relationship["name"])
+                reified.append((key, f"{name}.{relationship['name']}",
+                                {"type": ["Relationship"], "concept": name,
+                                 "name": relationship["name"], **rest}))
+                edges.append((key, ("concept", name), None, {"rel": "ROLE", "position": 0}))
+                for i in entities:
+                    role = {k: v for k, v in roles[i].items() if k != "concept"}
+                    edges.append((key, node(roles[i]["concept"]), None,
+                                  {"rel": "ROLE", "position": i + 1, **role}))
+        for key, value in concept.items():
+            if key == "relationships":
+                if held:
+                    attrs["relationships"] = held
+            elif key not in ("name", "type", "extends"):
+                attrs[key] = value
+        nodes.append((("concept", name), name, attrs))
+    for name in built_in:
+        nodes.append((("concept", name), name,
+                      {"type": ["Concept", _BUILT_IN[name]], "built_in": True}))
+    return _build_graph(
+        nodes + reified,
+        edges,
+        directed=True,
+        weighted=False,
+        graph_name=graph_name,
+        code=code,
     )
 
 
@@ -1069,15 +2231,9 @@ def to_ossie(
     if relationships or "relationships" in model:
         parts["relationships"] = relationships
     out.update((key, parts[key]) for key in _MODEL_KEYS if key in parts)
-    _check(out)
-
+    _check(out, "model")
     if filepath is not None:
-        path = Path(filepath)
-        if path.suffix.lower() == ".json":
-            text = json.dumps(out, indent=2, ensure_ascii=False) + "\n"
-        else:
-            text = _yaml(out)
-        path.write_text(text, encoding="utf-8")
+        _write(out, filepath)
     return out
 
 
@@ -1438,7 +2594,7 @@ class _Query:
         if not dimensions and not metrics:
             raise ValueError("A query needs a dimension or a metric")
 
-        names = _Resolver(graph, None if model is None else read_ossie(model))
+        names = _Resolver(graph, None if model is None else read_ossie(model, kind="model"))
         self.graph = graph
         self.dims = [(reference, names.dimension(reference)) for reference in dimensions]
         self.homes = [(reference, names.homes(reference)) for reference in metrics]
