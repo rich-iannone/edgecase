@@ -676,6 +676,13 @@ reference:
         - Graph.count_trails
         - Graph.enumerate_trails
 
+    - title: Join Paths
+      desc: The steps and paths by which the datasets of an Ossie semantic model join
+      contents:
+        - Graph.join_steps
+        - Graph.join_paths
+        - Graph.join_path
+
     - title: Directed Acyclic Graphs
       desc: Methods for reachability, ordering, and longest paths in DAGs
       contents:
@@ -1344,7 +1351,7 @@ reference:
           members: true
 
     - title: Exceptions
-      desc: Errors and warnings for missing nodes, edges and query names, mismatched comparisons and subquery scopes, and invalid Ossie models
+      desc: Errors and warnings for missing names, Cypher queries, Ossie models and join paths
       contents:
         - NodeNotFoundError
         - EdgeNotFoundError
@@ -1353,6 +1360,7 @@ reference:
         - CypherScopeWarning
         - CypherSchemaError
         - OssieError
+        - JoinPathError
 
     - title: Utilities
       desc: The color palettes of plots and stored colors
