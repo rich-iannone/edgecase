@@ -3,6 +3,7 @@
 case files, and against check_reachability() and join_path() on random models."""
 
 import re
+from pathlib import Path
 
 import edgecase as ec
 import polars as pl
@@ -310,6 +311,18 @@ def test_the_errors_are_value_errors():
         _shop().join_tree("orders.day", "orders.revenue", ["orders.x > 1", "orders.y > 1"])
     with pytest.raises(ValueError, match="directed"):
         ec.Graph(directed=False).add_nodes(["a"]).join_tree("a.x", "a.m")
+
+
+def test_a_converter_model():
+    # The NVIDIA Auto Ontology converter writes every expression as a nonportable dialect, which
+    # leaves the datasets a model-scoped metric reads unknown
+    nvidia = Path(__file__).parent / "data" / "ossie" / "converters" / "nvidia"
+    path = nvidia / "sales.semantic_model.yaml"
+    graph = ec.from_ossie(path)
+    tree = graph.join_tree(["orders.order_date", "customers.customer_name"])
+    assert tree.select("home", "target").rows() == [("orders", "orders"), ("orders", "customers")]
+    with pytest.raises(ValueError, match="has no `sql` expression, only nonportable dialects"):
+        graph.join_tree("customers.customer_name", "revenue_per_customer", model=path)
 
 
 def test_a_large_graph():
