@@ -686,6 +686,14 @@ reference:
         - Graph.join_tree
         - Graph.audit_semantic_model
 
+    - title: Ontology Concepts
+      desc: The supertypes and subtypes of the concepts of an Ossie ontology, the hierarchy their extends make, and an audit of the ontology for likely mistakes
+      contents:
+        - Graph.supertypes
+        - Graph.subtypes
+        - Graph.concept_hierarchy
+        - Graph.audit_ontology
+
     - title: Directed Acyclic Graphs
       desc: Methods for reachability, ordering, and longest paths in DAGs
       contents:

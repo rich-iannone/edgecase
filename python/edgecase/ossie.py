@@ -16,7 +16,10 @@ query engine walks to join them, or an ontology into a graph of its concepts, an
 writes a graph of datasets back out as a model. The model graph's `join_steps()`,
 `join_paths()`, `join_path()`, `check_reachability()`, `join_tree()` and
 `audit_semantic_model()` methods, which call the functions at the end of this module, follow the
-paths of the specification's wide table interface (Layer 3).
+paths of the specification's wide table interface (Layer 3). The ontology graph's
+`supertypes()`, `subtypes()` and `concept_hierarchy()` follow its `EXTENDS` edges, and
+`audit_ontology()` reads the ontology back from it to find the likely mistakes that its
+specification allows.
 
 Expressions (a field's or metric's SQL, an ontology's rules) are kept as they are, and not parsed
 or checked; `check_reachability()` and `join_tree()` only scan a filter's or a model-scoped
@@ -41,6 +44,7 @@ import polars as pl
 import yaml12
 
 from edgecase._arguments import check_module, user_stacklevel
+from edgecase.cypher import labels_of
 from edgecase.errors import JoinPathError, NodeNotFoundError, OssieError
 from edgecase.graph import Graph
 from edgecase.io import _build_graph, _code, _edges_of, _nodes_of
@@ -1900,7 +1904,7 @@ def from_ossie(source: Union[dict, str, Path], graph_name: Optional[str] = None)
         type: EntityType
         relationships:
           - name: sold
-            verbalizes: ["{Store} sold {Product} to {Customer}"]
+            verbalizes: ["{Store} sold {Product} to {Customer:buyer}"]
             roles: [{concept: Product}, {concept: Customer, name: buyer}]
     ''')
 
@@ -3017,6 +3021,331 @@ def _audit(graph: Graph, max_paths: int) -> pl.DataFrame:
     rows = [(kind, severity, *finding) for kind, severity in _KINDS.items()
             for finding in findings[kind]]
     return pl.DataFrame(rows, schema=_AUDIT_SCHEMA, orient="row")
+
+
+# =============================================================================
+# The hierarchy and audit of an ontology graph
+# =============================================================================
+
+
+def _extends(graph: Graph) -> tuple[dict[int, list[int]], dict[int, list[int]]]:
+    """The supertypes and the subtypes of each node, by the graph's `EXTENDS` edges, in the
+    order of the edges."""
+    if not graph.is_directed():
+        raise ValueError(
+            "A concept hierarchy needs a directed graph, with an EXTENDS edge from each concept "
+            "to each of its supertypes, as from_ossie() gives for an ontology"
+        )
+    parents: dict[int, list[int]] = {}
+    children: dict[int, list[int]] = {}
+    for eid, source, target in sorted(graph._graph.edges()):
+        if (graph.get_edge(eid).attributes or {}).get("rel") == "EXTENDS":
+            parents.setdefault(source, []).append(target)
+            children.setdefault(target, []).append(source)
+    return parents, children
+
+
+def _lineage(graph: Graph, node: int, up: bool, direct: bool) -> list[str]:
+    """The supertypes (`up`) or the subtypes of a node, breadth first, without the node."""
+    parents, children = _extends(graph)
+    step = parents if up else children
+    found: list[int] = []
+    seen = {node}
+    frontier = [node]
+    while frontier:
+        reached = []
+        for current in frontier:
+            for other in step.get(current, ()):
+                if other not in seen:
+                    seen.add(other)
+                    found.append(other)
+                    reached.append(other)
+        frontier = [] if direct else reached
+    return [graph.get_label_from_id(n) for n in found]
+
+
+def _concept_type(attrs: dict) -> Optional[str]:
+    labels = labels_of(attrs.get("type")) or []
+    return next((label for label in labels if label in _A_TYPE), None)
+
+
+_HIERARCHY_SCHEMA = {
+    "concept": pl.String,
+    "type": pl.String,
+    "depth": pl.Int64,
+    "parents": pl.List(pl.String),
+    "children": pl.List(pl.String),
+}
+
+
+def _hierarchy(graph: Graph) -> pl.DataFrame:
+    parents, children = _extends(graph)
+    label = graph.get_label_from_id
+    nodes = []
+    types = {}
+    for node in sorted(graph.get_node_ids(limit=None)):
+        attrs = graph.get_node(node).attributes or {}
+        if "Concept" in (labels_of(attrs.get("type")) or []) or node in parents or node in children:
+            nodes.append(node)
+            types[node] = _concept_type(attrs)
+    cycles = _extends_cycles({n: parents.get(n, []) for n in nodes})
+    if cycles:
+        route = " → ".join(str(label(n)) for n in cycles[0])
+        raise ValueError(f"The EXTENDS edges lead from {label(cycles[0][0])} back to itself "
+                         f"({route}), so its concepts have no depth")
+    # The longest path up to a concept that extends none, each concept after its supertypes
+    depth: dict[int, int] = {}
+    waiting = {n: len(set(parents.get(n, []))) for n in nodes}
+    ready = [n for n in nodes if not waiting[n]]
+    while ready:
+        node = ready.pop()
+        depth[node] = max((depth[p] + 1 for p in parents.get(node, [])), default=0)
+        for child in dict.fromkeys(children.get(node, [])):
+            waiting[child] -= 1
+            if not waiting[child]:
+                ready.append(child)
+    rows = [
+        (label(n), types[n], depth[n], [label(p) for p in dict.fromkeys(parents.get(n, []))],
+         [label(c) for c in dict.fromkeys(children.get(n, []))])
+        for n in sorted(nodes, key=lambda n: depth[n])
+    ]
+    return pl.DataFrame(rows, schema=_HIERARCHY_SCHEMA, orient="row")
+
+
+def _graph_concepts(graph: Graph) -> list[dict]:
+    """The concepts of an ontology graph, as from_ossie() makes one, each as a concept of the
+    ontology (its `relationships` the held ones, then those of its edges, then its reified
+    ones), with `built_in` for a built-in concept."""
+    parents, _ = _extends(graph)
+    label = graph.get_label_from_id
+    concepts: dict[int, dict] = {}
+    reified = []
+    for node in sorted(graph.get_node_ids(limit=None)):
+        attrs = graph.get_node(node).attributes or {}
+        labels = labels_of(attrs.get("type")) or []
+        if "Concept" in labels:
+            concepts[node] = {
+                "name": label(node),
+                "type": _concept_type(attrs) or "EntityType",
+                "extends": [label(p) for p in parents.get(node, [])],
+                "identify_by": list(attrs.get("identify_by", [])),
+                "relationships": list(attrs.get("relationships", [])),
+                "built_in": bool(attrs.get("built_in")),
+            }
+        elif "Relationship" in labels:
+            reified.append(attrs)
+    if not concepts:
+        raise ValueError(
+            "The graph has no concepts (nodes labeled Concept), as from_ossie() gives for an "
+            "ontology"
+        )
+    for eid, source, target in sorted(graph._graph.edges()):
+        attrs = graph.get_edge(eid).attributes or {}
+        if source in concepts and attrs.get("rel") not in (None, "EXTENDS", "ROLE"):
+            relationship = {"name": attrs["rel"], "roles": [{"concept": label(target)}]}
+            relationship.update((k, v) for k, v in attrs.items() if k != "rel")
+            concepts[source]["relationships"].append(relationship)
+    by_name = {concept["name"]: concept for concept in concepts.values()}
+    for attrs in reified:
+        if attrs.get("concept") in by_name:
+            by_name[attrs["concept"]]["relationships"].append(
+                {k: v for k, v in attrs.items() if k not in ("type", "concept")})
+    return list(concepts.values())
+
+
+_ONTOLOGY_AUDIT_SCHEMA = {
+    "kind": pl.String,
+    "severity": pl.String,
+    "concepts": pl.List(pl.String),
+    "relationships": pl.List(pl.String),
+    "message": pl.String,
+}
+
+# The order of the findings, each kind with its severity
+_ONTOLOGY_KINDS = {
+    "no_identifier": "warning",
+    "identifier_conflict": "warning",
+    "verbalization_mismatch": "warning",
+    "shadowed_relationship": "warning",
+    "redundant_extends": "info",
+    "unused_value_type": "info",
+    "island": "info",
+}
+
+_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
+
+
+def _and(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+def _verbalization_problems(pattern: str, roles: list[tuple[str, str]]) -> list[str]:
+    """What doesn't fit in a `verbalizes` pattern of a relationship whose roles are `roles`,
+    each (concept, the name it goes by): a placeholder is `{Concept}` for a role that goes by
+    its concept's name, `{Concept:name}` for a named one, and each role needs one."""
+
+    def placeholder(concept: str, name: str) -> str:
+        return f"{{{concept}}}" if name == concept else f"{{{concept}:{name}}}"
+
+    by_name = {name: concept for concept, name in roles}
+    mentioned = set()
+    problems = []
+    for written in _PLACEHOLDER.findall(pattern):
+        concept, _, role = written.partition(":")
+        name = role or concept
+        played = [n for c, n in roles if c == concept]
+        if name in by_name and (not role or by_name[name] == concept):
+            mentioned.add(name)
+        elif name in by_name:
+            problems.append(f"{{{written}}} should be {placeholder(by_name[name], name)}, as "
+                            f"{by_name[name]} plays {name}")
+            mentioned.add(name)
+        elif len(played) == 1:
+            problems.append(f"{{{written}}} should be {placeholder(concept, played[0])}, the "
+                            f"role {concept} plays")
+            mentioned.add(played[0])
+        else:
+            problems.append(f"{{{written}}} names no role of the relationship (its roles go by "
+                            f"{_and(list(by_name))})")
+    missing = [placeholder(c, n) for c, n in roles if n not in mentioned]
+    if missing:
+        problems.append(f"it has no {_and(missing)}")
+    return problems
+
+
+def _ontology_audit(graph: Graph) -> pl.DataFrame:
+    concepts = _graph_concepts(graph)
+    known = _Concepts(concepts)
+    declared = [c for c in concepts if not c["built_in"]]
+    entities = [c["name"] for c in declared if c["type"] == "EntityType"]
+    findings: dict[str, list[tuple[list, list, str]]] = {kind: [] for kind in _ONTOLOGY_KINDS}
+
+    def add(kind: str, names: list[str], relationships: list[str], message: str) -> None:
+        findings[kind].append((list(dict.fromkeys(names)), relationships, message))
+
+    for name in entities:
+        if not any(known.identifiers.get(a) for a in known.ancestors(name)):
+            add("no_identifier", [name], [],
+                f"{name} declares no identify_by and inherits none, so nothing identifies its "
+                "objects, and a mapping can't map it by an expression alone")
+
+    inherited: dict[str, dict[tuple, None]] = {}
+
+    def identifiers(name: str, active: tuple = ()) -> dict[tuple, None]:
+        """The nearest identify_by on each path up from the concept, as (declaring concept,
+        relationships), in the order of `extends`."""
+        if known.identifiers.get(name):
+            return {(name, tuple(known.identifiers[name])): None}
+        if name in inherited or name in active:
+            return inherited.get(name, {})
+        found: dict[tuple, None] = {}
+        for parent in known.supertypes.get(name, []):
+            found.update(identifiers(parent, (*active, name)))
+        inherited[name] = found
+        return found
+
+    for name in entities:
+        if known.identifiers.get(name):
+            continue
+        union = identifiers(name)
+        # Reported where the paths meet, not again below
+        each = [identifiers(parent) for parent in known.supertypes.get(name, [])]
+        if len(union) > 1 and all(len(found) < len(union) for found in each):
+            ways = [f"{d}'s ({', '.join(ids)})" for d, ids in union]
+            first = next(a for a in known.ancestors(name) if known.identifiers.get(a))
+            add("identifier_conflict", [name, *(d for d, _ in union)],
+                [f"{d}.{i}" for d, ids in union for i in ids],
+                f"{name} declares no identify_by and inherits {len(union)} that differ, "
+                f"{_and(ways)}, so which one identifies a {name} depends on the order of "
+                f"extends ({first}'s comes first)")
+
+    for concept in concepts:
+        owner = concept["name"]
+        for relationship in concept["relationships"]:
+            roles = [(owner, owner)] + [(r["concept"], r.get("name", r["concept"]))
+                                        for r in relationship.get("roles", [])]
+            full = f"{owner}.{relationship['name']}"
+            for pattern in relationship.get("verbalizes", []):
+                problems = _verbalization_problems(pattern, roles)
+                if problems:
+                    add("verbalization_mismatch", [owner, *(c for c, _ in roles[1:])], [full],
+                        f"{full} verbalizes {pattern!r}: {'; '.join(problems)}")
+
+    for concept in declared:
+        name = concept["name"]
+        for relationship in concept["relationships"]:
+            rel = relationship["name"]
+            above = next((a for a in known.ancestors(name)[1:]
+                          if rel in known.relationships.get(a, {})), None)
+            if above is None:
+                continue
+            message = (f"{name} declares {rel}, which it also inherits from {above}, so for "
+                       f"{name} the name means {name}.{rel}, and {above}.{rel} is hidden")
+            mine = [r["concept"] for r in relationship.get("roles", [])]
+            theirs = [r["concept"] for r in known.relationships[above][rel].get("roles", [])]
+            if mine != theirs:
+                message += (f"; the two relate {name} to {_and(mine) if mine else 'nothing'} "
+                            f"and {above} to {_and(theirs) if theirs else 'nothing'}")
+            add("shadowed_relationship", [name, above], [f"{name}.{rel}", f"{above}.{rel}"],
+                message)
+
+    for concept in declared:
+        name, parents = concept["name"], concept["extends"]
+        for parent in parents:
+            if parent == "Any" and concept["type"] == "EntityType":
+                add("redundant_extends", [name, parent], [],
+                    f"{name} extends Any, which every entity type extends without saying so")
+                continue
+            through = next((p for p in parents
+                            if p != parent and parent in known.ancestors(p)[1:]), None)
+            if through is not None:
+                add("redundant_extends", [name, parent, through], [],
+                    f"{name} extends {parent} both directly and through {through}, which "
+                    f"extends {parent} already")
+
+    used = set()
+    for concept in concepts:
+        if concept["relationships"]:
+            used.add(concept["name"])
+        for relationship in concept["relationships"]:
+            used.update(r["concept"] for r in relationship.get("roles", []))
+    pending = list(used)
+    while pending:
+        for parent in known.supertypes.get(pending.pop(), []):
+            if parent not in used:
+                used.add(parent)
+                pending.append(parent)
+    for concept in declared:
+        if concept["type"] == "ValueType" and concept["name"] not in used:
+            add("unused_value_type", [concept["name"]], [],
+                f"{concept['name']} plays no role in a relationship, nor does a value type that "
+                "extends it")
+
+    # The entity types that extends and relationships join, but for Any, which joins them all
+    nodes = [c["name"] for c in concepts if c["type"] == "EntityType" and c["name"] != "Any"]
+    index = {name: i for i, name in enumerate(nodes)}
+    links = []
+    owned: dict[str, list[str]] = {}
+    for concept in concepts:
+        name = concept["name"]
+        if name not in index:
+            continue
+        links += [(index[name], index[p]) for p in concept["extends"] if p in index]
+        for relationship in concept["relationships"]:
+            owned.setdefault(name, []).append(f"{name}.{relationship['name']}")
+            links += [(index[name], index[r["concept"]])
+                      for r in relationship.get("roles", []) if r["concept"] in index]
+    parts = _parts(list(range(len(nodes))), links)
+    if len(parts) > 1:
+        for part in parts:
+            names = [nodes[i] for i in part]
+            add("island", names, [r for n in names for r in owned.get(n, [])],
+                f"The entity types fall into {len(parts)} parts that no relationship or extends "
+                f"joins; this one has {_names(names)}")
+
+    rows = [(kind, severity, *finding) for kind, severity in _ONTOLOGY_KINDS.items()
+            for finding in findings[kind]]
+    return pl.DataFrame(rows, schema=_ONTOLOGY_AUDIT_SCHEMA, orient="row")
 
 
 check_module(__name__)

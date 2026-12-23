@@ -24,6 +24,17 @@ regions beside a query of both metrics by region, each home and its branch's
 rows in its color (orders `accent`, returns `g2`). audit_semantic_model()
 draws STORES with both paths of the ambiguous pair `accent` beside the table
 of findings, the warning `accent`.
+
+The concept graphs of ontologies come last. supertypes(), subtypes() and
+concept_hierarchy() share PARTIES, a shop's parties in a column for each
+depth, so every EXTENDS edge points left: supertypes() and subtypes() outline
+the concept (`soft`) and set what they find, and the edges to it, `accent`,
+beside a card of them by distance, and concept_hierarchy() sets each depth in
+its color and region beside the table. audit_ontology() draws SLIPS, the
+ontology of its docstring's example, its warnings `accent` (the concepts
+without an identifier, and the reified relationship with the role its pattern
+leaves out) and its information `g2` (the redundant EXTENDS edge, the unused
+value type), beside the table of findings in the same colors.
 """
 
 from core import SIZE_NOTE, Box, Scene, compute, contrast, figure, place, transform
@@ -418,3 +429,210 @@ def audit_semantic_model(s: Scene) -> None:
         _name(s, k, k, where)
     s.table_centered(right, [["kind", "severity", "datasets"], *[list(r) for r in rows]],
                      [100, 62, 82], highlight={(1, j): "accent" for j in range(3)})
+
+
+# --- the concepts of an ontology -------------------------------------------------
+
+
+PARTIES = """
+version: 0.3.0.dev0
+name: shop
+concepts:
+  - {name: PartyId, type: ValueType, extends: [Integer]}
+  - name: Party
+    type: EntityType
+    identify_by: [id]
+    relationships:
+      - name: id
+        verbalizes: ["{Party} has {PartyId}"]
+        roles: [{concept: PartyId}]
+  - {name: Person, type: EntityType, extends: [Party]}
+  - {name: Company, type: EntityType, extends: [Party]}
+  - {name: Customer, type: EntityType, extends: [Person]}
+  - {name: Member, type: EntityType, extends: [Person]}
+  - {name: VIP, type: EntityType, extends: [Customer, Member]}
+"""
+
+# A column for each depth, the roots on the left, so every EXTENDS edge points left
+HIERARCHY = {"Party": (0, 0.45), "Integer": (0, 1.8), "Person": (1.7, 0), "Company": (1.7, 0.9),
+             "PartyId": (1.7, 1.8), "Customer": (3.4, 0), "Member": (3.4, 0.9),
+             "VIP": (5.1, 0.45)}
+HIERARCHY_NAMES = {"Party": "n", "Integer": "s", "Person": "n", "Company": "s", "PartyId": "s",
+                   "Customer": "n", "Member": "s", "VIP": "n"}
+
+
+def _parties():
+    import edgecase as ec
+
+    return ec.from_ossie(PARTIES)
+
+
+def _extends(g) -> list[tuple[str, str]]:
+    return [(a, b) for a, b, rel in g.get_edge_df(labels=True).select("source", "target",
+                                                                        "rel").iter_rows()
+            if rel == "EXTENDS"]
+
+
+def _named(box: Box) -> Box:
+    """The box for a graph whose top row is named above and bottom row below."""
+    return Box(box.x0, box.y0 + 12, box.x1, box.y1 - 10)
+
+
+def _hierarchy_graph(s: Scene, box: Box, edges: list, styles: dict, on: set) -> None:
+    """The shop's concepts, each EXTENDS edge accent if in `on`."""
+    s.graph(place(HIERARCHY, _named(box), unit=UNIT),
+            [(a, b, {"style": "accent"} if (a, b) in on else {}) for a, b in edges],
+            directed=True, labels=False, styles=styles)
+    for k, where in HIERARCHY_NAMES.items():
+        _name(s, k, k, where)
+
+
+def _by_distance(g, concept: str, up: bool, found: list) -> list:
+    """Card lines grouping `found` by the EXTENDS edges between it and `concept`."""
+    levels, seen, level = [], {concept}, [concept]
+    step = g.supertypes if up else g.subtypes
+    while level := list(dict.fromkeys(c for p in level for c in step(p, direct=True)
+                                      if c not in seen)):
+        seen.update(level)
+        levels.append(level)
+    assert [c for level in levels for c in level] == found
+    return [(f"{n} edge{'s' if n > 1 else ' '}  {', '.join(level)}", "accent")
+            for n, level in enumerate(levels, 1)]
+
+
+@figure("supertypes", "traversal", "Supertypes",
+        "The concepts of a shop's ontology, in columns by depth, each EXTENDS edge pointing left "
+        "to the concept extended: Person and Company extend Party, Customer and Member extend "
+        "Person, VIP extends Customer and Member, and the value type PartyId extends the "
+        "built-in Integer. VIP is outlined, and following its edges reaches Customer and "
+        "Member, then Person, then Party, in the accent color with the edges used. The card "
+        "lists them nearest first: one edge away Customer and Member, two edges Person, three "
+        "edges Party.")
+def supertypes(s: Scene) -> None:
+    g = _parties()
+    found = g.supertypes("VIP")
+    assert found == ["Customer", "Member", "Person", "Party"]
+    edges = _extends(g)
+
+    left, right = compute(s, "g", 'g.supertypes("VIP")')
+    on = {(a, b) for a, b in edges if a in {"VIP", *found}}
+    _hierarchy_graph(s, left, edges, {"VIP": "soft", **{k: "accent" for k in found}}, on)
+    s.card_centered(right, _by_distance(g, "VIP", True, found), title="nearest first")
+
+
+@figure("subtypes", "traversal", "Subtypes",
+        "The concepts of a shop's ontology, in columns by depth, each EXTENDS edge pointing left "
+        "to the concept extended: Person and Company extend Party, Customer and Member extend "
+        "Person, VIP extends Customer and Member, and the value type PartyId extends the "
+        "built-in Integer. Party is outlined, and following its edges back reaches Person and "
+        "Company, then Customer and Member, then VIP, in the accent color with the edges used; "
+        "PartyId and Integer aren't reached. The card lists them nearest first.")
+def subtypes(s: Scene) -> None:
+    g = _parties()
+    found = g.subtypes("Party")
+    assert found == ["Person", "Company", "Customer", "Member", "VIP"]
+    edges = _extends(g)
+
+    left, right = compute(s, "g", 'g.subtypes("Party")')
+    on = {(a, b) for a, b in edges if b in {"Party", *found}}
+    _hierarchy_graph(s, left, edges, {"Party": "soft", **{k: "accent" for k in found}}, on)
+    s.card_centered(right, _by_distance(g, "Party", False, found), title="nearest first")
+
+
+@figure("concept_hierarchy", "traversal", "Concept hierarchy",
+        "The concepts of a shop's ontology, each EXTENDS edge pointing left to the concept "
+        "extended, in a column for each depth, each in its own color and tinted region: the "
+        "roots Party and the built-in Integer at depth 0 (accent), Person, Company and PartyId "
+        "at 1 (teal), Customer and Member at 2 (violet), and VIP at 3 (gold). The table lists "
+        "each concept, its depth and its parents, VIP's being Customer and Member.")
+def concept_hierarchy(s: Scene) -> None:
+    g = _parties()
+    table = g.concept_hierarchy()
+    rows = table.select("concept", "depth", "parents").rows()
+    assert rows == [("Party", 0, []), ("Integer", 0, []), ("PartyId", 1, ["Integer"]),
+                    ("Person", 1, ["Party"]), ("Company", 1, ["Party"]),
+                    ("Customer", 2, ["Person"]), ("Member", 2, ["Person"]),
+                    ("VIP", 3, ["Customer", "Member"])]
+
+    left, right = compute(s, "g", "g.concept_hierarchy()")
+    colors = ("accent", "g2", "g3", "g4")
+    depth = {c: d for c, d, _ in rows}
+    _hierarchy_graph(s, left, _extends(g), {c: colors[d] for c, d in depth.items()}, set())
+    for d, color in enumerate(colors):
+        s.hull([c for c in HIERARCHY if depth[c] == d], color)
+    s.table_centered(right, [["concept", "depth", "parents"],
+                             *[[c, str(d), ", ".join(p) or "—"] for c, d, p in rows]],
+                     [72, 48, 120], row_h=18,
+                     highlight={(i, 0): colors[d] for i, (_, d, _) in enumerate(rows, 1)})
+
+
+SLIPS = """
+version: 0.3.0.dev0
+name: shop
+concepts:
+  - {name: PartyId, type: ValueType, extends: [Integer]}
+  - {name: Email, type: ValueType, extends: [String]}
+  - name: Party
+    type: EntityType
+    identify_by: [id]
+    relationships:
+      - {name: id, verbalizes: ["{Party} has {PartyId}"],
+         roles: [{concept: PartyId}]}
+  - {name: Person, type: EntityType, extends: [Party]}
+  - {name: Customer, type: EntityType, extends: [Person, Party]}
+  - {name: Product, type: EntityType}
+  - name: Order
+    type: EntityType
+    relationships:
+      - name: sold
+        verbalizes: ["{Order} sold {Product} to {Customer}"]
+        roles: [{concept: Product}, {concept: Customer, name: buyer}]
+"""
+
+SLIPS_POS = {"Party": (0, 0.9), "Person": (1.7, 0), "Customer": (3.4, 0), "Order": (1.7, 0.9),
+             "Order.sold": (3.4, 0.9), "Product": (5.1, 0.9), "PartyId": (0, 1.8),
+             "Integer": (1.7, 1.8), "Email": (3.4, 1.8), "String": (5.1, 1.8)}
+SLIPS_NAMES = {"Party": "w", "Person": "n", "Customer": "n", "Order": "s", "Order.sold": "s",
+               "Product": "s", "PartyId": "s", "Integer": "s", "Email": "s", "String": "s"}
+
+
+@figure("audit_ontology", "paths", "Audit an ontology",
+        "The concepts of a shop's ontology: Customer extends Person, which extends Party, and "
+        "extends Party directly too, by an edge in teal; the relationship Order.sold, a node, "
+        "joins an order to a product and to a customer, its buyer, by that edge in the accent "
+        "color; the value types PartyId and Email extend the built-in Integer and String. "
+        "Product and Order are in the accent color, and Email in teal. audit_ontology() returns "
+        "a table of findings: the warnings no_identifier for Product and for Order, and "
+        "verbalization_mismatch for Order.sold, in the accent color, then the information "
+        "redundant_extends for Customer and unused_value_type for Email, in teal.")
+def audit_ontology(s: Scene) -> None:
+    import edgecase as ec
+
+    g = ec.from_ossie(SLIPS)
+    audit = g.audit_ontology()
+    rows = audit.select("kind", "severity", "concepts").rows()
+    assert rows == [("no_identifier", "warning", ["Product"]),
+                    ("no_identifier", "warning", ["Order"]),
+                    ("verbalization_mismatch", "warning", ["Order", "Product", "Customer"]),
+                    ("redundant_extends", "info", ["Customer", "Party", "Person"]),
+                    ("unused_value_type", "info", ["Email"])]
+    edges = g.get_edge_df(labels=True).select("source", "target", "name").rows()
+
+    left, right = compute(s, "g", "g.audit_ontology()")
+    styles = {"Product": "accent", "Order": "accent", "Order.sold": "accent", "Email": "g2"}
+    s.graph(place(SLIPS_POS, _named(left), unit=UNIT),
+            [(a, b, {"style": "accent"} if name == "buyer"
+              else {"style": "g2"} if (a, b) == ("Customer", "Party") else {})
+             for a, b, name in edges], directed=True, labels=False, styles=styles)
+    for k, where in SLIPS_NAMES.items():
+        _name(s, k, k, where)
+    # The role's name, beside its short edge
+    a, b = s.nodes["Order.sold"], s.nodes["Customer"]
+    s.text(a.x + 6, (a.y + b.y) / 2 + 4, "buyer", size=SIZE_NOTE, anchor="start",
+           color="accent", role="weight")
+    color = {"warning": "accent", "info": "g2"}
+    s.table_centered(right, [["kind", "concepts"],
+                             *[[k, c[0] + (", …" if len(c) > 1 else "")] for k, _, c in rows]],
+                     [156, 88],
+                     highlight={(i, j): color[sev] for i, (_, sev, _) in enumerate(rows, 1)
+                                for j in range(2)})
