@@ -12,8 +12,9 @@ that name declared fields, matching column counts; for an ontology, declared con
 `extends` and identifiers; for a mapping, the concepts, relationships and fields it names, in the
 ontology and the model it references). `write_ossie()` writes one out once it passes.
 `from_ossie()` reads a model into a directed graph of its datasets and relationships, the graph a
-query engine walks to join them, and `to_ossie()` writes such a graph back out as a model. The
-graph's `join_steps()`, `join_paths()`, `join_path()`, `check_reachability()`, `join_tree()` and
+query engine walks to join them, or an ontology into a graph of its concepts, and `to_ossie()`
+writes a graph of datasets back out as a model. The model graph's `join_steps()`,
+`join_paths()`, `join_path()`, `check_reachability()`, `join_tree()` and
 `audit_semantic_model()` methods, which call the functions at the end of this module, follow the
 paths of the specification's wide table interface (Layer 3).
 
@@ -1389,7 +1390,7 @@ def read_ossie(
     See Also
     --------
     write_ossie : Check a document and write it to a file.
-    from_ossie : Read a model into a graph of its datasets and relationships.
+    from_ossie : Read a model or an ontology into a graph.
     to_ossie : Write a graph of datasets and relationships as a model.
 
     Notes
@@ -1697,8 +1698,8 @@ def write_ossie(document: dict, filepath: Union[str, Path]) -> None:
 
 def from_ossie(source: Union[dict, str, Path], graph_name: Optional[str] = None) -> Graph:
     """
-    Create a graph of an Apache Ossie semantic model's datasets and the relationships that join
-    them.
+    Create a graph of an Apache Ossie semantic model's datasets, or of an ontology's concepts,
+    and the relationships between them.
 
     ![Read an Ossie model](../assets/graphs/from-ossie.light.svg){.lightbox fig-alt="Before: the relationships of a shop's Ossie semantic model, as a table: order_lines to orders on order_id, order_lines to products on product_id, and orders to customers on customer_id, that row in the accent color. After from_ossie(), a directed graph of the four datasets, with an edge for each relationship, from order_lines to orders and to products and from orders to customers, each labeled with the field it joins on; the orders to customers edge is in the accent color." width="100%"}
 
@@ -1722,23 +1723,51 @@ def from_ossie(source: Union[dict, str, Path], graph_name: Optional[str] = None)
     The model's own `description`, `ai_context`, `metrics` and `nonportable_extensions` aren't
     the graph's; pass the model to `to_ossie()`, as `model=`, to write them back out.
 
+    An ontology's concepts make a graph too: the entity types of a domain (customers, orders),
+    the value types that describe them (a customer's ID, a date) and the relationships among
+    them. From an ontology, `from_ossie()` gives a directed graph of its concepts, with the
+    labels in `type` and the relationship types in `rel`, as `match()` reads them:
+
+    - each concept becomes a node, labeled with its name, of type `["Concept", "EntityType"]` or
+      `["Concept", "ValueType"]`, with its other properties as attributes: `description`,
+      `identify_by`, `requires`, `derived_by`, `annotations` and `iri`. A built-in concept
+      (`Any`, `String`, `Integer` and the other value types) becomes a node when an edge leads
+      to it, with `built_in` set to `True`.
+    - each concept a concept extends gets an `EXTENDS` edge, from the concept to it.
+    - a relationship with no roles, or whose roles are all value types (an order's number, an
+      `Integer`), describes its concept, and is kept in the node's `relationships` attribute, as
+      a dict, the way a dataset's fields are kept.
+    - a relationship with one role an entity type becomes an edge from its concept to that
+      entity type, its name in `rel` and its other properties as attributes: `roles` (the value
+      roles among them, such as the date an order was shipped on), `multiplicity`, `verbalizes`
+      and the rest.
+    - a relationship with two roles or more that are entity types becomes a node of its own, of
+      type `["Relationship"]`, labeled `Concept.name`, with its properties and its `concept` as
+      attributes. It has a `ROLE` edge to its concept, at `position` 0, and one to each entity
+      type among its roles, at the role's position in the relationship and with the role's
+      `name`, if it has one.
+
+    A relationship leads from the concept that declares it, not from those that extend it. The
+    ontology's own `prefixes`, rules and `ontology_mappings` aren't the graph's.
+
     Parameters
     ----------
     source
-        The model: a path to a YAML or JSON file, a string of YAML or JSON, or a dict, as for
-        `read_ossie()`.
+        The model or ontology: a path to a YAML or JSON file, a string of YAML or JSON, or a
+        dict, as for `read_ossie()`.
     graph_name
-        Name for the graph. If `None`, the model's `name`.
+        Name for the graph. If `None`, the document's `name`.
 
     Returns
     -------
     Graph
-        A directed graph of the datasets and relationships, built as a single step.
+        A directed graph of the datasets and relationships, or of the concepts and
+        relationships, built as a single step.
 
     Raises
     ------
     OssieError
-        If the model isn't valid, as `read_ossie()` raises.
+        If the document isn't valid, as `read_ossie()` raises, or is a mapping.
     ValueError
         If the YAML or JSON can't be parsed.
     FileNotFoundError
@@ -1749,6 +1778,7 @@ def from_ossie(source: Union[dict, str, Path], graph_name: Optional[str] = None)
     read_ossie : Read and check a model, as a dict.
     to_ossie : Write a graph of datasets and relationships as a model.
     from_triples : Create a graph from subject, predicate, object triples.
+    match : Find the matches of a Cypher `MATCH` pattern, as a table.
 
     Examples
     --------
@@ -1822,9 +1852,83 @@ def from_ossie(source: Union[dict, str, Path], graph_name: Optional[str] = None)
 
     paths(graph), paths(ec.from_ossie(shipped))
     ```
+
+    ### Ontologies
+
+    The shop's concepts: customers, who may be VIPs, identified by an ID; products; orders,
+    each placed by one customer and shipped to a customer on a date; and stores, each of which
+    sells products to customers:
+
+    ```{python}
+    concepts = ec.from_ossie('''
+    version: 0.3.0.dev0
+    name: shop_concepts
+    concepts:
+      - name: CustomerId
+        type: ValueType
+        extends: [Integer]
+      - name: Customer
+        type: EntityType
+        identify_by: [id]
+        relationships:
+          - {name: id, verbalizes: ["{Customer} has {CustomerId}"], roles: [{concept: CustomerId}]}
+      - name: VIP
+        type: EntityType
+        extends: [Customer]
+      - name: Product
+        type: EntityType
+      - name: Order
+        type: EntityType
+        relationships:
+          - {name: number, verbalizes: ["{Order} has {Integer}"], roles: [{concept: Integer}]}
+          - name: placed_by
+            verbalizes: ["{Order} was placed by {Customer}"]
+            roles: [{concept: Customer}]
+            multiplicity: ManyToOne
+          - name: shipped
+            verbalizes: ["{Order} was shipped to {Customer} on {Date}"]
+            roles: [{concept: Customer}, {concept: Date}]
+      - name: Store
+        type: EntityType
+        relationships:
+          - name: sold
+            verbalizes: ["{Store} sold {Product} to {Customer}"]
+            roles: [{concept: Product}, {concept: Customer, name: buyer}]
+    ''')
+
+    concepts.get_edge_df(labels=True).select("source", "target", "rel", "position", "name")
+    ```
+
+    `VIP` extends `Customer`, and `CustomerId` the built-in `Integer`. An order's `placed_by`
+    and `shipped` lead to the customer, the date it was shipped on among the latter's `roles`,
+    while its `number`, whose role is a value type, stays on the order's node:
+
+    ```{python}
+    [r["name"] for r in concepts.get_node("Order").attributes["relationships"]]
+    ```
+
+    A store's sale involves a product and a customer, and so is a node, `Store.sold`, with an
+    edge to each of the three concepts it relates. The concepts' labels and the relationships'
+    types make Cypher patterns, here for the relationships that lead from one entity type to
+    another:
+
+    ```{python}
+    concepts.match(
+        "MATCH (a:EntityType)-[r]->(b:EntityType) WHERE type(r) <> 'EXTENDS' "
+        "RETURN a.name AS concept, type(r) AS relationship, b.name AS other"
+    )
+    ```
     """
     model, _ = _parse(source)
-    _check(model, "model")
+    if _kind_of(model) == "mapping":
+        raise OssieError([("", "is an Ossie mapping (it has concept_mappings), not a semantic "
+                               "model or an ontology, the two kinds that make a graph")])
+    if _check(model, "ontology" if _kind_of(model) == "ontology" else "model") == "ontology":
+        return _ontology_graph(
+            model,
+            graph_name=model["name"] if graph_name is None else graph_name,
+            code=_code("from_ossie", source),
+        )
     nodes = []
     for dataset in model["datasets"]:
         attrs = {key: value for key, value in dataset.items() if key not in ("name", "source")}
@@ -1845,6 +1949,72 @@ def from_ossie(source: Union[dict, str, Path], graph_name: Optional[str] = None)
         weighted=False,
         graph_name=model["name"] if graph_name is None else graph_name,
         code=_code("from_ossie", source),
+    )
+
+
+def _ontology_graph(ontology: dict, graph_name: Optional[str], code: str) -> Graph:
+    """The graph of an ontology's concepts, as `from_ossie()` describes it: a node per concept,
+    an `EXTENDS` edge per supertype, and each relationship on its concept's node, as an edge or
+    as a node of its own, by the entity types among its roles."""
+    types = dict(_BUILT_IN)
+    types.update((concept["name"], concept["type"]) for concept in ontology["concepts"])
+    declared = {concept["name"] for concept in ontology["concepts"]}
+    nodes: list[tuple[Any, Optional[str], dict]] = []
+    edges: list[tuple[Any, Any, Optional[float], dict]] = []
+    reified: list[tuple[Any, Optional[str], dict]] = []
+    built_in: list[str] = []
+
+    def node(name: str) -> tuple[str, str]:
+        if name not in declared and name not in built_in:
+            built_in.append(name)
+        return ("concept", name)
+
+    for concept in ontology["concepts"]:
+        name = concept["name"]
+        attrs: dict[str, Any] = {"type": ["Concept", concept["type"]]}
+        if name in _BUILT_IN:
+            attrs["built_in"] = True
+        for supertype in concept.get("extends", []):
+            edges.append((("concept", name), node(supertype), None, {"rel": "EXTENDS"}))
+        held = []
+        for relationship in concept.get("relationships", []):
+            roles = relationship.get("roles", [])
+            entities = [i for i, role in enumerate(roles)
+                        if types[role["concept"]] == "EntityType"]
+            rest = {key: value for key, value in relationship.items() if key != "name"}
+            if not entities:
+                held.append(relationship)
+            elif len(entities) == 1:
+                target = node(roles[entities[0]]["concept"])
+                edges.append((("concept", name), target, None,
+                              {"rel": relationship["name"], **rest}))
+            else:
+                key = ("relationship", name, relationship["name"])
+                reified.append((key, f"{name}.{relationship['name']}",
+                                {"type": ["Relationship"], "concept": name,
+                                 "name": relationship["name"], **rest}))
+                edges.append((key, ("concept", name), None, {"rel": "ROLE", "position": 0}))
+                for i in entities:
+                    role = {k: v for k, v in roles[i].items() if k != "concept"}
+                    edges.append((key, node(roles[i]["concept"]), None,
+                                  {"rel": "ROLE", "position": i + 1, **role}))
+        for key, value in concept.items():
+            if key == "relationships":
+                if held:
+                    attrs["relationships"] = held
+            elif key not in ("name", "type", "extends"):
+                attrs[key] = value
+        nodes.append((("concept", name), name, attrs))
+    for name in built_in:
+        nodes.append((("concept", name), name,
+                      {"type": ["Concept", _BUILT_IN[name]], "built_in": True}))
+    return _build_graph(
+        nodes + reified,
+        edges,
+        directed=True,
+        weighted=False,
+        graph_name=graph_name,
+        code=code,
     )
 
 
