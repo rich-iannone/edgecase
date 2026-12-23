@@ -83583,6 +83583,216 @@ class Graph:
             self._resolve_node_id(target, auto_create=False),
         )
 
+    def check_reachability(
+        self,
+        dimensions: Union[str, dict, list, None] = None,
+        metrics: Union[str, dict, list, None] = None,
+        filters: Union[str, list[str], None] = None,
+        model: Union[dict, str, os.PathLike, None] = None,
+    ) -> "pl.DataFrame":
+        """
+        Check that a query's metrics reach the datasets of its dimensions and its filter.
+
+        ![Check reachability](../assets/graphs/check-reachability.light.svg){.lightbox fig-alt="A directed graph of a shop's datasets, orders and returns each joined to customers, and beneath it a query: the dimension customers.region, the metrics orders.revenue and returns.returned, and the filter orders.amount > 100, in the accent color. check_reachability() returns a table of each metric and the dataset it must reach: revenue reaches customers and orders, returned reaches customers, but not orders, the filter's dataset, and that row is in the accent color." width="100%"}
+
+        A query of an Apache Ossie semantic model's wide table interface (Layer 3 of the
+        specification) names dimensions to group by, such as `customers.region`, metrics to
+        evaluate for each group, such as `orders.revenue`, and at most one filter. Each metric is
+        evaluated over the rows of its *home* dataset (`orders`, for `orders.revenue`), joined
+        to the dataset of each dimension and of the filter along a path of steps (see
+        `join_paths()`). A query can only be answered if every metric reaches each of those
+        datasets, and the specification gives the error a query that fails raises:
+
+        - `E_NO_PATH` for a dimension whose dataset no metric reaches;
+        - `E_PARTIAL_DIMENSION_REACHABILITY` for one that some metrics reach but others don't;
+        - `E_UNSUPPORTED_FILTER_PATH` for a filter whose dataset a metric doesn't reach.
+
+        A model-scoped metric, defined on the model rather than on one of its datasets, can read
+        several datasets, and has each as a home: it reaches a dataset only if all of them do. A
+        query without metrics starts instead from its *anchor*, the one dataset of its
+        dimensions that reaches the others, and its filter's dataset must be reachable from
+        there. With no such dataset the error is `E_NO_ANCHOR`, and with two or more (datasets
+        joined both ways by a `OneToOne` relationship) it is `E_AMBIGUOUS_PATH`.
+
+        `check_reachability()` makes the check, for every pair of a home dataset and a dataset
+        it must reach, and gives a table of the pairs, each with the error's code if it fails.
+        A query passes if the table has no codes. The query's parts are given as its JSON
+        writes them, so `check_reachability(**query)` checks a query as it stands.
+
+        Parameters
+        ----------
+        dimensions
+            The query's dimensions, each a reference to a field as `dataset.field`, or an
+            object with the reference as `field` (and an `alias`, which isn't used), as in a
+            query's JSON. A single reference can be given alone.
+        metrics
+            The query's metrics, each a reference to a dataset-scoped metric as
+            `dataset.metric`, or the name of a model-scoped metric, or an object with the
+            reference as `metric`.
+        filters
+            The query's filter, as a list of at most one SQL expression, or the expression
+            alone. Its dataset is the one its `dataset.field` references name. A filter that
+            names none, such as `TRUE`, has no dataset to reach.
+        model
+            The model the graph was read from, as `from_ossie()` takes it, to look up
+            model-scoped metrics in: the graph doesn't hold them. The home datasets of such a
+            metric are those its expression's `dataset.field` references name.
+
+        Returns
+        -------
+        pl.DataFrame
+            One row for each pair of a home dataset and a dataset it must reach: for each
+            metric and each of its home datasets, a row for each dimension and one for the
+            filter (if it has a dataset). In a query without metrics, the rows are those of the
+            anchor, or, failing one, those of each dataset of a dimension. The columns are
+            `metric` (the metric's reference, null without metrics), `home` (the home dataset or
+            the anchor), `part` (`"dimension"` or `"filter"`), `entry` (the dimension's
+            reference, or the filter), `target` (its dataset), `reaches` (whether a path leads
+            from `home` to `target`) and `code` (the error's code if the pair fails, or null).
+
+        Raises
+        ------
+        ValueError
+            If a reference doesn't resolve, a dimension names a metric or a metric a field, the
+            filter reads a metric or the fields of more than one dataset, there are two or more
+            filters, or the query has neither dimensions nor metrics. Also if the graph is
+            undirected, or an edge's `cardinality` isn't one of the three.
+        NodeNotFoundError
+            If a reference names a dataset the graph doesn't have.
+
+        See Also
+        --------
+        join_path : The one path from one dataset to another, or an error.
+        join_paths : Every path from one dataset to another.
+        from_ossie : Read a semantic model into a graph of its datasets and relationships.
+
+        Notes
+        -----
+        A reference compares as an SQL identifier does: without quotes, in any case
+        (`ORDERS.Revenue` is `orders.revenue`), and in double quotes, exactly. Only a dataset
+        that holds `fields` or `metrics` attributes, as a dataset of a graph from `from_ossie()`
+        does, has its fields and metrics checked, so a graph built by hand can be checked too.
+
+        The check is of reachability alone. Whether a path is the only one, as a join needs, is
+        a question for `join_path()`: a pair with two paths reaches its target here.
+
+        Examples
+        --------
+        A shop's model, in which orders and returns are each made by a customer, and the net
+        revenue is defined on the model, as the amount ordered less the amount returned:
+
+        ```{python}
+        import edgecase as ec
+
+        def dataset(name, *fields, metrics=()):
+            return {
+                "name": name,
+                "source": name,
+                "primary_key": [fields[0]],
+                "fields": [{"name": f, "expression": {"sql": f}} for f in fields],
+                "metrics": [{"name": m, "expression": {"sql": sql}} for m, sql in metrics],
+            }
+
+        def relationship(name, source, target):
+            return {
+                "name": name,
+                "from": source,
+                "to": target,
+                "from_columns": ["customer_id"],
+                "to_columns": ["customer_id"],
+            }
+
+        model = {
+            "version": "0.3.0.dev0",
+            "name": "shop",
+            "datasets": [
+                dataset("orders", "order_id", "customer_id", "amount",
+                        metrics=[("revenue", "SUM(amount)")]),
+                dataset("customers", "customer_id", "region",
+                        metrics=[("customer_count", "COUNT(*)")]),
+                dataset("returns", "return_id", "customer_id", "amount",
+                        metrics=[("returned", "SUM(amount)")]),
+            ],
+            "relationships": [
+                relationship("ordered_by", "orders", "customers"),
+                relationship("returned_by", "returns", "customers"),
+            ],
+            "metrics": [
+                {
+                    "name": "net_revenue",
+                    "expression": {"sql": "SUM(orders.amount) - SUM(returns.amount)"},
+                }
+            ],
+        }
+        shop = ec.from_ossie(model)
+
+        shop.check_reachability(
+            dimensions=["customers.region"],
+            metrics=["orders.revenue", "returns.returned"],
+        )
+        ```
+
+        Each order and each return has its one customer, and so its region: both metrics reach
+        `customers`, and the query passes. A filter on the amount of each order is another
+        matter, as a return has no order to read it from:
+
+        ```{python}
+        shop.check_reachability(
+            dimensions=["customers.region"],
+            metrics=["orders.revenue", "returns.returned"],
+            filters=["orders.amount > 100"],
+        )
+        ```
+
+        A customer has many orders, so counting customers by order can't follow a step from
+        each customer to one order, and no metric reaches `orders`:
+
+        ```{python}
+        shop.check_reachability("orders.order_id", "customers.customer_count")
+        ```
+
+        ### Queries without metrics
+
+        A query of dimensions alone lists the groups that occur, starting from the anchor: here
+        `orders`, which reaches `customers`.
+
+        ```{python}
+        shop.check_reachability(["customers.region", "orders.order_id"])
+        ```
+
+        Orders and returns meet only at their customers, so neither reaches the other, and a
+        query of both has no anchor. The table then has the rows of each dataset in turn:
+
+        ```{python}
+        shop.check_reachability(["orders.order_id", "returns.return_id"])
+        ```
+
+        ### Checking a query's JSON
+
+        A query read from JSON can be passed as it is, with the model for its model-scoped
+        metrics. Filtering the table for its codes gives what's wrong, here that the net revenue
+        reads the returns, which can't reach the amount of an order:
+
+        ```{python}
+        import json
+        import polars as pl
+
+        query = json.loads('''
+        {
+            "dimensions": [{"field": "customers.region", "alias": "region"}],
+            "metrics": ["net_revenue"],
+            "filters": ["orders.amount > 100"]
+        }
+        ''')
+
+        table = shop.check_reachability(**query, model=model)
+        table.filter(pl.col("code").is_not_null())
+        ```
+        """
+        from edgecase.ossie import _check_reachability
+
+        return _check_reachability(self, dimensions, metrics, filters, model)
+
     def is_simple_path(self, nodes: list[Union[int, str]]) -> bool:
         """
         Check if a sequence of nodes forms a simple path in the graph.
