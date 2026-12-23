@@ -1,0 +1,39 @@
+cff-version: 1.2.0
+message: 'If you wish to cite the "EdgeCase" package use:'
+type: software
+license: MIT
+title: "EdgeCase: Fast, friendly graph analysis for Python."
+version: "0.3.0"
+date-released: 2026-12-22
+abstract: >-
+  EdgeCase is a graph analysis library for Python with a Rust core. Nodes and edges are
+  held in Polars tables, so every result can be stored as a column next to the user's
+  own attributes and the analysis ends in a DataFrame. It offers over 700 graph methods
+  in one chainable API (covering paths, centrality, community detection, flows, cuts,
+  matching, coloring, isomorphism, spectral methods, DAGs, motifs, graph generators, and
+  toolkits for network biology and spreading processes), Neo4j-style Cypher queries,
+  static SVG plots and a WebGL viewer for large graphs. It can also serve as a backend
+  for NetworkX.
+authors:
+  - family-names: Iannone
+    given-names: Rich
+    email: riannone@me.com
+    orcid: https://orcid.org/0000-0003-3925-190X
+repository-code: https://github.com/rich-iannone/edgecase
+url: https://rich-iannone.github.io/edgecase/
+repository: https://pypi.org/project/edgecase/
+keywords:
+  - graph
+  - network analysis
+  - graph algorithms
+  - polars
+  - rust
+  - cypher
+  - networkx
+  - bioinformatics
+  - fraud detection
+contact:
+  - family-names: Iannone
+    given-names: Rich
+    email: riannone@me.com
+    orcid: https://orcid.org/0000-0003-3925-190X
