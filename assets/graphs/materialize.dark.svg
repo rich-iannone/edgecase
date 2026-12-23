@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" width="760" height="220" role="img" xml:space="preserve">
+<title>Materialize an ontology</title>
+<rect width="760" height="220" fill="#0d1117"/>
+<rect x="87.0" y="58.0" width="190.0" height="80.0" rx="4" fill="#0d1117" stroke="#e6edf3" stroke-opacity="0.35" stroke-width="1"/>
+<rect x="88.0" y="99.0" width="48.0" height="18.0" rx="2" fill="#3c2517"/>
+<rect x="138.0" y="99.0" width="58.0" height="18.0" rx="2" fill="#3c2517"/>
+<rect x="198.0" y="99.0" width="78.0" height="18.0" rx="2" fill="#3c2517"/>
+<line x1="362.0" y1="98.0" x2="390.0" y2="98.0" stroke="#e6edf3" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<polygon points="398.0,98.0 389.0,102.5 389.0,93.5" fill="#e6edf3" fill-opacity="1.0"/>
+<line x1="87.0" y1="78.0" x2="277.0" y2="78.0" stroke="#e6edf3" stroke-opacity="0.5" stroke-width="1" stroke-linecap="round"/>
+<line x1="87.0" y1="98.0" x2="277.0" y2="98.0" stroke="#e6edf3" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<line x1="87.0" y1="118.0" x2="277.0" y2="118.0" stroke="#e6edf3" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<line x1="137.0" y1="58.0" x2="137.0" y2="138.0" stroke="#e6edf3" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<line x1="197.0" y1="58.0" x2="197.0" y2="138.0" stroke="#e6edf3" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<path d="M 570.47 60.12 L 566.40 67.76 L 562.33 75.41 L 558.25 83.05 L 554.18 90.69 L 550.10 98.34 L 546.03 105.98 L 541.95 113.63 L 537.88 121.27 L 533.81 128.91 L 532.86 130.69" fill="none" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="529.73,136.56 531.11,126.53 537.29,129.82" fill="#e6edf3" fill-opacity="1"/>
+<rect x="520.26" y="90.34" width="59.68" height="16" rx="3" fill="#0d1117"/>
+<text x="550.10" y="98.34" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#e6edf3" fill-opacity="1">works_in</text>
+<path d="M 472.44 60.11 L 476.52 67.76 L 480.60 75.40 L 484.68 83.05 L 488.76 90.69 L 492.85 98.34 L 496.93 105.98 L 501.01 113.63 L 505.09 121.27 L 509.18 128.92 L 509.88 130.23" fill="none" stroke="#f97316" stroke-opacity="1" stroke-width="2.25" stroke-linecap="round"/>
+<polygon points="513.26,136.56 505.01,129.35 511.85,125.70" fill="#f97316" fill-opacity="1"/>
+<rect x="463.01" y="90.34" width="59.68" height="16" rx="3" fill="#0d1117"/>
+<text x="492.85" y="98.34" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#f97316" fill-opacity="1">works_in</text>
+<path d="M 686.97 61.46 L 685.01 68.82 L 683.04 76.19 L 681.08 83.55 L 679.11 90.91 L 677.14 98.28 L 675.18 105.64 L 673.21 113.00 L 671.25 120.37 L 669.28 127.73 L 669.03 128.67" fill="none" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="667.31,135.09 666.38,125.01 673.15,126.82" fill="#e6edf3" fill-opacity="1"/>
+<rect x="647.30" y="90.28" width="59.68" height="16" rx="3" fill="#0d1117"/>
+<text x="677.14" y="98.28" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#e6edf3" fill-opacity="1">works_in</text>
+<path d="M 480.90 46.00 L 488.86 46.00 L 496.82 46.00 L 504.78 46.00 L 512.74 46.00 L 520.70 46.00 L 528.66 46.00 L 536.62 46.00 L 544.58 46.00 L 552.54 46.00 L 553.33 46.00" fill="none" stroke="#f97316" stroke-opacity="1" stroke-width="2.25" stroke-linecap="round"/>
+<polygon points="560.50,46.00 550.25,49.88 550.25,42.12" fill="#f97316" fill-opacity="1"/>
+<path d="M 675.10 46.00 L 667.14 46.00 L 659.18 46.00 L 651.22 46.00 L 643.26 46.00 L 635.30 46.00 L 627.34 46.00 L 619.38 46.00 L 611.42 46.00 L 603.46 46.00 L 602.15 46.00" fill="none" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="595.50,46.00 605.00,42.50 605.00,49.50" fill="#e6edf3" fill-opacity="1"/>
+<circle cx="464.9" cy="46.0" r="16" fill="#0d1117" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5"/>
+<circle cx="578.0" cy="46.0" r="16" fill="#0d1117" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5"/>
+<circle cx="691.1" cy="46.0" r="16" fill="#0d1117" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5"/>
+<circle cx="521.5" cy="152.0" r="16" fill="#0d1117" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5"/>
+<circle cx="662.8" cy="152.0" r="16" fill="#0d1117" stroke="#e6edf3" stroke-opacity="1" stroke-width="1.5"/>
+<text x="182.0" y="206.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#e6edf3" fill-opacity="0.72">EMPLOYEE</text>
+<text x="578.0" y="206.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#e6edf3" fill-opacity="0.72">ec.materialize(mapping, tables)</text>
+<text x="112.0" y="68.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#e6edf3" fill-opacity="0.7">NR</text>
+<text x="167.0" y="68.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#e6edf3" fill-opacity="0.7">DEPT</text>
+<text x="237.0" y="68.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#e6edf3" fill-opacity="0.7">MANAGER</text>
+<text x="112.0" y="88.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#e6edf3" fill-opacity="1">1</text>
+<text x="167.0" y="88.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#e6edf3" fill-opacity="1">ENG</text>
+<text x="237.0" y="88.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#e6edf3" fill-opacity="1"></text>
+<text x="112.0" y="108.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#f97316" fill-opacity="1">2</text>
+<text x="167.0" y="108.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#f97316" fill-opacity="1">ENG</text>
+<text x="237.0" y="108.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#f97316" fill-opacity="1">1</text>
+<text x="112.0" y="128.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#e6edf3" fill-opacity="1">3</text>
+<text x="167.0" y="128.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#e6edf3" fill-opacity="1">OPS</text>
+<text x="237.0" y="128.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#e6edf3" fill-opacity="1">1</text>
+<text x="578.0" y="20.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e6edf3" fill-opacity="1.0">Employee:1</text>
+<text x="464.9" y="20.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e6edf3" fill-opacity="1.0">Employee:2</text>
+<text x="691.1" y="20.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e6edf3" fill-opacity="1.0">Employee:3</text>
+<text x="521.5" y="178.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e6edf3" fill-opacity="1.0">Department:ENG</text>
+<text x="662.8" y="178.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#e6edf3" fill-opacity="1.0">Department:OPS</text>
+<text x="521.5" y="38.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#f97316" fill-opacity="1.0">reports_to</text>
+<text x="634.5" y="38.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#e6edf3" fill-opacity="1.0">reports_to</text>
+</svg>

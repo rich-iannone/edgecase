@@ -19,12 +19,14 @@ writes a graph of datasets back out as a model. The model graph's `join_steps()`
 paths of the specification's wide table interface (Layer 3). The ontology graph's
 `supertypes()`, `subtypes()` and `concept_hierarchy()` follow its `EXTENDS` edges, and
 `audit_ontology()` reads the ontology back from it to find the likely mistakes that its
-specification allows.
+specification allows. `materialize()` follows a mapping over the tables of a model's datasets to
+build the instance graph: the objects of the ontology's concepts, and the links between them.
 
 Expressions (a field's or metric's SQL, an ontology's rules) are kept as they are, and not parsed
 or checked; `check_reachability()` and `join_tree()` only scan a filter's or a model-scoped
 metric's for the `dataset.field` references that name the datasets it reads, and `read_ossie()`
-a mapping's for the fields it names.
+a mapping's for the fields it names. `materialize()` evaluates a mapping's, which name a column,
+with Polars, filtered by a predicate that `pl.sql_expr()` reads.
 """
 
 from __future__ import annotations
@@ -49,7 +51,7 @@ from edgecase.errors import JoinPathError, NodeNotFoundError, OssieError
 from edgecase.graph import Graph, _cypher_name, _schema_example
 from edgecase.io import _build_graph, _code, _edges_of, _nodes_of
 
-__all__ = ["read_ossie", "write_ossie", "from_ossie", "to_ossie"]
+__all__ = ["read_ossie", "write_ossie", "from_ossie", "to_ossie", "materialize"]
 
 VERSION = "0.3.0.dev0"
 
@@ -3587,6 +3589,634 @@ def _declared_schema(graph: Graph, ontology: Any, samples: bool,
         *(["The concepts:", *described] if described else []),
         *(["The ontology, in sentences:", *sentences] if sentences else []),
     ])
+
+
+# =============================================================================
+# Materializing an instance graph
+# =============================================================================
+
+# A mapping expression materialize() reads: a column, `DATASET.FIELD`, with an optional filter
+# after `WHERE`, as the specification's examples write it: `DATASET.FIELD WHERE ( ... )`
+_MAPPED = re.compile(
+    rf"\s*(?P<dataset>{_IDENTIFIER})\s*\.\s*(?P<field>{_IDENTIFIER})"
+    r"(?:\s+WHERE\b(?P<predicate>.*?))?\s*",
+    re.S | re.I,
+)
+
+# The node attributes materialize() sets itself, which no identifying relationship can be named
+_RESERVED = ("type", "sources")
+
+
+class _Tables:
+    """The tables `materialize()` reads, looked up as a mapping's expressions name them: a
+    dataset by its normalized name, and a field by the column of that name, or else by the
+    column its `sql` in the semantic model names, if that's a column alone."""
+
+    def __init__(self, tables: Any, model: Optional[dict]):
+        if not isinstance(tables, dict):
+            raise TypeError("tables= must be a dict of Polars DataFrames keyed by dataset name; "
+                            f"got {type(tables).__name__}")
+        self.tables: dict[str, tuple[str, pl.DataFrame, dict[str, list[str]]]] = {}
+        for key, table in tables.items():
+            if not isinstance(key, str):
+                raise TypeError(f"tables= must be keyed by dataset name; got the key {key!r}")
+            if not isinstance(table, pl.DataFrame):
+                raise TypeError(f"tables= must hold Polars DataFrames; {key!r} is "
+                                f"{type(table).__name__}")
+            normal = _normal_name(key)
+            if normal in self.tables:
+                raise ValueError(f"tables= has {self.tables[normal][0]!r} and {key!r}, which "
+                                 "name the same dataset")
+            columns: dict[str, list[str]] = {}
+            for column in table.columns:
+                columns.setdefault(_normal_name(column), []).append(column)
+            self.tables[normal] = key, table, columns
+        # The column each field's `sql` names, by dataset and field
+        self.sql: dict[str, dict[str, str]] = {}
+        for dataset in (model or {}).get("datasets", []):
+            fields = self.sql.setdefault(_normal_name(dataset["name"]), {})
+            for field in dataset.get("fields", []):
+                sql = field.get("expression", {}).get("sql", "").strip()
+                if re.fullmatch(_IDENTIFIER, sql):
+                    fields.setdefault(_normal_name(field["name"]), sql)
+
+    def table(self, key: str) -> pl.DataFrame:
+        return self.tables[_normal_name(key)][1]
+
+    def read(self, expression: str) -> tuple[str, pl.Expr]:
+        """The key of the table an expression reads, and the expression of its values: the
+        column's, null in the rows its filter doesn't hold for."""
+        found = _MAPPED.fullmatch(expression)
+        if found is None:
+            raise ValueError(
+                f"The expression {expression!r} isn't one materialize() can read: a column, "
+                "DATASET.FIELD, or a column with a filter, DATASET.FIELD WHERE ( predicate )"
+            )
+        dataset = _normal(found["dataset"])
+        if dataset not in self.tables:
+            have = ", ".join(repr(key) for key, *_ in self.tables.values()) or "none"
+            raise ValueError(f"The expression {expression!r} reads the dataset "
+                             f"{found['dataset']}, which tables= has no table for (it has {have})")
+        key, _, columns = self.tables[dataset]
+
+        def column(field: str) -> str:
+            names = columns.get(_normal(field))
+            sql = self.sql.get(dataset, {}).get(_normal(field))
+            if not names and sql is not None:
+                names = columns.get(_normal(sql))
+            if not names:
+                also = f", nor {sql}, the column its field's sql names" if sql else ""
+                raise ValueError(f"The expression {expression!r} reads {found['dataset']}.{field}, "
+                                 f"but the table {key!r} has no column {field}{also}")
+            if len(names) > 1:
+                raise ValueError(f"The expression {expression!r} reads {found['dataset']}.{field}, "
+                                 f"which the table {key!r} has {len(names)} columns for: "
+                                 f"{_and(names)}")
+            return names[0]
+
+        value = pl.col(column(found["field"]))
+        if found["predicate"] is None:
+            return key, value
+
+        def rewrite(token: re.Match) -> str:
+            # Each `DATASET.FIELD` of the filter becomes its column, quoted; the rest is kept
+            parts = re.findall(_IDENTIFIER, token[0]) if token["reference"] else []
+            if len(parts) < 2:
+                return token[0]
+            if len(parts) > 2 or _normal(parts[0]) != dataset:
+                raise ValueError(f"The expression {expression!r} filters on {token[0]}, which "
+                                 f"isn't a field of {found['dataset']}, the dataset it reads")
+            return '"' + column(parts[1]).replace('"', '""') + '"'
+
+        try:
+            condition = pl.sql_expr(_SQL_TOKENS.sub(rewrite, found["predicate"]))
+        except pl.exceptions.PolarsError as error:
+            raise ValueError(f"The filter of the expression {expression!r} can't be read: "
+                             f"{error}") from error
+        return key, pl.when(condition).then(value)
+
+
+class _Object:
+    """An object mapping of an entity type, resolved against the ontology: the concept it maps,
+    the concept whose `identify_by` keys it, and its identifier's parts, in their order, each the
+    relationship's name and the expression of its value, or the object of its entity."""
+
+    def __init__(self, concept: str, key: str, parts: list[tuple[str, Any]]):
+        self.concept, self.key, self.parts = concept, key, parts
+
+    def expressions(self) -> Iterator[str]:
+        for _, part in self.parts:
+            if isinstance(part, str):
+                yield part
+            else:
+                yield from part.expressions()
+
+
+def _relationship_named(written: str, concept: str, known: _Concepts) -> tuple[str, dict]:
+    """The name of the relationship a mapping names, `name` or `Concept.name`, and the
+    relationship (the checks have found it)."""
+    owner, name = written.split(".", 1) if "." in written else (concept, written)
+    return name, known.find(owner, name)
+
+
+def _resolve(node: dict, concept: Optional[str], known: _Concepts, at: str) -> Optional[_Object]:
+    """The object an object or referent mapping maps, of `concept` unless it names its own, or
+    `None` for a value type, whose objects aren't nodes."""
+    concept = node.get("concept", concept)
+    if concept is None or known.types.get(concept) != "EntityType":
+        return None
+    key = next((c for c in known.ancestors(concept) if known.identifiers.get(c)), concept)
+    identify_by = known.identifiers.get(key, [])
+    if "referent_mappings" not in node:
+        # An expression alone, which the checks allow only for a simple identifier
+        parts = [(identify_by[0], node["expression"])]
+    else:
+        parts = []
+        for index, referent in enumerate(node["referent_mappings"]):
+            here = _item(_key(at, "referent_mappings"), index, referent)
+            name, relationship = _relationship_named(referent["relationship"], concept, known)
+            role = relationship["roles"][0]["concept"]
+            if known.types.get(role) == "EntityType":
+                inner = {k: v for k, v in referent.items() if k != "relationship"}
+                parts.append((name, _resolve(inner, role, known, here)))
+            else:
+                parts.append((name, referent["expression"]))
+        names = [name for name, _ in parts]
+        if identify_by and sorted(names) != sorted(identify_by):
+            raise OssieError([(_key(at, "referent_mappings"), f"maps {concept} by {_and(names)}, "
+                               f"but {key} is identified by {_and(identify_by)}")])
+        if identify_by:
+            parts.sort(key=lambda part: identify_by.index(part[0]))
+    for name, part in parts:
+        if isinstance(part, str) and name in _RESERVED:
+            raise ValueError(f"{at}: identifies {concept} by {name}, which would be the node "
+                             f"attribute {name!r}, where materialize() keeps the node's "
+                             f"{'concepts' if name == 'type' else 'tables'}")
+    return _Object(concept, key, parts)
+
+
+def _units(concept_mappings: list, known: _Concepts) -> Iterator[tuple[str, list, list]]:
+    """The objects of each object mapping and each link mapping, the units a table is read in,
+    row by row: each with its path, its objects and its binary links between entities, each
+    `(subject, object, relationship)`, the indexes of two of its objects."""
+    for index, mapping in enumerate(concept_mappings):
+        at = _item("concept_mappings", index, mapping)
+        concept = mapping["concept"]
+        for i, node in enumerate(mapping.get("object_mappings", [])):
+            here = _item(_key(at, "object_mappings"), i, node)
+            found = _resolve(node, concept, known, here)
+            if found is not None:
+                yield here, [found], []
+        for i, node in enumerate(mapping.get("link_mappings", [])):
+            here = _item(_key(at, "link_mappings"), i, node)
+            objects: list[_Object] = []
+            links: list[tuple[int, int, str]] = []
+
+            def walk(link: dict, at: str, level: int, subject: Optional[int]) -> None:
+                name, roles = None, []
+                if "relationship" in link:
+                    name, relationship = _relationship_named(link["relationship"], concept, known)
+                    roles = relationship.get("roles", [])
+                # A child's objects play the relationship's last role
+                expected = concept if level == 1 else roles[-1]["concept"] if roles else None
+                found = _resolve(link["object_mapping"], expected, known,
+                                 _key(at, "object_mapping"))
+                position = None
+                if found is not None:
+                    position = len(objects)
+                    objects.append(found)
+                    if level == 2 and subject is not None and len(roles) == 1:
+                        links.append((subject, position, name))
+                for j, child in enumerate(link.get("children", [])):
+                    walk(child, _item(_key(at, "children"), j, child), level + 1,
+                         position if level == 1 else None)
+
+            walk(node, here, 1, None)
+            if objects:
+                yield here, objects, links
+
+
+class _Instances:
+    """The nodes and edges of an instance graph, merged as they're read: a node by its label,
+    with the concepts it was mapped as, its identifying values (the first read of each) and the
+    tables it was read from, and an edge by its ends and relationship, with its tables."""
+
+    def __init__(self):
+        self.nodes: dict[str, tuple[dict, dict, dict]] = {}
+        self.edges: dict[tuple[str, str, str], dict] = {}
+
+    def node(self, label: str, concept: str, values: dict, source: str) -> None:
+        concepts, attrs, sources = self.nodes.setdefault(label, ({}, {}, {}))
+        concepts[concept] = None
+        sources[source] = None
+        for name, value in values.items():
+            attrs.setdefault(name, value)
+
+    def edge(self, source: str, target: str, rel: str, table: str) -> None:
+        self.edges.setdefault((source, target, rel), {})[table] = None
+
+    def read(self, at: str, objects: list[_Object], links: list, tables: _Tables) -> None:
+        """Read the objects of a unit, and the links between them, from its table."""
+        read = {e: tables.read(e) for o in objects for e in o.expressions()}
+        keys = list(dict.fromkeys(key for key, _ in read.values()))
+        if len(keys) > 1:
+            raise ValueError(f"{at} reads the tables {_and([repr(k) for k in keys])}, but a "
+                             "mapping's objects are read row by row, from one table")
+        key = keys[0]
+        columns: dict[str, pl.Expr] = {}
+        # Each object (those its identifier holds too), with its label's column, the columns of
+        # its identifying values and the object it was found in, the top one of the unit
+        found: list[tuple[str, _Object, dict[str, str], int]] = []
+        parts: list[tuple[str, str, str, int]] = []
+
+        def text(obj: _Object) -> pl.Expr:
+            texts = [read[p][1].cast(pl.String) if isinstance(p, str) else text(p)
+                     for _, p in obj.parts]
+            if len(texts) == 1:
+                return texts[0]
+            joined = [pl.lit("(")]
+            for t in texts:
+                joined += [t, pl.lit(", ")]
+            return pl.concat_str([*joined[:-1], pl.lit(")")])
+
+        def add(obj: _Object, top: int) -> str:
+            alias, values = f"o{len(columns)}", {}
+            columns[alias] = pl.concat_str([pl.lit(f"{obj.key}:"), text(obj)])
+            found.append((alias, obj, values, top))
+            for name, part in obj.parts:
+                if isinstance(part, str):
+                    values[name] = f"v{len(columns)}"
+                    columns[values[name]] = read[part][1]
+                else:
+                    parts.append((alias, add(part, top), name, top))
+            return alias
+
+        tops = [add(obj, top) for top, obj in enumerate(objects)]
+        try:
+            frame = tables.table(key).select(**columns)
+        except pl.exceptions.PolarsError as error:
+            raise ValueError(f"{at} can't be read from the table {key!r}: {error}") from error
+        for top, label in enumerate(tops):
+            # An object's identifier only holds where it's whole
+            rows = frame.filter(pl.col(label).is_not_null())
+            for alias, obj, values, at_top in found:
+                if at_top == top:
+                    for row in rows.select(alias, *values.values()).unique(
+                            maintain_order=True).iter_rows():
+                        self.node(row[0], obj.concept, dict(zip(values, row[1:])), key)
+            for subject, part, name, at_top in parts:
+                if at_top == top:
+                    for pair in rows.select(subject, part).unique(maintain_order=True).iter_rows():
+                        self.edge(*pair, name, key)
+        for subject, obj, name in links:
+            ends = [tops[subject], tops[obj]]
+            rows = frame.filter(pl.all_horizontal(pl.col(ends).is_not_null()))
+            for pair in rows.select(ends).unique(maintain_order=True).iter_rows():
+                self.edge(*pair, name, key)
+
+    def graph(self, known: _Concepts, graph_name: Optional[str], code: str) -> Graph:
+        depths: dict[str, int] = {}
+
+        def depth(concept: str) -> int:
+            if concept not in depths:
+                depths[concept] = 0  # for a cycle, which the checks rule out
+                depths[concept] = 1 + max((depth(c) for c in known.supertypes.get(concept, [])
+                                           if c != "Any"), default=-1)
+            return depths[concept]
+
+        nodes = []
+        for label, (concepts, attrs, sources) in self.nodes.items():
+            # The concepts and all their supertypes, the most specific (deepest) first
+            types = dict.fromkeys(a for c in concepts for a in known.ancestors(c) if a != "Any")
+            nodes.append((label, label, {"type": sorted(types, key=lambda c: -depth(c)), **attrs,
+                                         "sources": list(sources)}))
+        edges = [(source, target, None, {"rel": rel, "sources": list(tables)})
+                 for (source, target, rel), tables in self.edges.items()]
+        return _build_graph(nodes, edges, directed=True, weighted=False, graph_name=graph_name,
+                            code=code)
+
+
+def _materialized_ontology(ontology: Any) -> dict:
+    """The ontology `materialize()` is given, as a document: read and checked, or read back from
+    the graph `from_ossie()` makes of one."""
+    if isinstance(ontology, Graph):
+        return {"concepts": [c for c in _graph_concepts(ontology) if not c["built_in"]]}
+    if isinstance(ontology, (dict, str, Path)):
+        return read_ossie(ontology, kind="ontology")
+    raise TypeError(
+        "ontology= must be an ontology (a dict, YAML or JSON text, or a path) or the graph "
+        f"from_ossie() makes of one; got {type(ontology).__name__}"
+    )
+
+
+def materialize(
+    mapping: Union[dict, str, Path],
+    tables: dict[str, pl.DataFrame],
+    ontology: Any = None,
+    model: Union[dict, str, Path, None] = None,
+    graph_name: Optional[str] = None,
+) -> Graph:
+    """
+    Create the graph of the objects an Apache Ossie mapping finds in a semantic model's tables,
+    typed by the concepts of an ontology.
+
+    ![Materialize an ontology](../assets/graphs/materialize.light.svg){.lightbox fig-alt="Before: a table of employees, EMPLOYEE, with the columns NR, DEPT and MANAGER: employee 1 in ENG with no manager, employee 2 in ENG reporting to 1, that row in the accent color, and employee 3 in OPS reporting to 1. After materialize(), with a mapping of the columns onto an ontology of employees and departments, a directed graph of the objects: the nodes Employee:1, Employee:2, Employee:3, Department:ENG and Department:OPS, a works_in edge from each employee to their department and a reports_to edge from employees 2 and 3 to employee 1; employee 2's two edges are in the accent color." width="100%"}
+
+    An ontology says what a domain holds (employees, the departments they work in, who reports
+    to whom) and a semantic model where the data is: the datasets of a database and their
+    fields. A mapping joins the two, saying which fields hold the objects of each concept and
+    which rows link them. `materialize()` follows a mapping over the tables of the datasets, as
+    Polars DataFrames, and builds the graph of the objects they hold, a knowledge graph whose
+    labels are the ontology's concepts:
+
+    - each object that a mapping maps of an entity type, in its `object_mappings` or its
+      `link_mappings`, becomes a node, labeled with the concept that identifies it and its
+      identifier: `Employee:17`, or, for an identifier of more than one part, its parts in
+      parentheses, in the order of the concept's `identify_by`: `Model:(737, Boeing)`. That
+      concept is the nearest that declares `identify_by`, the object's own or one it extends, so
+      an object mapped as a `Manager` and as an `Employee`, identified as employees are, is one
+      node, `Employee:17`.
+    - a node's `type` lists the concepts it was mapped as and all those they extend (but `Any`),
+      the most specific first, so that `match("MATCH (e:Employee) ...")` finds the managers
+      too. Its identifying values are attributes, named by their relationships (an employee's
+      `nr`), and `sources` lists the tables it was read from, by their keys in `tables`.
+    - an identifier's part that's an entity (the building a room is in) becomes a node, and an
+      edge from the object to it.
+    - a binary link between entities (an employee works in a department) becomes an edge from
+      the first role's object to the second's, with the relationship's name in `rel` and the
+      tables it was read from in `sources`.
+
+    An object that several mappings, tables or rows map is one node, and a link they map is one
+    edge: an ontology is one view over many systems, in which the department a table of
+    departments lists and the one a table of employees names are the same department. A node
+    keeps the first value read for each of its identifying attributes.
+
+    Links of one role, or of more than two, and links to value types (an employee's status,
+    say), which would be the nodes' and edges' attributes, aren't materialized yet; nor are the
+    mappings of value types, whose objects are values, not nodes.
+
+    The mapping is checked as `read_ossie()` checks it, against the ontology and the semantic
+    model its `ontology_ref` and `semantic_model_ref` name (their `iri`s followed as
+    `read_ossie()` follows them, relative to the mapping's file) or those passed as `ontology=`
+    and `model=`. The ontology is needed; the model only to find the columns of fields whose
+    `sql` names another column.
+
+    ### Expressions
+
+    A mapping's expressions read the tables. `DATASET.FIELD` reads a column of the table keyed
+    by the dataset's name: the column named like the field or, failing that, the column the
+    field's `sql` names in the semantic model, if it's a column alone. Names match as the
+    specification's identifiers do, case aside unless written in double quotes.
+    `DATASET.FIELD WHERE ( predicate )`, the form the specification's examples write, reads the
+    column only in the rows where the predicate holds, read as SQL by `pl.sql_expr()` once each
+    `DATASET.FIELD` in it is its column. Other expressions, computed ones such as
+    `UPPER(EMPLOYEE.NAME)`, raise an error.
+
+    The objects of one mapping (a link mapping's, and an identifier's parts) are read row by
+    row, so from one table. A row in which a part of an object's identifier is null, or which a
+    filter leaves out, has no object, and a link joins only two objects of one row.
+
+    Parameters
+    ----------
+    mapping
+        The mapping: a path to a YAML or JSON file, a string of YAML or JSON, or a dict, as for
+        `read_ossie()`.
+    tables
+        The tables of the datasets the mapping reads, as Polars DataFrames keyed by dataset
+        name.
+    ontology
+        The ontology the mapping maps: a document, as for `read_ossie()`, or the graph
+        `from_ossie()` makes of one. If `None`, the one the mapping's `ontology_ref` names.
+    model
+        The semantic model whose datasets the mapping reads, a document as for `read_ossie()`.
+        If `None`, the one the mapping's `semantic_model_ref` names, if its `iri` can be
+        followed; without a model, each field is read from the column of its name.
+    graph_name
+        Name for the graph. If `None`, the mapping's `name`.
+
+    Returns
+    -------
+    Graph
+        A directed graph of the objects and the links between them, built as a single step.
+
+    Raises
+    ------
+    OssieError
+        If the mapping isn't valid, or doesn't fit its ontology and model, as `read_ossie()`
+        raises; or if a referent mapping identifies an object by other relationships than its
+        concept's `identify_by`.
+    ValueError
+        If there's no ontology; if an expression isn't one `materialize()` reads, names a table
+        or a column `tables` doesn't have, or has a filter that can't be read or evaluated; if
+        the objects of one mapping are read from more than one table; or if the YAML or JSON
+        can't be parsed.
+    TypeError
+        If `tables` isn't a dict of Polars DataFrames, or `ontology=` or `model=` isn't a
+        document.
+    FileNotFoundError
+        If `mapping` is a path to a file that doesn't exist.
+
+    See Also
+    --------
+    read_ossie : Read and check a mapping, an ontology or a model, as a dict.
+    from_ossie : Create a graph of an ontology's concepts.
+    schema_text : Describe a graph's schema, or the one an ontology declares.
+    match : Find the matches of a Cypher `MATCH` pattern, as a table.
+
+    Examples
+    --------
+    An ontology of a company: departments, identified by a code; employees, identified by a
+    number, each working in a department and reporting to another employee; and managers, who
+    are employees:
+
+    ```{python}
+    import edgecase as ec
+    import polars as pl
+
+    hr = '''
+    version: 0.3.0.dev0
+    name: hr
+    concepts:
+      - {name: EmployeeNr, type: ValueType, extends: [Integer]}
+      - name: Department
+        type: EntityType
+        identify_by: [code]
+        relationships:
+          - {name: code, roles: [{concept: String}], multiplicity: OneToOne,
+             verbalizes: ["{Department} has code {String}"]}
+      - name: Employee
+        type: EntityType
+        identify_by: [nr]
+        relationships:
+          - {name: nr, roles: [{concept: EmployeeNr}], multiplicity: OneToOne,
+             verbalizes: ["{Employee} has {EmployeeNr}"]}
+          - {name: works_in, roles: [{concept: Department}], multiplicity: ManyToOne,
+             verbalizes: ["{Employee} works in {Department}"]}
+          - {name: reports_to, roles: [{concept: Employee, name: manager}],
+             multiplicity: ManyToOne, verbalizes: ["{Employee} reports to {Employee:manager}"]}
+      - {name: Manager, type: EntityType, extends: [Employee]}
+    '''
+    ```
+
+    A mapping of it onto two tables: the departments in `DEPARTMENT`, and the employees in
+    `EMPLOYEE`, a row each, with the department each works in and the number of their
+    manager. The employees whose title is `Manager` are managers:
+
+    ```{python}
+    mapping = '''
+    version: 0.3.0.dev0
+    name: hr_mapping
+    ontology_ref: {name: hr}
+    semantic_model_ref: {name: hr_tables}
+    concept_mappings:
+      - concept: Department
+        object_mappings:
+          - expression: DEPARTMENT.CODE
+      - concept: Employee
+        link_mappings:
+          - object_mapping: {expression: EMPLOYEE.NR}
+            children:
+              - relationship: works_in
+                object_mapping: {expression: EMPLOYEE.DEPT}
+              - relationship: reports_to
+                object_mapping: {expression: EMPLOYEE.MANAGER}
+      - concept: Manager
+        object_mappings:
+          - expression: EMPLOYEE.NR WHERE ( EMPLOYEE.TITLE = 'Manager' )
+    '''
+
+    tables = {
+        "DEPARTMENT": pl.DataFrame({"CODE": ["ENG", "OPS", "LAB"]}),
+        "EMPLOYEE": pl.DataFrame({
+            "NR": [1, 2, 3, 4],
+            "TITLE": ["Manager", "Engineer", "Manager", "Clerk"],
+            "DEPT": ["ENG", "ENG", "OPS", "OPS"],
+            "MANAGER": [None, 1, 1, 3],
+        }),
+    }
+    graph = ec.materialize(mapping, tables, ontology=hr)
+
+    graph.get_node_df().select("label", "type", "code", "nr", "sources")
+    ```
+
+    The departments the employees work in are those of the table of departments, read from
+    both tables; the lab has no one yet. Employees 1 and 3 are managers as well as employees.
+    The rows' links are the edges:
+
+    ```{python}
+    graph.get_edge_df(labels=True).select("source", "target", "rel", "sources")
+    ```
+
+    Employee 1, at the top, has no manager, and so no `reports_to` edge. The concepts are the
+    labels of Cypher patterns, here for the number of employees reporting to each manager:
+
+    ```{python}
+    graph.match(
+        "MATCH (e:Employee)-[:reports_to]->(m:Manager) "
+        "RETURN m.nr AS manager, count(e) AS reports"
+    )
+    ```
+
+    ### Compound identifiers
+
+    A room is identified by its number and the building it's in, a building by its code. A
+    referent mapping maps each part of the identifier, and a nested one the building's own:
+
+    ```{python}
+    campus = '''
+    version: 0.3.0.dev0
+    name: campus
+    concepts:
+      - name: Building
+        type: EntityType
+        identify_by: [code]
+        relationships:
+          - {name: code, roles: [{concept: String}], multiplicity: OneToOne,
+             verbalizes: ["{Building} has code {String}"]}
+      - name: Room
+        type: EntityType
+        identify_by: [number, building]
+        relationships:
+          - {name: number, roles: [{concept: Integer}], multiplicity: ManyToOne,
+             verbalizes: ["{Room} has number {Integer}"]}
+          - {name: building, roles: [{concept: Building}], multiplicity: ManyToOne,
+             verbalizes: ["{Room} is in {Building}"]}
+    '''
+
+    rooms = '''
+    version: 0.3.0.dev0
+    name: rooms
+    ontology_ref: {name: campus}
+    semantic_model_ref: {name: facilities}
+    concept_mappings:
+      - concept: Room
+        object_mappings:
+          - referent_mappings:
+              - {relationship: number, expression: ROOM.NUMBER}
+              - relationship: building
+                referent_mappings:
+                  - {relationship: code, expression: ROOM.BUILDING}
+    '''
+
+    room = pl.DataFrame({"NUMBER": [101, 102, 101, 103], "BUILDING": ["A", "A", "B", None]})
+    graph = ec.materialize(rooms, {"ROOM": room}, ontology=campus)
+
+    graph.get_edge_df(labels=True).select("source", "target", "rel")
+    ```
+
+    Each room's label holds its number and its building's code, and the building is a node of
+    its own. Room 103, with no building, isn't identified, and so isn't a node:
+
+    ```{python}
+    graph.get_node_df().select("label", "type", "number", "code")
+    ```
+    """
+    document, base = _parse(mapping)
+    kind = _kind_of(document)
+    if kind not in (None, "mapping"):
+        raise OssieError([("", f"is an Ossie {_DOCUMENTS[kind][1]}, not a mapping, which "
+                               "materialize() reads")])
+    problems = _structure_problems(document, "mapping")
+    if problems:
+        raise OssieError(problems)
+    problems, notes = [], []
+    if ontology is None:
+        ontology = _referenced(document["ontology_ref"], base, "ontology_ref", "ontology",
+                               problems, notes)
+        if ontology is None and not problems:
+            path, message = notes[0]
+            raise ValueError(f"materialize() needs the ontology the mapping maps, but {path} "
+                             f"{message.split(', so ')[0]}; pass the ontology as ontology=")
+        if ontology is not None:
+            _check(ontology, "ontology")
+    else:
+        ontology = _materialized_ontology(ontology)
+    if model is None:
+        # Without a model, the fields are read from the columns of the same names
+        model = _referenced(document["semantic_model_ref"], base, "semantic_model_ref", "model",
+                            problems, [])
+        if model is not None:
+            _check(model, "model")
+    elif isinstance(model, (dict, str, Path)):
+        model = read_ossie(model, kind="model")
+    else:
+        raise TypeError("model= must be a semantic model (a dict, YAML or JSON text, or a "
+                        f"path); got {type(model).__name__}")
+    if not problems:
+        problems = _mapping_problems(document["concept_mappings"], ontology, model,
+                                     "concept_mappings")
+    if problems:
+        raise OssieError(problems)
+    known = _Concepts(ontology["concepts"])
+    found = _Tables(tables, model)
+    instances = _Instances()
+    for at, objects, links in _units(document["concept_mappings"], known):
+        instances.read(at, objects, links, found)
+    return instances.graph(
+        known,
+        graph_name=document["name"] if graph_name is None else graph_name,
+        code=_code("materialize", mapping),
+    )
 
 
 check_module(__name__)

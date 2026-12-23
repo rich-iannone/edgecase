@@ -37,6 +37,12 @@ leaves out) and its information `g2` (the redundant EXTENDS edge, the unused
 value type), beside the table of findings in the same colors. verbalize()
 draws PETS, Cat and Dog extending Pet and Pet's owner a Person, beside a card
 of the sentences, the owner's edge and its two sentences `accent`.
+
+materialize() goes from a table of employees, each with a department and a
+manager, to the graph of the objects the HR mapping finds in it, each edge
+labeled with its relationship (the short reports_to edges above, the
+works_in ones on them); the second employee's row, and the two edges it
+makes, are `accent`.
 """
 
 from core import SIZE_NOTE, Box, Scene, compute, contrast, figure, place, transform
@@ -692,3 +698,83 @@ def verbalize(s: Scene) -> None:
     s.text(a.x, a.y + a.r + 18, "name: String", size=SIZE_NOTE, anchor="middle", role="weight")
     s.card_centered(right, [(sentence, "accent") if rel == "Pet.owner" else sentence
                             for rel, sentence in rows])
+
+
+HR = """
+version: 0.3.0.dev0
+name: hr
+concepts:
+  - name: Department
+    type: EntityType
+    identify_by: [code]
+    relationships:
+      - {name: code, roles: [{concept: String}], verbalizes: ["{Department} has {String}"]}
+  - name: Employee
+    type: EntityType
+    identify_by: [nr]
+    relationships:
+      - {name: nr, roles: [{concept: Integer}], verbalizes: ["{Employee} has {Integer}"]}
+      - {name: works_in, roles: [{concept: Department}],
+         verbalizes: ["{Employee} works in {Department}"]}
+      - {name: reports_to, roles: [{concept: Employee, name: manager}],
+         verbalizes: ["{Employee} reports to {Employee:manager}"]}
+"""
+
+HR_MAPPING = """
+version: 0.3.0.dev0
+name: hr_mapping
+ontology_ref: {name: hr}
+semantic_model_ref: {name: hr_tables}
+concept_mappings:
+  - concept: Employee
+    link_mappings:
+      - object_mapping: {expression: EMPLOYEE.NR}
+        children:
+          - {relationship: works_in, object_mapping: {expression: EMPLOYEE.DEPT}}
+          - {relationship: reports_to, object_mapping: {expression: EMPLOYEE.MANAGER}}
+"""
+
+HR_ROWS = [(1, "ENG", None), (2, "ENG", 1), (3, "OPS", 1)]
+HR_POS = {"Employee:2": (0, 0), "Employee:1": (1.6, 0), "Employee:3": (3.2, 0),
+          "Department:ENG": (0.8, 1.5), "Department:OPS": (2.8, 1.5)}
+HR_NAMES = {"Employee:1": "n", "Employee:2": "n", "Employee:3": "n", "Department:ENG": "s",
+            "Department:OPS": "s"}
+
+
+@figure("materialize", "mutation", "Materialize an ontology",
+        "Before: a table of employees, EMPLOYEE, with the columns NR, DEPT and MANAGER: "
+        "employee 1 in ENG with no manager, employee 2 in ENG reporting to 1, that row in the "
+        "accent color, and employee 3 in OPS reporting to 1. After materialize(), with a "
+        "mapping of the columns onto an ontology of employees and departments, a directed graph "
+        "of the objects: the nodes Employee:1, Employee:2, Employee:3, Department:ENG and "
+        "Department:OPS, a works_in edge from each employee to their department and a "
+        "reports_to edge from employees 2 and 3 to employee 1; employee 2's two edges are in "
+        "the accent color.")
+def materialize(s: Scene) -> None:
+    import edgecase as ec
+    import polars as pl
+
+    table = pl.DataFrame(HR_ROWS, schema=["NR", "DEPT", "MANAGER"], orient="row")
+    g = ec.materialize(HR_MAPPING, {"EMPLOYEE": table}, ontology=HR)
+    edges = g.get_edge_df(labels=True).select("source", "target", "rel").rows()
+    assert sorted(g.get_node_df()["label"]) == sorted(HR_POS)
+    assert len(edges) == 5 and g.is_directed()
+
+    left, right = transform(s, "EMPLOYEE", "ec.materialize(mapping, tables)")
+    rows = [["NR", "DEPT", "MANAGER"],
+            *[[str(nr), dept, "" if manager is None else str(manager)]
+              for nr, dept, manager in HR_ROWS]]
+    s.table_centered(left, rows, [50, 60, 80], highlight={(2, j): "accent" for j in range(3)})
+    # The works_in labels sit on their edges; the reports_to edges are too short for theirs,
+    # which go above them
+    s.graph(place(HR_POS, _named(right), unit=UNIT),
+            [(a, b, {**({"weight": rel} if rel == "works_in" else {}),
+                     **({"style": "accent"} if a == "Employee:2" else {})})
+             for a, b, rel in edges], directed=True, labels=False)
+    for k, where in HR_NAMES.items():
+        _name(s, k, k, where)
+    for a, b, rel in edges:
+        if rel == "reports_to":
+            x = (s.nodes[a].x + s.nodes[b].x) / 2
+            s.text(x, s.nodes[a].y - 8, rel, size=SIZE_NOTE, anchor="middle", role="weight",
+                   color="accent" if a == "Employee:2" else "ink")
