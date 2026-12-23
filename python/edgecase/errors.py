@@ -396,11 +396,11 @@ class OssieError(ValueError):
     An Apache Ossie document (a semantic model, an ontology or a mapping) that isn't valid.
 
     Raised by `read_ossie()` and `write_ossie()` for a document that doesn't meet its
-    specification, by `from_ossie()` for a semantic model that doesn't, and by `to_ossie()` for a
-    graph that wouldn't make one. The message lists every problem, a line each, with the path to
-    the value that has it: `datasets[1] (customers).primary_key[0]`, say, for the first field of
-    the `customers` dataset's primary key. It is a `ValueError`, as the other problems with a
-    file are.
+    specification, by `from_ossie()` for a semantic model or an ontology that doesn't, and by
+    `to_ossie()` for a graph that wouldn't make one. The message lists every problem, a line
+    each, with the path to the value that has it: `datasets[1] (customers).primary_key[0]`, say,
+    for the first field of the `customers` dataset's primary key. It is a `ValueError`, as the
+    other problems with a file are.
 
     Attributes
     ----------
