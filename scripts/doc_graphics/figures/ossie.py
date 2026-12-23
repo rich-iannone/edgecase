@@ -34,7 +34,9 @@ its color and region beside the table. audit_ontology() draws SLIPS, the
 ontology of its docstring's example, its warnings `accent` (the concepts
 without an identifier, and the reified relationship with the role its pattern
 leaves out) and its information `g2` (the redundant EXTENDS edge, the unused
-value type), beside the table of findings in the same colors.
+value type), beside the table of findings in the same colors. verbalize()
+draws PETS, Cat and Dog extending Pet and Pet's owner a Person, beside a card
+of the sentences, the owner's edge and its two sentences `accent`.
 """
 
 from core import SIZE_NOTE, Box, Scene, compute, contrast, figure, place, transform
@@ -636,3 +638,57 @@ def audit_ontology(s: Scene) -> None:
                      [156, 88],
                      highlight={(i, j): color[sev] for i, (_, sev, _) in enumerate(rows, 1)
                                 for j in range(2)})
+
+
+PETS = """
+version: 0.3.0.dev0
+name: pets
+concepts:
+  - name: Pet
+    type: EntityType
+    identify_by: [name]
+    relationships:
+      - {name: name, roles: [{concept: String}], multiplicity: ManyToOne,
+         verbalizes: ["{Pet} has name- {String}"]}
+      - {name: owner, roles: [{concept: Person}], multiplicity: ManyToOne,
+         verbalizes: ["{Pet} has owner- {Person}"]}
+  - {name: Cat, type: EntityType, extends: [Pet]}
+  - {name: Dog, type: EntityType, extends: [Pet]}
+  - {name: Person, type: EntityType}
+"""
+
+PETS_POS = {"Cat": (0, 0), "Dog": (0, 1.4), "Pet": (1.5, 0.7), "Person": (3, 0.7)}
+PETS_NAMES = {"Cat": "n", "Dog": "s", "Pet": "n", "Person": "n"}
+
+
+@figure("verbalize", "querying", "Verbalize an ontology",
+        "The concepts of an ontology of pets: Cat and Dog extend Pet, and Pet's relationship "
+        "owner leads to Person, by an edge in the accent color; Pet also has a name, a String. "
+        "verbalize() returns the ontology as sentences: Each Pet is identified by its name. Pet "
+        "has name String. Each Pet has at most one name String. Pet has owner Person. Each Pet "
+        "has at most one owner Person (these two in the accent color). Each Cat is a Pet. Each "
+        "Dog is a Pet.")
+def verbalize(s: Scene) -> None:
+    import edgecase as ec
+
+    g = ec.from_ossie(PETS)
+    rows = g.verbalize().select("relationship", "sentence").rows()
+    assert [sentence for _, sentence in rows] == [
+        "Each Pet is identified by its name.", "Pet has name String.",
+        "Each Pet has at most one name String.", "Pet has owner Person.",
+        "Each Pet has at most one owner Person.", "Each Cat is a Pet.", "Each Dog is a Pet."]
+    edges = g.get_edge_df(labels=True).select("source", "target", "rel").rows()
+
+    left, right = transform(s, "g", "g.verbalize()")
+    s.graph(place(PETS_POS, _named(left), unit=UNIT),
+            [(a, b, {"style": "accent"} if rel == "owner" else {}) for a, b, rel in edges],
+            directed=True, labels=False)
+    for k, where in PETS_NAMES.items():
+        _name(s, k, k, where)
+    # The relationship's name above its edge, and the value Pet holds below Pet
+    a, b = s.nodes["Pet"], s.nodes["Person"]
+    s.text((a.x + b.x) / 2, a.y - 8, "owner", size=SIZE_NOTE, anchor="middle", color="accent",
+           role="weight")
+    s.text(a.x, a.y + a.r + 18, "name: String", size=SIZE_NOTE, anchor="middle", role="weight")
+    s.card_centered(right, [(sentence, "accent") if rel == "Pet.owner" else sentence
+                            for rel, sentence in rows])

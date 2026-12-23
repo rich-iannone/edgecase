@@ -46,7 +46,7 @@ import yaml12
 from edgecase._arguments import check_module, user_stacklevel
 from edgecase.cypher import labels_of
 from edgecase.errors import JoinPathError, NodeNotFoundError, OssieError
-from edgecase.graph import Graph
+from edgecase.graph import Graph, _cypher_name, _schema_example
 from edgecase.io import _build_graph, _code, _edges_of, _nodes_of
 
 __all__ = ["read_ossie", "write_ossie", "from_ossie", "to_ossie"]
@@ -3115,7 +3115,7 @@ def _hierarchy(graph: Graph) -> pl.DataFrame:
 def _graph_concepts(graph: Graph) -> list[dict]:
     """The concepts of an ontology graph, as from_ossie() makes one, each as a concept of the
     ontology (its `relationships` the held ones, then those of its edges, then its reified
-    ones), with `built_in` for a built-in concept."""
+    ones), with `built_in` for a built-in concept and its `description` if it has one."""
     parents, _ = _extends(graph)
     label = graph.get_label_from_id
     concepts: dict[int, dict] = {}
@@ -3132,6 +3132,8 @@ def _graph_concepts(graph: Graph) -> list[dict]:
                 "relationships": list(attrs.get("relationships", [])),
                 "built_in": bool(attrs.get("built_in")),
             }
+            if "description" in attrs:
+                concepts[node]["description"] = attrs["description"]
         elif "Relationship" in labels:
             reified.append(attrs)
     if not concepts:
@@ -3346,6 +3348,245 @@ def _ontology_audit(graph: Graph) -> pl.DataFrame:
     rows = [(kind, severity, *finding) for kind, severity in _ONTOLOGY_KINDS.items()
             for finding in findings[kind]]
     return pl.DataFrame(rows, schema=_ONTOLOGY_AUDIT_SCHEMA, orient="row")
+
+
+# =============================================================================
+# The sentences and the schema of an ontology
+# =============================================================================
+
+_SENTENCE_SCHEMA = {
+    "concept": pl.String,
+    "relationship": pl.String,
+    "kind": pl.String,
+    "sentence": pl.String,
+}
+
+# A word ending in a hyphen binds the words after it to the role that follows (`has average-
+# departure {Delay}`), so that a quantifier goes before them all
+_BOUND = re.compile(r"(?<!\S)(\S+)-(?=\s)")
+
+
+def _a(name: str) -> str:
+    return f"an {name}" if name[:1].lower() in "aeiou" else f"a {name}"
+
+
+def _shown(role: tuple[str, str]) -> str:
+    """A role as a sentence writes it: its concept, after the role's name if it has one."""
+    concept, name = role
+    return concept if name == concept else f"{name} {concept}"
+
+
+def _role_of(written: str, roles: list[tuple[str, str]]) -> Optional[int]:
+    """The role a placeholder's text names, as `_verbalization_problems()` reads it, if any."""
+    concept, _, role = written.partition(":")
+    name = role or concept
+    named = [i for i, (c, n) in enumerate(roles) if n == name]
+    exact = [i for i in named if not role or roles[i][0] == concept]
+    played = [i for i, (c, _) in enumerate(roles) if c == concept]
+    if exact or named:
+        return (exact or named)[0]
+    return played[0] if len(played) == 1 else None
+
+
+class _Reading:
+    """A `verbalizes` pattern of a relationship whose roles are `roles`, each (concept, the
+    name it goes by), as its text between placeholders and the role of each placeholder."""
+
+    def __init__(self, pattern: str, roles: list[tuple[str, str]]):
+        pieces = _PLACEHOLDER.split(pattern)
+        self.roles = roles
+        self.texts = pieces[0::2]
+        self.written = pieces[1::2]
+        self.order = [_role_of(written, roles) for written in self.written]
+
+    def write(self, before: Optional[dict[int, str]] = None, start: str = "") -> str:
+        """The sentence after the words `start`, with the words in `before` put before each
+        placeholder of a role (the first of the role that `before` maps to `""` gets none, and
+        the others `"that"`)."""
+        before = dict(before or {})
+        out = [start]
+        for i, text in enumerate(self.texts):
+            if i < len(self.order):
+                role = self.order[i]
+                word = before.get(role, "") if role is not None else ""
+                if role in before and before[role] == "":
+                    before[role] = "that"
+                if word:
+                    bound = _BOUND.search(text)
+                    at = bound.start() if bound else len(text)
+                    text = f"{text[:at]}{word} {text[at:]}"
+            out.append(_BOUND.sub(r"\1", text))
+            if i < len(self.order):
+                role = self.order[i]
+                if role is None:
+                    concept, _, name = self.written[i].partition(":")
+                    out.append(_shown((concept, name or concept)))
+                else:
+                    out.append(_shown(self.roles[role]))
+        return _sentence(" ".join("".join(out).split()))
+
+
+def _sentence(text: str) -> str:
+    text = text[:1].upper() + text[1:]
+    return text if text.endswith((".", "!", "?")) else f"{text}."
+
+
+def _at_most_one(readings: list[_Reading], given: list[int], one: int) -> Optional[str]:
+    """The sentence that says the roles `given` determine at most one `one`: "Each A ... at
+    most one B" from the first reading that starts with the one given role, or else "For each
+    A and B, that A ... at most one C" from the first that has every role in it."""
+    roles = readings[0].roles if readings else []
+    usable = [r for r in readings if one in r.order and all(g in r.order for g in given)]
+    for reading in usable:
+        if len(given) == 1 and reading.order[0] == given[0] and not reading.texts[0].strip():
+            return reading.write({given[0]: "", one: "at most one"}, "Each ")
+    if not usable:
+        return None
+    return usable[0].write({**{g: "that" for g in given}, one: "at most one"},
+                           f"For each {_and([_shown(roles[g]) for g in given])}, ")
+
+
+def _verbalize(graph: Graph) -> pl.DataFrame:
+    concepts = _graph_concepts(graph)
+    known = _Concepts(concepts)
+    rows = []
+    for concept in concepts:
+        if concept["built_in"]:
+            continue
+        name = concept["name"]
+        for parent in concept["extends"]:
+            if parent != "Any":
+                rows.append((name, None, "extends", f"Each {name} is {_a(parent)}."))
+        if concept["identify_by"]:
+            # Each by the concept its relationship leads to, or by its name where that's a
+            # built-in concept ("its name", not "its String")
+            parts = []
+            for rel in concept["identify_by"]:
+                relationship = known.find(name, rel)
+                roles = (relationship or {}).get("roles", [])
+                if len(roles) == 1 and roles[0]["concept"] not in _BUILT_IN:
+                    parts.append(_shown((roles[0]["concept"],
+                                         roles[0].get("name", roles[0]["concept"]))))
+                else:
+                    parts.append(rel)
+            rows.append((name, None, "identifier",
+                         f"Each {name} is identified by its {_and(parts)}."))
+        for relationship in concept["relationships"]:
+            full = f"{name}.{relationship['name']}"
+            roles = [(name, name)] + [(r["concept"], r.get("name", r["concept"]))
+                                      for r in relationship.get("roles", [])]
+            readings = [_Reading(p, roles) for p in relationship.get("verbalizes", [])]
+            rows += [(name, full, "reading", reading.write()) for reading in readings]
+            multiplicity = relationship.get("multiplicity")
+            if multiplicity not in ("ManyToOne", "OneToOne") or len(roles) < 2:
+                continue
+            last = len(roles) - 1
+            ways = [(list(range(last)), last)]
+            if multiplicity == "OneToOne" and len(roles) == 2:
+                ways.append(([1], 0))
+            for given, one in ways:
+                sentence = _at_most_one(readings, given, one)
+                if sentence is not None:
+                    rows.append((name, full, "multiplicity", sentence))
+    return pl.DataFrame(rows, schema=_SENTENCE_SCHEMA, orient="row")
+
+
+# The property types of the built-in value types, by the names `get_schema()` gives them
+_PROPERTY_TYPES = {
+    "String": "STRING", "Integer": "INTEGER", "Decimal": "FLOAT", "Float": "FLOAT",
+    "Boolean": "BOOLEAN", "Date": "DATE", "DateTime": "DATE_TIME",
+}
+
+
+def _declared_schema(graph: Graph, ontology: Any, samples: bool,
+                     label_key: Optional[str]) -> str:
+    """The text of `schema_text(ontology=)`: the schema of the instance graph the ontology
+    declares, its concepts' supertypes and descriptions, and its sentences."""
+    if isinstance(ontology, (dict, str, Path)):
+        ontology = _ontology_graph(read_ossie(ontology, kind="ontology"), None,
+                                   _code("from_ossie", ontology))
+    elif not isinstance(ontology, Graph):
+        raise TypeError(
+            "ontology= must be an ontology (a dict, YAML or JSON text, or a path) or the graph "
+            f"from_ossie() makes of one; got {type(ontology).__name__}"
+        )
+    concepts = [c for c in _graph_concepts(ontology) if not c["built_in"]]
+    known = _Concepts(concepts)
+
+    def property_type(concept: str) -> str:
+        return next((_PROPERTY_TYPES[a] for a in known.ancestors(concept)
+                     if a in _PROPERTY_TYPES), "ANY")
+
+    # The properties of each label and relationship type, and the patterns, as materialize()
+    # makes them: value relationships on the nodes, a relationship with one entity role beyond
+    # its concept's as an edge (and its value roles on the edge)
+    labels: dict[str, dict[str, str]] = {}
+    types: dict[str, dict[str, str]] = {}
+    patterns: dict[str, None] = {}
+    entities = [c for c in concepts if c["type"] == "EntityType" and c["name"] != "Any"]
+    for concept in entities:
+        name = concept["name"]
+        own = labels.setdefault(name, {})
+        for relationship in concept["relationships"]:
+            rel, roles = relationship["name"], relationship.get("roles", [])
+            entity = [r for r in roles if known.types.get(r["concept"]) == "EntityType"]
+            if not roles:
+                own.setdefault(rel, "BOOLEAN")
+            elif not entity and len(roles) == 1:
+                functional = relationship.get("multiplicity") in ("ManyToOne", "OneToOne")
+                own.setdefault(rel, property_type(roles[0]["concept"]) if functional else "LIST")
+            elif len(entity) == 1:
+                on_edge = types.setdefault(rel, {})
+                for role in roles:
+                    if role is not entity[0]:
+                        on_edge.setdefault(role.get("name", role["concept"]),
+                                           property_type(role["concept"]))
+                target = entity[0]["concept"]
+                end = "()" if target == "Any" else f"(:{_cypher_name(target)})"
+                patterns[f"(:{_cypher_name(name)})-[:{_cypher_name(rel)}]->{end}"] = None
+
+    found = graph.get_schema(sample=10, label_key=label_key) if samples else None
+
+    def section(groups: dict[str, dict[str, str]], key: str) -> list[str]:
+        lines = []
+        for group, props in groups.items():
+            if not props:
+                continue
+            if samples:
+                seen = found[key].get(group, {}).get("properties", {})
+                lines.append(f"- **{group}**")
+                for prop, kind in props.items():
+                    example = _schema_example(seen[prop]) if prop in seen else ""
+                    lines.append(f"  - `{prop}`: {kind} {example}".rstrip())
+            else:
+                listed = ", ".join(f"{_cypher_name(p)}: {kind}" for p, kind in props.items())
+                lines.append(f"{_cypher_name(group)} {{{listed}}}")
+        return lines
+
+    described = []
+    for concept in concepts:
+        name = concept["name"]
+        above = [a for a in known.ancestors(name)[1:] if a != "Any"]
+        head = f"{name} (also {_and(above)})" if above and concept["type"] == "EntityType" \
+            else name
+        description = " ".join(str(concept.get("description") or "").split())
+        if description or head != name:
+            described.append(f"{head}: {description}" if description else head)
+        for relationship in concept["relationships"]:
+            description = " ".join(str(relationship.get("description") or "").split())
+            if description:
+                described.append(f"{name}.{relationship['name']}: {description}")
+    sentences = _verbalize(ontology)["sentence"].to_list()
+    return "\n".join([
+        "Node properties:",
+        *section(labels, "nodes"),
+        "Relationship properties:",
+        *section(types, "relationships"),
+        "The relationships:",
+        *patterns,
+        *(["The concepts:", *described] if described else []),
+        *(["The ontology, in sentences:", *sentences] if sentences else []),
+    ])
 
 
 check_module(__name__)

@@ -38838,7 +38838,9 @@ class Graph:
             "directed": directed,
         }
 
-    def schema_text(self, samples: bool = False, label_key: Optional[str] = "name") -> str:
+    def schema_text(
+        self, samples: bool = False, label_key: Optional[str] = "name", ontology: Any = None
+    ) -> str:
         """
         Write the graph's schema as text for a text-to-Cypher prompt.
 
@@ -38863,6 +38865,30 @@ class Graph:
         options"), or else one ("Example"), and the range of numbers and dates. That gives a
         model the values to compare with, for more tokens.
 
+        With `ontology=`, an Apache Ossie ontology, the schema is the one the ontology declares
+        rather than the one the graph has, which tells a model what the data means and what it
+        may hold beyond what it does. It's the schema of a graph of the ontology's objects:
+
+        - Each entity type is a label (`Any` aside).
+        - A relationship of a concept with a single role, of a value type, as
+          `{Pet} has name- {String}`, is a property of its label, whose type is that of the
+          built-in type the value type extends (`STRING`, `INTEGER`, `FLOAT` for `Decimal` and
+          `Float`, `BOOLEAN`, `DATE` or `DATE_TIME`). It's a `LIST` if the relationship has no
+          `multiplicity`, since then an object can have more than one value. A relationship
+          without roles, as `{Order} is a gift`, is a `BOOLEAN`.
+        - A relationship with a single role of an entity type is a relationship type, from the
+          concept's label to that of the role (or to `()` for `Any`), whose other roles are its
+          properties, by their names or else their concepts.
+
+        A property belongs to the concept that declares it, and isn't repeated for its subtypes.
+        A relationship with two roles or more, all of value types, or with more than one role of
+        an entity type has no single place in the schema, so it's only in the sentences. Two
+        sections follow the patterns. "The concepts:" lists each entity type that extends
+        others, with them all, and each concept or relationship that has a `description`, with
+        it. "The ontology, in sentences:" holds the sentences of `verbalize()`. With
+        `samples=True`, the examples come from the values the graph has, if any, under the same
+        labels and properties.
+
         Parameters
         ----------
         samples
@@ -38870,6 +38896,10 @@ class Graph:
         label_key
             The property that reads the node label when a node has no attribute of that name
             (`"name"` by default, as in `match()`), or `None` to leave the label out.
+        ontology
+            An Apache Ossie ontology whose schema to write instead of the graph's: a dict, YAML
+            or JSON text, or the path to a file, as `from_ossie()` reads, or the graph
+            `from_ossie()` makes of one. Default is `None`, for the graph's own schema.
 
         Returns
         -------
@@ -38879,12 +38909,21 @@ class Graph:
         Raises
         ------
         TypeError
-            If `label_key=` isn't a string or `None`.
+            If `label_key=` isn't a string or `None`, or `ontology=` is neither a document nor a
+            graph.
+        OssieError
+            If `ontology=` is a document that isn't a valid ontology.
+        ValueError
+            If `ontology=` is YAML or JSON that can't be parsed, or a graph that's undirected or
+            has no nodes labeled `Concept`.
+        FileNotFoundError
+            If `ontology=` is a path to a file that doesn't exist.
 
         See Also
         --------
         get_schema : Describe the graph's labels, relationship types and properties.
         match : Find the matches of a Cypher `MATCH` pattern, as a table.
+        verbalize : Write what an ontology says as sentences.
 
         Examples
         --------
@@ -38948,7 +38987,68 @@ class Graph:
 
         [Cypher queries](../user-guide/cypher.qmd#the-schema) describes the rest of the Cypher
         that `match()` reads.
+
+        ### The schema an ontology declares
+
+        A shop's ontology, with its customers, their orders and the totals of those, along with
+        a few orders that hold some of it:
+
+        ```{python}
+        shop = '''
+        version: 0.3.0.dev0
+        name: shop
+        concepts:
+          - {name: Amount, type: ValueType, extends: [Decimal]}
+          - name: Customer
+            type: EntityType
+            description: Someone with an account at the shop
+            relationships:
+              - {name: name, roles: [{concept: String}], multiplicity: ManyToOne,
+                 verbalizes: ["{Customer} has name- {String}"]}
+          - name: Order
+            type: EntityType
+            relationships:
+              - {name: placed_by, roles: [{concept: Customer}], multiplicity: ManyToOne,
+                 verbalizes: ["{Order} is placed by {Customer}"]}
+              - {name: total, roles: [{concept: Amount}], multiplicity: ManyToOne,
+                 verbalizes: ["{Order} totals {Amount}"]}
+              - {name: gift, verbalizes: ["{Order} is a gift"]}
+        '''
+
+        orders = ec.Graph(directed=True).add_nodes(
+            [
+                ("Ada", {"type": "Customer"}),
+                ("o1", {"type": "Order", "total": 25.0}),
+                ("o2", {"type": "Order", "total": 112.5}),
+            ]
+        )
+        orders.add_edges(
+            [("o1", "Ada", {"rel": "placed_by"}), ("o2", "Ada", {"rel": "placed_by"})]
+        )
+        print(orders.schema_text(ontology=shop))
+        ```
+
+        The graph's own schema has only what its few orders hold: no gifts, and a `name` for
+        each order, read from its label, that the ontology doesn't declare:
+
+        ```{python}
+        print(orders.schema_text())
+        ```
+
+        With `samples=True`, the properties the graph has get examples from it:
+
+        ```{python}
+        print(orders.schema_text(samples=True, ontology=shop))
+        ```
         """
+        if label_key is not None and not isinstance(label_key, str):
+            raise TypeError(
+                f"label_key= must be an attribute name or None; got {type(label_key).__name__}"
+            )
+        if ontology is not None:
+            from edgecase.ossie import _declared_schema
+
+            return _declared_schema(self, ontology, samples, label_key)
         schema = self.get_schema(sample=10 if samples else 0, label_key=label_key)
 
         def name(value: Optional[str], missing: str) -> str:
@@ -84598,6 +84698,140 @@ class Graph:
         from edgecase.ossie import _ontology_audit
 
         return _ontology_audit(self)
+
+    def verbalize(self) -> "pl.DataFrame":
+        """
+        Write what an ontology says as sentences, from the patterns of its relationships.
+
+        ![Verbalize an ontology](../assets/graphs/verbalize.light.svg){.lightbox fig-alt="The concepts of an ontology of pets: Cat and Dog extend Pet, and Pet's relationship owner leads to Person, by an edge in the accent color; Pet also has a name, a String. verbalize() returns the ontology as sentences: Each Pet is identified by its name. Pet has name String. Each Pet has at most one name String. Pet has owner Person. Each Pet has at most one owner Person (these two in the accent color). Each Cat is a Pet. Each Dog is a Pet." width="100%"}
+
+        Each relationship of an Apache Ossie ontology has patterns in its `verbalizes` that say
+        how to read one of its links, such as `"{Pet} has owner- {Person}"`, with a placeholder
+        for each role. `verbalize()` fills in the patterns of the ontology that `from_ossie()`
+        makes a graph of, and adds a sentence for each of the rules the ontology declares in its
+        own fields, as Object-Role Modeling (ORM), where the patterns come from, verbalizes them.
+        That's a reading of the ontology that its authors, and a language model, can check against
+        what they know of the domain. The sentences are of four kinds:
+
+        - `extends`: a concept's supertype, as in "Each Cat is a Pet." (`Any` aside, which every
+          entity type extends).
+        - `identifier`: what tells a concept's objects apart, its `identify_by`, as in "Each City
+          is identified by its CityName and State." Each identifying relationship goes by the
+          concept it leads to, or by its own name where that's a built-in concept such as
+          `String`.
+        - `reading`: a pattern of a relationship, filled in, as in "Pet has owner Person." A
+          placeholder becomes its role's concept, after the role's name if it has one, so
+          `{Person:child}` is "child Person".
+        - `multiplicity`: what a relationship's `multiplicity` says, as in "Each Pet has at most
+          one owner Person." `ManyToOne` says the last role is determined by the others, which
+          for three roles or more is "For each Flight and DateTime, that Flight at that DateTime
+          registers at most one DegreesLongitude." `OneToOne` says it both ways, in two sentences.
+
+        A multiplicity sentence uses the first of the relationship's patterns that starts with
+        the determining role, if a single role determines the other (for "Each ..."), or else
+        the first that has every role (for "For each ..."). In a pattern, a word ending in a
+        hyphen, as `owner-` in `{Pet} has owner- {Person}`, binds the words from it to the next
+        placeholder, so that "at most one" goes before them ("has at most one owner Person",
+        not "has owner at most one Person"); the hyphen itself isn't written. The expressions
+        of `derived_by` and `requires` aren't verbalized.
+
+        Returns
+        -------
+        pl.DataFrame
+            A row for each sentence, in the order of the graph's concepts (the built-in ones
+            have none): for each, its `extends`, its identifier, then each relationship's
+            readings and multiplicity. The columns are `concept`, `relationship` (the full name,
+            as `Pet.owner`, for a reading or a multiplicity, and null otherwise), `kind` and
+            `sentence`.
+
+        Raises
+        ------
+        ValueError
+            If the graph is undirected, or has no nodes labeled `Concept`.
+
+        See Also
+        --------
+        from_ossie : Read an ontology into a graph of its concepts, checking it first.
+        schema_text : The schema an ontology declares, with these sentences, for a prompt.
+        audit_ontology : Find the likely mistakes of an ontology, patterns that don't fit
+            their roles among them.
+
+        Notes
+        -----
+        The sentences follow the verbalizations of ORM 2 that the NORMA tool writes for a
+        uniqueness constraint (Halpin and Curland, 2006). A placeholder that names no role of
+        its relationship, which `audit_ontology()` reports, is written as it reads, without the
+        braces. Each concept's relationships come in the order the graph holds them: those on
+        its node first, then those of its edges, then those of its `Relationship` nodes.
+
+        Examples
+        --------
+        A small ontology of pets and their owners, with a hyphen in the pattern of a pet's owner
+        and in that of its name:
+
+        ```{python}
+        import edgecase as ec
+        import polars as pl
+
+        pets = ec.from_ossie('''
+        version: 0.3.0.dev0
+        name: pets
+        concepts:
+          - name: Pet
+            type: EntityType
+            identify_by: [name]
+            relationships:
+              - {name: name, roles: [{concept: String}], multiplicity: ManyToOne,
+                 verbalizes: ["{Pet} has name- {String}"]}
+              - {name: owner, roles: [{concept: Person}], multiplicity: ManyToOne,
+                 verbalizes: ["{Pet} has owner- {Person}", "{Person} owns {Pet}"]}
+          - {name: Cat, type: EntityType, extends: [Pet]}
+          - {name: Dog, type: EntityType, extends: [Pet]}
+          - {name: Person, type: EntityType}
+        ''')
+
+        sentences = pets.verbalize()
+        sentences
+        ```
+
+        Without the hyphen, "at most one" would go right before `Person`, as in "Each Pet has
+        owner at most one Person."
+
+        Joined, the sentences make a text for a prompt or for a document:
+
+        ```{python}
+        print("\\n".join(sentences["sentence"]))
+        ```
+
+        ### Relationships of three roles
+
+        A shop's orders, each with a quantity of each product it has, whose `ManyToOne` says
+        that an order has at most one quantity of a product, and a gift flag, a relationship of
+        one role, which has no multiplicity:
+
+        ```{python}
+        shop = ec.from_ossie('''
+        version: 0.3.0.dev0
+        name: shop
+        concepts:
+          - {name: Quantity, type: ValueType, extends: [Integer]}
+          - {name: Product, type: EntityType}
+          - name: Order
+            type: EntityType
+            relationships:
+              - name: quantity
+                roles: [{concept: Product}, {concept: Quantity}]
+                multiplicity: ManyToOne
+                verbalizes: ["{Order} has {Quantity} of {Product}"]
+              - {name: gift, verbalizes: ["{Order} is a gift"]}
+        ''')
+
+        shop.verbalize().filter(pl.col("concept") == "Order").select("kind", "sentence")
+        ```
+        """
+        from edgecase.ossie import _verbalize
+
+        return _verbalize(self)
 
     def is_simple_path(self, nodes: list[Union[int, str]]) -> bool:
         """
