@@ -359,21 +359,54 @@ def test_declared_schema():
         "Node properties:\n"
         "Customer {name: STRING, age: INTEGER, tags: LIST, vip: BOOLEAN, joined: DATE, "
         "seen: DATE_TIME, score: FLOAT, ok: BOOLEAN}\n"
-        "Order {total: FLOAT}\n"
+        "Order {total: FLOAT, window: LIST}\n"
         "Relationship properties:\n"
         "placed_by {at: DATE_TIME}\n"
         "The relationships:\n"
         "(:Order)-[:placed_by]->(:Customer)\n"
         "(:Order)-[:about]->()\n"
+        "(:`Order.between`)-[:Order]->(:Order)\n"
+        "(:`Order.between`)-[:Customer]->(:Customer)\n"
+        "(:`Order.between`)-[:Member]->(:Member)\n"
         "The concepts:\n"
         "Amount: Money in dollars\n"
         "Customer: Someone with an account\n"
         "Member (also Customer)\n"
     )
-    # The relationships with more than one entity role, or only value roles, are only here
+    # A relationship of only value roles is a list on its concept's nodes, and one of more than
+    # one entity role a node of its own, with an edge to each role's entity
     assert sentences_part.splitlines() == sentences(ec.from_ossie(SHOP))
     assert "Order is between Customer and Member." in sentences_part
     assert "Order runs from Day to until Day." in sentences_part
+
+
+def test_declared_schema_of_a_relationships_node():
+    text = ec.Graph(directed=True).schema_text(
+        ontology=document(
+            entity("Product"),
+            entity("Store"),
+            entity(
+                "Customer",
+                relationship(
+                    "rated",
+                    "{concept: Product, name: item}, {concept: Store}, "
+                    "{concept: Integer, name: stars}",
+                    "",
+                    "{Customer} rated {Product:item} at {Store} with {Integer:stars}",
+                ),
+            ),
+        )
+    )
+    # The value roles are the node's properties, and its edges are named by the roles
+    assert text.split("The ontology, in sentences:")[0] == (
+        "Node properties:\n"
+        "`Customer.rated` {stars: INTEGER}\n"
+        "Relationship properties:\n"
+        "The relationships:\n"
+        "(:`Customer.rated`)-[:Customer]->(:Customer)\n"
+        "(:`Customer.rated`)-[:item]->(:Product)\n"
+        "(:`Customer.rated`)-[:Store]->(:Store)\n"
+    )
 
 
 def test_declared_schema_reads_each_kind_of_ontology(tmp_path):

@@ -4,6 +4,7 @@ documents made to show one rule at a time and on the mappings vendored from Apac
 (tests/data/ossie)."""
 
 import datetime as dt
+from decimal import Decimal
 
 import edgecase as ec
 import polars as pl
@@ -250,7 +251,7 @@ def test_a_referent_mapping_must_follow_identify_by():
         ec.materialize(rooms, {"ROOM": pl.DataFrame({"NUMBER": [1]})}, ontology=CAMPUS)
 
 
-@pytest.mark.parametrize("name", ["type", "sources"])
+@pytest.mark.parametrize("name", ["label", "type", "sources"])
 def test_reserved_identifiers(name):
     ontology = HR.replace("identify_by: [code]", f"identify_by: [{name}]").replace(
         "{name: code,", f"{{name: {name},"
@@ -322,6 +323,235 @@ def test_repeated_rows_are_read_once():
 
 
 # =============================================================================
+# Links to values, and n-ary links
+# =============================================================================
+
+SHOP = """
+version: 0.3.0.dev0
+name: shop
+concepts:
+  - name: Product
+    type: EntityType
+    identify_by: [sku]
+    relationships:
+      - {name: sku, roles: [{concept: String}], multiplicity: OneToOne,
+         verbalizes: ["{Product} has sku {String}"]}
+  - name: Store
+    type: EntityType
+    identify_by: [code]
+    relationships:
+      - {name: code, roles: [{concept: String}], multiplicity: OneToOne,
+         verbalizes: ["{Store} has code {String}"]}
+  - name: Customer
+    type: EntityType
+    identify_by: [nr]
+    relationships:
+      - {name: nr, roles: [{concept: Integer}], multiplicity: OneToOne,
+         verbalizes: ["{Customer} has number {Integer}"]}
+      - {name: email, roles: [{concept: String}], verbalizes: ["{Customer} has email {String}"]}
+      - {name: joined, roles: [{concept: Date}], multiplicity: ManyToOne,
+         verbalizes: ["{Customer} joined on {Date}"]}
+      - {name: credit, roles: [{concept: Decimal}], multiplicity: ManyToOne,
+         verbalizes: ["{Customer} has credit {Decimal}"]}
+      - {name: vip, verbalizes: ["{Customer} is a VIP"]}
+      - name: lives_at
+        roles: [{concept: String, name: city}, {concept: String, name: zip}]
+        verbalizes: ["{Customer} lives at {String:zip} {String:city}"]
+      - name: bought
+        roles: [{concept: Product}, {concept: Integer, name: quantity}]
+        verbalizes: ["{Customer} bought {Integer:quantity} of {Product}"]
+      - name: rated
+        roles: [{concept: Product}, {concept: Store}, {concept: Integer, name: stars}]
+        verbalizes: ["{Customer} rated {Product} bought at {Store} with {Integer:stars}"]
+"""
+
+CUSTOMERS = """  - concept: Customer
+    link_mappings:
+      - object_mapping: {expression: CUSTOMER.NR}
+        children:
+          - {relationship: email, object_mapping: {concept: String, expression: CUSTOMER.EMAIL}}
+          - {relationship: joined, object_mapping: {concept: Date, expression: CUSTOMER.JOINED}}
+          - {relationship: credit, object_mapping: {concept: Decimal, expression: CUSTOMER.CREDIT}}
+          - object_mapping: {expression: CUSTOMER.CITY}
+            children:
+              - {relationship: lives_at, object_mapping: {expression: CUSTOMER.ZIP}}
+      - relationship: vip
+        object_mapping: {expression: "CUSTOMER.NR WHERE ( CUSTOMER.TIER = 'gold' )"}"""
+
+ORDERS = """  - concept: Customer
+    link_mappings:
+      - object_mapping: {expression: ORDERS.CUSTOMER}
+        children:
+          - object_mapping: {expression: ORDERS.SKU}
+            children:
+              - {relationship: bought, object_mapping: {expression: ORDERS.QTY}}
+              - object_mapping: {expression: ORDERS.STORE}
+                children:
+                  - {relationship: rated, object_mapping: {expression: ORDERS.STARS}}"""
+
+
+def shop_mapping(*concept_mappings: str) -> str:
+    return mapping(*concept_mappings, name="shop_mapping", ref="{name: shop}")
+
+
+def customers(**columns: list) -> pl.DataFrame:
+    table = {
+        "NR": [1, 1, 2],
+        "EMAIL": ["a@x.org", "b@x.org", "c@x.org"],
+        "JOINED": [dt.date(2026, 1, 1), dt.date(2026, 1, 1), None],
+        "CREDIT": [Decimal("1.50"), Decimal("1.50"), Decimal("2.25")],
+        "CITY": ["Oslo", "Oslo", "Rome"],
+        "ZIP": ["0150", "0151", None],
+        "TIER": ["gold", "gold", "silver"],
+    }
+    return pl.DataFrame({**table, **columns})
+
+
+def orders() -> pl.DataFrame:
+    return pl.DataFrame(
+        {
+            "CUSTOMER": [1, 1, 1, 2],
+            "SKU": ["p1", "p1", "p1", "p2"],
+            "QTY": [2, 3, 2, 1],
+            "STORE": ["s1", "s1", "s1", "s2"],
+            "STARS": [5, 4, 5, None],
+        }
+    )
+
+
+def test_value_links():
+    g = ec.materialize(shop_mapping(CUSTOMERS), {"CUSTOMER": customers()}, ontology=SHOP)
+    assert nodes(g, "joined", "credit", "email", "lives_at", "vip") == {
+        # A single-valued relationship is a value, another the list of its distinct values, in
+        # the order read, a relationship of more than one value role a list of structs, and a
+        # unary relationship True where it's linked
+        "Customer:1": (
+            dt.date(2026, 1, 1),
+            Decimal("1.50"),
+            ["a@x.org", "b@x.org"],
+            [{"city": "Oslo", "zip": "0150"}, {"city": "Oslo", "zip": "0151"}],
+            True,
+        ),
+        # A link is read only where all its objects are
+        "Customer:2": (None, Decimal("2.25"), ["c@x.org"], None, None),
+    }
+    schema = g.get_node_df().schema
+    # Polars 1.30 infers no precision for a column of Decimals, and later versions infer 38
+    assert schema["joined"] == pl.Date
+    assert isinstance(schema["credit"], pl.Decimal) and schema["credit"].scale == 2
+    assert edges(g) == []
+
+
+def test_values_merge_across_tables():
+    staff = CUSTOMERS.replace("CUSTOMER.", "STAFF.")
+    g = ec.materialize(
+        shop_mapping(CUSTOMERS, staff),
+        {
+            "CUSTOMER": customers(),
+            "STAFF": customers(EMAIL=["b@x.org", "d@x.org", "c@x.org"], TIER=["", "", "gold"]),
+        },
+        ontology=SHOP,
+    )
+    assert nodes(g, "email", "vip", "sources") == {
+        "Customer:1": (["a@x.org", "b@x.org", "d@x.org"], True, ["CUSTOMER", "STAFF"]),
+        "Customer:2": (["c@x.org"], True, ["CUSTOMER", "STAFF"]),
+    }
+
+
+def test_a_single_valued_link_keeps_the_first_value():
+    table = customers(JOINED=[dt.date(2026, 1, 1), dt.date(2026, 2, 1), dt.date(2026, 3, 1)])
+    with pytest.warns(
+        UserWarning,
+        match=r"^Customer\.joined is ManyToOne, but 1 node was read with more than one value of "
+        r"it \(Customer:1\); each keeps the first value read$",
+    ):
+        g = ec.materialize(shop_mapping(CUSTOMERS), {"CUSTOMER": table}, ontology=SHOP)
+    assert nodes(g, "joined")["Customer:1"] == (dt.date(2026, 1, 1),)
+    # One warning for each relationship, with the first few nodes
+    table = pl.DataFrame({"NR": [1, 2, 3, 4] * 2, "CREDIT": [1.0] * 4 + [2.0] * 4})
+    credits = """  - concept: Customer
+    link_mappings:
+      - object_mapping: {expression: CUSTOMER.NR}
+        children:
+          - relationship: credit
+            object_mapping: {concept: Decimal, expression: CUSTOMER.CREDIT}"""
+    with pytest.warns(UserWarning, match=r"4 nodes were .* \(Customer:1, .*, Customer:3, \.\.\.\)"):
+        ec.materialize(shop_mapping(credits), {"CUSTOMER": table}, ontology=SHOP)
+
+
+def test_an_nary_link_of_one_more_entity_is_an_edge():
+    g = ec.materialize(shop_mapping(ORDERS), {"ORDERS": orders()}, ontology=SHOP)
+    # An edge for each distinct link, with its value roles as attributes, so the two
+    # quantities customer 1 bought of p1 are two edges
+    bought = [e for e in edges(g, "quantity", "sources") if e[2] == "bought"]
+    assert bought == [
+        ("Customer:1", "Product:p1", "bought", 2, ["ORDERS"]),
+        ("Customer:1", "Product:p1", "bought", 3, ["ORDERS"]),
+        ("Customer:2", "Product:p2", "bought", 1, ["ORDERS"]),
+    ]
+
+
+def test_an_nary_link_of_more_entities_is_a_node():
+    g = ec.materialize(shop_mapping(ORDERS), {"ORDERS": orders()}, ontology=SHOP)
+    # A node for each link, labeled with its objects, holding its value roles, with an edge to
+    # each entity named by its role
+    got = {k: v for k, v in nodes(g, "type", "stars").items() if k.startswith("Customer.")}
+    assert got == {
+        "Customer.rated:(1, p1, s1, 5)": (["Customer.rated"], 5),
+        "Customer.rated:(1, p1, s1, 4)": (["Customer.rated"], 4),
+    }
+    assert [e for e in edges(g) if e[0] == "Customer.rated:(1, p1, s1, 5)"] == [
+        ("Customer.rated:(1, p1, s1, 5)", "Customer:1", "Customer"),
+        ("Customer.rated:(1, p1, s1, 5)", "Product:p1", "Product"),
+        ("Customer.rated:(1, p1, s1, 5)", "Store:s1", "Store"),
+    ]
+    got = g.match(
+        "MATCH (c:Customer)<-[:Customer]-(r:`Customer.rated`)-[:Store]->(s:Store) "
+        "RETURN c.nr AS customer, s.code AS store, r.stars AS stars ORDER BY stars"
+    )
+    assert got.rows() == [(1, "s1", 4), (1, "s1", 5)]
+
+
+def test_computed_expressions():
+    computed = CUSTOMERS.replace("CUSTOMER.EMAIL", '"LOWER(CUSTOMER.EMAIL)"').replace(
+        "CUSTOMER.NR}", "CUSTOMER.NR * 10}"
+    )
+    table = customers(EMAIL=["A@X.org", "a@x.org", "C@x.org"])
+    g = ec.materialize(shop_mapping(computed), {"CUSTOMER": table}, ontology=SHOP)
+    assert nodes(g, "nr", "email") == {
+        "Customer:10": (10, ["a@x.org"]),
+        "Customer:20": (20, ["c@x.org"]),
+        # The unary link's own mapping reads the number as it is
+        "Customer:1": (1, None),
+    }
+
+
+@pytest.mark.parametrize(
+    "old, new, match",
+    [
+        ("vip", "label", "maps Customer.label, which would be the node attribute 'label', where"),
+        ("email", "type", "maps Customer.type, which would be the node attribute 'type'"),
+        ("lives_at", "sources", "maps Customer.sources, which would be the node attribute"),
+        ("quantity", "rel", "maps the role rel of Customer.bought, which would be the edge"),
+        ("quantity", "target", "maps the role target of Customer.bought, which would be the"),
+        ("stars", "label", "maps the role label of Customer.rated, which would be the node"),
+    ],
+)
+def test_reserved_link_names(old, new, match):
+    # A relationship or role renamed to an attribute that materialize() sets itself
+    ontology = SHOP.replace(f"name: {old}", f"name: {new}").replace(f":{old}}}", f":{new}}}")
+    concept_mappings = (CUSTOMERS + "\n" + ORDERS).replace(
+        f"relationship: {old}", f"relationship: {new}"
+    )
+    with pytest.raises(ValueError, match=match):
+        ec.materialize(
+            shop_mapping(concept_mappings),
+            {"CUSTOMER": customers(), "ORDERS": orders()},
+            ontology=ontology,
+        )
+
+
+# =============================================================================
 # Expressions
 # =============================================================================
 
@@ -336,6 +566,10 @@ def test_where_filters():
     managers = objects("Manager", "\"EMPLOYEE.NR where EMPLOYEE.TITLE IN ('Clerk')\"")
     g = ec.materialize(mapping(managers), hr_tables(), ontology=HR)
     assert list(nodes(g)) == ["Employee:4"]
+    # And ==, which the specification's examples write, is =
+    managers = objects("Manager", "\"EMPLOYEE.NR WHERE ( EMPLOYEE.TITLE == 'Engineer' )\"")
+    g = ec.materialize(mapping(managers), hr_tables(), ontology=HR)
+    assert list(nodes(g)) == ["Employee:2"]
 
 
 def test_names_are_read_in_any_case():
@@ -417,13 +651,20 @@ def test_fields_fall_back_to_the_column_their_sql_names(tmp_path):
 @pytest.mark.parametrize(
     "expression, match",
     [
-        ("UPPER(EMPLOYEE.NR)", "isn't one materialize\\(\\) can read"),
-        ("EMPLOYEE.NR + 1", "isn't one materialize\\(\\) can read"),
         ("STAFF.NR", "reads the dataset STAFF, which tables= has no table for \\(it has "),
         ("EMPLOYEE.ID", "the table 'EMPLOYEE' has no column ID"),
-        ("\"EMPLOYEE.NR WHERE ( DEPARTMENT.CODE = 'ENG' )\"", "filters on DEPARTMENT.CODE"),
+        (
+            "\"EMPLOYEE.NR WHERE ( DEPARTMENT.CODE = 'ENG' )\"",
+            "reads the datasets EMPLOYEE and DEPARTMENT, but an expression reads the fields of one",
+        ),
         ('"EMPLOYEE.NR WHERE ( EMPLOYEE.ID = 1 )"', "has no column ID"),
-        ('"EMPLOYEE.NR WHERE ( EMPLOYEE.TITLE = = 1 )"', "can't be read"),
+        ('"EMPLOYEE.NR WHERE ( EMPLOYEE.TITLE = = 1 )"', "can't be read: expected a value, but"),
+        ("NR", "reads NR, which isn't a field written as DATASET.FIELD"),
+        ("DB.EMPLOYEE.NR", "reads DB.EMPLOYEE.NR, which isn't a field"),
+        ("SUM(EMPLOYEE.NR)", "SUM\\(\\) is an aggregate function"),
+        ("EMPLOYEE.NR +", "can't be read: expected a value, but found the end"),
+        ("UPPER(EMPLOYEE.NR)", "can't be read from the table 'EMPLOYEE'"),
+        ("\"'E' || '1'\"", "reads no table"),
     ],
 )
 def test_expressions_it_cant_read(expression, match):
@@ -538,45 +779,86 @@ def test_people():
         ),
     }
     g = ec.materialize(EXAMPLES / "people.mapping.yaml", tables)
-    got = nodes(g, "type")
+    got = nodes(g, "type", "name", "status")
     assert {label.split(":")[0] for label in got} == {"Department", "Employee", "ExitEvent"}
-    assert got["ExitEvent:(e3, 2026-03-01)"] == (["ExitEvent"],)
+    assert got["Department:OPS"] == (["Department"], "Ops", None)
+    assert got["Employee:e3"] == (["Employee"], None, "TERMINATED")
+    assert nodes(g, "exit_date", "regrettable")["ExitEvent:(e3, 2026-03-01)"] == (
+        dt.date(2026, 3, 1),
+        True,
+    )
     assert ("ExitEvent:(e3, 2026-03-01)", "Employee:e3") in [e[:2] for e in edges(g)]
+
+
+def at(hour: int) -> dt.datetime:
+    return dt.datetime(2026, 1, 5, hour)
 
 
 def test_flights():
     tables = {
-        "RUNWAY": pl.DataFrame({"designator": ["25L", "07R"], "airport_code": ["LAX", "LAX"]}),
+        "RUNWAY": pl.DataFrame(
+            {
+                "designator": ["25L", "07R"],
+                "airport_code": ["LAX", "LAX"],
+                "length": [3382, 3685],
+                "shape": ["LINESTRING(...)", None],
+            }
+        ),
         "AIRCRAFT": pl.DataFrame(
             {
                 "manufacturer": ["Boeing"],
                 "model": ["737"],
                 "tail_nr": ["N1"],
                 "carrier_code": ["AA"],
+                "serial_nr": ["S1"],
+                "name": ["Spirit"],
+                "nr_seats": [160],
+                "year": [2015],
+                "capacity": [160],
             }
         ),
         "AIRPORT": pl.DataFrame(
             {
                 "state_code": ["CA", "NY"],
+                "state_nm": ["California", "New York"],
                 "city_nm": ["Los Angeles", "New York"],
                 "market_nm": ["LA", "NYC"],
                 "code": ["LAX", "JFK"],
+                "name": ["Los Angeles Intl", "John F Kennedy Intl"],
+                "latitude": [33.94, 40.64],
+                "longitude": [-118.41, -73.78],
             }
         ),
         "FLIGHT": pl.DataFrame(
             {
                 "id": [1, 2],
+                "nr": [100, 102],
                 "diverted": [False, True],
                 "cancelled": [False, False],
                 "cancel_code": [None, None],
                 "route_id": [10, 10],
                 "tail_nr": ["N1", "N1"],
                 "carrier_code": ["AA", "AA"],
+                "arr_delay": [5, None],
+                "dep_delay": [0, 12],
+                "distance": [2475, 2475],
+                "date": [dt.date(2026, 1, 5)] * 2,
+                "scheduled_departure": [at(8), at(14)],
+                "scheduled_arrival": [at(16), at(22)],
+                "departure": [at(8), at(14)],
+                "arrival": [at(16), None],
             }
         ),
-        "CARRIER": pl.DataFrame({"code": ["AA"]}),
+        "CARRIER": pl.DataFrame({"code": ["AA"], "name": ["American"]}),
         "ROUTE": pl.DataFrame(
-            {"id": [10], "dest_airport_code": ["JFK"], "orig_airport_code": ["LAX"]}
+            {
+                "id": [10],
+                "dest_airport_code": ["JFK"],
+                "orig_airport_code": ["LAX"],
+                "distance": [2475],
+                "dist_grp": [10],
+                "name": ["LAX-JFK"],
+            }
         ),
     }
     g = ec.materialize(EXAMPLES / "flights.mapping.yaml", tables)
@@ -584,6 +866,21 @@ def test_flights():
     labels = set(nodes(g))
     for source, target, _ in edges(g):
         assert source in labels and target in labels
+    # The links to value types are attributes, and a unary link (a flight was diverted) True
+    # where the rows link it, and unset elsewhere: no flight was canceled
+    assert nodes(g, "length", "geometry")["Runway:(25L, LAX)"] == (3382, "LINESTRING(...)")
+    assert nodes(g, "name", "latitude", "longitude")["Airport:JFK"] == (
+        "John F Kennedy Intl",
+        40.64,
+        -73.78,
+    )
+    assert "canceled" not in g.get_node_df().columns
+    got = nodes(g, "diverted", "arrives_at", "departure_delay")
+    assert got["Flight:1"] == (None, at(16), 0)
+    assert got["Flight:2"] == (True, None, 12)
+    got = nodes(g, "serial_number", "name", "number_of_seats", "year_manufactured", "capacity")
+    assert got["Aircraft:N1"] == ("S1", "Spirit", 160, 2015, 160)
+    assert nodes(g, "distance", "lies_in", "route_name")["Route:10"] == (2475, 10, "LAX-JFK")
 
 
 VALUES = {

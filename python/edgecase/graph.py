@@ -38874,16 +38874,19 @@ class Graph:
           `{Pet} has name- {String}`, is a property of its label, whose type is that of the
           built-in type the value type extends (`STRING`, `INTEGER`, `FLOAT` for `Decimal` and
           `Float`, `BOOLEAN`, `DATE` or `DATE_TIME`). It's a `LIST` if the relationship has no
-          `multiplicity`, since then an object can have more than one value. A relationship
-          without roles, as `{Order} is a gift`, is a `BOOLEAN`.
+          `multiplicity`, since then an object can have more than one value, and so is a
+          relationship of two roles or more, all of value types. A relationship without roles,
+          as `{Order} is a gift`, is a `BOOLEAN`.
         - A relationship with a single role of an entity type is a relationship type, from the
           concept's label to that of the role (or to `()` for `Any`), whose other roles are its
           properties, by their names or else their concepts.
+        - A relationship with more than one role of an entity type is a label of its own, as
+          `Order.between`, whose properties are its roles of value types, with a relationship
+          type from it to the label of each entity, named by the role (the concept's own by
+          the concept's name).
 
         A property belongs to the concept that declares it, and isn't repeated for its subtypes.
-        A relationship with two roles or more, all of value types, or with more than one role of
-        an entity type has no single place in the schema, so it's only in the sentences. Two
-        sections follow the patterns. "The concepts:" lists each entity type that extends
+        Two sections follow the patterns. "The concepts:" lists each entity type that extends
         others, with them all, and each concept or relationship that has a `description`, with
         it. "The ontology, in sentences:" holds the sentences of `verbalize()`. With
         `samples=True`, the examples come from the values the graph has, if any, under the same
