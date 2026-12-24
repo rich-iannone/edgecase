@@ -258,6 +258,13 @@ Component
   `largest_component_size()`. See also **giant component**. [Learn
   more](connectivity.qmd#connected-components).
 
+Concept
+: A kind of thing or of value in an **ontology**: an *entity type*, whose objects are things such
+  as airports, or a *value type*, whose objects are values such as an airport's latitude. A concept
+  can extend others, and has their relationships and rules as well as its own. Available via
+  `concept_hierarchy()`, `supertypes()`, and `subtypes()`. [Learn
+  more](ontologies.qmd#the-ontology-graph).
+
 Condensation
 : The **DAG** formed by collapsing each **strongly connected component** of a directed graph into a
   single node. It shows the order in which the components can be reached. Available via
@@ -663,6 +670,13 @@ Influence maximization
   `influence_maximization()`. See also **VoteRank**. [Learn
   more](spreading.qmd#influential-spreaders).
 
+Instance graph
+: The graph of the objects that an **ontology** describes, with a node for each object of an entity
+  type, labeled with its **concept**, and an edge for each link between two objects. It is built,
+  or *materialized*, from the rows of tables by a mapping that says which rows are the objects of
+  each concept. Available via `materialize()`. [Learn
+  more](ontologies.qmd#materializing-the-instance-graph).
+
 Isolate
 : A node without any edges, of **degree** 0. Available via `isolates()`. [Learn
   more](connectivity.qmd#connected-components).
@@ -680,6 +694,13 @@ Jaccard similarity
   the number of nodes linked to either of them. It runs from 0 (no shared neighbors) to 1 (identical
   neighborhoods). Available via `jaccard_similarity()` and `jaccard_coefficient()`. See also
   **structural equivalence**. [Learn more](similarity.qmd#neighborhood-similarity).
+
+Join path
+: A sequence of the relationships of a **semantic model** by which one of its datasets joins to
+  another, each step from the many side of a relationship to its one side, so that no row is
+  counted twice. A query is ambiguous if two paths join the same datasets. Available via
+  `join_paths()`, `join_path()`, `check_reachability()`, and `audit_semantic_model()`. [Learn
+  more](ontologies.qmd#the-relationship-graph-of-a-semantic-model).
 
 Journey
 : The counterpart of a **path** in a **temporal graph**: a sequence of edges, each starting where
@@ -709,7 +730,8 @@ Katz centrality
 Knowledge graph
 : A graph of what is known about a set of things, with the things, such as people, places, and
   events, as nodes, and the relationships between them as typed edges, each with a description.
-  Often built by a language model from text. [Learn more](knowledge-graphs.qmd).
+  Often built by a language model from text, and checked against an **ontology**. [Learn
+  more](knowledge-graphs.qmd).
 
 Label
 : The optional, human-readable string name of a node, such as `"Ada"` or `"BRCA1"`. Labels are
@@ -914,6 +936,13 @@ Null model
   `degree_preserving_rewire()`. See also **rewiring**. [Learn
   more](generators.qmd#null-models-from-an-existing-graph).
 
+Ontology
+: A description of the things of a domain: its **concepts**, the relationships between them, and
+  the rules that a graph of their objects must keep, such as that each flight takes one route.
+  EdgeCase reads Apache Ossie ontologies into a graph of their concepts, and checks an **instance
+  graph** against one. Available via `from_ossie()`, `verbalize()`, `audit_ontology()`,
+  `validate()`, and `derive()`. See also **knowledge graph**. [Learn more](ontologies.qmd).
+
 PageRank
 : A **centrality** that scores a node by the share of time a random surfer spends at it, where the
   surfer follows a random outgoing edge with probability $d$ (the *damping factor*, 0.85 by default)
@@ -1116,6 +1145,13 @@ Self-loop
   itself. EdgeCase allows them in any graph. Available via `count_loops()`, `which_loops()`, and
   `remove_selfloops()`. See also **simple graph**. [Learn
   more](graph-model.qmd#parallel-edges-and-self-loops).
+
+Semantic model
+: A description of the datasets of a data warehouse, their fields and metrics, and the
+  relationships by which they join. EdgeCase reads an Apache Ossie semantic model into a graph of
+  its datasets, with an edge for each relationship, from which a query's **join paths** follow.
+  Available via `from_ossie()`, `to_ossie()`, and `join_tree()`. See also **ontology**. [Learn
+  more](ontologies.qmd#the-relationship-graph-of-a-semantic-model).
 
 Shortest path
 : A **path** between two nodes with the fewest edges, or in a **weighted graph** the smallest total
