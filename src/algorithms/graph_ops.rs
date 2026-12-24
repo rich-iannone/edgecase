@@ -672,8 +672,13 @@ pub fn graph_disjoint_union(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<
 /// there is a path from u to v in the original graph. Uses a BFS-based approach
 /// from each node to find all reachable nodes.
 ///
+/// With `rel`, only the edges whose `rel` attribute is `rel` are followed: every edge of the
+/// graph is kept as it is, and an edge with that `rel` is added for each pair the closure joins
+/// that no edge of that `rel` joins already.
+///
 /// # Arguments
 /// * `graph` - The input directed graph
+/// * `rel` - The relationship to close over, or `None` for every edge
 ///
 /// # Returns
 /// A new directed graph representing the transitive closure.
@@ -684,7 +689,8 @@ pub fn graph_disjoint_union(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<
 /// # Time Complexity
 /// O(V * (V + E)) where V is the number of vertices and E is the number of edges.
 #[pyfunction]
-pub fn transitive_closure(graph: &Graph) -> PyResult<Graph> {
+#[pyo3(signature = (graph, rel=None))]
+pub fn transitive_closure(graph: &Graph, rel: Option<String>) -> PyResult<Graph> {
     // Validate directed graph
     if !graph.is_directed() {
         return Err(pyo3::exceptions::PyValueError::new_err(
@@ -712,6 +718,10 @@ pub fn transitive_closure(graph: &Graph) -> PyResult<Graph> {
         };
         let new_id = result.add_node_rust(new_node)?;
         node_map.insert(node.id, new_id);
+    }
+
+    if let Some(rel) = rel {
+        return closure_of_rel(graph, &rel, result, &node_map);
     }
 
     let adj_list = graph.get_adjacency_list();
@@ -769,6 +779,95 @@ pub fn transitive_closure(graph: &Graph) -> PyResult<Graph> {
                 key: original.and_then(|e| e.key.clone()),
             };
             result.add_edge_rust(edge)?;
+        }
+    }
+
+    Ok(result)
+}
+
+/// The nodes reachable from `source` along the arcs of `adj` (`source` itself only through a
+/// cycle back to it).
+fn reachable(adj: &FxHashMap<u64, Vec<u64>>, source: u64) -> FxHashSet<u64> {
+    let mut visited: FxHashSet<u64> = FxHashSet::default();
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(source);
+    while let Some(current) = queue.pop_front() {
+        if let Some(neighbors) = adj.get(&current) {
+            for &neighbor in neighbors {
+                if visited.insert(neighbor) {
+                    queue.push_back(neighbor);
+                }
+            }
+        }
+    }
+    visited
+}
+
+/// The closure of the edges of one `rel`: every edge kept as it is (its weight, attributes, time
+/// and key), and an edge of the `rel` added for each pair joined by a path of them and by no
+/// edge of the `rel`.
+fn closure_of_rel(
+    graph: &Graph,
+    rel: &str,
+    mut result: Graph,
+    node_map: &FxHashMap<u64, u64>,
+) -> PyResult<Graph> {
+    let mut adj: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
+    let mut joined: FxHashSet<(u64, u64)> = FxHashSet::default();
+    Python::with_gil(|py| -> PyResult<()> {
+        for e in graph.get_edges_internal() {
+            let is_rel = match &e.attributes {
+                Some(attrs) => match attrs.bind(py).get_item("rel")? {
+                    Some(value) => value.extract::<String>().is_ok_and(|v| v == rel),
+                    None => false,
+                },
+                None => false,
+            };
+            if is_rel {
+                adj.entry(e.source).or_default().push(e.target);
+                joined.insert((e.source, e.target));
+            }
+        }
+        Ok(())
+    })?;
+
+    for e in graph.get_edges_internal() {
+        result.add_edge_rust(Edge {
+            id: 0,
+            source: node_map[&e.source],
+            target: node_map[&e.target],
+            weight: e.weight,
+            attributes: copy_attrs_gil(&e.attributes)?,
+            types: e.types,
+            time: e.time.clone(),
+            key: e.key.clone(),
+        })?;
+    }
+
+    let mut sources: Vec<u64> = adj.keys().copied().collect();
+    sources.sort_unstable();
+    for source in sources {
+        let mut targets: Vec<u64> = reachable(&adj, source)
+            .into_iter()
+            .filter(|&target| !joined.contains(&(source, target)))
+            .collect();
+        targets.sort_unstable();
+        for target in targets {
+            let attributes = Python::with_gil(|py| -> PyResult<Py<PyDict>> {
+                let attrs = PyDict::new(py);
+                attrs.set_item("rel", rel)?;
+                Ok(attrs.unbind())
+            })?;
+            result.add_edge_rust(Edge {
+                id: 0,
+                source: node_map[&source],
+                target: node_map[&target],
+                weight: None,
+                attributes: Some(attributes),
+                types: 0,
+                time: None,
+                key: None,
+            })?;
         }
     }
 

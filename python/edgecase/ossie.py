@@ -3122,8 +3122,8 @@ def _hierarchy(graph: Graph) -> pl.DataFrame:
 def _graph_concepts(graph: Graph) -> list[dict]:
     """The concepts of an ontology graph, as from_ossie() makes one, each as a concept of the
     ontology (its `relationships` the held ones, then those of its edges, then its reified
-    ones), with `built_in` for a built-in concept and its `description` and `requires` if it has
-    them."""
+    ones), with `built_in` for a built-in concept and its `description`, `requires` and
+    `derived_by` if it has them."""
     parents, _ = _extends(graph)
     label = graph.get_label_from_id
     concepts: dict[int, dict] = {}
@@ -3140,7 +3140,7 @@ def _graph_concepts(graph: Graph) -> list[dict]:
                 "relationships": list(attrs.get("relationships", [])),
                 "built_in": bool(attrs.get("built_in")),
             }
-            for key in ("description", "requires"):
+            for key in ("description", "requires", "derived_by"):
                 if key in attrs:
                     concepts[node][key] = attrs[key]
         elif "Relationship" in labels:
@@ -4256,6 +4256,7 @@ def materialize(
     schema_text : Describe a graph's schema, or the one an ontology declares.
     match : Find the matches of a Cypher `MATCH` pattern, as a table.
     Graph.validate : Check the graph against the ontology.
+    Graph.derive : Add the objects and links the ontology's rules derive.
 
     Examples
     --------

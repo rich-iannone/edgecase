@@ -421,6 +421,28 @@ concepts:
     ]
 
 
+@pytest.mark.parametrize("ages", [False, True])
+def test_a_value_type_with_no_values(ages):
+    # A function of strings holds of a value type no node has a value of, linked or not
+    ontology = """
+version: 0.3.0.dev0
+name: pets
+concepts:
+  - {name: Name, type: ValueType, extends: [String], requires: [LENGTH(Name) <= 4]}
+  - name: Pet
+    type: EntityType
+    relationships:
+      - {name: age, roles: [{concept: Integer}], multiplicity: ManyToOne,
+         verbalizes: ["{Pet} is {Integer} years old"]}
+"""
+    if ages:
+        ontology += """      - {name: name, roles: [{concept: Name}], multiplicity: ManyToOne,
+         verbalizes: ["{Pet} is named {Name}"]}
+"""
+    graph = ec.Graph(directed=True).add_node("Rex", type="Pet", age=4)
+    assert graph.validate(ontology, closed=True).height == 0
+
+
 # =============================================================================
 # Errors
 # =============================================================================

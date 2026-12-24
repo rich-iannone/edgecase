@@ -165,6 +165,52 @@ class TestTransitiveClosure:
         assert result.get_node_attrs("x") == {1: 10, 2: 20, 3: 30}
         assert set(result.get_edge_attrs("w").values()) == {7}
 
+    def test_closure_of_one_rel(self):
+        """rel= follows only that rel's edges, keeps every edge, and adds edges of that rel."""
+        graph = ec.Graph(directed=True)
+        graph.add_edges([("A", "B"), ("B", "C"), ("C", "D")], rel="part_of",
+                        auto_create_nodes=True)
+        graph.add_edges([("B", "E"), ("E", "F")], rel="borders", auto_create_nodes=True)
+        graph.add_edge("A", "C", rel="borders", weight=2.5)
+        result = graph.transitive_closure(rel="part_of")
+        edges = result.get_edge_df(labels=True).select("source", "target", "rel", "weight").rows()
+        # The graph's edges as they are, then one part_of edge for each pair joined through others,
+        # A to C included, though a borders edge joins them
+        assert edges == [
+            ("A", "B", "part_of", None),
+            ("B", "C", "part_of", None),
+            ("C", "D", "part_of", None),
+            ("B", "E", "borders", None),
+            ("E", "F", "borders", None),
+            ("A", "C", "borders", 2.5),
+            ("A", "C", "part_of", None),
+            ("A", "D", "part_of", None),
+            ("B", "D", "part_of", None),
+        ]
+        assert result.count_nodes() == graph.count_nodes()
+        # A part_of edge already there isn't added again, and a rel no edge has adds nothing
+        assert result.transitive_closure(rel="part_of").count_edges() == len(edges)
+        assert graph.transitive_closure(rel="nope").count_edges() == graph.count_edges()
+
+    def test_closure_of_one_rel_in_a_cycle(self):
+        """A node in a cycle of the rel reaches itself."""
+        graph = ec.Graph(directed=True)
+        graph.add_edges([("A", "B"), ("B", "A")], rel="r", auto_create_nodes=True)
+        edges = graph.transitive_closure(rel="r").get_edge_df(labels=True)
+        assert sorted(edges.select("source", "target").rows()) == [
+            ("A", "A"), ("A", "B"), ("B", "A"), ("B", "B")
+        ]
+
+    def test_closure_rel_argument(self):
+        graph = ec.Graph(directed=True)
+        graph.add_edges([("A", "B"), ("B", "C")], rel="r", auto_create_nodes=True)
+        with pytest.raises(TypeError, match="rel= must be a string or None; got int"):
+            graph.transitive_closure(rel=1)
+        graph.transitive_closure(rel="r")
+        graph.transitive_closure()
+        codes = [step.code for step in graph.steps][-2:]
+        assert codes == ["G.transitive_closure(rel='r')", "G.transitive_closure()"]
+
 
 class TestTransitiveReduction:
     """Test transitive_reduction() method."""

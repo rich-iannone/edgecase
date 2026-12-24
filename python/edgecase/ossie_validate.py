@@ -48,8 +48,8 @@ _VIOLATION_SCHEMA = {
 _WHERE = ["__node", "__source", "__target", "__rel"]
 
 # The attributes a node or an edge has that no relationship declares
-_NODE_COLUMNS = {"id", "label", "type", "degree", "sources"}
-_EDGE_COLUMNS = {"id", "source", "target", "rel", "sources"}
+_NODE_COLUMNS = {"id", "label", "type", "degree", "sources", "derived"}
+_EDGE_COLUMNS = {"id", "source", "target", "rel", "sources", "derived"}
 
 _SHOWN = 3
 
@@ -93,6 +93,26 @@ def _listed(labels: list, count: int) -> str:
 def _builtin(known: _Concepts, concept: str) -> Optional[str]:
     """The built-in value type a value type extends, directly or not."""
     return next((a for a in known.ancestors(concept) if a in _PROPERTY_TYPES), None)
+
+
+_DTYPES = {
+    "String": pl.String,
+    "Integer": pl.Int64,
+    "Decimal": pl.Float64,
+    "Float": pl.Float64,
+    "Boolean": pl.Boolean,
+    "Date": pl.Date,
+    "DateTime": pl.Datetime("us"),
+}
+
+
+def _typed_values(known: _Concepts, concept: str, frame: pl.DataFrame) -> pl.DataFrame:
+    """The values of a value type with `__v` of its built-in type if it holds none at all, a
+    column of nulls, so that a function of strings (say) evaluates over it."""
+    builtin = _builtin(known, concept)
+    if frame.schema["__v"] != pl.Null or builtin is None:
+        return frame
+    return frame.with_columns(pl.col("__v").cast(_DTYPES[builtin]))
 
 
 def _accepts(builtin: str, dtype: pl.DataType) -> bool:
@@ -235,9 +255,14 @@ class _Population:
         edges = graph.get_edge_df()
         if "rel" not in edges.columns:
             edges = edges.with_columns(rel=pl.lit(None, dtype=pl.String))
-        edges = edges.with_columns(pl.col("rel").cast(pl.String).alias("__rel"))
+        self._edges = edges.with_columns(pl.col("rel").cast(pl.String).alias("__rel"))
+        self.typed_ends()
+
+    def typed_ends(self) -> None:
+        """The edges, with the labels and the concepts of their ends, read again from the
+        nodes."""
         ends = self.nodes.select("id", "label", "__types", "__reified")
-        self.edges = edges.join(
+        self.edges = self._edges.join(
             ends.rename(
                 {
                     "id": "source",
@@ -975,14 +1000,22 @@ class _Validator:
                     self.evaluate(
                         text,
                         name,
-                        pl.DataFrame(schema={"__v": pl.Null, **dict.fromkeys(_WHERE, pl.String)}),
+                        _typed_values(
+                            self.known,
+                            name,
+                            pl.DataFrame(
+                                schema={"__v": pl.Null, **dict.fromkeys(_WHERE, pl.String)}
+                            ),
+                        ),
                         {name: ("__v", name, False)},
                     )
                 for link, i in sources:
-                    frame = (
+                    frame = _typed_values(
+                        self.known,
+                        link.roles[i][1],
                         self.population.links(link)
                         .select(pl.col(f"__r{i}").alias("__v"), *_WHERE)
-                        .filter(pl.col("__v").is_not_null())
+                        .filter(pl.col("__v").is_not_null()),
                     )
                     self.evaluate(
                         text,
@@ -1070,6 +1103,14 @@ class _Scope:
             raise _Unsupported(f"names {concept}.{name}, which isn't a relationship of {concept}")
         return link
 
+    def many(self, link: _Relationship) -> None:
+        """A path along a relationship that can link an object to more than one object."""
+        raise _Unsupported(
+            f"follows {link.declared}, which can link an object to more than one object, and "
+            "validate() follows a path only along a relationship of one value (ManyToOne or "
+            "OneToOne)"
+        )
+
     def path(self, parts: list[str]) -> tuple[str, str, bool]:
         """The column of the objects a path leads to, their concept, and whether they're
         entities."""
@@ -1079,11 +1120,7 @@ class _Scope:
                 raise _Unsupported(f"follows {step} from a value of {concept}")
             link = self.relationship(concept, step)
             if not link.single():
-                raise _Unsupported(
-                    f"follows {link.declared}, which can link an object to more than one "
-                    "object, and validate() follows a path only along a relationship of one "
-                    "value (ManyToOne or OneToOne)"
-                )
+                self.many(link)
             key = (column, link.declared)
             if key not in self.paths:
                 links = self.validator.population.links(link)
@@ -1092,7 +1129,9 @@ class _Scope:
                 else:
                     lookup = links.select("__r0", "__r1")
                 new = f"__p{len(self.paths)}"
-                lookup = lookup.unique("__r0", keep="first").rename({"__r0": "__k", "__r1": new})
+                if link.single():
+                    lookup = lookup.unique("__r0", keep="first")
+                lookup = lookup.rename({"__r0": "__k", "__r1": new})
                 if self.frame.schema[column] != lookup.schema["__k"]:
                     lookup = lookup.with_columns(pl.col("__k").cast(self.frame.schema[column]))
                 self.frame = self.frame.join(lookup, left_on=column, right_on="__k", how="left")
