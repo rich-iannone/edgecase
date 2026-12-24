@@ -365,7 +365,10 @@ def test_read_obo_sources(tmp_path):
     assert ec.read_obo(data.decode()) == expected
     assert ec.read_obo("\ufeff" + data.decode()) == expected
     assert ec.read_obo(b"\xef\xbb\xbf" + data) == expected
-    assert ec.read_obo(data.replace(b"\n", b"\r\n")) == expected
+    # A Windows checkout has CRLF endings already
+    lf = data.replace(b"\r\n", b"\n")
+    assert ec.read_obo(lf) == expected
+    assert ec.read_obo(lf.replace(b"\n", b"\r\n")) == expected
     assert ec.read_obo(CELL_DEATH.as_uri()) == expected
     for suffix, compress in [
         (".gz", gzip.compress),
