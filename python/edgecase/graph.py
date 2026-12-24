@@ -84836,6 +84836,250 @@ class Graph:
 
         return _verbalize(self)
 
+    def validate(self, ontology: Any, closed: bool = False) -> "pl.DataFrame":
+        """
+        Check a graph against an ontology, with a row for each violation of it.
+
+        ![Validate a graph](../assets/graphs/validate.light.svg){.lightbox fig-alt="A directed graph of employees and departments: Employee:1 and Employee:2 work in Department:ENG and Employee:2 reports to Employee:1, while Employee:2 also works in Department:OPS, both of its works_in edges in the accent color, and Employee:3 reports to Department:OPS, by an edge in teal. validate() returns a table of violations of the ontology: multiplicity on Employee:2, which works in two departments where the ontology allows one, in the accent color, then endpoint on the edge from Employee:3 to Department:OPS, which isn't an Employee, in teal." width="100%"}
+
+        An Apache Ossie ontology says what a graph of its objects can hold: the concepts of its
+        entities, the relationships between them and the values they have, how many of each an
+        object can have, what identifies an object, and the constraints of its `requires`.
+        `validate()` checks a graph against all of that, reading it as `materialize()` builds
+        one: a node's `type` names its concept (or lists its concepts), a relationship to a
+        value is an attribute of its node, a relationship to another entity is an edge from the
+        node whose `rel` is the relationship's name, and a relationship among three entities or
+        more is a node of the type `Concept.relationship`, with an edge to each. So it checks
+        what `materialize()` made of a set of tables, or what a language model extracted from
+        text, and says what's wrong in sentences that a person, or the model, can act on. The
+        rules, in the `rule` column, are these:
+
+        - `endpoint`: an edge of a relationship leads to an entity that isn't of the role's
+          concept, or comes from a node that doesn't have the relationship, or the node of a
+          link among several entities lacks the edge to one of them.
+        - `multiplicity`: an object has more than one value of a `ManyToOne` relationship (more
+          than one of its last role, for the same others), or a value of a `OneToOne`
+          relationship belongs to more than one object.
+        - `identifier`: an object lacks a part of its concept's `identify_by`, or has the same
+          identifier as another object of the concept.
+        - `datatype`: the values of a relationship aren't of the built-in type its concept
+          extends. Any integer passes for an `Integer`, any number for a `Float` or a `Decimal`,
+          and a categorical for a `String`.
+        - `requires`: a constraint is false.
+        - `unsupported`: a constraint that `validate()` can't evaluate, once each, with the
+          reason in its message.
+        - `undeclared`: what the ontology doesn't declare, with `closed=True`: a node without a
+          type, or of one that isn't a concept, and an attribute or an edge that no relationship
+          of the node's concepts declares. A row stands for every node or edge of a kind, with
+          the first few in its message.
+
+        A constraint is an expression of OSSIE_SQL_2026, in the `requires` of the ontology, of a
+        concept or of a relationship. In a concept's, the concept's name stands for each of its
+        objects (for a value type, each of its values in the graph), and in a relationship's,
+        each role's name (its concept's, if it has none) stands for that role of each link. A
+        path such as `Flight.scheduled_arrival` follows relationships from an entity, each of
+        one value (`ManyToOne` or `OneToOne`); `Flight.operated_by(Carrier)` holds where that
+        link is in the graph; `COUNT[Airport]` is the number of the concept's objects; and a
+        bare path, where a condition goes, holds where it leads to something. A constraint is
+        violated where it's false, not where it's null, as it is where a value is missing. What
+        can't be evaluated (a path along a relationship of many values, an expression that isn't
+        of OSSIE_SQL_2026, or one that isn't true or false) is reported as `unsupported`, so
+        that no constraint is passed over without a word.
+
+        Parameters
+        ----------
+        ontology
+            The ontology: a path to its YAML or JSON file, its text, a dict of it as
+            `read_ossie()` gives, or the graph `from_ossie()` makes of it. A graph doesn't keep
+            the constraints of the ontology as a whole, which aren't checked then.
+        closed
+            Whether what the ontology doesn't declare is a violation too. Default is `False`,
+            which checks only what it declares, so that a graph can hold more than its ontology
+            says.
+
+        Returns
+        -------
+        pl.DataFrame
+            A row for each violation, and none if the graph conforms. The columns, all strings,
+            are `rule`; `declared`, what the rule comes from (a relationship as
+            `Concept.relationship`, a concept, or null for the ontology); `constraint`, the
+            expression of a `requires` or an `unsupported` row; `node`, the label of the node a
+            violation is on, or `source`, `target` and `rel`, the labels of an edge's ends and
+            its `rel`; and `message`, which says what's wrong.
+
+        Raises
+        ------
+        TypeError
+            If `ontology` isn't a path, text, a dict or a graph, or `closed` isn't `True` or
+            `False`.
+        ValueError
+            If the graph is undirected, or the ontology's YAML or JSON can't be parsed.
+        OssieError
+            If `ontology` isn't a valid Ossie ontology.
+        FileNotFoundError
+            If `ontology` is a path to a file that doesn't exist.
+
+        See Also
+        --------
+        materialize : Build the graph of an ontology's objects from a set of tables.
+        from_ossie : Read an ontology into a graph of its concepts, checking it first.
+        read_ossie : Read an Ossie document, checking it against its schema.
+        flights_tables : The tables of flights that the flights example's mapping reads.
+
+        Notes
+        -----
+        The rows come a relationship at a time, in the order of the ontology's concepts, then
+        those of identifiers, of the constraints, and of what isn't declared. A relationship's
+        links are gathered into a table, with a row for each link and a column for each role,
+        that each of its rules is checked over, so that a rule is checked once for the whole
+        graph rather than once for each node. A membership such as `Flight.operated_by(Carrier)`
+        compares its values as text, so `2` and `2.0` differ.
+
+        Examples
+        --------
+        The flights example of Apache Ossie maps a set of tables onto an ontology of flights,
+        airports, carriers and aircraft. `materialize()` builds the graph of 200 flights from
+        tables that `flights_tables()` makes, which conforms to the ontology:
+
+        ```{python}
+        import edgecase as ec
+        import polars as pl
+
+        ontology = ec.ossie_example("flights.ontology")
+        flights = ec.materialize(ec.ossie_example("flights.mapping"), ec.flights_tables(200))
+
+        flights.validate(ontology)
+        ```
+
+        An airport at a latitude of 95 degrees breaks a constraint of the value type of
+        latitudes, `DegreesLatitude <= 90`. An edge giving the first flight an airport as its
+        aircraft goes to the wrong concept, and gives the flight two aircraft:
+
+        ```{python}
+        (
+            flights.set_node_attrs("latitude", 95.0, nodes=["Airport:ATL"])
+            .add_edge("Flight:0000001", "Airport:BOS", rel="aircraft")
+        )
+
+        flights.validate(ontology).select("rule", "node", "source", "target", "message")
+        ```
+
+        ### Constraints
+
+        An ontology of pets and their owners, with three constraints on pets: each has an owner,
+        and is no older than its owner, and the friends of its owner are of an age that isn't
+        negative. Ages themselves are never negative:
+
+        ```{python}
+        pets = '''
+        version: 0.3.0.dev0
+        name: pets
+        concepts:
+          - {name: Age, type: ValueType, extends: [Integer], requires: [Age >= 0]}
+          - name: Person
+            type: EntityType
+            relationships:
+              - {name: age, roles: [{concept: Age}], multiplicity: ManyToOne,
+                 verbalizes: ["{Person} is {Age} years old"]}
+              - {name: friend, roles: [{concept: Person, name: friend}],
+                 verbalizes: ["{Person} is a friend of {Person:friend}"]}
+          - name: Pet
+            type: EntityType
+            requires: [Pet.owner, Pet.age <= Pet.owner.age, Pet.owner.friend.age >= 0]
+            relationships:
+              - {name: age, roles: [{concept: Age}], multiplicity: ManyToOne,
+                 verbalizes: ["{Pet} is {Age} years old"]}
+              - {name: owner, roles: [{concept: Person}], multiplicity: ManyToOne,
+                 verbalizes: ["{Pet} is owned by {Person}"]}
+        '''
+
+        graph = (
+            ec.Graph(directed=True)
+            .add_node("Ann", type="Person", age=34)
+            .add_node("Bo", type="Person", age=-2)
+            .add_node("Rex", type="Pet", age=40)
+            .add_node("Tom", type="Pet", age=3)
+            .add_edge("Rex", "Ann", rel="owner")
+        )
+
+        graph.validate(pets).select("rule", "constraint", "node", "message")
+        ```
+
+        Tom has no owner, so the second constraint is null for him rather than false, and isn't
+        violated. A person can have many friends, so the third can't be evaluated as a path, and
+        is `unsupported`.
+
+        ### Checking what a model extracts
+
+        A language model that reads text for a knowledge graph can be told what the ontology
+        allows, by `Graph.schema_text()` or `Graph.verbalize()`, and still write out what it
+        doesn't. Here are the triples a model might extract from a few sentences about people
+        and the companies they work for, with a type for each entity:
+
+        ```{python}
+        firms = '''
+        version: 0.3.0.dev0
+        name: firms
+        concepts:
+          - name: Person
+            type: EntityType
+            relationships:
+              - {name: works_for, roles: [{concept: Company}], multiplicity: ManyToOne,
+                 verbalizes: ["{Person} works for {Company}"]}
+          - name: Company
+            type: EntityType
+            relationships:
+              - {name: based_in, roles: [{concept: City}], multiplicity: ManyToOne,
+                 verbalizes: ["{Company} is based in {City}"]}
+          - {name: City, type: EntityType}
+        '''
+
+        types = {"Ada Lovelace": "Person", "Acme": "Company", "Globex": "Company", "Paris": "City"}
+        extracted = ec.from_triples(
+            [
+                ("Ada Lovelace", "works_for", "Acme"),
+                ("Ada Lovelace", "works_for", "Globex"),
+                ("Acme", "based_in", "Ada Lovelace"),
+                ("Globex", "located_in", "Paris"),
+            ],
+            types=types,
+        )
+
+        problems = extracted.validate(firms, closed=True)
+        problems.select("rule", "node", "source", "target", "rel")
+        ```
+
+        The messages, each after where it's found, make a list to send back to the model with
+        its triples, so that it can correct them:
+
+        ```{python}
+        where = pl.coalesce("node", pl.concat_str("source", "rel", "target", separator=" "))
+        feedback = problems.select(
+            pl.concat_str(pl.lit("- "), pl.concat_str(where, pl.lit(": ")).fill_null(""), "message")
+        ).to_series()
+
+        print("These triples break the rules of the ontology:\\n" + "\\n".join(feedback))
+        ```
+
+        The model's second answer conforms, and the loop ends there:
+
+        ```{python}
+        corrected = ec.from_triples(
+            [
+                ("Ada Lovelace", "works_for", "Acme"),
+                ("Acme", "based_in", "Paris"),
+                ("Globex", "based_in", "Paris"),
+            ],
+            types=types,
+        )
+
+        corrected.validate(firms, closed=True).height
+        ```
+        """
+        from edgecase.ossie_validate import validate
+
+        return validate(self, ontology, closed)
+
     def is_simple_path(self, nodes: list[Union[int, str]]) -> bool:
         """
         Check if a sequence of nodes forms a simple path in the graph.
