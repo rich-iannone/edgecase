@@ -84579,7 +84579,7 @@ class Graph:
 
         return _hierarchy(self)
 
-    def audit_ontology(self) -> "pl.DataFrame":
+    def audit_ontology(self, kinds: Optional[list[str]] = None) -> "pl.DataFrame":
         """
         Audit the concepts of an ontology for likely mistakes that its specification allows.
 
@@ -84611,6 +84611,15 @@ class Graph:
         - `island`: one of two or more parts of the ontology's entity types that no relationship or
           `extends` joins (value types and `Any` aside), whose objects no path of links connects.
 
+        Parameters
+        ----------
+        kinds
+            The kinds of finding to look for, as a list such as `["redundant_extends", "island"]`.
+            If `None`, all of them. The ontology of an OBO file, which `from_obo()` reads, is best
+            audited for these two alone: OBO has no `identify_by`, so every term has
+            `no_identifier`, and a term's relationship that narrows one of its supertype's (a
+            `part_of` a more specific whole) is a `shadowed_relationship`.
+
         Returns
         -------
         pl.DataFrame
@@ -84622,11 +84631,15 @@ class Graph:
         Raises
         ------
         ValueError
-            If the graph is undirected, or has no nodes labeled `Concept`.
+            If the graph is undirected, has no nodes labeled `Concept`, or `kinds` has one that
+            isn't of those above.
+        TypeError
+            If `kinds` is a string, not a list.
 
         See Also
         --------
         from_ossie : Read an ontology into a graph of its concepts, checking it first.
+        from_obo : Read an OBO ontology into a graph of its terms.
         concept_hierarchy : Each concept's depth, supertypes and subtypes, as a table.
         audit_semantic_model : The audit of a semantic model's relationships and join paths.
 
@@ -84696,11 +84709,17 @@ class Graph:
         ```
 
         The rest need more of the shop's design: what numbers its orders and products, and what an
-        email address belongs to.
+        email address belongs to. With `kinds=`, the audit looks for only some of the kinds:
+
+        ```{python}
+        fixed.audit_ontology(kinds=["redundant_extends", "unused_value_type"]).select(
+            "kind", "concepts"
+        )
+        ```
         """
         from edgecase.ossie import _ontology_audit
 
-        return _ontology_audit(self)
+        return _ontology_audit(self, kinds)
 
     def verbalize(self) -> "pl.DataFrame":
         """
