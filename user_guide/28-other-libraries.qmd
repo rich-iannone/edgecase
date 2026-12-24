@@ -679,6 +679,15 @@ note on how many there were, so that a large result doesn't fill the assistant's
 `reports=` gives it and `retrieve` the reports on them that
 [`summarize_communities()`](../reference/Graph.summarize_communities.qmd) writes.
 
+A graph that follows an Apache Ossie ontology, such as one that
+[`materialize()`](../reference/materialize.qmd) built, can be served with it, as `ontology=`.
+`get_schema` then describes the graph as the ontology declares it, and four more tools describe
+the ontology and check the graph against it: `describe_concept`, `concept_hierarchy`, `verbalize`,
+and `validate`. With a semantic model, as `model=`, a `join_path` tool gives the one way to join
+two of its datasets, for an assistant writing SQL. The server program below takes the two as
+`--ontology` and `--model`, the paths of their files. [Ontologies and semantic
+models](ontologies.qmd#serving-to-a-language-model) has an example.
+
 An assistant starts the server it connects to as a program, which serves over its standard input
 and output. [`main()`](../reference/integrations.mcp.main.qmd) is that program: it reads a graph
 and its reports from a directory that [`save_kg()`](../reference/save_kg.qmd) wrote (see
