@@ -1,0 +1,51 @@
+format-version: 1.2
+data-version: traits/releases/2026-12-01
+ontology: traits
+synonymtypedef: layperson "layperson term"
+synonymtypedef: abbreviation "abbreviation"
+synonymtypedef: uk_spelling "UK spelling" EXACT
+remark: An ontology of made-up traits, laid out as the Human Phenotype Ontology is.
+
+[Term]
+id: TR:0000001
+name: All
+
+[Term]
+id: TR:0000002
+name: Trait of the body
+is_a: TR:0000001 ! All
+
+[Term]
+id: TR:0000003
+name: Trait of the head
+is_a: TR:0000002 ! Trait of the body
+
+[Term]
+id: TR:0000004
+name: Trait of hair colour
+synonym: "Hair color trait" EXACT uk_spelling []
+synonym: "HCT" EXACT abbreviation []
+related_synonym: "Hair shade" []
+is_a: TR:0000003 {xref="PMID:0000004"} ! Trait of the head
+is_a: TR:0000002 ! Trait of the body, as TR:0000003 is already
+
+[Term]
+id: TR:0000005
+name: Red hair
+synonym: "Ginger hair" EXACT layperson [ORCID:0000-0000-0000-0001]
+xref_unk: UMLS:C0000001
+is_a: TR:0000004 {xref="PMID:0000005", source="edgecase"} ! Trait of hair colour
+created_by: edgecase
+creation_date: 2026-12-01T12:00:00Z
+
+[Term]
+id: TR:0000006
+name: Hair tint
+is_obsolete: false
+is_a: TR:0000007 ! obsolete Hair tint, an older term
+
+[Term]
+id: TR:0000007
+name: obsolete Hair tint
+is_obsolete: true
+replaced_by: TR:0000004
