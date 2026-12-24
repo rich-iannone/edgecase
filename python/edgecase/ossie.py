@@ -25,8 +25,8 @@ build the instance graph: the objects of the ontology's concepts, and the links 
 Expressions (a field's or metric's SQL, an ontology's rules) are kept as they are, and not parsed
 or checked; `check_reachability()` and `join_tree()` only scan a filter's or a model-scoped
 metric's for the `dataset.field` references that name the datasets it reads, and `read_ossie()`
-a mapping's for the fields it names. `materialize()` evaluates a mapping's, which name a column,
-with Polars, filtered by a predicate that `pl.sql_expr()` reads.
+a mapping's for the fields it names. `materialize()` evaluates a mapping's, as Polars expressions
+that `edgecase.ossie_sql` compiles from their SQL.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ import secrets
 import warnings
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Callable, Literal, Optional, Union
+from typing import Any, Callable, Literal, NamedTuple, Optional, Union
 from urllib.parse import unquote, urlsplit
 
 import polars as pl
@@ -50,6 +50,7 @@ from edgecase.cypher import labels_of
 from edgecase.errors import JoinPathError, NodeNotFoundError, OssieError
 from edgecase.graph import Graph, _cypher_name, _schema_example
 from edgecase.io import _build_graph, _code, _edges_of, _nodes_of
+from edgecase.ossie_sql import compile_expression
 
 __all__ = ["read_ossie", "write_ossie", "from_ossie", "to_ossie", "materialize"]
 
@@ -820,12 +821,16 @@ class _Concepts:
             return self.types.get(other if one == "Any" else one) == "EntityType"
         return one in self.ancestors(other) or other in self.ancestors(one)
 
+    def declaring(self, concept: str, name: str) -> Optional[str]:
+        """The concept that declares the relationship `name` of the concept: the concept or
+        the first it extends that does."""
+        return next((c for c in self.ancestors(concept)
+                     if name in self.relationships.get(c, {})), None)
+
     def find(self, concept: str, name: str) -> Optional[dict]:
         """The relationship `name` of the concept or of a concept it extends."""
-        for current in self.ancestors(concept):
-            if name in self.relationships.get(current, {}):
-                return self.relationships[current][name]
-        return None
+        declaring = self.declaring(concept, name)
+        return None if declaring is None else self.relationships[declaring][name]
 
     def simply_identified(self, concept: str) -> bool:
         """Whether an expression alone can identify an object of the concept: a value type, or
@@ -3521,7 +3526,8 @@ def _declared_schema(graph: Graph, ontology: Any, samples: bool,
 
     # The properties of each label and relationship type, and the patterns, as materialize()
     # makes them: value relationships on the nodes, a relationship with one entity role beyond
-    # its concept's as an edge (and its value roles on the edge)
+    # its concept's as an edge (and its value roles on the edge), and one with more as a node
+    # of its own, with an edge to each entity
     labels: dict[str, dict[str, str]] = {}
     types: dict[str, dict[str, str]] = {}
     patterns: dict[str, None] = {}
@@ -3534,10 +3540,22 @@ def _declared_schema(graph: Graph, ontology: Any, samples: bool,
             entity = [r for r in roles if known.types.get(r["concept"]) == "EntityType"]
             if not roles:
                 own.setdefault(rel, "BOOLEAN")
-            elif not entity and len(roles) == 1:
-                functional = relationship.get("multiplicity") in ("ManyToOne", "OneToOne")
+            elif not entity:
+                functional = len(roles) == 1 and relationship.get("multiplicity") in _SINGLE
                 own.setdefault(rel, property_type(roles[0]["concept"]) if functional else "LIST")
-            elif len(entity) == 1:
+            elif len(entity) > 1:
+                link = f"{name}.{rel}"
+                on_node = labels.setdefault(link, {})
+                for role in roles:
+                    if role not in entity:
+                        on_node.setdefault(role.get("name") or role["concept"],
+                                           property_type(role["concept"]))
+                for role, target in [(name, name), *((r.get("name") or r["concept"],
+                                                      r["concept"]) for r in entity)]:
+                    types.setdefault(role, {})
+                    end = "()" if target == "Any" else f"(:{_cypher_name(target)})"
+                    patterns[f"(:{_cypher_name(link)})-[:{_cypher_name(role)}]->{end}"] = None
+            else:
                 on_edge = types.setdefault(rel, {})
                 for role in roles:
                     if role is not entity[0]:
@@ -3595,16 +3613,34 @@ def _declared_schema(graph: Graph, ontology: Any, samples: bool,
 # Materializing an instance graph
 # =============================================================================
 
-# A mapping expression materialize() reads: a column, `DATASET.FIELD`, with an optional filter
-# after `WHERE`, as the specification's examples write it: `DATASET.FIELD WHERE ( ... )`
-_MAPPED = re.compile(
-    rf"\s*(?P<dataset>{_IDENTIFIER})\s*\.\s*(?P<field>{_IDENTIFIER})"
-    r"(?:\s+WHERE\b(?P<predicate>.*?))?\s*",
-    re.S | re.I,
-)
+# The attributes materialize() sets itself, which no relationship or role it makes an attribute
+# of can be named, each with what it holds
+_NODE_ATTRIBUTES = {"label": "label", "type": "concepts", "sources": "tables"}
+_EDGE_ATTRIBUTES = {"source": "source", "target": "target", "rel": "relationship",
+                    "sources": "tables"}
 
-# The node attributes materialize() sets itself, which no identifying relationship can be named
-_RESERVED = ("type", "sources")
+# The multiplicities of a relationship that's single-valued, whose value is an attribute's
+_SINGLE = ("ManyToOne", "OneToOne")
+
+
+def _written(name: str) -> str:
+    """A normalized identifier as it's written: as it is if it's regular, else quoted."""
+    if re.fullmatch(_REGULAR, name) and name == name.upper():
+        return name
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _check_attribute(name: str, at: str, what: str, edge: bool = False) -> None:
+    """Raise if what a mapping maps (`what`) would be an attribute materialize() sets itself."""
+    reserved = _EDGE_ATTRIBUTES if edge else _NODE_ATTRIBUTES
+    if name in reserved:
+        kind = "edge" if edge else "node"
+        raise ValueError(f"{at}: {what}, which would be the {kind} attribute {name!r}, where "
+                         f"materialize() keeps the {kind}'s {reserved[name]}")
+
+
+class _Unread(ValueError):
+    """An expression's reference that names no column, raised as it is, not as a parse error."""
 
 
 class _Tables:
@@ -3643,57 +3679,52 @@ class _Tables:
     def table(self, key: str) -> pl.DataFrame:
         return self.tables[_normal_name(key)][1]
 
-    def read(self, expression: str) -> tuple[str, pl.Expr]:
-        """The key of the table an expression reads, and the expression of its values: the
-        column's, null in the rows its filter doesn't hold for."""
-        found = _MAPPED.fullmatch(expression)
-        if found is None:
-            raise ValueError(
-                f"The expression {expression!r} isn't one materialize() can read: a column, "
-                "DATASET.FIELD, or a column with a filter, DATASET.FIELD WHERE ( predicate )"
-            )
-        dataset = _normal(found["dataset"])
-        if dataset not in self.tables:
-            have = ", ".join(repr(key) for key, *_ in self.tables.values()) or "none"
-            raise ValueError(f"The expression {expression!r} reads the dataset "
-                             f"{found['dataset']}, which tables= has no table for (it has {have})")
-        key, _, columns = self.tables[dataset]
+    def read(self, expression: str) -> tuple[Optional[str], pl.Expr]:
+        """The key of the table an expression reads (`None` if it reads none), and the Polars
+        expression of its values, null in the rows its filter (`WHERE`) leaves out."""
+        bound: list[str] = []  # the dataset the expression reads, once a reference names it
 
-        def column(field: str) -> str:
-            names = columns.get(_normal(field))
-            sql = self.sql.get(dataset, {}).get(_normal(field))
+        def reference(parts: list[str]) -> pl.Expr:
+            written = ".".join(_written(part) for part in parts)
+            if len(parts) != 2:
+                raise _Unread(f"The expression {expression!r} reads {written}, which isn't a "
+                              "field written as DATASET.FIELD")
+            dataset, field = parts
+            if dataset not in self.tables:
+                have = ", ".join(repr(key) for key, *_ in self.tables.values()) or "none"
+                raise _Unread(f"The expression {expression!r} reads the dataset "
+                              f"{_written(dataset)}, which tables= has no table for (it has "
+                              f"{have})")
+            if bound and bound[0] != dataset:
+                raise _Unread(f"The expression {expression!r} reads the datasets "
+                              f"{_written(bound[0])} and {_written(dataset)}, but an "
+                              "expression reads the fields of one")
+            bound[:] = [dataset]
+            key, _, columns = self.tables[dataset]
+            names = columns.get(field)
+            sql = self.sql.get(dataset, {}).get(field)
             if not names and sql is not None:
                 names = columns.get(_normal(sql))
             if not names:
                 also = f", nor {sql}, the column its field's sql names" if sql else ""
-                raise ValueError(f"The expression {expression!r} reads {found['dataset']}.{field}, "
-                                 f"but the table {key!r} has no column {field}{also}")
+                raise _Unread(f"The expression {expression!r} reads {written}, but the table "
+                              f"{key!r} has no column {_written(field)}{also}")
             if len(names) > 1:
-                raise ValueError(f"The expression {expression!r} reads {found['dataset']}.{field}, "
-                                 f"which the table {key!r} has {len(names)} columns for: "
-                                 f"{_and(names)}")
-            return names[0]
+                raise _Unread(f"The expression {expression!r} reads {written}, which the table "
+                              f"{key!r} has {len(names)} columns for: {_and(names)}")
+            return pl.col(names[0])
 
-        value = pl.col(column(found["field"]))
-        if found["predicate"] is None:
-            return key, value
-
-        def rewrite(token: re.Match) -> str:
-            # Each `DATASET.FIELD` of the filter becomes its column, quoted; the rest is kept
-            parts = re.findall(_IDENTIFIER, token[0]) if token["reference"] else []
-            if len(parts) < 2:
-                return token[0]
-            if len(parts) > 2 or _normal(parts[0]) != dataset:
-                raise ValueError(f"The expression {expression!r} filters on {token[0]}, which "
-                                 f"isn't a field of {found['dataset']}, the dataset it reads")
-            return '"' + column(parts[1]).replace('"', '""') + '"'
+        def dtype(value: pl.Expr) -> pl.DataType:
+            table = self.tables[bound[0]][1] if bound else pl.DataFrame()
+            return table.lazy().select(value).collect_schema().dtypes()[0]
 
         try:
-            condition = pl.sql_expr(_SQL_TOKENS.sub(rewrite, found["predicate"]))
-        except pl.exceptions.PolarsError as error:
-            raise ValueError(f"The filter of the expression {expression!r} can't be read: "
-                             f"{error}") from error
-        return key, pl.when(condition).then(value)
+            value = compile_expression(expression, reference, dtype)
+        except _Unread as error:
+            raise ValueError(str(error)) from None
+        except (ValueError, pl.exceptions.PolarsError) as error:
+            raise ValueError(f"The expression {expression!r} can't be read: {error}") from error
+        return (self.tables[bound[0]][0] if bound else None), value
 
 
 class _Object:
@@ -3712,18 +3743,46 @@ class _Object:
                 yield from part.expressions()
 
 
-def _relationship_named(written: str, concept: str, known: _Concepts) -> tuple[str, dict]:
-    """The name of the relationship a mapping names, `name` or `Concept.name`, and the
-    relationship (the checks have found it)."""
+class _Value:
+    """An object mapping of a value type, whose objects are values: the concept and the
+    expression of its values."""
+
+    def __init__(self, concept: str, expression: str):
+        self.concept, self.expression = concept, expression
+
+    def expressions(self) -> Iterator[str]:
+        yield self.expression
+
+
+class _Link(NamedTuple):
+    """A link that a link mapping maps: the positions, among its unit's objects, of those that
+    play the relationship's roles (the mapped concept's first), the relationship's name, the
+    relationship, the concept that declares it, and the name each role goes by."""
+
+    positions: list[int]
+    name: str
+    relationship: dict
+    declared_by: str
+    roles: list[str]
+
+
+def _relationship_named(written: str, concept: str, known: _Concepts) -> tuple[str, dict, str]:
+    """The name of the relationship a mapping names, `name` or `Concept.name`, the relationship
+    and the concept that declares it (the checks have found it)."""
     owner, name = written.split(".", 1) if "." in written else (concept, written)
-    return name, known.find(owner, name)
+    declared_by = known.declaring(owner, name)
+    return name, known.relationships[declared_by][name], declared_by
 
 
-def _resolve(node: dict, concept: Optional[str], known: _Concepts, at: str) -> Optional[_Object]:
-    """The object an object or referent mapping maps, of `concept` unless it names its own, or
-    `None` for a value type, whose objects aren't nodes."""
+def _resolve(node: dict, concept: Optional[str], known: _Concepts,
+             at: str) -> Union[_Object, _Value, None]:
+    """The objects an object or referent mapping maps, of `concept` unless it names its own:
+    an entity type's, a value type's, or `None` for a concept that's neither."""
     concept = node.get("concept", concept)
-    if concept is None or known.types.get(concept) != "EntityType":
+    kind = None if concept is None else known.types.get(concept)
+    if kind == "ValueType":
+        return _Value(concept, node["expression"])
+    if kind != "EntityType":
         return None
     key = next((c for c in known.ancestors(concept) if known.identifiers.get(c)), concept)
     identify_by = known.identifiers.get(key, [])
@@ -3734,7 +3793,7 @@ def _resolve(node: dict, concept: Optional[str], known: _Concepts, at: str) -> O
         parts = []
         for index, referent in enumerate(node["referent_mappings"]):
             here = _item(_key(at, "referent_mappings"), index, referent)
-            name, relationship = _relationship_named(referent["relationship"], concept, known)
+            name, relationship, _ = _relationship_named(referent["relationship"], concept, known)
             role = relationship["roles"][0]["concept"]
             if known.types.get(role) == "EntityType":
                 inner = {k: v for k, v in referent.items() if k != "relationship"}
@@ -3748,62 +3807,110 @@ def _resolve(node: dict, concept: Optional[str], known: _Concepts, at: str) -> O
         if identify_by:
             parts.sort(key=lambda part: identify_by.index(part[0]))
     for name, part in parts:
-        if isinstance(part, str) and name in _RESERVED:
-            raise ValueError(f"{at}: identifies {concept} by {name}, which would be the node "
-                             f"attribute {name!r}, where materialize() keeps the node's "
-                             f"{'concepts' if name == 'type' else 'tables'}")
+        if isinstance(part, str):
+            _check_attribute(name, at, f"identifies {concept} by {name}")
     return _Object(concept, key, parts)
 
 
-def _units(concept_mappings: list, known: _Concepts) -> Iterator[tuple[str, list, list]]:
+def _check_link(link: _Link, objects: list, at: str) -> None:
+    """Raise if a link would set an attribute materialize() sets itself: a value link's on its
+    object's node, or a value role's on the link's edge or node."""
+    players = [objects[p] for p in link.positions[1:]]
+    values = [r for r, o in zip(link.roles[1:], players) if isinstance(o, _Value)]
+    entities = len(players) - len(values)
+    what = f"maps {link.declared_by}.{link.name}"
+    if not entities:
+        _check_attribute(link.name, at, what)
+    for role in values if entities else []:
+        _check_attribute(role, at, f"maps the role {role} of {link.declared_by}.{link.name}",
+                         edge=entities == 1)
+
+
+def _units(concept_mappings: list, known: _Concepts) -> Iterator[tuple[str, list, list[_Link]]]:
     """The objects of each object mapping and each link mapping, the units a table is read in,
-    row by row: each with its path, its objects and its binary links between entities, each
-    `(subject, object, relationship)`, the indexes of two of its objects."""
+    row by row: each with its path, its objects (`_Object`s, `_Value`s, and `None` for those of
+    a concept that's neither) and the links between them that it maps."""
     for index, mapping in enumerate(concept_mappings):
         at = _item("concept_mappings", index, mapping)
         concept = mapping["concept"]
         for i, node in enumerate(mapping.get("object_mappings", [])):
             here = _item(_key(at, "object_mappings"), i, node)
             found = _resolve(node, concept, known, here)
-            if found is not None:
+            # A value type's objects aren't nodes
+            if isinstance(found, _Object):
                 yield here, [found], []
         for i, node in enumerate(mapping.get("link_mappings", [])):
             here = _item(_key(at, "link_mappings"), i, node)
-            objects: list[_Object] = []
-            links: list[tuple[int, int, str]] = []
+            objects: list[Union[_Object, _Value, None]] = []
+            links: list[_Link] = []
 
-            def walk(link: dict, at: str, level: int, subject: Optional[int]) -> None:
-                name, roles = None, []
-                if "relationship" in link:
-                    name, relationship = _relationship_named(link["relationship"], concept, known)
-                    roles = relationship.get("roles", [])
-                # A child's objects play the relationship's last role
-                expected = concept if level == 1 else roles[-1]["concept"] if roles else None
-                found = _resolve(link["object_mapping"], expected, known,
+            def played(link: dict, level: int) -> Optional[str]:
+                # The concept of the role a level's objects play, as the relationship of the
+                # level declares it, or that of the first level below that names one
+                if level == 1:
+                    return concept
+                pending = [link]
+                while pending:
+                    current = pending.pop(0)
+                    if "relationship" in current:
+                        roles = _relationship_named(current["relationship"], concept,
+                                                    known)[1].get("roles", [])
+                        if len(roles) >= level - 1:
+                            return roles[level - 2]["concept"]
+                    pending.extend(current.get("children", []))
+                return None
+
+            def walk(link: dict, at: str, path: list[int]) -> None:
+                # A level's object plays a role of each relationship at its level or below, and
+                # a relationship of arity n links the objects of levels 1 to n above it
+                found = _resolve(link["object_mapping"], played(link, len(path) + 1), known,
                                  _key(at, "object_mapping"))
-                position = None
-                if found is not None:
-                    position = len(objects)
-                    objects.append(found)
-                    if level == 2 and subject is not None and len(roles) == 1:
-                        links.append((subject, position, name))
+                path = [*path, len(objects)]
+                objects.append(found)
+                if "relationship" in link:
+                    name, relationship, declared_by = _relationship_named(
+                        link["relationship"], concept, known)
+                    roles = relationship.get("roles", [])
+                    # The objects of a link are all entities' or values', and the first an
+                    # entity's: a value has no node to hold its links
+                    if (len(roles) + 1 == len(path) and isinstance(objects[path[0]], _Object)
+                            and all(objects[p] is not None for p in path)):
+                        names = [declared_by, *(r.get("name") or r["concept"] for r in roles)]
+                        links.append(_Link(path, name, relationship, declared_by, names))
+                        _check_link(links[-1], objects, _key(at, "relationship"))
                 for j, child in enumerate(link.get("children", [])):
-                    walk(child, _item(_key(at, "children"), j, child), level + 1,
-                         position if level == 1 else None)
+                    walk(child, _item(_key(at, "children"), j, child), path)
 
-            walk(node, here, 1, None)
-            if objects:
+            walk(node, here, [])
+            if any(isinstance(found, _Object) for found in objects):
                 yield here, objects, links
+
+
+def _hashable(value: Any) -> Any:
+    """A value as a key: a struct's dict or a list as a tuple."""
+    if isinstance(value, dict):
+        return tuple((key, _hashable(item)) for key, item in value.items())
+    if isinstance(value, list):
+        return tuple(_hashable(item) for item in value)
+    return value
+
+
+class _Many(dict):
+    """The values of a node's attribute that isn't single-valued: the distinct ones, in the
+    order they're read, each keyed by `_hashable()`."""
 
 
 class _Instances:
     """The nodes and edges of an instance graph, merged as they're read: a node by its label,
-    with the concepts it was mapped as, its identifying values (the first read of each) and the
-    tables it was read from, and an edge by its ends and relationship, with its tables."""
+    with the concepts it was mapped as, its attributes (the first value read of a single-valued
+    one, every distinct value of another) and the tables it was read from, and an edge by its
+    ends, relationship and attributes, with its tables."""
 
     def __init__(self):
         self.nodes: dict[str, tuple[dict, dict, dict]] = {}
-        self.edges: dict[tuple[str, str, str], dict] = {}
+        self.edges: dict[tuple, tuple[dict, dict]] = {}
+        # The nodes read with two values of a single-valued relationship, by the relationship
+        self.conflicts: dict[tuple[str, str, str], dict[str, None]] = {}
 
     def node(self, label: str, concept: str, values: dict, source: str) -> None:
         concepts, attrs, sources = self.nodes.setdefault(label, ({}, {}, {}))
@@ -3812,16 +3919,35 @@ class _Instances:
         for name, value in values.items():
             attrs.setdefault(name, value)
 
-    def edge(self, source: str, target: str, rel: str, table: str) -> None:
-        self.edges.setdefault((source, target, rel), {})[table] = None
+    def value(self, label: str, value: Any, link: _Link) -> None:
+        """Set a node's attribute of a value link: the first value of a single-valued one,
+        else one more of the values."""
+        attrs = self.nodes[label][1]
+        multiplicity = link.relationship.get("multiplicity")
+        if len(link.roles) == 1 or (len(link.roles) == 2 and multiplicity in _SINGLE):
+            current = attrs.setdefault(link.name, value)
+            if current is not value and current != value:
+                key = link.declared_by, link.name, multiplicity
+                self.conflicts.setdefault(key, {})[label] = None
+        else:
+            many = attrs.setdefault(link.name, _Many())
+            if isinstance(many, _Many):
+                many.setdefault(_hashable(value), value)
 
-    def read(self, at: str, objects: list[_Object], links: list, tables: _Tables) -> None:
+    def edge(self, source: str, target: str, rel: str, values: dict, table: str) -> None:
+        key = source, target, rel, _hashable(values)
+        self.edges.setdefault(key, (values, {}))[1][table] = None
+
+    def read(self, at: str, objects: list, links: list[_Link], tables: _Tables) -> None:
         """Read the objects of a unit, and the links between them, from its table."""
-        read = {e: tables.read(e) for o in objects for e in o.expressions()}
-        keys = list(dict.fromkeys(key for key, _ in read.values()))
+        read = {e: tables.read(e) for o in objects if o is not None for e in o.expressions()}
+        keys = list(dict.fromkeys(key for key, _ in read.values() if key is not None))
         if len(keys) > 1:
             raise ValueError(f"{at} reads the tables {_and([repr(k) for k in keys])}, but a "
                              "mapping's objects are read row by row, from one table")
+        if not keys:
+            raise ValueError(f"{at} reads no table: none of its expressions reads a field, "
+                             "DATASET.FIELD")
         key = keys[0]
         columns: dict[str, pl.Expr] = {}
         # Each object (those its identifier holds too), with its label's column, the columns of
@@ -3834,10 +3960,8 @@ class _Instances:
                      for _, p in obj.parts]
             if len(texts) == 1:
                 return texts[0]
-            joined = [pl.lit("(")]
-            for t in texts:
-                joined += [t, pl.lit(", ")]
-            return pl.concat_str([*joined[:-1], pl.lit(")")])
+            return pl.concat_str([pl.lit("("), pl.concat_str(texts, separator=", "),
+                                  pl.lit(")")])
 
         def add(obj: _Object, top: int) -> str:
             alias, values = f"o{len(columns)}", {}
@@ -3851,12 +3975,23 @@ class _Instances:
                     parts.append((alias, add(part, top), name, top))
             return alias
 
-        tops = [add(obj, top) for top, obj in enumerate(objects)]
+        # The column of each of the unit's objects: an entity's label, or a value
+        tops: list[Optional[str]] = []
+        for top, obj in enumerate(objects):
+            if isinstance(obj, _Object):
+                tops.append(add(obj, top))
+            elif isinstance(obj, _Value):
+                tops.append(f"x{len(columns)}")
+                columns[tops[-1]] = read[obj.expression][1]
+            else:
+                tops.append(None)
         try:
             frame = tables.table(key).select(**columns)
         except pl.exceptions.PolarsError as error:
             raise ValueError(f"{at} can't be read from the table {key!r}: {error}") from error
         for top, label in enumerate(tops):
+            if not isinstance(objects[top], _Object):
+                continue
             # An object's identifier only holds where it's whole
             rows = frame.filter(pl.col(label).is_not_null())
             for alias, obj, values, at_top in found:
@@ -3867,12 +4002,54 @@ class _Instances:
             for subject, part, name, at_top in parts:
                 if at_top == top:
                     for pair in rows.select(subject, part).unique(maintain_order=True).iter_rows():
-                        self.edge(*pair, name, key)
-        for subject, obj, name in links:
-            ends = [tops[subject], tops[obj]]
-            rows = frame.filter(pl.all_horizontal(pl.col(ends).is_not_null()))
-            for pair in rows.select(ends).unique(maintain_order=True).iter_rows():
-                self.edge(*pair, name, key)
+                        self.edge(*pair, name, {}, key)
+        for link in links:
+            self.link(link, objects, [tops[p] for p in link.positions], frame, key)
+
+    def link(self, link: _Link, objects: list, ends: list[str], frame: pl.DataFrame,
+             key: str) -> None:
+        """Read the links of a relationship from a unit's rows in which all its objects are."""
+        rows = frame.filter(pl.all_horizontal(pl.col(ends).is_not_null()))
+        players = [objects[p] for p in link.positions]
+        entities = [i for i, o in enumerate(players) if i and isinstance(o, _Object)]
+        values = [i for i, o in enumerate(players) if isinstance(o, _Value)]
+        if len(entities) >= 2:
+            # A node of each link, labeled with the texts of its objects, with an edge to each
+            # entity that plays a role in it, the mapped concept's included
+            concept = f"{link.declared_by}.{link.name}"
+            texts = [pl.col(end).str.slice(len(player.key) + 1)
+                     if isinstance(player, _Object) else pl.col(end).cast(pl.String)
+                     for end, player in zip(ends, players)]
+            label = pl.concat_str([pl.lit(f"{concept}:("), pl.concat_str(texts, separator=", "),
+                                   pl.lit(")")])
+            rows = rows.select(label.alias("label"), *ends).unique(maintain_order=True)
+            for row in rows.iter_rows():
+                self.node(row[0], concept, {link.roles[i]: row[1 + i] for i in values}, key)
+                for i in [0, *entities]:
+                    self.edge(row[0], row[1 + i], link.roles[i], {}, key)
+            return
+        rows = rows.select(ends).unique(maintain_order=True)
+        for row in rows.iter_rows():
+            if entities:
+                # An edge from the mapped concept's object to the other entity's, with the
+                # values of the link
+                self.edge(row[0], row[entities[0]], link.name,
+                          {link.roles[i]: row[i] for i in values}, key)
+            elif len(values) > 1:
+                self.value(row[0], {link.roles[i]: row[i] for i in values}, link)
+            else:
+                # True for a unary link, which has no value
+                self.value(row[0], row[1] if values else True, link)
+
+    def warn(self) -> None:
+        """Warn of the nodes read with two values of a single-valued relationship."""
+        for (declared_by, name, multiplicity), labels in self.conflicts.items():
+            shown = list(labels)[:3]
+            more = ", ..." if len(labels) > 3 else ""
+            count = "1 node was" if len(labels) == 1 else f"{len(labels)} nodes were"
+            warnings.warn(f"{declared_by}.{name} is {multiplicity}, but {count} read with more "
+                          f"than one value of it ({', '.join(shown)}{more}); each keeps the "
+                          "first value read", stacklevel=user_stacklevel())
 
     def graph(self, known: _Concepts, graph_name: Optional[str], code: str) -> Graph:
         depths: dict[str, int] = {}
@@ -3888,10 +4065,12 @@ class _Instances:
         for label, (concepts, attrs, sources) in self.nodes.items():
             # The concepts and all their supertypes, the most specific (deepest) first
             types = dict.fromkeys(a for c in concepts for a in known.ancestors(c) if a != "Any")
-            nodes.append((label, label, {"type": sorted(types, key=lambda c: -depth(c)), **attrs,
-                                         "sources": list(sources)}))
-        edges = [(source, target, None, {"rel": rel, "sources": list(tables)})
-                 for (source, target, rel), tables in self.edges.items()]
+            values = {name: list(value.values()) if isinstance(value, _Many) else value
+                      for name, value in attrs.items()}
+            nodes.append((label, label, {"type": sorted(types, key=lambda c: -depth(c)),
+                                         **values, "sources": list(sources)}))
+        edges = [(source, target, None, {"rel": rel, **values, "sources": list(tables)})
+                 for (source, target, rel, _), (values, tables) in self.edges.items()]
         return _build_graph(nodes, edges, directed=True, weighted=False, graph_name=graph_name,
                             code=code)
 
@@ -3945,15 +4124,32 @@ def materialize(
     - a binary link between entities (an employee works in a department) becomes an edge from
       the first role's object to the second's, with the relationship's name in `rel` and the
       tables it was read from in `sources`.
+    - a link to a value (an employee's status) becomes an attribute of the node, named by the
+      relationship: the value, if the relationship is `ManyToOne` or `OneToOne`, or else the
+      list of the distinct values read, in the order they're read.
+    - a unary link (an employee is remote) becomes an attribute that's `True` where a row links
+      it, and unset elsewhere.
+    - a link of more roles becomes what its roles of entity types, beyond the mapped concept's,
+      make of it. With one, it's an edge to that entity, like a binary link's, whose attributes
+      are the values of the other roles, named by their roles (or else their concepts), so that
+      two links that differ only in their values are two edges. With more, it's a node of its
+      own, of the type `Order.between` (the concept that declares the relationship, and its
+      name), labeled by its objects, `Order.between:(17, c1, m1)`, whose attributes are the
+      values, with an edge to each entity named by its role, the mapped concept's by the
+      concept's name. With none, it's an attribute of the node: a list of structs, a field for
+      each role.
 
     An object that several mappings, tables or rows map is one node, and a link they map is one
     edge: an ontology is one view over many systems, in which the department a table of
     departments lists and the one a table of employees names are the same department. A node
-    keeps the first value read for each of its identifying attributes.
+    keeps the first value read for each of its identifying attributes and single-valued
+    relationships, with a warning that says how many nodes were read with more than one value
+    of a relationship. The list of a relationship's values gathers them from every mapping.
 
-    Links of one role, or of more than two, and links to value types (an employee's status,
-    say), which would be the nodes' and edges' attributes, aren't materialized yet; nor are the
-    mappings of value types, whose objects are values, not nodes.
+    The mappings of value types make no nodes, as their objects are values, and a link mapping
+    whose first object is a value maps no links. `materialize()` sets the attributes `label`,
+    `type` and `sources` of a node and `source`, `target`, `rel` and `sources` of an edge, so a
+    relationship or a role whose values would be one of them raises an error.
 
     The mapping is checked as `read_ossie()` checks it, against the ontology and the semantic
     model its `ontology_ref` and `semantic_model_ref` name (their `iri`s followed as
@@ -3963,18 +4159,43 @@ def materialize(
 
     ### Expressions
 
-    A mapping's expressions read the tables. `DATASET.FIELD` reads a column of the table keyed
-    by the dataset's name: the column named like the field or, failing that, the column the
-    field's `sql` names in the semantic model, if it's a column alone. Names match as the
-    specification's identifiers do, case aside unless written in double quotes.
-    `DATASET.FIELD WHERE ( predicate )`, the form the specification's examples write, reads the
-    column only in the rows where the predicate holds, read as SQL by `pl.sql_expr()` once each
-    `DATASET.FIELD` in it is its column. Other expressions, computed ones such as
-    `UPPER(EMPLOYEE.NAME)`, raise an error.
+    A mapping's expressions are OSSIE_SQL_2026, the SQL that the specification defines, which
+    `materialize()` evaluates as Polars expressions of its own making, with the specification's
+    semantics, over the tables. `DATASET.FIELD` reads a column of the table keyed by the
+    dataset's name: the column named like the field or, failing that, the column the field's
+    `sql` names in the semantic model, if it's a column alone. Names match as the
+    specification's identifiers do, case aside unless written in double quotes. An expression
+    can compute a value of a row, `LOWER(EMPLOYEE.EMAIL)` or `ORDERS.PRICE * ORDERS.QTY`, with
+    the specification's operators and functions, and `DATASET.FIELD WHERE ( predicate )`, the
+    form the specification's examples write, is the value only in the rows where the predicate
+    holds. An expression reads the fields of one dataset, and must read one. Aggregate and
+    window functions, `EXISTS_IN()`, and the experimental forms with a format string
+    (`TO_CHAR()`, and `TO_DATE()` and `TO_TIMESTAMP()` with two arguments) raise an error.
+
+    Polars' own SQL differs from the specification in places, where `materialize()` follows the
+    specification: `/` is true division (`5 / 2` is `2.5`), `%` and `MOD()` take the sign of the
+    dividend, `ROUND()` breaks ties away from zero, `LOG(base, x)` takes the base first,
+    `GREATEST()` and `LEAST()` are null if an argument is, `DAYOFWEEK` is ISO 8601's (Monday is
+    `1`), and `DATEDIFF()` counts the boundaries crossed (a year from 31 December to 1
+    January). Where the specification leaves a result to the engine:
+
+    - a number with a fraction or an exponent (`2.5`, `1e3`) is a double, not a decimal.
+    - dividing by zero, or taking a modulo of zero, gives null.
+    - `CONCAT()` and `||` give null if an argument is.
+    - `LIKE` and `ILIKE` take a literal pattern, and `REGEXP_LIKE()` is true if the pattern
+      matches a part of the text. Regular expressions are those of Rust's `regex` crate, and a
+      replacement refers to a group as `\\1`.
+    - `SPLIT_PART()` is `''` for a part that isn't there, and counts a negative part from the
+      end.
+    - `CAST()` to an integer rounds a fraction half away from zero, and to a boolean reads
+      `'true'` and `'false'` (in any case) and a number as true unless it's zero.
+    - `CURRENT_DATE`, `CURRENT_TIME` and `CURRENT_TIMESTAMP` are the local date and time.
+    - `==`, which the specification's example mappings write, is `=`.
 
     The objects of one mapping (a link mapping's, and an identifier's parts) are read row by
     row, so from one table. A row in which a part of an object's identifier is null, or which a
-    filter leaves out, has no object, and a link joins only two objects of one row.
+    filter leaves out, has no object, and a link joins only the objects of one row, where all
+    of them are.
 
     Parameters
     ----------
@@ -4006,10 +4227,11 @@ def materialize(
         raises; or if a referent mapping identifies an object by other relationships than its
         concept's `identify_by`.
     ValueError
-        If there's no ontology; if an expression isn't one `materialize()` reads, names a table
-        or a column `tables` doesn't have, or has a filter that can't be read or evaluated; if
-        the objects of one mapping are read from more than one table; or if the YAML or JSON
-        can't be parsed.
+        If there's no ontology; if an expression isn't OSSIE_SQL_2026 or a part of it that
+        `materialize()` evaluates, names a table or a column `tables` doesn't have, reads more
+        than one dataset or none, or can't be evaluated over its table; if the objects of one
+        mapping are read from more than one table; if a relationship or a role would be an
+        attribute that `materialize()` sets; or if the YAML or JSON can't be parsed.
     TypeError
         If `tables` isn't a dict of Polars DataFrames, or `ontology=` or `model=` isn't a
         document.
@@ -4170,6 +4392,98 @@ def materialize(
     ```{python}
     graph.get_node_df().select("label", "type", "number", "code")
     ```
+
+    ### Values, and links of more roles
+
+    A shop's customers, identified by a number, with their emails, and the VIPs among them,
+    and the products they buy, each purchase in a quantity:
+
+    ```{python}
+    shop = '''
+    version: 0.3.0.dev0
+    name: shop
+    concepts:
+      - name: Product
+        type: EntityType
+        identify_by: [sku]
+        relationships:
+          - {name: sku, roles: [{concept: String}], multiplicity: OneToOne,
+             verbalizes: ["{Product} has sku {String}"]}
+      - name: Customer
+        type: EntityType
+        identify_by: [nr]
+        relationships:
+          - {name: nr, roles: [{concept: Integer}], multiplicity: OneToOne,
+             verbalizes: ["{Customer} has number {Integer}"]}
+          - {name: email, roles: [{concept: String}],
+             verbalizes: ["{Customer} has email {String}"]}
+          - {name: vip, verbalizes: ["{Customer} is a VIP"]}
+          - name: bought
+            roles: [{concept: Product}, {concept: Integer, name: quantity}]
+            verbalizes: ["{Customer} bought {Integer:quantity} of {Product}"]
+    '''
+    ```
+
+    The mapping reads the emails in lower case, the VIPs as the customers who spent more than
+    1000, and a purchase from each row of `ORDERS`, a link of three levels, one for each object:
+
+    ```{python}
+    sales = '''
+    version: 0.3.0.dev0
+    name: sales
+    ontology_ref: {name: shop}
+    semantic_model_ref: {name: shop_tables}
+    concept_mappings:
+      - concept: Customer
+        link_mappings:
+          - object_mapping: {expression: CUSTOMER.NR}
+            children:
+              - relationship: email
+                object_mapping: {expression: LOWER(CUSTOMER.EMAIL)}
+          - relationship: vip
+            object_mapping: {expression: "CUSTOMER.NR WHERE ( CUSTOMER.SPENT > 1000 )"}
+          - object_mapping: {expression: ORDERS.CUSTOMER}
+            children:
+              - object_mapping: {expression: ORDERS.SKU}
+                children:
+                  - relationship: bought
+                    object_mapping: {expression: ORDERS.QTY}
+    '''
+
+    tables = {
+        "CUSTOMER": pl.DataFrame({
+            "NR": [1, 1, 2],
+            "EMAIL": ["Ada@shop.org", "ada@home.org", "Bo@shop.org"],
+            "SPENT": [1500, 1500, 300],
+        }),
+        "ORDERS": pl.DataFrame({
+            "CUSTOMER": [1, 1, 2, 1],
+            "SKU": ["tea", "tea", "mug", "tea"],
+            "QTY": [2, 1, 1, 2],
+        }),
+    }
+    graph = ec.materialize(sales, tables, ontology=shop)
+
+    graph.get_node_df().select("label", "nr", "email", "vip", "sku")
+    ```
+
+    A customer can have many emails, as `email` has no `multiplicity`, so each has a list of
+    them. Only Ada is a VIP; Bo's `vip` is unset. Each distinct purchase is an edge holding
+    its quantity, so Ada's two of tea, bought twice, are one edge, and the one of tea another:
+
+    ```{python}
+    graph.get_edge_df(labels=True).select("source", "target", "rel", "quantity")
+    ```
+
+    The quantities are the edges' properties in Cypher. As the links are distinct, Ada's two
+    purchases of two teas count once:
+
+    ```{python}
+    graph.match(
+        "MATCH (c:Customer)-[b:bought]->(p:Product) "
+        "RETURN c.nr AS customer, p.sku AS product, sum(b.quantity) AS units"
+    )
+    ```
     """
     document, base = _parse(mapping)
     kind = _kind_of(document)
@@ -4212,6 +4526,7 @@ def materialize(
     instances = _Instances()
     for at, objects, links in _units(document["concept_mappings"], known):
         instances.read(at, objects, links, found)
+    instances.warn()
     return instances.graph(
         known,
         graph_name=document["name"] if graph_name is None else graph_name,
