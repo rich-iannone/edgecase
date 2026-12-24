@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" width="760" height="220" role="img" xml:space="preserve">
+<title>Validate a graph</title>
+<rect width="760" height="220" fill="#ffffff"/>
+<rect x="512.0" y="68.0" width="224.0" height="60.0" rx="4" fill="#ffffff" stroke="#1f2328" stroke-opacity="0.35" stroke-width="1"/>
+<rect x="513.0" y="89.0" width="94.0" height="18.0" rx="2" fill="#f3d9ce"/>
+<rect x="609.0" y="89.0" width="126.0" height="18.0" rx="2" fill="#f3d9ce"/>
+<rect x="513.0" y="109.0" width="94.0" height="18.0" rx="2" fill="#cfe3e9"/>
+<rect x="609.0" y="109.0" width="126.0" height="18.0" rx="2" fill="#cfe3e9"/>
+<line x1="452.0" y1="98.0" x2="480.0" y2="98.0" stroke="#1f2328" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<polygon points="488.0,98.0 479.0,102.5 479.0,93.5" fill="#1f2328" fill-opacity="1.0"/>
+<line x1="512.0" y1="88.0" x2="736.0" y2="88.0" stroke="#1f2328" stroke-opacity="0.5" stroke-width="1" stroke-linecap="round"/>
+<line x1="512.0" y1="108.0" x2="736.0" y2="108.0" stroke="#1f2328" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<line x1="608.0" y1="68.0" x2="608.0" y2="128.0" stroke="#1f2328" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<path d="M 210.00 46.00 L 202.04 46.00 L 194.08 46.00 L 186.12 46.00 L 178.16 46.00 L 170.20 46.00 L 162.24 46.00 L 154.28 46.00 L 146.32 46.00 L 138.36 46.00 L 137.05 46.00" fill="none" stroke="#1f2328" stroke-opacity="1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="130.40,46.00 139.90,42.50 139.90,49.50" fill="#1f2328" fill-opacity="1"/>
+<path d="M 117.97 61.18 L 120.45 68.60 L 122.93 76.02 L 125.40 83.44 L 127.88 90.87 L 130.36 98.29 L 132.84 105.71 L 135.32 113.13 L 137.80 120.56 L 140.28 127.98 L 140.65 129.09" fill="none" stroke="#1f2328" stroke-opacity="1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="142.76,135.40 136.43,127.50 143.07,125.28" fill="#1f2328" fill-opacity="1"/>
+<path d="M 216.54 58.90 L 210.75 66.80 L 204.96 74.70 L 199.17 82.60 L 193.38 90.50 L 187.59 98.40 L 181.80 106.29 L 176.01 114.19 L 170.22 122.09 L 164.44 129.99 L 162.89 132.10" fill="none" stroke="#c2410c" stroke-opacity="1" stroke-width="2.25" stroke-linecap="round"/>
+<polygon points="158.65,137.89 161.58,127.33 167.83,131.91" fill="#c2410c" fill-opacity="1"/>
+<path d="M 235.46 58.90 L 241.25 66.80 L 247.04 74.70 L 252.83 82.60 L 258.62 90.50 L 264.41 98.40 L 270.20 106.29 L 275.99 114.19 L 281.78 122.09 L 287.56 129.99 L 289.11 132.10" fill="none" stroke="#c2410c" stroke-opacity="1" stroke-width="2.25" stroke-linecap="round"/>
+<polygon points="293.35,137.89 284.17,131.91 290.42,127.33" fill="#c2410c" fill-opacity="1"/>
+<path d="M 334.03 61.18 L 331.55 68.60 L 329.07 76.02 L 326.60 83.44 L 324.12 90.87 L 321.64 98.29 L 319.16 105.71 L 316.68 113.13 L 314.20 120.56 L 311.72 127.98 L 311.52 128.60" fill="none" stroke="#0e7490" stroke-opacity="1" stroke-width="2.25" stroke-linecap="round"/>
+<polygon points="309.24,135.40 308.81,124.45 316.17,126.91" fill="#0e7490" fill-opacity="1"/>
+<circle cx="112.9" cy="46.0" r="16" fill="#ffffff" stroke="#1f2328" stroke-opacity="1" stroke-width="1.5"/>
+<circle cx="226.0" cy="46.0" r="16" fill="#ffffff" stroke="#1f2328" stroke-opacity="1" stroke-width="1.5"/>
+<circle cx="339.1" cy="46.0" r="16" fill="#ffffff" stroke="#1f2328" stroke-opacity="1" stroke-width="1.5"/>
+<circle cx="148.3" cy="152.0" r="16" fill="#ffffff" stroke="#1f2328" stroke-opacity="1" stroke-width="1.5"/>
+<circle cx="303.7" cy="152.0" r="16" fill="#ffffff" stroke="#1f2328" stroke-opacity="1" stroke-width="1.5"/>
+<text x="226.0" y="206.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1f2328" fill-opacity="0.72">g</text>
+<text x="624.0" y="206.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1f2328" fill-opacity="0.72">g.validate(ontology)</text>
+<text x="112.9" y="20.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#1f2328" fill-opacity="1.0">Employee:1</text>
+<text x="226.0" y="20.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#1f2328" fill-opacity="1.0">Employee:2</text>
+<text x="339.1" y="20.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#1f2328" fill-opacity="1.0">Employee:3</text>
+<text x="148.3" y="178.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#1f2328" fill-opacity="1.0">Department:ENG</text>
+<text x="303.7" y="178.0" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#1f2328" fill-opacity="1.0">Department:OPS</text>
+<text x="169.4" y="38.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1.0">reports_to</text>
+<text x="329.4" y="103.0" text-anchor="start" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#0e7490" fill-opacity="1.0">reports_to</text>
+<text x="560.0" y="78.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#1f2328" fill-opacity="0.7">rule</text>
+<text x="672.0" y="78.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#1f2328" fill-opacity="0.7">where</text>
+<text x="560.0" y="98.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#c2410c" fill-opacity="1">multiplicity</text>
+<text x="672.0" y="98.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#c2410c" fill-opacity="1">Employee:2</text>
+<text x="560.0" y="118.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0e7490" fill-opacity="1">endpoint</text>
+<text x="672.0" y="118.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0e7490" fill-opacity="1">Employee:3 → OPS</text>
+</svg>
