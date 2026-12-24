@@ -6,8 +6,10 @@ an MCP server, asks it which tools it has, and lets a language model call them. 
 makes a server whose tools read an EdgeCase graph in memory, so that a model can answer
 questions from a knowledge graph: describe its schema, run Cypher queries, find the nodes a
 question names, gather the part of the graph around them as text, and look at shortest paths,
-the most central nodes and the communities. The tools only read the graph. This module needs
-the official MCP SDK (`pip install edgecase[mcp]`).
+the most central nodes and the communities. Given the Apache Ossie ontology that the graph
+follows, the schema is the one the ontology declares, and more tools describe the ontology and
+check the graph against it; given a semantic model, a tool finds how to join its datasets. The
+tools only read the graph. This module needs the official MCP SDK (`pip install edgecase[mcp]`).
 
 ```python
 import edgecase as ec
@@ -30,11 +32,13 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import difflib
 import inspect
 import json
 import math
 import threading
 from functools import wraps
+from pathlib import Path
 from typing import Annotated, Any, Literal, Optional, Sequence, Union
 
 import polars as pl
@@ -42,8 +46,9 @@ import polars as pl
 from edgecase import datasets
 from edgecase._extras import needs_extra
 from edgecase.graph import Graph, _report_texts
-from edgecase.integrations._common import _sanitized
+from edgecase.integrations._common import _ontology_graph, _sanitized
 from edgecase.io import from_parquet, load_kg
+from edgecase.ossie import _graph_concepts, from_ossie, read_ossie
 
 with needs_extra("edgecase.integrations.mcp", "mcp"):
     from mcp.server.mcpserver import MCPServer
@@ -65,8 +70,8 @@ _SEED = 1
 _INSTRUCTIONS = """\
 These tools read a graph held in memory by EdgeCase: {about}. The tools only read the graph.
 
-- get_schema describes the node labels, relationship types and properties. Read it before \
-writing Cypher.
+- get_schema describes the node labels, relationship types and properties{declared}. Read it \
+before writing Cypher.
 - match runs a read-only Cypher query and returns its rows; count_matches counts the matches \
 of a pattern.
 - find_nodes finds the nodes a question names, by their labels (case and extra spaces don't \
@@ -74,15 +79,31 @@ matter), and gives their IDs.
 - retrieve gathers the part of the graph around some nodes (by ID or exact label) as text for \
 answering a question.
 - shortest_path, centrality and communities describe how the graph is connected.
-
+{more}
 A good start for a question about something named in it: find_nodes, then retrieve from the \
 nodes found."""
+
+# What the instructions add for an ontology and for a semantic model
+_DECLARED = ", as the ontology the graph follows declares them, with what its concepts mean"
+_ONTOLOGY_TOOLS = """\
+- describe_concept, concept_hierarchy and verbalize describe that ontology: what a concept \
+is, its relationships, supertypes and subtypes, the hierarchy of the concepts, and what the \
+ontology says, in sentences. validate checks the graph against it.
+"""
+_MODEL_TOOLS = """\
+- join_path gives the one way to join a dataset of the semantic model to another, for writing \
+SQL over its tables. The datasets are {datasets}.
+"""
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
 
 Node = Annotated[
     Union[int, str],
     Field(description="A node: its integer ID, or its label exactly as the graph has it."),
+]
+
+Concept = Annotated[
+    str, Field(description="A concept of the ontology, by name, as concept_hierarchy gives.")
 ]
 
 
@@ -92,6 +113,8 @@ def make_server(
     instructions: Optional[str] = None,
     reports: Any = None,
     max_rows: int = 100,
+    ontology: Any = None,
+    model: Any = None,
 ) -> MCPServer:
     """
     Make an MCP server whose tools read a graph.
@@ -117,6 +140,28 @@ def make_server(
     - `centrality`: the nodes ranked highest by degree, PageRank, betweenness or closeness.
     - `communities`: the communities of the graph and their best-connected members, or the
       communities of one node.
+
+    Given an Apache Ossie ontology that the graph follows, with `ontology=` (as the graph that
+    `materialize()` builds does), `get_schema` describes the graph as `Graph.schema_text()` does
+    with the ontology: the labels, relationship types and properties that the ontology declares,
+    with their types and examples of their values in the graph, then the concepts' supertypes
+    and descriptions and what the ontology says, in sentences. Four more tools describe the
+    ontology and check the graph against it:
+
+    - `describe_concept`: a concept, with its type, description, supertypes and subtypes, what
+      identifies its objects, its relationships and those it inherits, its constraints, its
+      sentences and, for an entity type, the number of its nodes in the graph.
+    - `concept_hierarchy`: the concepts, with the depth of each and the concepts it extends and
+      that extend it, from `Graph.concept_hierarchy()`.
+    - `verbalize`: what the ontology says, in sentences, from `Graph.verbalize()`, about every
+      concept or one.
+    - `validate`: the violations of the ontology in the graph, from `Graph.validate()`, at most
+      `max_rows=` of them, with the number of each rule's.
+
+    Given a semantic model, with `model=`, a tool more, `join_path`, gives the one way to join
+    one of the model's datasets to another, from `Graph.join_path()`, for a language model
+    writing SQL over its tables. It returns the error when no path joins the two, or two paths
+    do, with the specification's code for the case, `E_NO_PATH` or `E_AMBIGUOUS_PATH`.
 
     The tools tell the client that they only read the graph, and they do: none adds a step to
     the graph's step log either. They read the graph as it is at each call, so a change made to
@@ -151,6 +196,17 @@ def make_server(
         The most rows `match` returns, and the most nodes `find_nodes` returns, which keep a
         tool's result to a size a prompt can take. A result that has more says how many there
         were. Default is `100`.
+    ontology
+        The Apache Ossie ontology that the graph follows: a path to its YAML or JSON file, its
+        text, a dict of it as `read_ossie()` gives, or the graph that `from_ossie()` makes of
+        it. `get_schema` then describes the graph as the ontology declares it, and the server
+        has the four tools that describe the ontology and check the graph against it. The graph
+        of an ontology doesn't keep the constraints of the ontology as a whole, which `validate`
+        doesn't check then. Default is `None`, for no ontology.
+    model
+        An Apache Ossie semantic model, for the `join_path` tool: a path to its YAML or JSON
+        file, its text, a dict of it, or the graph that `from_ossie()` makes of it. Default is
+        `None`, for no model and no `join_path`.
 
     Returns
     -------
@@ -162,11 +218,16 @@ def make_server(
     Raises
     ------
     TypeError
-        If `graph=` isn't a `Graph`, or `reports=` isn't a table or a dict of community numbers
-        to text.
+        If `graph=` isn't a `Graph`, `reports=` isn't a table or a dict of community numbers to
+        text, or `ontology=` or `model=` is neither a document nor a graph.
+    OssieError
+        If `ontology=` is a document that isn't a valid ontology, or `model=` one that isn't a
+        valid semantic model.
     ValueError
-        If `max_rows=` isn't a positive integer, or `reports=` lacks a `community` or
-        `full_content` column or has two reports on a community.
+        If `max_rows=` isn't a positive integer, `reports=` lacks a `community` or
+        `full_content` column or has two reports on a community, `ontology=` or `model=` is YAML
+        or JSON that can't be parsed, `ontology=` is a graph with no nodes labeled `Concept`, or
+        `model=` is an undirected graph.
 
     See Also
     --------
@@ -174,6 +235,7 @@ def make_server(
     Graph.retrieve : Gather the part of the graph around some nodes, for a language model.
     Graph.find_nodes : Find the nodes whose label or text attribute matches some text.
     Graph.to_context : Write the graph as text for a language model's prompt.
+    Graph.validate : Check a graph against an ontology, with a row for each violation of it.
 
     Examples
     --------
@@ -217,6 +279,34 @@ def make_server(
     print(result.content[0].text)
     ```
 
+    ### The ontology a graph follows
+
+    The graph that `materialize()` builds of the tables of Apache Ossie's flights example
+    follows the example's ontology, and given that ontology, the server has four more tools:
+
+    ```{python}
+    flights = ec.materialize(ec.ossie_example("flights.mapping"), ec.flights_tables(20))
+    server = make_server(flights, ontology=ec.ossie_example("flights.ontology"))
+    [tool.name for tool in await server.list_tools()]
+    ```
+
+    What the ontology says of runways, in sentences:
+
+    ```{python}
+    result = await server.call_tool("verbalize", {"concept": "Runway"})
+    for sentence in result.structured_content["sentences"]:
+        print(sentence)
+    ```
+
+    A runway belongs to one airport, so a second one is a violation, which `validate` reports
+    with a message the model can act on:
+
+    ```{python}
+    flights.add_edge("Runway:(13L/31R, ATL)", "Airport:BOS", rel="airport")
+    result = await server.call_tool("validate", {})
+    print(result.content[0].text)
+    ```
+
     ### Serving the graph
 
     `server.run()` serves the graph over stdio, as an MCP client expects of the local servers
@@ -229,10 +319,33 @@ def make_server(
     if isinstance(max_rows, bool) or not isinstance(max_rows, int) or max_rows < 1:
         raise ValueError(f"max_rows= must be a positive integer; got {max_rows!r}")
     report_texts = _report_texts(reports)
+    document = ontology
+    if isinstance(ontology, (dict, str, Path)):
+        # validate checks the document, as the graph of it doesn't keep its own constraints
+        document = read_ossie(ontology, kind="ontology")
+    concepts = None if ontology is None else _ontology_graph(document)
+    if isinstance(model, (dict, str, Path)):
+        model = from_ossie(read_ossie(model, kind="model"))
+    elif model is not None and not isinstance(model, Graph):
+        raise TypeError(
+            "model= must be a semantic model (a dict, YAML or JSON text, or a path) or the graph "
+            f"from_ossie() makes of one; got {type(model).__name__}"
+        )
+    if model is not None and not model.is_directed():
+        raise ValueError(
+            "model= must be directed, with an edge for each relationship of the model, as "
+            "from_ossie() gives"
+        )
     if name is None:
         name = graph.get_graph_name() or "edgecase"
     if instructions is None:
-        instructions = _INSTRUCTIONS.format(about=_about(graph))
+        more = "" if concepts is None else _ONTOLOGY_TOOLS
+        if model is not None:
+            names = [model.get_label_from_id(n) for n in sorted(model.get_node_ids(limit=None))]
+            more += _MODEL_TOOLS.format(datasets=", ".join(map(str, names)))
+        instructions = _INSTRUCTIONS.format(
+            about=_about(graph), declared="" if concepts is None else _DECLARED, more=more
+        )
     server = MCPServer(name=name, instructions=instructions)
     # The SDK runs each call of a tool in a thread of its own, and the graph is read by one at
     # a time
@@ -255,16 +368,32 @@ def make_server(
         server.add_tool(call, annotations=_READ_ONLY)
         return fn
 
-    @tool
-    def get_schema() -> str:
-        """Describe the graph for writing Cypher: its node labels (a node's `type`), the
-        relationship types (an edge's `rel`) and the properties of each, with examples of
-        their values, and the patterns of labels each relationship type connects. A node's
-        `name` is its label."""
+    def head() -> str:
         nodes, edges = graph.count_nodes(), graph.count_edges()
         kind = "A directed graph" if graph.is_directed() else "An undirected graph"
-        head = f"{kind} of {_count(nodes, 'node')} and {_count(edges, 'relationship')}."
-        return f"{head}\n\n{graph.schema_text(samples=True)}"
+        return f"{kind} of {_count(nodes, 'node')} and {_count(edges, 'relationship')}."
+
+    if concepts is None:
+
+        @tool
+        def get_schema() -> str:
+            """Describe the graph for writing Cypher: its node labels (a node's `type`), the
+            relationship types (an edge's `rel`) and the properties of each, with examples of
+            their values, and the patterns of labels each relationship type connects. A node's
+            `name` is its label."""
+            return f"{head()}\n\n{graph.schema_text(samples=True)}"
+
+    else:
+
+        @tool
+        def get_schema() -> str:
+            """Describe the graph for writing Cypher, as the ontology it follows declares it:
+            the node labels (a node's `type`, a concept of the ontology), the relationship types
+            (an edge's `rel`) and the properties of each, with their types and examples of
+            their values in the graph, the patterns of labels each relationship type connects,
+            the concepts' supertypes and descriptions, and what the ontology says, in
+            sentences. A node's `name` is its label."""
+            return f"{head()}\n\n{graph.schema_text(samples=True, ontology=concepts)}"
 
     @tool
     def match(
@@ -527,7 +656,127 @@ def make_server(
             result["note"] = f"{len(chosen)} communities; showing the {max_communities} largest"
         return result
 
+    if concepts is not None:
+        _ontology_tools(tool, graph, concepts, document, max_rows)
+    if model is not None:
+
+        @tool
+        def join_path(
+            source: Annotated[str, Field(description="The dataset to join from, by name.")],
+            target: Annotated[str, Field(description="The dataset to join to, by name.")],
+        ) -> dict[str, Any]:
+            """Find the one way to join a dataset of the semantic model to another, for
+            writing SQL: the steps from source to target, each the relationship to join along,
+            with the columns of each side that it joins on. A pair of datasets that no path
+            joins, or that two paths do, is an error, which says which."""
+            steps = model.join_path(source, target).drop("edge")
+            return {"source": source, "target": target, "steps": _jsonable(steps.to_dicts())}
+
     return server
+
+
+def _ontology_tools(tool, graph: Graph, concepts: Graph, document: Any, max_rows: int) -> None:
+    """Add the tools that describe an ontology (`concepts`, its graph) and check `graph`
+    against it (`document`, or the graph if it was given as one)."""
+
+    def known() -> dict[str, dict]:
+        return {c["name"]: c for c in _graph_concepts(concepts)}
+
+    def concept_named(concept: str, found: dict[str, dict]) -> dict:
+        if concept in found:
+            return found[concept]
+        close = difflib.get_close_matches(concept, list(found), n=3)
+        if close:
+            named = [repr(name) for name in close]
+            listed = named[0] if len(named) == 1 else f"{', '.join(named[:-1])} or {named[-1]}"
+            hint = f"did you mean {listed}?"
+        else:
+            hint = "concept_hierarchy lists its concepts"
+        raise ValueError(f"there's no concept {concept!r} in the ontology; {hint}")
+
+    def sentences(concept: Optional[str]) -> list[str]:
+        rows = concepts.verbalize().select("concept", "sentence").rows()
+        return [sentence for about, sentence in rows if concept is None or about == concept]
+
+    @tool
+    def describe_concept(concept: Concept) -> dict[str, Any]:
+        """Describe a concept of the ontology: whether it's an entity type (its objects are
+        nodes, of that type) or a value type (its values are properties), its description,
+        supertypes and subtypes, what identifies its objects, its relationships (and those it
+        inherits), its constraints, what the ontology says of it in sentences, and how many
+        nodes of it the graph has."""
+        every = known()
+        found = concept_named(concept, every)
+        name = found["name"]
+        supertypes, subtypes = concepts.supertypes(name), concepts.subtypes(name)
+        result: dict[str, Any] = {"concept": name, "type": found["type"]}
+        if found["built_in"]:
+            result["built_in"] = True
+        if found.get("description"):
+            result["description"] = found["description"]
+        result.update(extends=found["extends"], supertypes=supertypes, subtypes=subtypes)
+        if found["identify_by"]:
+            result["identify_by"] = found["identify_by"]
+        result["relationships"] = _jsonable(found["relationships"])
+        own = {r["name"] for r in found["relationships"]}
+        inherited = []
+        for supertype in supertypes:
+            for relationship in every[supertype]["relationships"]:
+                written = f"{supertype}.{relationship['name']}"
+                if relationship["name"] not in own and written not in inherited:
+                    inherited.append(written)
+        if inherited:
+            result["inherited"] = inherited
+        for key in ("requires", "derived_by"):
+            if found.get(key):
+                result[key] = _jsonable(found[key])
+        result["sentences"] = sentences(name)
+        if found["type"] == "EntityType":
+            result["nodes"] = len(_of_types(graph, [name, *subtypes]))
+        return result
+
+    @tool
+    def concept_hierarchy() -> dict[str, Any]:
+        """List the concepts of the ontology, each with its type (EntityType or ValueType),
+        its depth in the hierarchy (0 for a concept that extends none), the concepts it
+        extends (parents) and those that extend it (children), the shallowest first."""
+        rows = _jsonable(concepts.concept_hierarchy().to_dicts())
+        return _capped("concepts", rows, max_rows, "describe_concept gives one")
+
+    @tool
+    def verbalize(
+        concept: Annotated[
+            Optional[str],
+            Field(description="Only the sentences about this concept, by name."),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Say what the ontology declares, in sentences: what each concept is, what
+        identifies its objects, and what each relationship says, with how many values it can
+        have. Use it to understand what the graph means, or to explain it."""
+        if concept is not None:
+            concept = concept_named(concept, known())["name"]
+        return _capped("sentences", sentences(concept), max_rows, "give a concept")
+
+    @tool
+    def validate(
+        closed: Annotated[
+            bool,
+            Field(
+                description="Also report what the ontology doesn't declare: nodes of no "
+                "concept, and properties and relationships that no concept has."
+            ),
+        ] = False,
+    ) -> dict[str, Any]:
+        """Check the graph against the ontology and list what violates it, each with its
+        rule (endpoint, multiplicity, identifier, datatype, requires, unsupported or
+        undeclared), the node or the relationship at fault, and a message saying what's
+        wrong, with the number of violations of each rule."""
+        found = graph.validate(document, closed=closed).to_dicts()
+        totals: dict[str, int] = {}
+        for row in found:
+            totals[row["rule"]] = totals.get(row["rule"], 0) + 1
+        rows = [{k: v for k, v in row.items() if v is not None} for row in found]
+        return {"totals": totals, **_capped("violations", rows, max_rows, "fix these first")}
 
 
 def _node(graph: Graph, node: Union[int, str]) -> Union[int, str]:
@@ -629,6 +878,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     over stdio until the client stops it. `--name` names the server and `--reports` gives a
     Parquet file of community reports, as `make_server()`'s `name=` and `reports=` do. With
     `--kg`, the reports saved with the graph are used, unless `--reports` gives others.
+    `--ontology` gives the YAML or JSON file of the Apache Ossie ontology that the graph
+    follows, and `--model` that of a semantic model, as `ontology=` and `model=` do, for the
+    tools that describe the ontology and for `join_path`.
 
     An MCP client's configuration names the command that starts a server. For Claude Desktop,
     say, it's an entry of `"mcpServers"` in `claude_desktop_config.json`:
@@ -688,9 +940,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     [tool.name for tool in tools.tools]
     ```
 
-    The server has the eight tools of `make_server()`, over the 179 entities of
-    `christmas_carol()`. Asked for Marley, `find_nodes` gives every entity whose name has his,
-    best first:
+    The server has the eight tools that `make_server()` gives every graph, over the 179
+    entities of `christmas_carol()`. Asked for Marley, `find_nodes` gives every entity whose
+    name has his, best first:
 
     ```{python}
     for node in json.loads(result.content[0].text)["nodes"]:
@@ -716,6 +968,12 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     parser.add_argument("--nodes", help="a Parquet file of nodes, to go with --edges")
     parser.add_argument("--reports", help="a Parquet file of community reports")
     parser.add_argument("--name", help="the server's name")
+    parser.add_argument(
+        "--ontology", type=Path, help="an Ossie ontology the graph follows, as YAML or JSON"
+    )
+    parser.add_argument(
+        "--model", type=Path, help="an Ossie semantic model, as YAML or JSON, for join_path"
+    )
     args = parser.parse_args(argv)
     if args.nodes is not None and args.edges is None:
         parser.error("--nodes needs --edges")
@@ -729,7 +987,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         graph = from_parquet(args.nodes, args.edges)
     if args.reports is not None:
         reports = pl.read_parquet(args.reports)
-    make_server(graph, name=args.name, reports=reports).run()
+    make_server(
+        graph, name=args.name, reports=reports, ontology=args.ontology, model=args.model
+    ).run()
 
 
 if __name__ == "__main__":

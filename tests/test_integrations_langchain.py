@@ -40,6 +40,29 @@ def _carol():
     return g
 
 
+# An ontology of the people of _carol(), with a property that none of them has and a
+# relationship to anything
+_ONTOLOGY = """
+version: 0.3.0.dev0
+name: carol
+concepts:
+  - name: Person
+    type: EntityType
+    description: A character of the story
+    relationships:
+      - {name: age, roles: [{concept: Integer}], multiplicity: ManyToOne,
+         verbalizes: ["{Person} has age- {Integer}"]}
+      - {name: nickname, roles: [{concept: String}], multiplicity: ManyToOne,
+         verbalizes: ["{Person} is called {String}"]}
+      - {name: WORKS_FOR, roles: [{concept: Person, name: employer}],
+         verbalizes: ["{Person} works for {Person:employer}"]}
+      - {name: LIVES_IN, roles: [{concept: Place}], multiplicity: ManyToOne,
+         verbalizes: ["{Person} lives in {Place}"]}
+      - {name: HAUNTED_BY, roles: [{concept: Any}], verbalizes: ["{Person} is haunted by {Any}"]}
+  - {name: Place, type: EntityType}
+"""
+
+
 def _haunting():
     marley = Node(id="Marley", type="Ghost", properties={"stave": 1})
     scrooge = Node(id="Scrooge", type="Person")
@@ -137,6 +160,95 @@ def test_the_enhanced_schema_has_examples():
     assert "  - `tags`: LIST Min Size: 2, Max Size: 2" in text
     # More than ten values give one example
     assert f'  - `desk`: STRING Example: "{"x" * 50}"' in text
+
+
+def test_the_schema_an_ontology_declares():
+    store = EdgeCaseGraph(_carol(), ontology=_ONTOLOGY)
+    # The graph of the ontology, as from_ossie() makes it
+    assert isinstance(store.ontology, ec.Graph)
+    assert store.ontology.get_id_from_label("Person") is not None
+    schema = store.get_structured_schema
+    # The declared properties, without the tags, the wage and the name that it doesn't declare
+    assert schema["node_props"] == {
+        "Person": [
+            {"property": "age", "type": "INTEGER"},
+            {"property": "nickname", "type": "STRING"},
+        ],
+    }
+    assert schema["rel_props"] == {}
+    # The relationship to anything has no label at its end, and no place in Neo4j's schema
+    assert schema["relationships"] == [
+        {"start": "Person", "type": "WORKS_FOR", "end": "Person"},
+        {"start": "Person", "type": "LIVES_IN", "end": "Place"},
+    ]
+    text = store.get_schema
+    assert text == store.graph.schema_text(ontology=_ONTOLOGY)
+    assert "(:Person)-[:HAUNTED_BY]->()" in text
+    assert "Person: A character of the story" in text
+    assert "Each Person lives in at most one Place." in text
+
+
+def test_the_enhanced_schema_an_ontology_declares():
+    store = EdgeCaseGraph(_carol(), enhanced_schema=True, ontology=_ONTOLOGY)
+    person = {p["property"]: p for p in store.get_structured_schema["node_props"]["Person"]}
+    assert person["age"] == {
+        "property": "age",
+        "type": "INTEGER",
+        "values": [60, 35, 6],
+        "distinct_count": 3,
+        "min": 6,
+        "max": 60,
+    }
+    # A declared property that no node has, with no examples
+    assert person["nickname"] == {
+        "property": "nickname",
+        "type": "STRING",
+        "values": [],
+        "distinct_count": 0,
+    }
+    text = store.get_schema
+    assert text == store.graph.schema_text(samples=True, ontology=_ONTOLOGY)
+    assert "  - `age`: INTEGER Min: 6, Max: 60" in text
+
+
+def test_the_ontology_can_be_its_graph_or_its_file(tmp_path):
+    schema = EdgeCaseGraph(_carol(), ontology=_ONTOLOGY).get_schema
+    ontology = ec.from_ossie(_ONTOLOGY)
+    store = EdgeCaseGraph(_carol(), ontology=ontology)
+    assert store.ontology is ontology and store.get_schema == schema
+    path = tmp_path / "carol.yaml"
+    path.write_text(_ONTOLOGY)
+    for source in (path, str(path), ec.read_ossie(_ONTOLOGY)):
+        assert EdgeCaseGraph(_carol(), ontology=source).get_schema == schema
+
+
+def test_the_ontology_is_checked():
+    with pytest.raises(TypeError, match="ontology= must be an ontology"):
+        EdgeCaseGraph(_carol(), ontology=1)
+    with pytest.raises(ec.OssieError, match="needs verbalizes"):
+        EdgeCaseGraph(_carol(), ontology=_ONTOLOGY.replace("verbalizes", "verbalize"))
+    with pytest.raises(ValueError, match="no concepts"):
+        EdgeCaseGraph(_carol(), ontology=_carol())
+
+
+def test_the_declared_schema_is_read_again_by_refresh_schema():
+    store = EdgeCaseGraph(_carol(), enhanced_schema=True, ontology=_ONTOLOGY)
+    store.graph.add_nodes([("Fezziwig", {"type": "Person", "nickname": "Old Fezziwig"})])
+    store.refresh_schema()
+    nickname = store.get_structured_schema["node_props"]["Person"][1]
+    assert nickname["values"] == ["Old Fezziwig"]
+    assert "  - `nickname`: STRING Available options: ['Old Fezziwig']" in store.get_schema
+
+
+def test_the_chain_reads_the_declared_schema():
+    store = EdgeCaseGraph(_carol(), ontology=_ONTOLOGY)
+    cypher = "MATCH (p:Person)-[:WORKS_FOR]->(:Person {name: 'Scrooge'}) RETURN p.name AS clerk"
+    llm = FakeListLLM(responses=[cypher, "Bob Cratchit works for Scrooge."])
+    chain = GraphCypherQAChain.from_llm(llm, graph=store, allow_dangerous_requests=True)
+    assert "nickname" in chain.graph_schema and "tags" not in chain.graph_schema
+    assert chain.invoke({"query": "Who works for Scrooge?"})["result"] == (
+        "Bob Cratchit works for Scrooge."
+    )
 
 
 def test_a_query_gives_the_rows_as_the_driver_does():
