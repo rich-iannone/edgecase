@@ -45,7 +45,9 @@ works_in ones on them); the second employee's row, and the two edges it
 makes, are `accent`. validate() draws an extraction of the same graph with two
 slips beside the table of violations: employee 2's two works_in edges, and
 its multiplicity row, are `accent`, and employee 3's reports_to edge to a
-department, and its endpoint row, are `g2`.
+department, and its endpoint row, are `g2`. derive() goes from three
+generations of a family, linked by parent_of, to the same graph with the
+ancestor_of edges that the family ontology's rules derive, as `accent` arcs.
 """
 
 from core import SIZE_NOTE, Box, Scene, compute, contrast, figure, place, transform
@@ -834,3 +836,59 @@ def validate(s: Scene) -> None:
                      [96, 128],
                      highlight={**{(1, j): "accent" for j in range(2)},
                                 **{(2, j): "g2" for j in range(2)}})
+
+
+# A family of three generations, whose ontology derives each person's ancestors from their
+# parents
+FAMILY = """
+version: 0.3.0.dev0
+name: family
+concepts:
+  - name: Person
+    type: EntityType
+    relationships:
+      - {name: parent_of, roles: [{concept: Person, name: child}],
+         verbalizes: ["{Person} is a parent of {Person:child}"]}
+      - name: ancestor_of
+        roles: [{concept: Person, name: descendant}]
+        verbalizes: ["{Person} is an ancestor of {Person:descendant}"]
+        derived_by: ["Person.parent_of(descendant)", "Person.ancestor_of.parent_of(descendant)"]
+"""
+FAMILY_POS = {"Ann": (0, 0), "Bo": (1.6, 0), "Cy": (3.2, 0)}
+# The derived edges, as arcs above the parent_of edges: low for a parent, high for Ann to Cy
+FAMILY_ARCS = {("Ann", "Bo"): -16, ("Bo", "Cy"): -16, ("Ann", "Cy"): -46}
+
+
+@figure("derive", "mutation", "Derive from an ontology",
+        "Before: a directed graph of three people, Ann, Bo and Cy, with a parent_of edge from "
+        "Ann to Bo and from Bo to Cy. After derive(), with an ontology whose rules derive "
+        "ancestor_of from parent_of, the same graph with three ancestor_of edges, as arcs in "
+        "the accent color above the others: Ann to Bo and Bo to Cy, from each parent, and a "
+        "higher arc from Ann to Cy, from the two steps between them.")
+def derive(s: Scene) -> None:
+    import edgecase as ec
+
+    g = ec.Graph(directed=True)
+    for name in FAMILY_POS:
+        g.add_node(name, type="Person")
+    g.add_edge("Ann", "Bo", rel="parent_of").add_edge("Bo", "Cy", rel="parent_of")
+    edges = g.derive(FAMILY).get_edge_df(labels=True)
+    found = edges.filter(edges["rel"] == "ancestor_of").select("source", "target").rows()
+    assert sorted(found) == sorted(FAMILY_ARCS), found
+
+    left, right = transform(s, "g", "g.derive(ontology)")
+    for box, prefix, arcs in ((left, "l.", {}), (right, "r.", FAMILY_ARCS)):
+        s.graph(place(FAMILY_POS, box, unit=UNIT),
+                [("Ann", "Bo"), ("Bo", "Cy"),
+                 *[(a, b, {"style": "accent", "bend": k}) for (a, b), k in arcs.items()]],
+                directed=True, labels=False, prefix=prefix)
+        for name in FAMILY_POS:
+            _name(s, prefix + name, name, "s")
+        for a, b in (("Ann", "Bo"), ("Bo", "Cy")):
+            x = (s.nodes[prefix + a].x + s.nodes[prefix + b].x) / 2
+            s.text(x, s.nodes[prefix + a].y + 16, "parent_of", size=SIZE_NOTE, anchor="middle",
+                   role="weight")
+        if arcs:
+            a, b = s.nodes[prefix + "Ann"], s.nodes[prefix + "Cy"]
+            s.text((a.x + b.x) / 2, a.y - 60, "ancestor_of", size=SIZE_NOTE, anchor="middle",
+                   color="accent", role="weight")
