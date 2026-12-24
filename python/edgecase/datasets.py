@@ -1622,6 +1622,529 @@ def christmas_carol_extraction() -> dict[str, pl.DataFrame]:
     }
 
 
+OSSIE_DIR = DATA_DIR / "ossie"
+
+# The Ossie documents that ship with the package, by the names ossie_example() takes
+_OSSIE_EXAMPLES = {
+    "flights.ontology": "flights.ontology.yaml",
+    "flights.mapping": "flights.mapping.yaml",
+    "flights.semantic_model": "flights.semantic_model.yaml",
+}
+
+
+def ossie_example(name: str) -> Path:
+    """
+    The path of an Apache Ossie example document that ships with EdgeCase.
+
+    Apache Ossie's flights example is an ontology of flights into and out of airports, a
+    semantic model of six tables, and a mapping from the tables to the ontology. EdgeCase ships
+    the three documents unchanged, with Ossie's license (Apache 2.0) and notice, and
+    `flights_tables()` makes tables for them: the example has none.
+
+    The mapping names the other two by paths relative to its own, so `materialize()` given the
+    mapping's path follows them.
+
+    Parameters
+    ----------
+    name
+        The document: `"flights.ontology"`, `"flights.mapping"` or `"flights.semantic_model"`.
+
+    Returns
+    -------
+    pathlib.Path
+        The path of the document, a YAML file
+
+    Raises
+    ------
+    ValueError
+        If `name` isn't one of the documents.
+
+    See Also
+    --------
+    flights_tables : Tables for the flights example to read.
+    read_ossie : Read and check an Ossie document.
+    materialize : Build the instance graph of an ontology from tables.
+    Graph.validate : Check a graph against an ontology.
+
+    Examples
+    --------
+    Read the ontology. Its 44 concepts are the value types and entity types of flights, with
+    the rules their values must keep, such as that every airport has a latitude:
+
+    ```{python}
+    import edgecase as ec
+
+    path = ec.ossie_example("flights.ontology")
+    print(path.name)
+
+    ontology = ec.read_ossie(path)
+    print(ontology["name"], len(ontology["concepts"]))
+    airport = next(c for c in ontology["concepts"] if c["name"] == "Airport")
+    print(airport["identify_by"], airport["requires"])
+    ```
+
+    The mapping reads the tables of the semantic model into the ontology's concepts. Given
+    tables, `materialize()` builds the graph of the airports, the routes between them and the
+    flights along them:
+
+    ```{python}
+    graph = ec.materialize(ec.ossie_example("flights.mapping"), ec.flights_tables())
+    print(graph.count_nodes(), graph.count_edges())
+    ```
+    """
+    if name not in _OSSIE_EXAMPLES:
+        listed = ", ".join(repr(n) for n in _OSSIE_EXAMPLES)
+        raise ValueError(f"{name!r} isn't an Ossie example that ships with EdgeCase: {listed}")
+    return OSSIE_DIR / _OSSIE_EXAMPLES[name]
+
+
+# The airports of flights_tables(): IATA code, name, city, state, market, latitude, longitude
+_AIRPORTS = [
+    ("ATL", "Hartsfield-Jackson Atlanta International", "Atlanta", "GA", "Atlanta, GA",
+     33.6407, -84.4277),
+    ("BOS", "Boston Logan International", "Boston", "MA", "Boston, MA", 42.3656, -71.0096),
+    ("CLT", "Charlotte Douglas International", "Charlotte", "NC", "Charlotte, NC",
+     35.2144, -80.9473),
+    ("DAL", "Dallas Love Field", "Dallas", "TX", "Dallas/Fort Worth, TX", 32.8471, -96.8518),
+    ("DCA", "Ronald Reagan Washington National", "Arlington", "VA", "Washington, DC",
+     38.8512, -77.0402),
+    ("DEN", "Denver International", "Denver", "CO", "Denver, CO", 39.8561, -104.6737),
+    ("DFW", "Dallas/Fort Worth International", "Dallas", "TX", "Dallas/Fort Worth, TX",
+     32.8998, -97.0403),
+    ("DTW", "Detroit Metropolitan Wayne County", "Detroit", "MI", "Detroit, MI",
+     42.2162, -83.3554),
+    ("IAD", "Washington Dulles International", "Dulles", "VA", "Washington, DC",
+     38.9531, -77.4565),
+    ("JFK", "John F. Kennedy International", "New York", "NY", "New York City, NY",
+     40.6413, -73.7781),
+    ("LAS", "Harry Reid International", "Las Vegas", "NV", "Las Vegas, NV", 36.0840, -115.1537),
+    ("LAX", "Los Angeles International", "Los Angeles", "CA", "Los Angeles, CA",
+     33.9416, -118.4085),
+    ("LGA", "LaGuardia", "New York", "NY", "New York City, NY", 40.7769, -73.8740),
+    ("MCO", "Orlando International", "Orlando", "FL", "Orlando, FL", 28.4312, -81.3081),
+    ("MDW", "Chicago Midway International", "Chicago", "IL", "Chicago, IL", 41.7868, -87.7522),
+    ("MIA", "Miami International", "Miami", "FL", "Miami, FL", 25.7959, -80.2870),
+    ("MSP", "Minneapolis-Saint Paul International", "Minneapolis", "MN", "Minneapolis, MN",
+     44.8848, -93.2223),
+    ("ORD", "O'Hare International", "Chicago", "IL", "Chicago, IL", 41.9742, -87.9073),
+    ("PHX", "Phoenix Sky Harbor International", "Phoenix", "AZ", "Phoenix, AZ",
+     33.4352, -112.0101),
+    ("SAN", "San Diego International", "San Diego", "CA", "San Diego, CA", 32.7338, -117.1933),
+    ("SEA", "Seattle-Tacoma International", "Seattle", "WA", "Seattle, WA", 47.4502, -122.3088),
+    ("SFO", "San Francisco International", "San Francisco", "CA", "San Francisco, CA",
+     37.6213, -122.3790),
+]
+
+_STATES = {
+    "AZ": "Arizona",
+    "CA": "California",
+    "CO": "Colorado",
+    "FL": "Florida",
+    "GA": "Georgia",
+    "IL": "Illinois",
+    "MA": "Massachusetts",
+    "MI": "Michigan",
+    "MN": "Minnesota",
+    "NC": "North Carolina",
+    "NV": "Nevada",
+    "NY": "New York",
+    "TX": "Texas",
+    "VA": "Virginia",
+    "WA": "Washington",
+}
+
+_CARRIERS = [
+    ("AA", "American Airlines"),
+    ("AS", "Alaska Airlines"),
+    ("B6", "JetBlue Airways"),
+    ("DL", "Delta Air Lines"),
+    ("UA", "United Airlines"),
+    ("WN", "Southwest Airlines"),
+]
+
+# The models of flights_tables(): manufacturer, model, seats and capacity (pounds)
+_MODELS = [
+    ("Airbus", "A220-300", 130, 33000),
+    ("Airbus", "A320", 150, 40000),
+    ("Airbus", "A321", 190, 48000),
+    ("Boeing", "737-800", 172, 44000),
+    ("Boeing", "737 MAX 8", 172, 45000),
+    ("Boeing", "787-9", 290, 115000),
+    ("Embraer", "E175", 76, 22000),
+]
+
+# The cancelation codes, as the US Bureau of Transportation Statistics gives them (carrier,
+# weather, the national air system and security), with how often each is the reason
+_CANCELATIONS = (["A"] * 3) + (["B"] * 4) + (["C"] * 2) + ["D"]
+
+
+def _miles(a: tuple, b: tuple) -> int:
+    """The great-circle distance between two airports, in whole statute miles."""
+    import math
+
+    lat1, lon1, lat2, lon2 = map(math.radians, (a[5], a[6], b[5], b[6]))
+    h = (
+        math.sin((lat2 - lat1) / 2) ** 2
+        + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    )
+    return round(2 * 3958.8 * math.asin(math.sqrt(h)))
+
+
+def flights_tables(flights: int = 500, seed: int = 0) -> dict[str, pl.DataFrame]:
+    """
+    Tables for Apache Ossie's flights example to map, generated at random.
+
+    Ossie's flights example (see `ossie_example()`) is an ontology of flights, the aircraft that
+    fly them and the routes between airports, a semantic model of six tables and a mapping from
+    the tables to the ontology, but it comes with no data. These are tables for it, made up with
+    a seeded random number generator, so that the same `flights=` and `seed=` give the same
+    tables. The 22 airports are real US airports, in their real places, and the six carriers are
+    real US airlines, but the aircraft, the routes and the flights are made up.
+
+    The tables are keyed by the semantic model's dataset names, and their columns are its field
+    names:
+
+    - `AIRPORT`: `code`, `name`, `city_nm`, `state_code`, `state_nm`, `market_nm` (the area an
+      airport serves, as the US Bureau of Transportation Statistics names them, so that both of
+      Chicago's are in `"Chicago, IL"`), `latitude` and `longitude`;
+    - `RUNWAY`: `airport_code`, `designator` (`"09L/27R"`), `length` in feet and `shape`, a
+      polygon as well-known text;
+    - `CARRIER`: `code` and `name`;
+    - `AIRCRAFT`: `tail_nr`, `serial_nr`, `name`, `nr_seats`, `carrier_code`, `manufacturer`,
+      `model`, `year` and `capacity` in pounds;
+    - `ROUTE`: `id` (`"ATL -> DCA"`), `orig_airport_code`, `dest_airport_code`, `distance` in
+      miles, `dist_grp` (the distance in groups of 250 miles, from 1 to 10) and `name`;
+    - `FLIGHT`: a row a flight, in January 2026, with `id`, `nr`, `carrier_code`, `tail_nr`,
+      `route_id`, `date`, the times `scheduled_departure`, `scheduled_arrival`, `departure`,
+      `arrival`, `wheels_off` and `wheels_on`, the delays `dep_delay` and `arr_delay` in
+      minutes (negative for early), the durations `scheduled_duration`, `duration` and
+      `air_time` in minutes, `distance`, `cancelled` with its `cancel_code`, and `diverted`.
+
+    About one flight in 70 is canceled, and has none of the times it would have flown at, and
+    one in 400 is diverted, and has no arrival. The semantic model's `AIRPORT.opened` isn't a
+    column, since the mapping doesn't read it.
+
+    Parameters
+    ----------
+    flights
+        The number of flights. The fleet grows with them, an aircraft for every 40 flights (and
+        6 at the least), and so do the routes, one for every 10 flights (from 20 up to all 462
+        pairs of the airports).
+    seed
+        The seed of the random number generator.
+
+    Returns
+    -------
+    dict[str, polars.DataFrame]
+        The six tables, keyed by dataset name
+
+    Raises
+    ------
+    ValueError
+        If `flights=` isn't a non-negative integer.
+    TypeError
+        If `seed=` isn't an integer.
+
+    See Also
+    --------
+    ossie_example : The documents of Ossie's flights example.
+    materialize : Build the instance graph of an ontology from tables.
+    Graph.validate : Check a graph against an ontology.
+
+    Examples
+    --------
+    Make the tables. The 500 flights fly 50 routes, between the 22 airports, in 12 aircraft:
+
+    ```{python}
+    import edgecase as ec
+    import polars as pl
+
+    tables = ec.flights_tables()
+    print({name: table.height for name, table in tables.items()})
+
+    tables["FLIGHT"].select("id", "nr", "route_id", "scheduled_departure", "dep_delay").head()
+    ```
+
+    The delays are those of an airline's month: most flights leave on time or a few minutes
+    early, some up to three-quarters of an hour late, and a few hours late. These are the
+    carriers' average delays at departure, in minutes:
+
+    ```{python}
+    (
+        tables["FLIGHT"]
+        .group_by("carrier_code")
+        .agg(flights=pl.len(), mean_delay=pl.col("dep_delay").mean().round(1))
+        .sort("carrier_code")
+    )
+    ```
+
+    The mapping of Ossie's flights example reads the tables into the concepts of its ontology.
+    Each node of the graph that `materialize()` builds is an instance of one, and the most of
+    them are flights:
+
+    ```{python}
+    graph = ec.materialize(ec.ossie_example("flights.mapping"), tables)
+
+    (
+        graph.get_node_df()
+        .group_by(concept=pl.col("type").list.first())
+        .len()
+        .sort("len", "concept", descending=[True, False])
+    )
+    ```
+
+    Other sizes and seeds give other tables. With 5,000 flights, every one of the 462 pairs of
+    airports is a route:
+
+    ```{python}
+    print(ec.flights_tables(5_000, seed=1)["ROUTE"].height)
+    ```
+    """
+    import datetime as dt
+    import random
+
+    if isinstance(flights, bool) or not isinstance(flights, int) or flights < 0:
+        raise ValueError(f"flights= must be a non-negative integer; got {flights!r}")
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise TypeError(f"seed= must be an integer; got {type(seed).__name__}")
+    rng = random.Random(seed)
+
+    airport = pl.DataFrame(
+        [
+            (code, name, city, state, _STATES[state], market, lat, lon)
+            for code, name, city, state, market, lat, lon in _AIRPORTS
+        ],
+        schema={
+            "code": pl.String,
+            "name": pl.String,
+            "city_nm": pl.String,
+            "state_code": pl.String,
+            "state_nm": pl.String,
+            "market_nm": pl.String,
+            "latitude": pl.Float64,
+            "longitude": pl.Float64,
+        },
+        orient="row",
+    )
+
+    # Two to four runways an airport: parallel ones on a main heading (named L, C and R, which
+    # swap at the far end), and maybe a crosswind one
+    runways = []
+    for code, *_, lat, lon in _AIRPORTS:
+        heading = rng.randint(1, 18)
+        parallel = rng.randint(1, 3)
+        sides = {1: [""], 2: ["L", "R"], 3: ["L", "C", "R"]}[parallel]
+        strips = [(heading, side, offset) for offset, side in enumerate(sides)]
+        if parallel == 1 or rng.random() < 0.5:
+            strips.append(((heading + 8) % 18 + 1, "", parallel + 1))
+        for end, side, offset in strips:
+            far = {"L": "R", "R": "L"}.get(side, side)
+            length = rng.randrange(7000, 13001, 100)
+            runways.append(
+                (
+                    code,
+                    f"{end:02d}{side}/{end + 18:02d}{far}",
+                    length,
+                    _runway_shape(lat, lon, end, length, offset),
+                )
+            )
+    runway = pl.DataFrame(
+        runways,
+        schema={
+            "airport_code": pl.String,
+            "designator": pl.String,
+            "length": pl.Int64,
+            "shape": pl.String,
+        },
+        orient="row",
+    )
+
+    carrier = pl.DataFrame(_CARRIERS, schema={"code": pl.String, "name": pl.String}, orient="row")
+
+    # A fleet a fortieth the size of the flights (six at the least), each aircraft flying for
+    # one carrier
+    fleets: dict[str, list[str]] = {code: [] for code, _ in _CARRIERS}
+    aircraft_rows = []
+    for i in range(max(6, flights // 40)):
+        code = _CARRIERS[i % len(_CARRIERS)][0] if i < len(_CARRIERS) else rng.choice(_CARRIERS)[0]
+        manufacturer, model, seats, capacity = rng.choice(_MODELS)
+        tail = f"N{100 + i}{code[0]}{chr(65 + i % 26)}"
+        fleets[code].append(tail)
+        aircraft_rows.append(
+            (
+                tail,
+                f"{manufacturer[0]}{10000 + i}",
+                f"Ship {i + 1:04d}",
+                seats,
+                code,
+                manufacturer,
+                model,
+                str(rng.randint(2000, 2025)),
+                capacity,
+            )
+        )
+    aircraft = pl.DataFrame(
+        aircraft_rows,
+        schema={
+            "tail_nr": pl.String,
+            "serial_nr": pl.String,
+            "name": pl.String,
+            "nr_seats": pl.Int64,
+            "carrier_code": pl.String,
+            "manufacturer": pl.String,
+            "model": pl.String,
+            "year": pl.String,
+            "capacity": pl.Int64,
+        },
+        orient="row",
+    )
+
+    # Routes between pairs of airports (a tenth as many as the flights, twenty at the least),
+    # each flown by one or two carriers under a flight number of its own
+    pairs = [(a, b) for a in _AIRPORTS for b in _AIRPORTS if a is not b]
+    chosen = rng.sample(pairs, min(len(pairs), max(20, flights // 10)))
+    route_rows, services = [], []
+    used: set[str] = set()
+    for a, b in chosen:
+        miles = _miles(a, b)
+        route_id = f"{a[0]} -> {b[0]}"
+        route_rows.append(
+            (route_id, a[0], b[0], miles, min(10, miles // 250 + 1), f"{a[2]} to {b[2]}")
+        )
+        for code in rng.sample([c for c, _ in _CARRIERS], rng.randint(1, 2)):
+            number = f"{code}{rng.randint(1, 9999)}"
+            while number in used:
+                number = f"{code}{rng.randint(1, 9999)}"
+            used.add(number)
+            services.append((route_id, miles, code, number))
+    route = pl.DataFrame(
+        route_rows,
+        schema={
+            "id": pl.String,
+            "orig_airport_code": pl.String,
+            "dest_airport_code": pl.String,
+            "distance": pl.Int64,
+            "dist_grp": pl.Int64,
+            "name": pl.String,
+        },
+        orient="row",
+    )
+
+    # The flights of January 2026: a service a flight, its scheduled times on a day of the month,
+    # its delays, and now and then a cancelation or a diversion
+    columns: dict[str, list] = {name: [] for name in _FLIGHT_SCHEMA}
+    minute = dt.timedelta(minutes=1)
+    for i in range(flights):
+        route_id, miles, code, number = rng.choice(services)
+        day = dt.date(2026, 1, rng.randint(1, 31))
+        scheduled_departure = dt.datetime(
+            day.year, day.month, day.day, rng.randint(6, 21), rng.randrange(0, 60, 5)
+        )
+        scheduled_duration = round(miles / 8 + 30)
+        scheduled_arrival = scheduled_departure + scheduled_duration * minute
+        roll = rng.random()
+        cancelled, diverted = roll < 0.015, 0.015 <= roll < 0.0175
+        cancel_code = rng.choice(_CANCELATIONS) if cancelled else None
+        dep_delay = arr_delay = departure = arrival = None
+        wheels_off = wheels_on = air_time = duration = None
+        if not cancelled:
+            spread = rng.random()
+            # Most flights leave on time or early, some late, and a few very late
+            if spread < 0.6:
+                dep_delay = rng.randint(-10, 0)
+            elif spread < 0.9:
+                dep_delay = rng.randint(1, 45)
+            else:
+                dep_delay = rng.randint(46, 240)
+            departure = scheduled_departure + dep_delay * minute
+            wheels_off = departure + rng.randint(10, 25) * minute
+            if not diverted:
+                # The time in the air and the time taxiing in, about the half hour the
+                # schedule allows for taxiing at both ends
+                air_time = max(15, round(miles / 8) + rng.randint(-10, 10))
+                wheels_on = wheels_off + air_time * minute
+                arrival = wheels_on + rng.randint(5, 15) * minute
+                arr_delay = (arrival - scheduled_arrival) // minute
+                duration = (arrival - departure) // minute
+        row = (
+            f"{i + 1:07d}",
+            number,
+            code,
+            rng.choice(fleets[code]),
+            route_id,
+            day,
+            scheduled_departure,
+            scheduled_arrival,
+            scheduled_duration,
+            departure,
+            arrival,
+            wheels_off,
+            wheels_on,
+            dep_delay,
+            arr_delay,
+            air_time,
+            duration,
+            miles,
+            cancelled,
+            cancel_code,
+            diverted,
+        )
+        for name, value in zip(_FLIGHT_SCHEMA, row):
+            columns[name].append(value)
+    flight = pl.DataFrame(columns, schema=_FLIGHT_SCHEMA)
+
+    return {
+        "RUNWAY": runway,
+        "AIRCRAFT": aircraft,
+        "AIRPORT": airport,
+        "FLIGHT": flight,
+        "CARRIER": carrier,
+        "ROUTE": route,
+    }
+
+
+_FLIGHT_SCHEMA = {
+    "id": pl.String,
+    "nr": pl.String,
+    "carrier_code": pl.String,
+    "tail_nr": pl.String,
+    "route_id": pl.String,
+    "date": pl.Date,
+    "scheduled_departure": pl.Datetime("us"),
+    "scheduled_arrival": pl.Datetime("us"),
+    "scheduled_duration": pl.Int64,
+    "departure": pl.Datetime("us"),
+    "arrival": pl.Datetime("us"),
+    "wheels_off": pl.Datetime("us"),
+    "wheels_on": pl.Datetime("us"),
+    "dep_delay": pl.Int64,
+    "arr_delay": pl.Int64,
+    "air_time": pl.Int64,
+    "duration": pl.Int64,
+    "distance": pl.Int64,
+    "cancelled": pl.Boolean,
+    "cancel_code": pl.String,
+    "diverted": pl.Boolean,
+}
+
+
+def _runway_shape(lat: float, lon: float, end: int, length: int, offset: int) -> str:
+    """A runway as a polygon of four corners (longitude, then latitude), a long rectangle on the
+    runway's heading near its airport's center, side by side with the airport's others."""
+    import math
+
+    heading = math.radians(end * 10)
+    half = length / 2 / 364000  # feet to degrees of latitude
+    width = 150 / 364000
+    across = offset * 1500 / 364000
+    scale = 1 / math.cos(math.radians(lat))
+    dy, dx = math.cos(heading), math.sin(heading)
+    corners = []
+    for along, side in ((-half, -width), (half, -width), (half, width), (-half, width)):
+        y = lat + along * dy - (side + across) * dx
+        x = lon + (along * dx + (side + across) * dy) * scale
+        corners.append(f"{x:.5f} {y:.5f}")
+    return f"POLYGON(({', '.join(corners + corners[:1])}))"
 def web_google() -> Graph:
     """
     Google web graph.
@@ -3430,6 +3953,8 @@ __all__ = [
     "web_google",
     "christmas_carol",
     "christmas_carol_extraction",
+    "flights_tables",
+    "ossie_example",
     "load_dataset",
     "list_available_datasets",
     "list_registered_datasets",

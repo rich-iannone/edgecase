@@ -42,7 +42,10 @@ materialize() goes from a table of employees, each with a department and a
 manager, to the graph of the objects the HR mapping finds in it, each edge
 labeled with its relationship (the short reports_to edges above, the
 works_in ones on them); the second employee's row, and the two edges it
-makes, are `accent`.
+makes, are `accent`. validate() draws an extraction of the same graph with two
+slips beside the table of violations: employee 2's two works_in edges, and
+its multiplicity row, are `accent`, and employee 3's reports_to edge to a
+department, and its endpoint row, are `g2`.
 """
 
 from core import SIZE_NOTE, Box, Scene, compute, contrast, figure, place, transform
@@ -714,9 +717,9 @@ concepts:
     identify_by: [nr]
     relationships:
       - {name: nr, roles: [{concept: Integer}], verbalizes: ["{Employee} has {Integer}"]}
-      - {name: works_in, roles: [{concept: Department}],
+      - {name: works_in, roles: [{concept: Department}], multiplicity: ManyToOne,
          verbalizes: ["{Employee} works in {Department}"]}
-      - {name: reports_to, roles: [{concept: Employee, name: manager}],
+      - {name: reports_to, roles: [{concept: Employee, name: manager}], multiplicity: ManyToOne,
          verbalizes: ["{Employee} reports to {Employee:manager}"]}
 """
 
@@ -778,3 +781,56 @@ def materialize(s: Scene) -> None:
             x = (s.nodes[a].x + s.nodes[b].x) / 2
             s.text(x, s.nodes[a].y - 8, rel, size=SIZE_NOTE, anchor="middle", role="weight",
                    color="accent" if a == "Employee:2" else "ink")
+
+
+# An extraction of the HR graph with two slips: employee 2 works in both departments, and
+# employee 3 reports to a department
+SLIPPED = [("Employee:2", "Employee:1", "reports_to"), ("Employee:1", "Department:ENG", "works_in"),
+           ("Employee:2", "Department:ENG", "works_in"),
+           ("Employee:2", "Department:OPS", "works_in"),
+           ("Employee:3", "Department:OPS", "reports_to")]
+SLIPPED_POS = {"Employee:1": (0, 0), "Employee:2": (1.6, 0), "Employee:3": (3.2, 0),
+               "Department:ENG": (0.5, 1.5), "Department:OPS": (2.7, 1.5)}
+
+
+@figure("validate", "querying", "Validate a graph",
+        "A directed graph of employees and departments: Employee:1 and Employee:2 work in "
+        "Department:ENG and Employee:2 reports to Employee:1, while Employee:2 also works in "
+        "Department:OPS, both of its works_in edges in the accent color, and Employee:3 reports "
+        "to Department:OPS, by an edge in teal. validate() returns a table of violations of the "
+        "ontology: multiplicity on Employee:2, which works in two departments where the "
+        "ontology allows one, in the accent color, then endpoint on the edge from Employee:3 to "
+        "Department:OPS, which isn't an Employee, in teal.")
+def validate(s: Scene) -> None:
+    import edgecase as ec
+
+    g = ec.Graph(directed=True)
+    for label in SLIPPED_POS:
+        concept, key = label.split(":")
+        g.add_node(label, type=concept, **({"nr": int(key)} if key.isdigit() else {"code": key}))
+    for a, b, rel in SLIPPED:
+        g.add_edge(a, b, rel=rel)
+    found = g.validate(HR).select("rule", "node", "source", "target").rows()
+    assert found == [("multiplicity", "Employee:2", None, None),
+                     ("endpoint", None, "Employee:3", "Department:OPS")], found
+
+    left, right = compute(s, "g", "g.validate(ontology)")
+    style = {("Employee:2", "Department:ENG"): "accent", ("Employee:2", "Department:OPS"): "accent",
+             ("Employee:3", "Department:OPS"): "g2"}
+    s.graph(place(SLIPPED_POS, _named(left), unit=UNIT),
+            [(a, b, {"style": style[(a, b)]} if (a, b) in style else {}) for a, b, _ in SLIPPED],
+            directed=True, labels=False)
+    for k, where in HR_NAMES.items():
+        _name(s, k, k, where)
+    # The reports_to labels: above the short edge, and right of the long one
+    a, b = s.nodes["Employee:2"], s.nodes["Employee:1"]
+    s.text((a.x + b.x) / 2, a.y - 8, "reports_to", size=SIZE_NOTE, anchor="middle",
+           role="weight")
+    a, b = s.nodes["Employee:3"], s.nodes["Department:OPS"]
+    s.text((a.x + b.x) / 2 + 8, (a.y + b.y) / 2 + 4, "reports_to", size=SIZE_NOTE,
+           anchor="start", color="g2", role="weight")
+    s.table_centered(right, [["rule", "where"], ["multiplicity", "Employee:2"],
+                             ["endpoint", "Employee:3 → OPS"]],
+                     [96, 128],
+                     highlight={**{(1, j): "accent" for j in range(2)},
+                                **{(2, j): "g2" for j in range(2)}})

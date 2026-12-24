@@ -687,13 +687,14 @@ reference:
         - Graph.audit_semantic_model
 
     - title: Ontology Concepts
-      desc: The supertypes and subtypes of the concepts of an Ossie ontology, the hierarchy their extends make, an audit of the ontology for likely mistakes, and its sentences
+      desc: The supertypes and subtypes of the concepts of an Ossie ontology, the hierarchy their extends make, an audit of the ontology for likely mistakes, its sentences, and the violations of it in a graph of its objects
       contents:
         - Graph.supertypes
         - Graph.subtypes
         - Graph.concept_hierarchy
         - Graph.audit_ontology
         - Graph.verbalize
+        - Graph.validate
 
     - title: Directed Acyclic Graphs
       desc: Methods for reachability, ordering, and longest paths in DAGs
@@ -1237,6 +1238,7 @@ reference:
         - davis_southern_women
         - dolphins
         - enron
+        - flights_tables
         - florentine_families
         - football
         - gnutella
@@ -1244,6 +1246,7 @@ reference:
         - jazz
         - karate_club
         - les_miserables
+        - ossie_example
         - pgp
         - physics
         - polbooks
