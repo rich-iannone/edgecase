@@ -3122,7 +3122,8 @@ def _hierarchy(graph: Graph) -> pl.DataFrame:
 def _graph_concepts(graph: Graph) -> list[dict]:
     """The concepts of an ontology graph, as from_ossie() makes one, each as a concept of the
     ontology (its `relationships` the held ones, then those of its edges, then its reified
-    ones), with `built_in` for a built-in concept and its `description` if it has one."""
+    ones), with `built_in` for a built-in concept and its `description` and `requires` if it has
+    them."""
     parents, _ = _extends(graph)
     label = graph.get_label_from_id
     concepts: dict[int, dict] = {}
@@ -3139,8 +3140,9 @@ def _graph_concepts(graph: Graph) -> list[dict]:
                 "relationships": list(attrs.get("relationships", [])),
                 "built_in": bool(attrs.get("built_in")),
             }
-            if "description" in attrs:
-                concepts[node]["description"] = attrs["description"]
+            for key in ("description", "requires"):
+                if key in attrs:
+                    concepts[node][key] = attrs[key]
         elif "Relationship" in labels:
             reified.append(attrs)
     if not concepts:
@@ -4061,14 +4063,23 @@ class _Instances:
                                            if c != "Any"), default=-1)
             return depths[concept]
 
+        # The concepts and all their supertypes, the most specific (deepest) first, for each set
+        # of concepts a node was mapped as
+        typings: dict[tuple, list[str]] = {}
+
+        def types(concepts: tuple) -> list[str]:
+            if concepts not in typings:
+                found = dict.fromkeys(a for c in concepts for a in known.ancestors(c)
+                                      if a != "Any")
+                typings[concepts] = sorted(found, key=lambda c: -depth(c))
+            return list(typings[concepts])
+
         nodes = []
         for label, (concepts, attrs, sources) in self.nodes.items():
-            # The concepts and all their supertypes, the most specific (deepest) first
-            types = dict.fromkeys(a for c in concepts for a in known.ancestors(c) if a != "Any")
             values = {name: list(value.values()) if isinstance(value, _Many) else value
                       for name, value in attrs.items()}
-            nodes.append((label, label, {"type": sorted(types, key=lambda c: -depth(c)),
-                                         **values, "sources": list(sources)}))
+            nodes.append((label, label, {"type": types(tuple(concepts)), **values,
+                                         "sources": list(sources)}))
         edges = [(source, target, None, {"rel": rel, **values, "sources": list(tables)})
                  for (source, target, rel, _), (values, tables) in self.edges.items()]
         return _build_graph(nodes, edges, directed=True, weighted=False, graph_name=graph_name,
@@ -4244,6 +4255,7 @@ def materialize(
     from_ossie : Create a graph of an ontology's concepts.
     schema_text : Describe a graph's schema, or the one an ontology declares.
     match : Find the matches of a Cypher `MATCH` pattern, as a table.
+    Graph.validate : Check the graph against the ontology.
 
     Examples
     --------
