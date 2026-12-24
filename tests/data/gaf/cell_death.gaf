@@ -1,0 +1,16 @@
+!gaf-version: 2.2
+!generated-by: edgecase
+!date-generated: 2026-12-01
+! A few annotations to the terms of tests/data/obo/cell_death.obo, for the tests of read_gaf(),
+! propagate_annotations() and information_content(). They are the tests' own.
+UniProtKB	P42574	CASP3	involved_in	GO:0097194	PMID:0000001	IDA		P	Caspase-3	CASP3|CPP32	protein	taxon:9606	20261201	edgecase		UniProtKB:P42574
+UniProtKB	Q07812	BAX	involved_in	GO:0006915	PMID:0000002|GO_REF:0000024	IMP		P	Apoptosis regulator BAX	BAX|BCL2L4	protein	taxon:9606	20261201	edgecase	
+UniProtKB	Q14790	CASP8	involved_in	GO:0006917	PMID:0000003	IDA		P	Caspase-8	CASP8|MCH5	protein	taxon:9606	20261202	edgecase		
+UniProtKB	Q14790	CASP8	involved_in	GO:0097194	GO_REF:0000107	IEA	UniProtKB:Q9QZL0|Ensembl:ENSMUSP00000022830	P	Caspase-8	CASP8|MCH5	protein	taxon:9606	20261202	Ensembl	occurs_in(CL:0000000)	
+UniProtKB	Q9Y572	RIPK3	acts_upstream_of_or_within	GO:0097300	PMID:0000004	IMP		P	Receptor-interacting serine/threonine-protein kinase 3	RIPK3|RIP3	protein	taxon:9606|taxon:10090	20261203	edgecase		
+
+UniProtKB	Q8NB16	MLKL	NOT|involved_in	GO:0006915	PMID:0000005	IDA		P	Mixed lineage kinase domain-like protein	MLKL	protein	taxon:9606	20261203	edgecase		
+UniProtKB	Q8NB16	MLKL	involved_in	GO:0097300	PMID:0000005	IDA		P	Mixed lineage kinase domain-like protein	MLKL	protein	taxon:9606	20261203	edgecase		
+MGI	MGI:2154952	Ripk3	involved_in	GO:0097300	PMID:0000006	IMP		P	receptor-interacting serine-threonine kinase 3	Rip3	protein	taxon:10090	20261204	MGI		
+UniProtKB	P04637	TP53	located_in	GO:0005575	GO_REF:0000015	ND		C	Cellular tumor antigen p53	TP53|P53	protein	taxon:9606	20261204	edgecase		
+UniProtKB	P55957	BID	involved_in	GO:0070265	PMID:0000007	TAS		P	BH3-interacting domain death agonist	BID	protein	taxon:9606	20261204	edgecase		
