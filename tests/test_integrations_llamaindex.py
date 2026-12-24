@@ -103,6 +103,30 @@ def _carol():
     return g
 
 
+# An ontology of the people and places of _carol(), with a property that none of them has
+_ONTOLOGY = """
+version: 0.3.0.dev0
+name: carol
+concepts:
+  - name: PERSON
+    type: EntityType
+    description: A character of the story
+    relationships:
+      - {name: age, roles: [{concept: Integer}], multiplicity: ManyToOne,
+         verbalizes: ["{PERSON} has age- {Integer}"]}
+      - {name: WORKS_FOR, roles: [{concept: PERSON, name: employer}],
+         verbalizes: ["{PERSON} works for {PERSON:employer}"]}
+      - {name: LIVES_IN, roles: [{concept: PLACE}], multiplicity: ManyToOne,
+         verbalizes: ["{PERSON} lives in {PLACE}"]}
+  - name: PLACE
+    type: EntityType
+    description: Where someone lives
+    relationships:
+      - {name: population, roles: [{concept: Integer}], multiplicity: ManyToOne,
+         verbalizes: ["{PLACE} has population- {Integer}"]}
+"""
+
+
 def _text(triplets):
     return [f"{s.id} -> {r.label} -> {t.id}" for s, r, t in triplets]
 
@@ -613,6 +637,89 @@ def test_the_schema_text_is_neo4js():
     assert store.get_schema_str(include_types=["PLACE"]) == (
         "Node properties:\nPLACE {name: STRING}\nRelationship properties:\n\nThe relationships:\n"
     )
+
+
+def test_the_schema_an_ontology_declares():
+    store = EdgeCaseGraphStore(_carol(), ontology=_ONTOLOGY)
+    assert isinstance(store.ontology, ec.Graph)
+    schema = store.get_schema()
+    # The declared properties, without the wage and the name that it doesn't declare
+    assert schema["node_props"] == {
+        "PERSON": [{"property": "age", "type": "INTEGER"}],
+        "PLACE": [{"property": "population", "type": "INTEGER"}],
+    }
+    assert schema["rel_props"] == {}
+    assert schema["relationships"] == [
+        {"start": "PERSON", "type": "WORKS_FOR", "end": "PERSON"},
+        {"start": "PERSON", "type": "LIVES_IN", "end": "PLACE"},
+    ]
+    assert store.get_schema_str().splitlines() == [
+        "Node properties:",
+        "PERSON {age: INTEGER}",
+        "PLACE {population: INTEGER}",
+        "Relationship properties:",
+        "",
+        "The relationships:",
+        "(:PERSON)-[:WORKS_FOR]->(:PERSON)",
+        "(:PERSON)-[:LIVES_IN]->(:PLACE)",
+        "The concepts:",
+        "PERSON: A character of the story",
+        "PLACE: Where someone lives",
+        "The ontology, in sentences:",
+        "PERSON has age Integer.",
+        "Each PERSON has at most one age Integer.",
+        "PERSON works for employer PERSON.",
+        "PERSON lives in PLACE.",
+        "Each PERSON lives in at most one PLACE.",
+        "PLACE has population Integer.",
+        "Each PLACE has at most one population Integer.",
+    ]
+
+
+def test_the_concepts_and_sentences_are_filtered_by_their_concept():
+    store = EdgeCaseGraphStore(_carol(), ontology=_ONTOLOGY)
+    lines = store.get_schema_str(exclude_types=["PERSON"]).splitlines()
+    assert lines == [
+        "Node properties:",
+        "PLACE {population: INTEGER}",
+        "Relationship properties:",
+        "",
+        "The relationships:",
+        "",
+        "The concepts:",
+        "PLACE: Where someone lives",
+        "The ontology, in sentences:",
+        "PLACE has population Integer.",
+        "Each PLACE has at most one population Integer.",
+    ]
+    assert store.get_schema_str(include_types=["PERSON", "LIVES_IN", "PLACE"]).count("\n") == (
+        store.get_schema_str().count("\n") - 1
+    )
+    # Without a concept to show, the sections are left out
+    text = store.get_schema_str(include_types=["WORKS_FOR"])
+    assert "The concepts:" not in text and "The ontology, in sentences:" not in text
+
+
+def test_the_declared_schema_stays_on_refresh():
+    store = EdgeCaseGraphStore(_carol(), ontology=_ONTOLOGY)
+    declared = store.get_schema()
+    store.graph.add_nodes([("Fezziwig", {"type": "MERCHANT", "trade": "wool"})])
+    assert store.get_schema(refresh=True) == declared
+    assert "MERCHANT" not in store.get_schema_str(refresh=True)
+    # The ontology's graph and a dict of it are the same ontology
+    ontology = ec.from_ossie(_ONTOLOGY)
+    assert EdgeCaseGraphStore(_carol(), ontology=ontology).ontology is ontology
+    text = EdgeCaseGraphStore(_carol(), ontology=ec.read_ossie(_ONTOLOGY)).get_schema_str()
+    assert text == EdgeCaseGraphStore(_carol(), ontology=_ONTOLOGY).get_schema_str()
+
+
+def test_the_ontology_is_checked():
+    with pytest.raises(TypeError, match="ontology= must be an ontology"):
+        EdgeCaseGraphStore(_carol(), ontology=1)
+    with pytest.raises(ec.OssieError, match="needs verbalizes"):
+        EdgeCaseGraphStore(_carol(), ontology=_ONTOLOGY.replace("verbalizes", "verbalize"))
+    with pytest.raises(ValueError, match="no concepts"):
+        EdgeCaseGraphStore(_carol(), ontology=_carol())
 
 
 def test_the_schema_is_read_again_on_refresh():
