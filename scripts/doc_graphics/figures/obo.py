@@ -6,9 +6,18 @@ line, and the EXTENDS edge it becomes, are `g2`; its `relationship` line, and
 the part_of edge, are `accent`. The term is `soft`, and only its two edges are
 labeled; the other EXTENDS edges, from the terms of the file's other stanzas,
 point left or up to the more general term.
+
+propagate_annotations() and information_content() share DEATH, the same terms
+and three more under programmed cell death (necrotic cell death, necroptosis
+and ferroptosis), each edge pointing left or up to the more general term.
+propagate_annotations() sets the term caspase-3 is annotated to `g2` and the
+terms and edges the true-path rule follows up from it `accent`, beside the
+table of its rows. information_content() puts each term's count of genes in
+its circle and shades it by its information content, beside the table; the
+term with no genes is `muted`.
 """
 
-from core import Scene, figure, place, transform
+from core import Scene, compute, figure, place, transform
 
 from figures.ossie import UNIT, _named
 from figures.similarity import _name
@@ -81,3 +90,101 @@ def from_obo(s: Scene) -> None:
             styles={"GO:0097194": "soft"})
     for k, where in TERM_NAMES.items():
         _name(s, k, k, where)
+
+
+DEATH = CELL_DEATH + """
+[Term]
+id: GO:0097300
+name: programmed necrotic cell death
+is_a: GO:0012501 ! programmed cell death
+
+[Term]
+id: GO:0070266
+name: necroptotic process
+is_a: GO:0097300 ! programmed necrotic cell death
+
+[Term]
+id: GO:0097707
+name: ferroptosis
+is_a: GO:0012501 ! programmed cell death
+"""
+
+DEATH_TERMS = {"GO:0009987": (0, 0), "GO:0008219": (1.2, 0), "GO:0012501": (2.4, 0),
+               "GO:0097707": (3.6, 0), "GO:0097194": (0.6, 1.2), "GO:0006915": (1.8, 1.2),
+               "GO:0097300": (3.0, 1.2), "GO:0070266": (4.2, 1.2)}
+GENES = {"CASP3": "GO:0097194", "BAX": "GO:0006915", "CASP8": ["GO:0006915", "GO:0097194"],
+         "RIPK3": "GO:0070266", "MLKL": "GO:0070266"}
+
+
+def _death(s: Scene, box, edges: list, styles: dict, **kw) -> None:
+    """DEATH's terms, each named above (the top row) or below (the bottom row)."""
+    s.graph(place(DEATH_TERMS, _named(box), unit=UNIT), edges, directed=True, styles=styles,
+            **kw)
+    for k, (_, y) in DEATH_TERMS.items():
+        _name(s, k, k, "n" if y == 0 else "s")
+
+
+@figure("propagate_annotations", "traversal", "Propagate annotations",
+        "A directed graph of eight terms of the Gene Ontology, each EXTENDS edge pointing left "
+        "or up to the more general term, and a part_of edge from GO:0097194, the execution "
+        "phase of apoptosis, to GO:0006915, apoptosis. Caspase-3 is annotated to GO:0097194, "
+        "in teal. The true-path rule follows its EXTENDS edge to GO:0009987 and its part_of "
+        "edge to GO:0006915, then up from apoptosis through GO:0012501 and GO:0008219 to "
+        "GO:0009987, those terms and edges in the accent color; the three terms of necrotic "
+        "cell death and ferroptosis aren't reached. The table has a row for CASP3 and each of "
+        "the five terms, direct true only for GO:0097194.")
+def propagate_annotations(s: Scene) -> None:
+    import edgecase as ec
+
+    g = ec.from_obo(DEATH)
+    table = g.propagate_annotations({"CASP3": "GO:0097194"})
+    rows = table.rows()
+    assert rows == [("CASP3", "GO:0009987", False), ("CASP3", "GO:0008219", False),
+                    ("CASP3", "GO:0012501", False), ("CASP3", "GO:0006915", False),
+                    ("CASP3", "GO:0097194", True)]
+    reached = {t for _, t, _ in rows}
+    edges = g.get_edge_df(labels=True).select("source", "target", "rel").rows()
+
+    left, right = compute(s, 'g, genes = {"CASP3": "GO:0097194"}',
+                          "g.propagate_annotations(genes)")
+    styles = {t: "g2" if direct else "accent" for _, t, direct in rows}
+    _death(s, left, [(a, b, {"style": "accent", **({"weight": rel} if rel != "EXTENDS" else {})})
+                     if a in reached else (a, b) for a, b, rel in edges],
+           styles, labels=False)
+    s.table_centered(right, [["item", "term", "direct"],
+                             *[[i, t, str(d).lower()] for i, t, d in rows]],
+                     [60, 96, 60], row_h=20,
+                     highlight={(n, 1): "g2" if d else "accent"
+                                for n, (_, _, d) in enumerate(rows, 1)})
+
+
+@figure("information_content", "enrichment", "Information content",
+        "A directed graph of eight terms of the Gene Ontology, each EXTENDS edge pointing left "
+        "or up to the more general term and a part_of edge from the execution phase of "
+        "apoptosis to apoptosis, with the count of five genes annotated to each term "
+        "after the true-path rule in its circle, shaded by its information content: 5 for "
+        "GO:0009987, the root, and for GO:0008219 and GO:0012501, 3 for apoptosis (GO:0006915), "
+        "2 for the execution phase of apoptosis and for the two terms of necroptosis, and 0 for "
+        "ferroptosis, which is muted. The table gives each term's count and information "
+        "content: 0.00 for the three terms that all five genes are under, 0.51 for apoptosis, "
+        "0.92 for the terms of two genes, and null for ferroptosis.")
+def information_content(s: Scene) -> None:
+    import edgecase as ec
+
+    g = ec.from_obo(DEATH)
+    rows = g.information_content(GENES).select("term", "count", "information_content").rows()
+    assert [(t, c, None if v is None else round(v, 2)) for t, c, v in rows] == [
+        ("GO:0009987", 5, 0.0), ("GO:0008219", 5, 0.0), ("GO:0012501", 5, 0.0),
+        ("GO:0006915", 3, 0.51), ("GO:0097194", 2, 0.92), ("GO:0097300", 2, 0.92),
+        ("GO:0070266", 2, 0.92), ("GO:0097707", 0, None)]
+    edges = g.get_edge_df(labels=True).select("source", "target").rows()
+    top = max(v for _, _, v in rows if v is not None)
+
+    left, right = compute(s, "g, genes", "g.information_content(genes)")
+    _death(s, left, edges, {t: "muted" for t, _, v in rows if v is None},
+           labels={t: str(c) for t, c, _ in rows},
+           heat={t: v / top for t, _, v in rows if v is not None})
+    s.table_centered(right, [["term", "count", "information"],
+                             *[[t, str(c), "null" if v is None else f"{v:.2f}"]
+                               for t, c, v in rows]],
+                     [96, 52, 84], row_h=18)
