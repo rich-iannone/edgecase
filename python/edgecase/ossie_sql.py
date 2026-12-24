@@ -112,10 +112,10 @@ class _Token(NamedTuple):
     value: Any
 
 
-def _tokens(text: str) -> list[_Token]:
+def _tokens(text: str, pattern: re.Pattern = _TOKEN) -> list[_Token]:
     out, at = [], 0
     while at < len(text):
-        found = _TOKEN.match(text, at)
+        found = pattern.match(text, at)
         if found is None or (text.startswith("/*", at) and found.lastgroup != "space"):
             what = {"'": "a string", '"': "a quoted identifier", "/": "a comment"}.get(text[at])
             if what is not None:
