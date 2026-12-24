@@ -27,7 +27,7 @@ from typing import Any, Optional
 from edgecase._extras import needs_extra
 from edgecase.cypher import labels_of
 from edgecase.graph import Graph
-from edgecase.integrations._common import _sanitized
+from edgecase.integrations._common import _declared_schema, _ontology_graph, _sanitized
 from edgecase.io import _field, from_graph_documents
 
 with needs_extra("edgecase.integrations.langchain", "langchain"):
@@ -52,8 +52,8 @@ class EdgeCaseGraph(GraphStore):
     graph in memory, which stands in for `Neo4jGraph` without a database:
 
     - `get_schema` and `get_structured_schema` describe the graph as `Neo4jGraph` does (with
-      the labels, relationship types and properties of `Graph.get_schema()`), and
-      `GraphCypherQAChain` puts them in its prompt.
+      the labels, relationship types and properties of `Graph.get_schema()`, or those an
+      ontology declares), and `GraphCypherQAChain` puts them in its prompt.
     - `query()` runs a query with `Graph.match()` and returns its rows as the Neo4j driver
       gives them: a list of dicts, with a node as the dict of its properties and a
       relationship as a tuple `(start, type, end)`.
@@ -84,11 +84,18 @@ class EdgeCaseGraph(GraphStore):
         The property that reads a node's label in queries and the schema when the node has no
         attribute of that name (`"name"` by default, as in `match()`), or `None` to leave the
         label out. `label_key="id"` reads it as `Neo4jGraph` stores an entity's id.
+    ontology
+        An Apache Ossie ontology, whose declared schema to give instead of the one the graph
+        has (see the Notes): a dict, YAML or JSON text, or the path to a file, as `from_ossie()`
+        reads, or the graph `from_ossie()` makes of one. Default is `None`, for the graph's own
+        schema.
 
     Attributes
     ----------
     graph
         The EdgeCase graph.
+    ontology
+        The graph of the ontology's concepts, as `from_ossie()` makes it, or `None`.
     schema
         The schema as text, which `get_schema` gives.
     structured_schema
@@ -97,13 +104,20 @@ class EdgeCaseGraph(GraphStore):
     Raises
     ------
     TypeError
-        If `graph=` isn't a `Graph` or `None`, or `label_key=` isn't a string or `None`.
+        If `graph=` isn't a `Graph` or `None`, `label_key=` isn't a string or `None`, or
+        `ontology=` is neither a document nor a graph.
+    OssieError
+        If `ontology=` is a document that isn't a valid ontology.
+    ValueError
+        If `ontology=` is YAML or JSON that can't be parsed, or a graph with no nodes labeled
+        `Concept`.
 
     See Also
     --------
     Graph.match : Find the matches of a Cypher `MATCH` pattern, as a table.
     Graph.schema_text : Write the graph's schema as text for a text-to-Cypher prompt.
     from_graph_documents : Create a graph from LangChain `GraphDocument` objects.
+    from_ossie : Read an ontology into a graph of its concepts, checking it first.
 
     Notes
     -----
@@ -116,6 +130,16 @@ class EdgeCaseGraph(GraphStore):
     `add_graph_documents(baseEntityLabel=True)`. The text is the structured schema written as
     `Neo4jGraph` writes it, with `->` in every pattern: in an undirected graph, a query's `->`
     matches an edge either way.
+
+    With `ontology=`, the schema is the one the ontology declares, as
+    `Graph.schema_text(ontology=)` writes it: the labels, relationship types and properties of
+    a graph of the ontology's objects, as `materialize()` builds one, with the examples of
+    `enhanced_schema=True` taken from the values the graph has, and then the ontology's
+    concepts and its sentences. So a language model sees what the data means, and what it may
+    hold beyond what it does. The structured schema has the same labels, types and properties,
+    with no pattern that leads to `Any`, which has no label. `GraphCypherQAChain` writes the
+    schema in its prompt from the structured schema, so the concepts and sentences are only in
+    `get_schema`, for a prompt of one's own.
 
     Examples
     --------
@@ -150,6 +174,34 @@ class EdgeCaseGraph(GraphStore):
 
     ```{python}
     store.query("MATCH (p:Person)-[:WORKS_FOR]->(boss) RETURN p.name AS clerk, boss")
+    ```
+
+    ### The schema an ontology declares
+
+    An ontology of the story's people says what the graph means: their ages, who works for
+    whom and where they live, with sentences that read each relationship. The schema is the
+    one it declares, without the wages and sons that it doesn't, and with the examples from
+    the graph:
+
+    ```{python}
+    carol_ontology = '''
+    version: 0.3.0.dev0
+    name: carol
+    concepts:
+      - name: Person
+        type: EntityType
+        description: A character of the story
+        relationships:
+          - {name: age, roles: [{concept: Integer}], multiplicity: ManyToOne,
+             verbalizes: ["{Person} has age- {Integer}"]}
+          - {name: WORKS_FOR, roles: [{concept: Person, name: employer}],
+             verbalizes: ["{Person} works for {Person:employer}"]}
+          - {name: LIVES_IN, roles: [{concept: Place}], multiplicity: ManyToOne,
+             verbalizes: ["{Person} lives in {Place}"]}
+      - {name: Place, type: EntityType}
+    '''
+    store = EdgeCaseGraph(carol, enhanced_schema=True, ontology=carol_ontology)
+    print(store.get_schema)
     ```
 
     ### Answering a question
@@ -218,6 +270,7 @@ class EdgeCaseGraph(GraphStore):
         sanitize: bool = False,
         refresh_schema: bool = True,
         label_key: Optional[str] = "name",
+        ontology: Any = None,
     ) -> None:
         if graph is None:
             graph = Graph(directed=True)
@@ -230,6 +283,7 @@ class EdgeCaseGraph(GraphStore):
         self.graph = graph
         self.sanitize = bool(sanitize)
         self.label_key = label_key
+        self.ontology = None if ontology is None else _ontology_graph(ontology)
         # the name `GraphCypherQAChain` reads to write the schema as enhanced
         self._enhanced_schema = bool(enhanced_schema)
         self.schema: str = ""
@@ -244,6 +298,7 @@ class EdgeCaseGraph(GraphStore):
 
         The text lists the properties of each label, then of each relationship type, then the
         pairs of labels that each relationship type connects, as `Neo4jGraph.get_schema` does.
+        With an ontology, they're the ones it declares, and its concepts and sentences follow.
         """
         return self.schema
 
@@ -302,7 +357,11 @@ class EdgeCaseGraph(GraphStore):
         way) sees the change, as with `Neo4jGraph`.
         """
         enhanced = self._enhanced_schema
-        schema = self.graph.get_schema(sample=10 if enhanced else 0, label_key=self.label_key)
+        sample = 10 if enhanced else 0
+        if self.ontology is None:
+            schema = self.graph.get_schema(sample=sample, label_key=self.label_key)
+        else:
+            schema = _declared_schema(self.graph, self.ontology, sample, self.label_key)
         sizes = _list_sizes(self.graph, schema) if enhanced else {}
         self.structured_schema = {
             "node_props": _properties(schema["nodes"], "node", enhanced, sizes),
@@ -316,7 +375,12 @@ class EdgeCaseGraph(GraphStore):
             ],
             "metadata": {"constraint": [], "index": []},
         }
-        self.schema = format_schema(self.structured_schema, enhanced)
+        if self.ontology is None:
+            self.schema = format_schema(self.structured_schema, enhanced)
+        else:
+            self.schema = self.graph.schema_text(
+                samples=enhanced, label_key=self.label_key, ontology=self.ontology
+            )
 
     def add_graph_documents(
         self,
