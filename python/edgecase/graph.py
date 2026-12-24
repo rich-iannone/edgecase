@@ -84925,6 +84925,7 @@ class Graph:
         from_ossie : Read an ontology into a graph of its concepts, checking it first.
         read_ossie : Read an Ossie document, checking it against its schema.
         flights_tables : The tables of flights that the flights example's mapping reads.
+        derive : Add the objects and links an ontology's rules derive.
 
         Notes
         -----
@@ -85079,6 +85080,193 @@ class Graph:
         from edgecase.ossie_validate import validate
 
         return validate(self, ontology, closed)
+
+    def derive(self, ontology: Any) -> "Graph":
+        """
+        Add to a graph the objects and links that an ontology's rules derive.
+
+        ![Derive from an ontology](../assets/graphs/derive.light.svg){.lightbox fig-alt="Before: a directed graph of three people, Ann, Bo and Cy, with a parent_of edge from Ann to Bo and from Bo to Cy. After derive(), with an ontology whose rules derive ancestor_of from parent_of, the same graph with three ancestor_of edges, as arcs in the accent color above the others: Ann to Bo and Bo to Cy, from each parent, and a higher arc from Ann to Cy, from the two steps between them." width="100%"}
+
+        An Apache Ossie ontology can say how some of its relationships and concepts follow from
+        others, in the rules of their `derived_by`: a person is an ancestor of their parents and
+        of the parents of their ancestors, a person who files single and earns less than a
+        bracket's limit is taxed at its rate, and a person who earns a salary is an employee.
+        `derive()` evaluates those rules over a graph, read as `validate()` reads one, and
+        returns a copy of the graph with what they derive added to it, as `materialize()` would
+        have built it:
+
+        - a link of a relationship to another entity becomes an edge from the node whose `rel`
+          is the relationship's name, with the values of any other roles as its attributes.
+        - a relationship to a value becomes an attribute of its node: a value, for a
+          relationship of one value (`ManyToOne` or `OneToOne`, if the node hasn't got one
+          already), a list of them for one of many, or `True` for a relationship without roles.
+        - a link among several entities becomes a node of the type `Concept.relationship`,
+          labeled with its roles, with an edge to each.
+        - an object of a derived concept has the concept added to its `type`, before those it
+          had.
+
+        Each edge it adds has the attribute `derived=True`, and each node it adds to has a
+        `derived` list naming what was derived of it, the concepts and the relationships to
+        values, so that what was derived stays apart from what was found.
+
+        A rule is an expression of OSSIE_SQL_2026, read as a query that builds a relationship's
+        links as a SQL query builds a table's rows. The relationship's concept, by its name,
+        stands for each of its objects, and each of the other roles, by its name (its concept's,
+        if it has none), is bound by the rule: by a membership that names it, as `descendant` is
+        bound in `Person.parent_of(descendant)`, by a condition `Role == value`, as in
+        `TaxRate == 10.0`, or, for the last role, by the value of a rule that's a value and not
+        a condition, as a rule `Person.employer` gives each person's employer. A path follows
+        each of the objects a relationship of many values links to. The links are those for
+        which the rest of the rule holds. A concept's rules are conditions on the objects of the
+        concepts it extends, and those for which one holds are its objects too.
+
+        The rules of a relationship are a union, and rules that read what rules derive (their
+        own, as an ancestor's is) are evaluated again until a round of them derives nothing new.
+        A rule that `derive()` can't evaluate derives nothing, and each such rule is named in
+        one warning, with the reason, so that no rule is passed over without a word. These are
+        rules that aggregate, as `AVG[...]` does, that bind a role under `NOT` or `OR`, that
+        give a role a value of another type (a number to a string's role), or that name a
+        relationship the ontology doesn't declare.
+
+        Parameters
+        ----------
+        ontology
+            The ontology: a path to its YAML or JSON file, its text, a dict of it as
+            `read_ossie()` gives, or the graph `from_ossie()` makes of it.
+
+        Returns
+        -------
+        Graph
+            A new graph, the graph with the derived objects and links added to it. The graph
+            itself isn't changed.
+
+        Raises
+        ------
+        TypeError
+            If `ontology` isn't a path, text, a dict or a graph.
+        ValueError
+            If the graph is undirected, or the ontology's YAML or JSON can't be parsed.
+        OssieError
+            If `ontology` isn't a valid Ossie ontology.
+        FileNotFoundError
+            If `ontology` is a path to a file that doesn't exist.
+
+        Warns
+        -----
+        UserWarning
+            Naming the rules that can't be evaluated, if any. Another warning names the nodes
+            that a relationship of one value is given more than one value of, which each keep
+            the first, and another the rules that still derive more after 1,000 rounds of
+            evaluation, where `derive()` stops.
+
+        See Also
+        --------
+        validate : Check a graph against an ontology, with a row for each violation of it.
+        materialize : Build the graph of an ontology's objects from a set of tables.
+        transitive_closure : Close a graph over its edges, or over the edges of one `rel`.
+        from_ossie : Read an ontology into a graph of its concepts, checking it first.
+
+        Notes
+        -----
+        Each rule is evaluated over a table with a row for each binding of its roles, joined
+        with the links of the relationships it reads, so that a rule is evaluated once for the
+        whole graph rather than once for each node. A relationship derived as the closure of
+        another, by a rule that follows the other, `Person.parent_of(descendant)`, and a rule
+        that follows it once more from the derived relationship,
+        `Person.ancestor_of.parent_of(descendant)`, is derived in one step, as
+        `transitive_closure(rel=)` derives it, rather than round by round. A membership compares
+        its values as text, as it does in `validate()`, so `2` and `2.0` differ.
+
+        Examples
+        --------
+        The derivations of the Apache Ossie specification: a person's ancestors, the rate a
+        person is taxed at, and the people who are employees, as those who earn a salary:
+
+        ```{python}
+        import edgecase as ec
+
+        family = '''
+        version: 0.3.0.dev0
+        name: family
+        concepts:
+          - {name: Salary, type: ValueType, extends: [Decimal]}
+          - {name: TaxRate, type: ValueType, extends: [Decimal]}
+          - name: Person
+            type: EntityType
+            relationships:
+              - {name: earns, roles: [{concept: Salary}], multiplicity: ManyToOne,
+                 verbalizes: ["{Person} earns {Salary}"]}
+              - {name: files_single, verbalizes: ["{Person} files single"]}
+              - {name: parent_of, roles: [{concept: Person, name: child}],
+                 verbalizes: ["{Person} is a parent of {Person:child}"]}
+              - name: ancestor_of
+                roles: [{concept: Person, name: descendant}]
+                verbalizes: ["{Person} is an ancestor of {Person:descendant}"]
+                derived_by:
+                  - "Person.parent_of(descendant)"
+                  - "Person.ancestor_of.parent_of(descendant)"
+              - name: taxed_at
+                roles: [{concept: TaxRate}]
+                multiplicity: ManyToOne
+                verbalizes: ["{Person} is taxed at {TaxRate}"]
+                derived_by:
+                  - "Person.files_single AND Person.earns <= 11925 AND TaxRate == 10.0"
+                  - "Person.files_single AND Person.earns > 11925 AND TaxRate == 12.0"
+          - name: Employee
+            type: EntityType
+            extends: [Person]
+            derived_by: ["EXISTS ( Person.earns )"]
+        '''
+
+        graph = (
+            ec.Graph(directed=True)
+            .add_node("Ann", type="Person", earns=9000.0, files_single=True)
+            .add_node("Bo", type="Person", earns=48000.0, files_single=True)
+            .add_node("Cy", type="Person")
+            .add_edges([("Ann", "Bo"), ("Bo", "Cy")], rel="parent_of")
+        )
+        derived = graph.derive(family)
+
+        derived.get_edge_df(labels=True)
+        ```
+
+        Ann is an ancestor of Bo and Cy, and Bo of Cy. The two who earn a salary are taxed at a
+        rate, and are employees as well as people, which their `derived` lists say:
+
+        ```{python}
+        derived.get_node_df().select("label", "type", "earns", "taxed_at", "derived")
+        ```
+
+        A graph that `derive()` has added to conforms to the ontology, as the graph did:
+
+        ```{python}
+        derived.validate(family, closed=True).height
+        ```
+
+        ### Rules it can't evaluate
+
+        The flights example of Apache Ossie derives the average delays of the flights from and
+        to each airport, and along each route, by rules that aggregate. `derive()` doesn't
+        evaluate those, and says so, in one warning:
+
+        ```{python}
+        import warnings
+
+        flights = ec.materialize(ec.ossie_example("flights.mapping"), ec.flights_tables(100))
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            flights.derive(ec.ossie_example("flights.ontology"))
+
+        print(caught[0].message)
+        ```
+        """
+        from edgecase.ossie_derive import derive
+
+        result = derive(self, ontology)
+        if self._recording_depth == 0:
+            self._record_step(KIND_TRANSFORM, "derive", "G.derive(ontology)")
+        return result
 
     def is_simple_path(self, nodes: list[Union[int, str]]) -> bool:
         """
@@ -88859,7 +89047,7 @@ class Graph:
             )
         return result
 
-    def transitive_closure(self) -> "Graph":
+    def transitive_closure(self, rel: Optional[str] = None) -> "Graph":
         r"""
         Compute the transitive closure of a directed graph.
 
@@ -88875,8 +89063,23 @@ class Graph:
         This method only works on directed graphs. Undirected graphs should first be converted to
         directed or analyzed using connectivity methods.
 
+        In a graph of many kinds of edges, only some of them are transitive: a city is part of a
+        country if it's part of a region of the country, but a neighbor of a neighbor isn't a
+        neighbor. With `rel=`, the closure follows only the edges of that `rel`, and adds an edge
+        of that `rel` for each pair they join through others. Every edge of the graph is kept as
+        it is, its weight included, and an edge of another `rel` between a pair doesn't stand in
+        for the one added.
+
         Time complexity: `O(V × (V + E))` where `V` is nodes and `E` is edges
         Space complexity: `O(V + E')` where `E'` is edges in the closure
+
+        Parameters
+        ----------
+        rel
+            The relationship type to close over (e.g., `"part_of"`, `"requires"`): only the edges
+            whose `rel` is this one are followed, and each edge added has it. Default is `None`,
+            which follows every edge and adds edges with no attributes, keeping one edge (the
+            first) of the edges between each pair.
 
         Returns
         -------
@@ -88911,6 +89114,7 @@ class Graph:
         transitive_reduction : The fewest edges with the same reachability.
         descendants : Every node reachable from a node.
         ancestors : Every node that can reach a node.
+        derive : Add the links an ontology's rules derive, a closure among them.
 
         Examples
         --------
@@ -88925,6 +89129,27 @@ class Graph:
         closure = graph.transitive_closure()
 
         graph.count_edges(), closure.count_edges(), closure.has_edge("A", "D")
+        ```
+
+        ### Closing over one kind of edge
+
+        A graph of places has two kinds of edges: `part_of`, which is transitive, and `borders`,
+        which isn't. Closing over `part_of` adds an edge from Lyon to France, the country of its
+        region, and from Lausanne to Switzerland, but none along the borders, as a closure over all
+        the edges would (Lyon isn't part of Switzerland):
+
+        ```{python}
+        places = (
+            ec.Graph(directed=True)
+            .add_edges(
+                [("Lyon", "Rhone"), ("Rhone", "France"), ("Lausanne", "Vaud"),
+                 ("Vaud", "Switzerland")],
+                rel="part_of", auto_create_nodes=True,
+            )
+            .add_edges([("Rhone", "Vaud")], rel="borders")
+        )
+
+        places.transitive_closure(rel="part_of").get_edge_df(labels=True)
         ```
 
         ### Everything a course depends on
@@ -88964,10 +89189,13 @@ class Graph:
         """
         from edgecase._core import transitive_closure
 
-        result = Graph._from_rust(transitive_closure(self._graph))
+        if rel is not None and not isinstance(rel, str):
+            raise TypeError(f"rel= must be a string or None; got {type(rel).__name__}")
+        result = Graph._from_rust(transitive_closure(self._graph, rel))
 
         if self._recording_depth == 0:
-            self._record_step(KIND_TRANSFORM, "transitive_closure", "G.transitive_closure()")
+            code = "G.transitive_closure()" if rel is None else f"G.transitive_closure(rel={rel!r})"
+            self._record_step(KIND_TRANSFORM, "transitive_closure", code)
 
         return result
 
