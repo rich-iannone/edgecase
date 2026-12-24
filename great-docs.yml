@@ -1361,6 +1361,8 @@ reference:
         - from_ossie
         - to_ossie
         - materialize
+        - read_obo
+        - from_obo
 
     - title: Multiplex Networks
       desc: Multi-layer network container and cross-layer algorithms

@@ -1,0 +1,135 @@
+format-version: 1.4
+data-version: cell_death/2026-12-01
+date: 01:12:2026 12:00
+saved-by: edgecase
+ontology: cell_death
+default-namespace: biological_process
+subsetdef: goslim_generic "Generic GO slim"
+synonymtypedef: systematic_synonym "Systematic synonym" EXACT
+synonymtypedef: layperson "A name for the general public"
+idspace: GO http://purl.obolibrary.org/obo/GO_ "The Gene Ontology"
+remark: A few terms of the Gene Ontology, about the death of cells, for the tests of read_obo().
+remark: The definitions are the tests' own.
+property_value: http://purl.org/dc/terms/license http://creativecommons.org/licenses/by/4.0/
+
+! A comment line, which is left out
+
+[Term]
+id: GO:0008150
+name: biological_process
+namespace: biological_process
+def: "A process that a living thing carries out." [GOC:edgecase]
+subset: goslim_generic
+
+[Term]
+id: GO:0009987
+name: cellular process
+def: "A process carried out at the level of the cell." [GOC:edgecase, Wikipedia:Cell_(biology)]
+is_a: GO:0008150 ! biological_process
+creation_date: 2026-12-01T12:00:00Z
+
+[Term]
+id: GO:0008219
+name: cell death
+def: "The end of a cell's life: a \"dead\" cell can't carry out its processes." []
+comment: A cell is dead\, by one view\, once its membrane is broken. {xref="PMID:0000001"}
+synonym: "necrosis" RELATED []
+exact_synonym: "death of a cell" []
+xref: Wikipedia:Cell_death "Cell death"
+xref_analog: MeSH:D016923
+is_a: GO:0009987 ! cellular process
+
+[Term]
+id: GO:0012501
+name: programmed cell death
+def: "A cell death that the cell's own processes carry out." [GOC:edgecase]
+synonym: "PCD" EXACT []
+synonym: "regulated cell death" BROAD [GOC:edgecase]
+synonym: "programmed cell death" EXACT systematic_synonym []
+synonym: "cell suicide" NARROW layperson [] {comment="informal"}
+is_a: GO:0008219 {xref="PMID:0000002", xref="PMID:0000003"} ! cell death
+
+[Term]
+id: GO:0006915
+name: apoptotic process
+def: "A cell death from within.\nIt ends in apoptotic bodies." [Wikipedia:Apoptosis]
+alt_id: GO:0006917
+alt_id: GO:0008632
+synonym: "apoptosis" NARROW []
+synonym: "type I programmed cell death \"{apoptotic}\"" NARROW []
+xref: Reactome:R-HSA-109581 "Apoptosis! Of a cell"
+is_a: GO:0012501 ! programmed cell death
+property_value: term_tracker_item "https://example.org/issues/1" xsd:anyURI
+property_value: IAO:0000233 https://example.org/issues/2
+property_value: RO:0002161 NCBITaxon:4896
+
+[Term]
+id: GO:0097194
+name: execution phase of apoptosis
+is_a: GO:0009987 ! cellular process
+relationship: part_of GO:0006915 ! apoptotic process
+relationship: occurs_in CL:0000000 ! cell, of the Cell Ontology
+
+[Term]
+id: GO:0043067
+name: regulation of programmed cell death
+intersection_of: GO:0065007 ! biological regulation
+intersection_of: regulates GO:0012501 ! programmed cell death
+relationship: regulates GO:0012501 ! programmed cell death
+is_a: GO:0065007
+
+[Term]
+id: GO:0065007
+name: biological regulation
+is_a: GO:0008150
+
+[Term]
+id: GO:0070265
+name: obsolete necrotic cell death
+comment: This term was made obsolete because it was \
+defined as a phenotype.
+is_obsolete: true
+replaced_by: GO:0097300
+consider: GO:0008219
+
+[Term]
+id: GO:0097300
+name: programmed necrotic cell death
+namespace: biological_process
+synonym: "necroptosis" NARROW []
+is_a: GO:0012501
+
+[Term]
+id: GO:0005575
+name: cellular_component
+namespace: cellular_component
+def: "A part of a cell \{or what surrounds it\}." [GOC:edgecase]
+
+[Typedef]
+id: part_of
+name: part of
+xref: BFO:0000050
+is_transitive: true
+inverse_of: has_part
+
+[Typedef]
+id: has_part
+name: has part
+is_transitive: true
+
+[Typedef]
+id: regulates
+name: regulates
+transitive_over: part_of ! part of
+holds_over_chain: regulates part_of
+
+[Typedef]
+id: occurs_in
+name: occurs in
+domain: GO:0008150
+range: GO:0005575
+
+[Instance]
+id: edgecase:cell1
+name: a cell
+instance_of: GO:0005575
