@@ -1,0 +1,548 @@
+---
+title: Ontologies and semantic models
+guide-section: "Working with graphs"
+---
+
+```{python}
+#| echo: false
+#| output: false
+import great_docs as gd
+
+gd.enable_tbl_preview(n_head=8, n_tail=3)
+```
+
+The tables of a database say little about what their rows are. A column named `carrier_code`
+might name the airline that sold a flight or the one that flew it, and nothing in the table says
+which other tables it joins to, or what values it may hold. [Apache Ossie](https://ossie.apache.org)
+is a format for writing that down, in three kinds of document. A *semantic model* describes the
+datasets of a warehouse, their fields and metrics, and the relationships by which they join. An
+*ontology* describes the things of a domain, its *concepts*, how they're related, and the rules
+they keep. A *mapping* says how the rows of the model's datasets become the objects and links of
+the ontology. EdgeCase reads each document into a graph, and works with each graph:
+
+| Stage | Methods |
+|---|---|
+| Read and check an Ossie document | [`read_ossie()`](../reference/read_ossie.qmd), [`write_ossie()`](../reference/write_ossie.qmd) |
+| Find how a semantic model's datasets join, and audit its paths | [`from_ossie()`](../reference/from_ossie.qmd), [`join_path()`](../reference/Graph.join_path.qmd), [`audit_semantic_model()`](../reference/Graph.audit_semantic_model.qmd) |
+| Check that a query's metrics reach the datasets it reads | [`check_reachability()`](../reference/Graph.check_reachability.qmd), [`join_tree()`](../reference/Graph.join_tree.qmd) |
+| Explore an ontology's concepts | [`concept_hierarchy()`](../reference/Graph.concept_hierarchy.qmd), [`audit_ontology()`](../reference/Graph.audit_ontology.qmd), [`verbalize()`](../reference/Graph.verbalize.qmd) |
+| Describe the ontology for a text-to-Cypher prompt | [`schema_text()`](../reference/Graph.schema_text.qmd) |
+| Build the graph of the ontology's objects from tables | [`materialize()`](../reference/materialize.qmd) |
+| Check a graph against the ontology | [`validate()`](../reference/Graph.validate.qmd) |
+| Add the objects and links that its rules derive | [`derive()`](../reference/Graph.derive.qmd) |
+| Serve the graph and its ontology to a language model | [`make_server()`](../reference/integrations.mcp.make_server.qmd) |
+
+This page goes through the stages on Ossie's own example, of flights into and out of US airports:
+an ontology of the flights, their aircraft, carriers, and routes, a semantic model of the six
+tables that hold them, and a mapping from the one to the other. EdgeCase ships the three
+documents, and [`flights_tables()`](../reference/flights_tables.qmd) makes tables for them, since
+the example has none.
+
+## Ossie documents
+
+[`ossie_example()`](../reference/ossie_example.qmd) gives the path of one of the example's
+documents, and [`read_ossie()`](../reference/read_ossie.qmd) reads a document, from a path, YAML
+or JSON text, or a dict, and checks it against the specification. A document comes back as a dict,
+as its YAML has it, and the ontology's is a list of concepts, each an *entity type*, whose objects
+are things such as airports, or a *value type*, whose objects are values such as an airport's
+latitude:
+
+```{python}
+import edgecase as ec
+import polars as pl
+
+ontology = ec.read_ossie(ec.ossie_example("flights.ontology"))
+print(ontology["name"], len(ontology["concepts"]))
+
+airport = next(c for c in ontology["concepts"] if c["name"] == "Airport")
+print(airport["identify_by"], airport["requires"])
+[(r["name"], r["roles"][0]["concept"], r["multiplicity"]) for r in airport["relationships"]]
+```
+
+An airport is identified by its code, it must have a latitude and a longitude, and each of its
+relationships joins it to one object of another concept: an airport is in one city and serves one
+market. Two of them, its average delays, are *derived*, with a rule that computes them from the
+flights. A document that breaks the specification raises an
+[`OssieError`](../reference/OssieError.qmd), whose message has a line for each problem and whose
+`problems` has them as pairs of where and what, so that all of them can be fixed at once:
+
+```{python}
+fleet = {
+    "version": "0.3.0.dev0",
+    "name": "Fleet",
+    "concepts": [
+        {"name": "Aircraft", "type": "EntityType", "extends": ["Vehicle"]},
+        {"name": "Seats", "type": "ValueType", "extends": ["Integr"]},
+    ],
+}
+try:
+    ec.read_ossie(fleet)
+except ec.OssieError as error:
+    print(error)
+```
+
+[`write_ossie()`](../reference/write_ossie.qmd) writes a document back out, as YAML or, for a
+`.json` file, as JSON, checking it first.
+
+## The relationship graph of a semantic model
+
+The flights model has a dataset for each of its six tables, with their fields, but nothing on how
+they join. Here each gets its primary key, and the model gets the relationships the tables imply,
+each joining the rows of one dataset to the row of another that its columns name:
+
+```{python}
+model = ec.read_ossie(ec.ossie_example("flights.semantic_model"))
+[dataset["name"] for dataset in model["datasets"]]
+```
+
+```{python}
+keys = {
+    "AIRPORT": ["code"],
+    "CARRIER": ["code"],
+    "AIRCRAFT": ["tail_nr"],
+    "ROUTE": ["id"],
+    "FLIGHT": ["id"],
+    "RUNWAY": ["airport_code", "designator"],
+}
+for dataset in model["datasets"]:
+    dataset["primary_key"] = keys[dataset["name"]]
+
+
+def joins(name, source, target, column, key):
+    return {
+        "name": name,
+        "from": source,
+        "to": target,
+        "from_columns": [column],
+        "to_columns": [key],
+    }
+
+
+model["relationships"] = [
+    joins("runway_airport", "RUNWAY", "AIRPORT", "airport_code", "code"),
+    joins("aircraft_carrier", "AIRCRAFT", "CARRIER", "carrier_code", "code"),
+    joins("flight_carrier", "FLIGHT", "CARRIER", "carrier_code", "code"),
+    joins("flight_aircraft", "FLIGHT", "AIRCRAFT", "tail_nr", "tail_nr"),
+    joins("flight_route", "FLIGHT", "ROUTE", "route_id", "id"),
+    joins("route_origin", "ROUTE", "AIRPORT", "orig_airport_code", "code"),
+    joins("route_destination", "ROUTE", "AIRPORT", "dest_airport_code", "code"),
+]
+```
+
+[`from_ossie()`](../reference/from_ossie.qmd) reads a semantic model into its *relationship
+graph*: a node for each dataset and an edge for each relationship, from the dataset on its many
+side to the one on its one side. A query joins one dataset to another only by *steps* towards the
+one side, where each row meets at most one row, so that no row is counted twice, and
+[`join_paths()`](../reference/Graph.join_paths.qmd) gives every path of steps from one dataset to
+another. From a flight to a carrier there are two:
+
+```{python}
+datasets = ec.from_ossie(model)
+datasets.join_paths("FLIGHT", "CARRIER")
+```
+
+A flight's carrier can be read from the flight itself, or from the aircraft that flew it, and the
+two needn't agree. A query that groups flights by carrier is then ambiguous, and
+[`join_path()`](../reference/Graph.join_path.qmd), which gives the one path a query would take,
+raises a [`JoinPathError`](../reference/JoinPathError.qmd) with the specification's code for it,
+as it does when no path leads from one dataset to the other:
+
+```{python}
+for source, target in [("FLIGHT", "CARRIER"), ("AIRPORT", "FLIGHT"), ("FLIGHT", "RUNWAY")]:
+    try:
+        datasets.join_path(source, target)
+    except ec.JoinPathError as error:
+        print(error, end="\n\n")
+```
+
+[`audit_semantic_model()`](../reference/Graph.audit_semantic_model.qmd) finds such problems in the
+whole model at once, along with the warnings of a model that may be wrong and notes on how its
+datasets are joined:
+
+```{python}
+datasets.audit_semantic_model().select("kind", "severity", "datasets", "message")
+```
+
+The flights reach airports by two paths too, through a route's origin and its destination, and
+those two relationships join the same pair of datasets. The fix, in both cases, is to give each
+role a dataset of its own on the same table: the origin and the destination airports, and the
+carrier that owns an aircraft, as against the one that operated a flight. The audit then finds no
+ambiguous paths, and warns only that the runways and the airports they belong to, which no
+flight records, are a part of the model on their own, which is so:
+
+```{python}
+import copy
+
+by_name = {dataset["name"]: dataset for dataset in model["datasets"]}
+for name, table in [("ORIGIN", "AIRPORT"), ("DESTINATION", "AIRPORT"), ("OWNER", "CARRIER")]:
+    model["datasets"].append({**copy.deepcopy(by_name[table]), "name": name})
+
+model["relationships"] = [
+    joins("runway_airport", "RUNWAY", "AIRPORT", "airport_code", "code"),
+    joins("aircraft_owner", "AIRCRAFT", "OWNER", "carrier_code", "code"),
+    joins("flight_carrier", "FLIGHT", "CARRIER", "carrier_code", "code"),
+    joins("flight_aircraft", "FLIGHT", "AIRCRAFT", "tail_nr", "tail_nr"),
+    joins("flight_route", "FLIGHT", "ROUTE", "route_id", "id"),
+    joins("route_origin", "ROUTE", "ORIGIN", "orig_airport_code", "code"),
+    joins("route_destination", "ROUTE", "DESTINATION", "dest_airport_code", "code"),
+]
+by_name["FLIGHT"]["metrics"] = [
+    {"name": "mean_delay", "expression": {"sql": "AVG(dep_delay)"}},
+]
+
+datasets = ec.from_ossie(model)
+datasets.audit_semantic_model().select("kind", "severity", "datasets")
+```
+
+The model now has a metric too, the mean departure delay of the flights. A query of the model
+names the fields to group by, its *dimensions*, the metrics to evaluate for each group, and a
+filter, and [`check_reachability()`](../reference/Graph.check_reachability.qmd) checks that each
+metric reaches the dataset of each dimension and of the filter, giving the error code of each one
+it doesn't. The mean delay by origin market and carrier can be answered, but not by runway length:
+
+```{python}
+datasets.check_reachability(
+    dimensions=["ORIGIN.market_nm", "CARRIER.name"],
+    metrics="FLIGHT.mean_delay",
+    filters="FLIGHT.cancelled = FALSE",
+)
+```
+
+```{python}
+datasets.check_reachability(dimensions="RUNWAY.length", metrics="FLIGHT.mean_delay")
+```
+
+For a query that passes, [`join_tree()`](../reference/Graph.join_tree.qmd) gives the joins that
+answer it, the steps from each metric's dataset to every dataset that the query reads, with the
+columns to join on, from which its SQL can be written:
+
+```{python}
+datasets.join_tree(
+    dimensions=["ORIGIN.market_nm", "CARRIER.name"],
+    metrics="FLIGHT.mean_delay",
+    filters="FLIGHT.cancelled = FALSE",
+)
+```
+
+[`to_ossie()`](../reference/to_ossie.qmd) turns the graph back into a semantic model, with the
+model's own name and description taken from `model=`, so the relationship graph can be the place
+where a model is edited, and `filepath=` (or [`write_ossie()`](../reference/write_ossie.qmd))
+writes it out:
+
+```{python}
+import tempfile
+from pathlib import Path
+
+path = Path(tempfile.mkdtemp()) / "flights.semantic_model.yaml"
+fixed = ec.to_ossie(datasets, model=model, filepath=path)
+print([relationship["name"] for relationship in fixed["relationships"]])
+print(path.read_text()[:150])
+```
+
+## The ontology graph
+
+Given an ontology, [`from_ossie()`](../reference/from_ossie.qmd) gives its *ontology graph*
+instead: a node for each concept, labeled `Concept` and with the concept's kind as its `type`, an
+`EXTENDS` edge from each concept to the ones it extends, and an edge for each relationship, from
+the concept it belongs to, to the concept of its role. The built-in value types that the
+ontology's own extend, such as `Integer` and `String`, are nodes too:
+
+```{python}
+concepts = ec.from_ossie(ec.ossie_example("flights.ontology"))
+concepts.get_node_df().group_by(pl.col("type").list.last()).len()
+```
+
+The entity types, and the relationships between them, are the part of the ontology that a graph
+of its objects has as nodes and edges:
+
+```{python}
+entities = concepts.get_node_df().filter(pl.col("type").list.contains("EntityType"))["id"]
+concepts.subgraph(entities.to_list()).plot(
+    label_by="label", edge_label_by="rel", seed=1, width=700, height=480
+)
+```
+
+A flight takes a route, from one airport to another, and is operated by a carrier and flown by an
+aircraft, of a model made by a manufacturer. The value types form a hierarchy, with each extending
+a more general one, which [`concept_hierarchy()`](../reference/Graph.concept_hierarchy.qmd) gives
+as a table of each concept's depth, parents, and children, and
+[`supertypes()`](../reference/Graph.supertypes.qmd) and
+[`subtypes()`](../reference/Graph.subtypes.qmd) follow from one concept, up or down:
+
+```{python}
+concepts.concept_hierarchy().filter(type="ValueType").sort("depth", descending=True)
+```
+
+```{python}
+print(concepts.supertypes("Capacity"))
+print(concepts.subtypes("Decimal"))
+```
+
+A runway's length is a number of feet, which is a decimal, so any rule about decimals holds for
+runway lengths. [`audit_ontology()`](../reference/Graph.audit_ontology.qmd) looks for the likely
+mistakes of an ontology, such as a cycle of concepts that extend each other or a relationship
+whose concept is missing, and finds only a value type that no relationship uses:
+
+```{python}
+concepts.audit_ontology()
+```
+
+[`verbalize()`](../reference/Graph.verbalize.qmd) writes what the ontology says as sentences, in
+the readings that its relationships give, which a domain expert can check without reading YAML
+and a language model can read in a prompt:
+
+```{python}
+sentences = concepts.verbalize()
+for sentence in sentences.filter(concept="Runway")["sentence"]:
+    print(sentence)
+```
+
+## The schema for a prompt
+
+For a model writing Cypher against a graph of the ontology's objects,
+[`schema_text()`](../reference/Graph.schema_text.qmd) with `ontology=` describes the graph as the
+ontology declares it, rather than as the graph is: the node labels and properties of its
+concepts, the relationship types between them, the concepts' supertypes and descriptions, and the
+ontology's sentences. A graph that is still empty can be described this way, before it has any
+data:
+
+```{python}
+schema = ec.Graph().schema_text(ontology=concepts)
+print(schema.split("The concepts:")[0])
+```
+
+[Knowledge graphs and GraphRAG](knowledge-graphs.qmd#the-schema-and-cypher) covers the schema of a
+graph built from text, and running the query that a model writes.
+
+## Materializing the instance graph
+
+A mapping says, for each concept, which rows of the model's datasets are its objects and which
+fields give their identifiers and relationships. The flights mapping makes each row of `AIRPORT`
+an airport, identified by its `code`, and the airport's city, market, and coordinates come from
+the same row:
+
+```{python}
+mapping = ec.read_ossie(ec.ossie_example("flights.mapping"))
+[concept_mapping["concept"] for concept_mapping in mapping["concept_mappings"]]
+```
+
+[`flights_tables()`](../reference/flights_tables.qmd) makes tables of the six datasets, with as
+many flights as asked for (500 by default), between real airports:
+
+```{python}
+tables = ec.flights_tables()
+{name: table.height for name, table in tables.items()}
+```
+
+[`materialize()`](../reference/materialize.qmd) runs the mapping on the tables and builds the
+*instance graph*: a node for each object of an entity type, labeled with its concept and
+identifier, such as `Airport:BOS`, with its concept and supertypes as its `type` and its values as
+attributes, and an edge for each link between two objects, its `rel` the relationship's name. Given
+the mapping's path, it reads the ontology and the model that the mapping names. An object that
+several rows describe, such as an airport that is a route's origin and has runways, is one node,
+merged from all of them, with the datasets it came from as its `sources`:
+
+```{python}
+flights = ec.materialize(ec.ossie_example("flights.mapping"), tables)
+flights.get_node_df().group_by(pl.col("type").list.first()).len().sort("len", descending=True)
+```
+
+```{python}
+flights.get_node_df().filter(label="Flight:0000001").select(
+    "label", "type", "number", "scheduled_departure", "departure_delay", "sources"
+)
+```
+
+The same mapping on 30 flights gives a graph small enough to draw, here of the flights, their
+routes, aircraft, and carriers, and the airports, colored by concept:
+
+```{python}
+small = ec.materialize(ec.ossie_example("flights.mapping"), ec.flights_tables(30))
+nodes = small.get_node_df().with_columns(concept=pl.col("type").list.first())
+small.set_node_attrs("concept", nodes["concept"].to_list(), nodes=nodes["id"].to_list())
+keep = nodes.filter(pl.col("concept").is_in(["Flight", "Route", "Airport", "Aircraft", "Carrier"]))
+small.subgraph(keep["id"].to_list()).plot(
+    color_by="concept",
+    label_by="label",
+    max_labels=10,
+    node_size=10,
+    seed=1,
+    width=700,
+    height=520,
+)
+```
+
+The instance graph is a property graph like any other, and its node labels are its concepts, so
+[Cypher](cypher.qmd) can query it in the ontology's terms. The airports whose flights leave the
+latest:
+
+```{python}
+flights.match(
+    "MATCH (f:Flight)-[:route]->(:Route)-[:departure]->(a:Airport) "
+    "RETURN a.code AS airport, count(f) AS flights, avg(f.departure_delay) AS mean_delay "
+    "ORDER BY mean_delay DESC LIMIT 5"
+)
+```
+
+## Validating
+
+An ontology's rules are what a graph of its objects must keep: an object's identifiers and the
+values it requires, the multiplicity of each relationship (a flight takes at most one route), the
+constraints of each value type (a latitude is at most 90), and the `requires` of a relationship
+or of the ontology as a whole. [`validate()`](../reference/Graph.validate.qmd) checks a graph
+against them all and gives a row for each violation, so the graph that the mapping built from
+consistent tables has none:
+
+```{python}
+flights.validate(ontology).height
+```
+
+Tables with mistakes in them give a graph with violations. Here Boston's latitude is out of range,
+one flight is operated by a carrier other than its aircraft's, and another flight is in the table
+twice, with two different routes:
+
+```{python}
+broken = dict(tables)
+broken["AIRPORT"] = tables["AIRPORT"].with_columns(
+    latitude=pl.when(pl.col("code") == "BOS").then(142.3656).otherwise("latitude")
+)
+rows = tables["FLIGHT"]
+resold = pl.when(pl.col("id") == "0000002").then(pl.lit("AA")).otherwise("carrier_code")
+twice = rows.filter(id="0000003").with_columns(route_id=pl.lit(tables["ROUTE"]["id"][0]))
+broken["FLIGHT"] = pl.concat([rows.with_columns(carrier_code=resold), twice])
+
+violations = ec.materialize(ec.ossie_example("flights.mapping"), broken).validate(ontology)
+violations
+```
+
+Each violation names the kind of rule it breaks, what the ontology declares it on, the node or
+edge that breaks it, and, for a rule that `requires` a constraint, the constraint, with a message
+that says what's wrong in terms of the ontology:
+
+```{python}
+for violation in violations.iter_rows(named=True):
+    print(violation["constraint"] or violation["declared"], "|", violation["message"])
+```
+
+By default, `validate()` checks only what the ontology says, so a graph can have more in it.
+`closed=True` also reports the labels, relationship types, and properties that the ontology
+doesn't declare, such as an edge added by hand:
+
+```{python}
+checked = ec.materialize(ec.ossie_example("flights.mapping"), tables)
+checked.add_edge("Flight:0000001", "Airport:SEA", rel="departs_from")
+checked.validate(ontology, closed=True).select("rule", "message")
+```
+
+This makes an ontology a check on a graph that a language model builds: a graph made with
+[`from_triples()`](../reference/from_triples.qmd) from what a model extracted (see
+[Knowledge graphs and GraphRAG](knowledge-graphs.qmd)) can be validated against the ontology the
+model was told to follow, and the messages handed back to the model, to correct what it extracted.
+
+## Deriving
+
+An ontology can say how some objects and links follow from others, with a `derived_by` rule, and
+[`derive()`](../reference/Graph.derive.qmd) adds them to a copy of the graph. Here the ontology gets
+two such rules: a flight departs from the airport its route departs from, and a delayed flight is
+a flight that left more than an hour late:
+
+```{python}
+departs_from = {
+    "name": "departs_from",
+    "roles": [{"concept": "Airport"}],
+    "multiplicity": "ManyToOne",
+    "verbalizes": ["{Flight} departs from {Airport}"],
+    "derived_by": ["Flight.route.departure(Airport)"],
+}
+delayed = {
+    "name": "DelayedFlight",
+    "type": "EntityType",
+    "extends": ["Flight"],
+    "description": "A flight that left more than an hour late",
+    "derived_by": ["Flight.departure_delay > 60"],
+}
+flight = next(c for c in ontology["concepts"] if c["name"] == "Flight")
+flight["relationships"].append(departs_from)
+ontology["concepts"].append(delayed)
+
+derived = flights.derive(ontology)
+derived.get_edge_df().filter(rel="departs_from").height
+```
+
+The ontology's own rules for the airports' and routes' average delays are aggregates, which
+`derive()` doesn't evaluate, and it warns of each one it skips. Each derived edge has
+`derived=True`, and each delayed flight gets `DelayedFlight` in its `type`, ahead of `Flight`,
+so that Cypher can match the new concept and the shorter path at once:
+
+```{python}
+derived.match(
+    "MATCH (f:DelayedFlight)-[:departs_from]->(a:Airport) "
+    "RETURN a.code AS airport, count(f) AS delayed ORDER BY delayed DESC LIMIT 5"
+)
+```
+
+The derived graph keeps the ontology, closed or not:
+
+```{python}
+derived.validate(ontology, closed=True).height
+```
+
+A relationship that is transitive, such as a part of a part being a part, can be made explicit
+with [`transitive_closure(rel=)`](../reference/Graph.transitive_closure.qmd), which follows the
+edges of that one relationship (see [DAGs](dags.qmd#closure-and-reduction)).
+
+## Serving to a language model
+
+[`make_server()`](../reference/integrations.mcp.make_server.qmd) serves a graph to an AI
+assistant's tools over MCP (see [Other libraries](other-libraries.qmd#mcp)). Given the ontology
+the graph follows, with `ontology=`, its `get_schema` tool describes the graph as the ontology
+declares it, and four more tools describe the ontology and check the graph against it:
+`describe_concept`, `concept_hierarchy`, `verbalize`, and `validate`. Given a semantic model, with
+`model=`, a `join_path` tool gives the one way to join two of its datasets, for an assistant
+writing SQL:
+
+```{python}
+from mcp import Client
+
+from edgecase.integrations.mcp import make_server
+
+server = make_server(derived, ontology=ontology, model=model)
+async with Client(server) as client:
+    tools = await client.list_tools()
+    described = await client.call_tool("describe_concept", {"concept": "DelayedFlight"})
+    joined = await client.call_tool("join_path", {"source": "FLIGHT", "target": "ORIGIN"})
+print([tool.name for tool in tools.tools])
+print(described.structured_content["sentences"], described.structured_content["nodes"])
+joined.structured_content["steps"]
+```
+
+LangChain's and LlamaIndex's graph stores take `ontology=` too, as
+[`EdgeCaseGraph`](../reference/integrations.langchain.EdgeCaseGraph.qmd) and
+[`EdgeCaseGraphStore`](../reference/integrations.llamaindex.EdgeCaseGraphStore.qmd), and give the
+declared schema to the chains and retrievers that write Cypher.
+
+## Summary
+
+| Task | Method |
+|---|---|
+| Get the path of one of Ossie's flights documents | `ossie_example()` |
+| Make tables for the flights example | `flights_tables()` |
+| Read and check an Ossie document | `read_ossie()` |
+| Write an Ossie document as YAML or JSON | `write_ossie()` |
+| Read a semantic model into its relationship graph, or an ontology into its ontology graph | `from_ossie()` |
+| Write a relationship graph as a semantic model | `to_ossie()` |
+| Find every path of steps between two datasets | `Graph.join_paths()` |
+| Find the one path a query would join along | `Graph.join_path()` |
+| Audit a semantic model for ambiguous and missing paths | `Graph.audit_semantic_model()` |
+| Check that a query's metrics reach the datasets it reads | `Graph.check_reachability()` |
+| Find the joins that answer a query | `Graph.join_tree()` |
+| Give each concept's depth, parents, and children | `Graph.concept_hierarchy()` |
+| Find a concept's supertypes or subtypes | `Graph.supertypes()`, `Graph.subtypes()` |
+| Audit an ontology for likely mistakes | `Graph.audit_ontology()` |
+| Write an ontology as sentences | `Graph.verbalize()` |
+| Describe a graph as its ontology declares it, for a prompt | `Graph.schema_text(ontology=)` |
+| Build the instance graph of an ontology from tables | `materialize()` |
+| Check a graph against an ontology | `Graph.validate()` |
+| Also report what the ontology doesn't declare | `Graph.validate(closed=True)` |
+| Add the objects and links that an ontology's rules derive | `Graph.derive()` |
+| Serve a graph with its ontology and semantic model over MCP | `integrations.mcp.make_server(ontology=, model=)` |
