@@ -17,6 +17,7 @@ import pytest
 pytest.importorskip("mcp")
 
 from edgecase.integrations.mcp import main, make_server  # noqa: E402
+from edgecase.ossie import _graph_concepts  # noqa: E402
 from mcp import Client, StdioServerParameters  # noqa: E402
 from mcp.server.mcpserver import MCPServer  # noqa: E402
 
@@ -30,6 +31,51 @@ TOOLS = [
     "centrality",
     "communities",
 ]
+ONTOLOGY_TOOLS = ["describe_concept", "concept_hierarchy", "verbalize", "validate"]
+
+# An ontology that the graph of carol() follows, but for its own constraint, which the graph
+# of it doesn't keep
+ONTOLOGY = {
+    "version": "0.3.0.dev0",
+    "name": "carol",
+    "requires": ["COUNT[Place] >= 2"],
+    "concepts": [
+        {
+            "name": "Party",
+            "type": "EntityType",
+            "description": "Someone in the story",
+            "relationships": [
+                {
+                    "name": "LIVES_IN",
+                    "roles": [{"concept": "Place"}],
+                    "multiplicity": "ManyToOne",
+                    "verbalizes": ["{Party} lives in {Place}"],
+                }
+            ],
+        },
+        {
+            "name": "Person",
+            "type": "EntityType",
+            "extends": ["Party"],
+            "requires": ["Person.age >= 0"],
+            "relationships": [
+                {
+                    "name": "age",
+                    "roles": [{"concept": "Age"}],
+                    "multiplicity": "ManyToOne",
+                    "verbalizes": ["{Person} is {Age} years old"],
+                },
+                {
+                    "name": "APPRENTICED_TO",
+                    "roles": [{"concept": "Person", "name": "master"}],
+                    "verbalizes": ["{Person} was apprenticed to {Person:master}"],
+                },
+            ],
+        },
+        {"name": "Place", "type": "EntityType"},
+        {"name": "Age", "type": "ValueType", "extends": ["Integer"]},
+    ],
+}
 
 
 def carol():
@@ -48,6 +94,45 @@ def carol():
         ],
         types={"London": "Place", "Fezziwig": "Person", "Scrooge": "Person"},
     )
+
+
+def stores():
+    """A semantic model of a chain of stores: a sale joins to its date and its store, and a
+    store to the date it closed and its region, so a sale reaches a date by two paths."""
+
+    def dataset(name, *fields):
+        return {
+            "name": name,
+            "source": name,
+            "primary_key": [fields[0]],
+            "fields": [{"name": f, "expression": {"sql": f}} for f in fields],
+        }
+
+    def relationship(name, source, target, column, key):
+        return {
+            "name": name,
+            "from": source,
+            "to": target,
+            "from_columns": [column],
+            "to_columns": [key],
+        }
+
+    return {
+        "version": "0.3.0.dev0",
+        "name": "stores",
+        "datasets": [
+            dataset("store_sales", "sale_id", "sale_date_id", "store_id"),
+            dataset("store", "store_id", "closing_date_id", "region_id"),
+            dataset("date_dim", "date_id"),
+            dataset("region", "region_id"),
+        ],
+        "relationships": [
+            relationship("sale_date", "store_sales", "date_dim", "sale_date_id", "date_id"),
+            relationship("sale_store", "store_sales", "store", "store_id", "store_id"),
+            relationship("closing_date", "store", "date_dim", "closing_date_id", "date_id"),
+            relationship("store_region", "store", "region", "region_id", "region_id"),
+        ],
+    }
 
 
 def call(server, name, arguments=None):
@@ -91,9 +176,26 @@ def test_lists_the_tools_as_read_only():
         assert tool.annotations.open_world_hint is False
 
 
+def test_lists_the_tools_of_an_ontology_and_a_model():
+    async def go(**kwargs):
+        async with Client(make_server(carol(), **kwargs)) as client:
+            return (await client.list_tools()).tools
+
+    tools = asyncio.run(go(ontology=ONTOLOGY))
+    assert [tool.name for tool in tools] == TOOLS + ONTOLOGY_TOOLS
+    assert [tool.name for tool in asyncio.run(go(model=stores()))] == [*TOOLS, "join_path"]
+    tools = asyncio.run(go(ontology=ONTOLOGY, model=stores()))
+    assert [tool.name for tool in tools] == [*TOOLS, *ONTOLOGY_TOOLS, "join_path"]
+    for tool in tools:
+        assert tool.description
+        assert tool.annotations.read_only_hint is True
+    schema = next(tool for tool in tools if tool.name == "get_schema").description
+    assert "as the ontology it follows declares it" in schema
+
+
 def test_the_tool_parameters_are_described():
     async def go():
-        return await make_server(carol()).list_tools()
+        return await make_server(carol(), ontology=ONTOLOGY, model=stores()).list_tools()
 
     for tool in asyncio.run(go()):
         for name, schema in tool.input_schema.get("properties", {}).items():
@@ -115,6 +217,20 @@ def test_returns_an_mcp_server_with_a_name_and_instructions():
     assert (server.name, server.instructions) == ("carol", "Ask about Scrooge.")
 
 
+def test_the_instructions_tell_of_the_ontology_and_the_model():
+    plain = make_server(carol()).instructions
+    assert "ontology" not in plain and "join_path" not in plain
+    instructions = make_server(carol(), ontology=ONTOLOGY).instructions
+    assert "as the ontology the graph follows declares them" in instructions
+    assert "- describe_concept, concept_hierarchy and verbalize" in instructions
+    assert "join_path" not in instructions
+    instructions = make_server(carol(), model=stores()).instructions
+    assert "describe_concept" not in instructions
+    assert "The datasets are store_sales, store, date_dim, region." in instructions
+    # The lines of the tools come before the advice, as without them
+    assert instructions.index("join_path") < instructions.index("A good start")
+
+
 def test_the_client_sees_the_instructions():
     async def go():
         async with Client(make_server(carol(), instructions="Ask about Scrooge.")) as client:
@@ -131,6 +247,14 @@ def test_the_client_sees_the_instructions():
         ({"max_rows": True}, ValueError, "positive integer"),
         ({"reports": "reports"}, TypeError, "reports="),
         ({"reports": pl.DataFrame({"community": [0]})}, ValueError, "full_content"),
+        ({"ontology": 1}, TypeError, "ontology= must be an ontology"),
+        ({"ontology": {"version": "0.3.0.dev0", "name": "x"}}, ec.OssieError, "concepts"),
+        ({"ontology": stores()}, ec.OssieError, "ontology"),
+        ({"ontology": "name: carol\nconcepts: [\n"}, ValueError, ""),
+        ({"ontology": ec.from_triples([("a", "R", "b")])}, ValueError, "no concepts"),
+        ({"model": 1}, TypeError, "model= must be a semantic model"),
+        ({"model": ONTOLOGY}, ec.OssieError, "model"),
+        ({"model": ec.Graph(directed=False)}, ValueError, "model= must be directed"),
     ],
 )
 def test_rejects_bad_arguments(kwargs, kind, message):
@@ -148,6 +272,18 @@ def test_get_schema():
     undirected = ec.from_triples([("a", "R", "b")], directed=False)
     schema = text(call(make_server(undirected), "get_schema"))
     assert schema.startswith("An undirected graph of 2 nodes and 1 relationship.")
+
+
+def test_get_schema_of_an_ontology():
+    graph = carol()
+    schema = text(call(make_server(graph, ontology=ONTOLOGY), "get_schema"))
+    head, rest = schema.split("\n\n", 1)
+    assert head == "A directed graph of 8 nodes and 9 relationships."
+    assert rest == graph.schema_text(samples=True, ontology=ONTOLOGY)
+    assert "Each Party lives in at most one Place." in rest
+    # The graph of the ontology gives the same schema
+    server = make_server(graph, ontology=ec.from_ossie(ONTOLOGY))
+    assert text(call(server, "get_schema")) == schema
 
 
 def test_match_returns_the_rows():
@@ -545,10 +681,154 @@ def test_communities_of_an_empty_graph():
     assert "the graph has no nodes" in found
 
 
+def test_describe_concept():
+    graph = carol()
+    ontology = ec.from_ossie(ONTOLOGY)
+    concepts = {c["name"]: c for c in _graph_concepts(ontology)}
+    server = make_server(graph, ontology=ONTOLOGY)
+    person = data(call(server, "describe_concept", {"concept": "Person"}))
+    assert person == {
+        "concept": "Person",
+        "type": "EntityType",
+        "extends": ["Party"],
+        "supertypes": ["Party"],
+        "subtypes": [],
+        "relationships": concepts["Person"]["relationships"],
+        "inherited": ["Party.LIVES_IN"],
+        "requires": ["Person.age >= 0"],
+        "sentences": [
+            "Each Person is a Party.",
+            "Person is Age years old.",
+            "Each Person is at most one Age years old.",
+            "Person was apprenticed to master Person.",
+        ],
+        "nodes": 2,
+    }
+    assert [r["name"] for r in person["relationships"]] == ["age", "APPRENTICED_TO"]
+    party = data(call(server, "describe_concept", {"concept": "Party"}))
+    assert party["description"] == "Someone in the story"
+    assert (party["subtypes"], party["nodes"]) == (["Person"], 2)
+    assert "inherited" not in party and "requires" not in party
+    age = data(call(server, "describe_concept", {"concept": "Age"}))
+    assert age == {
+        "concept": "Age",
+        "type": "ValueType",
+        "extends": ["Integer"],
+        "supertypes": ["Integer"],
+        "subtypes": [],
+        "relationships": [],
+        "sentences": ["Each Age is an Integer."],
+    }
+    integer = data(call(server, "describe_concept", {"concept": "Integer"}))
+    assert integer["built_in"] is True and integer["subtypes"] == ["Age"]
+
+
+@pytest.mark.parametrize(
+    "concept, message",
+    [
+        ("Persn", "no concept 'Persn' in the ontology; did you mean 'Person'?"),
+        ("Persy", "did you mean 'Person' or 'Party'?"),
+        ("Ghost", "no concept 'Ghost' in the ontology; concept_hierarchy lists its concepts"),
+    ],
+)
+def test_describe_concept_gives_the_error_to_the_model(concept, message):
+    server = make_server(carol(), ontology=ONTOLOGY)
+    assert message in error(call(server, "describe_concept", {"concept": concept}))
+    assert message in error(call(server, "verbalize", {"concept": concept}))
+
+
+def test_concept_hierarchy():
+    hierarchy = ec.from_ossie(ONTOLOGY).concept_hierarchy().to_dicts()
+    server = make_server(carol(), ontology=ONTOLOGY)
+    assert data(call(server, "concept_hierarchy")) == {"concepts": hierarchy}
+    server = make_server(carol(), ontology=ONTOLOGY, max_rows=2)
+    found = data(call(server, "concept_hierarchy"))
+    assert found["concepts"] == hierarchy[:2]
+    assert found["note"].startswith(f"{len(hierarchy)} concepts; showing the first 2")
+
+
+def test_verbalize():
+    sentences = ec.from_ossie(ONTOLOGY).verbalize()["sentence"].to_list()
+    server = make_server(carol(), ontology=ONTOLOGY)
+    assert data(call(server, "verbalize")) == {"sentences": sentences}
+    assert data(call(server, "verbalize", {"concept": "Party"})) == {
+        "sentences": ["Party lives in Place.", "Each Party lives in at most one Place."]
+    }
+    assert data(call(server, "verbalize", {"concept": "Place"})) == {"sentences": []}
+    found = data(call(make_server(carol(), ontology=ONTOLOGY, max_rows=1), "verbalize"))
+    assert found["sentences"] == sentences[:1] and "give a concept" in found["note"]
+
+
+def test_validate():
+    graph = carol()
+    server = make_server(graph, ontology=ONTOLOGY)
+    found = data(call(server, "validate"))
+    assert found == {
+        "totals": {"requires": 1},
+        "violations": [
+            {
+                "rule": "requires",
+                "constraint": "COUNT[Place] >= 2",
+                "message": graph.validate(ONTOLOGY)["message"][0],
+            }
+        ],
+    }
+    # The graph of the ontology doesn't keep the ontology's own constraint
+    server_of_graph = make_server(graph, ontology=ec.from_ossie(ONTOLOGY))
+    assert data(call(server_of_graph, "validate")) == {"totals": {}, "violations": []}
+    closed = data(call(server, "validate", {"closed": True}))
+    assert closed["totals"] == {"requires": 1, "undeclared": 7}
+    assert len(closed["violations"]) == 8
+    capped = data(
+        call(make_server(graph, ontology=ONTOLOGY, max_rows=2), "validate", {"closed": True})
+    )
+    assert capped["totals"] == closed["totals"]
+    assert capped["violations"] == closed["violations"][:2]
+    assert capped["note"].startswith("8 violations; showing the first 2")
+    # The tool reads the graph as it is at each call
+    graph.add_node("Paris", type="Place")
+    graph.add_edge("Scrooge", "Paris", rel="LIVES_IN")
+    found = data(call(server, "validate"))
+    assert found["totals"] == {"multiplicity": 1}
+    assert found["violations"][0]["node"] == "Scrooge"
+
+
+def test_join_path():
+    model = ec.from_ossie(stores())
+    server = make_server(carol(), model=stores())
+    assert data(call(server, "join_path", {"source": "store_sales", "target": "region"})) == {
+        "source": "store_sales",
+        "target": "region",
+        "steps": model.join_path("store_sales", "region").drop("edge").to_dicts(),
+    }
+    found = data(call(server, "join_path", {"source": "store_sales", "target": "region"}))
+    assert [step["relationship"] for step in found["steps"]] == ["sale_store", "store_region"]
+    assert found["steps"][0]["source_columns"] == ["store_id"]
+    found = data(call(server, "join_path", {"source": "store", "target": "store"}))
+    assert found["steps"] == []
+    # The model can be the graph of one
+    server = make_server(carol(), model=model)
+    assert data(call(server, "join_path", {"source": "store", "target": "region"}))["steps"]
+
+
+@pytest.mark.parametrize(
+    "source, target, message",
+    [
+        ("store_sales", "date_dim", "E_AMBIGUOUS_PATH"),
+        ("region", "store_sales", "E_NO_PATH"),
+        ("store_sales", "nowhere", "'nowhere' not found"),
+    ],
+)
+def test_join_path_gives_the_error_to_the_model(source, target, message):
+    server = make_server(carol(), model=stores())
+    assert message in error(call(server, "join_path", {"source": source, "target": target}))
+
+
 def test_the_tools_neither_change_the_graph_nor_record_steps():
     graph = carol()
     nodes, edges = graph.get_node_df(), graph.get_edge_df()
-    server = make_server(graph)
+    ontology, model = ec.from_ossie(ONTOLOGY), ec.from_ossie(stores())
+    server = make_server(graph, ontology=ontology, model=model)
     for name, arguments in [
         ("get_schema", {}),
         ("match", {"query": "MATCH (a)-->(b) RETURN a, b"}),
@@ -558,11 +838,17 @@ def test_the_tools_neither_change_the_graph_nor_record_steps():
         ("shortest_path", {"source": "Tiny Tim", "target": "London"}),
         ("centrality", {"measure": "betweenness"}),
         ("communities", {"node": "Scrooge"}),
+        ("describe_concept", {"concept": "Person"}),
+        ("concept_hierarchy", {}),
+        ("verbalize", {}),
+        ("validate", {"closed": True}),
+        ("join_path", {"source": "store_sales", "target": "region"}),
     ]:
         assert not call(server, name, arguments).is_error
     assert graph.get_node_df().equals(nodes)
     assert graph.get_edge_df().equals(edges)
-    assert [step.code for step in graph.steps] == [graph.steps[0].code]
+    for each in (graph, ontology, model):
+        assert [step.code for step in each.steps] == [each.steps[0].code]
 
 
 def test_the_tools_read_the_graph_as_it_is():
@@ -649,6 +935,26 @@ def test_main_serves_a_saved_graph_over_stdio(tmp_path):
     args = ["--kg", str(tmp_path / "carol"), "--reports", str(reports)]
     name, result = stdio(args, "communities", {"community": 0})
     assert data(result)["communities"][0]["title"] == "Group 0"
+
+
+def test_main_serves_an_ontology_and_a_model_over_stdio(tmp_path):
+    nodes, edges = tmp_path / "nodes.parquet", tmp_path / "edges.parquet"
+    ec.to_parquet(carol(), nodes, edges)
+    ec.write_ossie(ONTOLOGY, tmp_path / "carol.yaml")
+    ec.write_ossie(stores(), tmp_path / "stores.json")
+    args = [
+        "--nodes",
+        str(nodes),
+        "--edges",
+        str(edges),
+        "--ontology",
+        str(tmp_path / "carol.yaml"),
+    ]
+    name, result = stdio(args, "describe_concept", {"concept": "Party"})
+    assert (data(result)["subtypes"], data(result)["nodes"]) == (["Person"], 2)
+    args += ["--model", str(tmp_path / "stores.json")]
+    name, result = stdio(args, "join_path", {"source": "store_sales", "target": "region"})
+    assert len(data(result)["steps"]) == 2
 
 
 def test_main_serves_a_dataset_over_stdio():
