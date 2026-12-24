@@ -3224,7 +3224,15 @@ def _verbalization_problems(pattern: str, roles: list[tuple[str, str]]) -> list[
     return problems
 
 
-def _ontology_audit(graph: Graph) -> pl.DataFrame:
+def _ontology_audit(graph: Graph, kinds: Optional[list[str]] = None) -> pl.DataFrame:
+    if isinstance(kinds, str):
+        raise TypeError(f"kinds= should be a list of kinds, such as [{kinds!r}], not a string")
+    unknown = [kind for kind in kinds or [] if kind not in _ONTOLOGY_KINDS]
+    if unknown:
+        raise ValueError(f"kinds= has {_and([repr(k) for k in unknown])}, "
+                         f"{'which is not a kind' if len(unknown) == 1 else 'which are not kinds'} "
+                         f"of finding; the kinds are {_and(list(_ONTOLOGY_KINDS))}")
+    wanted = set(_ONTOLOGY_KINDS if kinds is None else kinds)
     concepts = _graph_concepts(graph)
     known = _Concepts(concepts)
     declared = [c for c in concepts if not c["built_in"]]
@@ -3234,7 +3242,7 @@ def _ontology_audit(graph: Graph) -> pl.DataFrame:
     def add(kind: str, names: list[str], relationships: list[str], message: str) -> None:
         findings[kind].append((list(dict.fromkeys(names)), relationships, message))
 
-    for name in entities:
+    for name in entities if "no_identifier" in wanted else []:
         if not any(known.identifiers.get(a) for a in known.ancestors(name)):
             add("no_identifier", [name], [],
                 f"{name} declares no identify_by and inherits none, so nothing identifies its "
@@ -3255,7 +3263,7 @@ def _ontology_audit(graph: Graph) -> pl.DataFrame:
         inherited[name] = found
         return found
 
-    for name in entities:
+    for name in entities if "identifier_conflict" in wanted else []:
         if known.identifiers.get(name):
             continue
         union = identifiers(name)
@@ -3270,7 +3278,7 @@ def _ontology_audit(graph: Graph) -> pl.DataFrame:
                 f"{_and(ways)}, so which one identifies a {name} depends on the order of "
                 f"extends ({first}'s comes first)")
 
-    for concept in concepts:
+    for concept in concepts if "verbalization_mismatch" in wanted else []:
         owner = concept["name"]
         for relationship in concept["relationships"]:
             roles = [(owner, owner)] + [(r["concept"], r.get("name", r["concept"]))
@@ -3282,7 +3290,7 @@ def _ontology_audit(graph: Graph) -> pl.DataFrame:
                     add("verbalization_mismatch", [owner, *(c for c, _ in roles[1:])], [full],
                         f"{full} verbalizes {pattern!r}: {'; '.join(problems)}")
 
-    for concept in declared:
+    for concept in declared if "shadowed_relationship" in wanted else []:
         name = concept["name"]
         for relationship in concept["relationships"]:
             rel = relationship["name"]
@@ -3300,7 +3308,7 @@ def _ontology_audit(graph: Graph) -> pl.DataFrame:
             add("shadowed_relationship", [name, above], [f"{name}.{rel}", f"{above}.{rel}"],
                 message)
 
-    for concept in declared:
+    for concept in declared if "redundant_extends" in wanted else []:
         name, parents = concept["name"], concept["extends"]
         for parent in parents:
             if parent == "Any" and concept["type"] == "EntityType":
@@ -3326,7 +3334,7 @@ def _ontology_audit(graph: Graph) -> pl.DataFrame:
             if parent not in used:
                 used.add(parent)
                 pending.append(parent)
-    for concept in declared:
+    for concept in declared if "unused_value_type" in wanted else []:
         if concept["type"] == "ValueType" and concept["name"] not in used:
             add("unused_value_type", [concept["name"]], [],
                 f"{concept['name']} plays no role in a relationship, nor does a value type that "
@@ -3346,7 +3354,7 @@ def _ontology_audit(graph: Graph) -> pl.DataFrame:
             owned.setdefault(name, []).append(f"{name}.{relationship['name']}")
             links += [(index[name], index[r["concept"]])
                       for r in relationship.get("roles", []) if r["concept"] in index]
-    parts = _parts(list(range(len(nodes))), links)
+    parts = _parts(list(range(len(nodes))), links) if "island" in wanted else []
     if len(parts) > 1:
         for part in parts:
             names = [nodes[i] for i in part]
