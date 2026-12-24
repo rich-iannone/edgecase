@@ -444,11 +444,34 @@ def test_verbalization_problems(pattern, roles, problems):
     assert _verbalization_problems(pattern, roles) == problems
 
 
+@pytest.mark.parametrize(
+    "kinds",
+    [
+        [],
+        ["no_identifier"],
+        ["unused_value_type", "redundant_extends"],
+        ["island", "shadowed_relationship", "identifier_conflict"],
+    ],
+)
+def test_audit_looks_for_the_kinds_given(hazards, kinds):
+    # In the order of the kinds, not of `kinds`
+    audit = ec.from_ossie(HAZARDS).audit_ontology(kinds=kinds)
+    assert audit.rows() == hazards.filter(pl.col("kind").is_in(kinds)).rows()
+    assert audit.schema == hazards.schema
+
+
 def test_audit_errors():
     with pytest.raises(ValueError, match="has no concepts"):
         ec.Graph(directed=True).add_nodes(["A", "B"]).add_edge("A", "B").audit_ontology()
     with pytest.raises(ValueError, match="needs a directed graph"):
         ec.Graph().add_node("A", type=["Concept", "EntityType"]).audit_ontology()
+    graph = ec.from_ossie(PARTIES)
+    with pytest.raises(ValueError, match="'islands', which is not a kind of finding; the kinds"):
+        graph.audit_ontology(kinds=["island", "islands"])
+    with pytest.raises(ValueError, match="'a' and 'b', which are not kinds"):
+        graph.audit_ontology(kinds=["a", "b"])
+    with pytest.raises(TypeError, match=r"such as \['island'\], not a string"):
+        graph.audit_ontology(kinds="island")
 
 
 @pytest.mark.parametrize("path", ONTOLOGY_FILES, ids=lambda p: p.name)
