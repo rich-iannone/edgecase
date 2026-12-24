@@ -436,7 +436,9 @@ def test_value_links():
         "Customer:2": (None, Decimal("2.25"), ["c@x.org"], None, None),
     }
     schema = g.get_node_df().schema
-    assert schema["joined"] == pl.Date and schema["credit"] == pl.Decimal(38, 2)
+    # Polars 1.30 infers no precision for a column of Decimals, and later versions infer 38
+    assert schema["joined"] == pl.Date
+    assert isinstance(schema["credit"], pl.Decimal) and schema["credit"].scale == 2
     assert edges(g) == []
 
 
