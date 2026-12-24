@@ -11,6 +11,7 @@ except _PackageNotFoundError:  # pragma: no cover
     __version__ = "0.0.0"
 
 # Import Rust core with Python wrapper for API compatibility
+from edgecase.annotations import read_gaf
 from edgecase.colors import (
     COLOR_PALETTES,
     get_palette,
@@ -283,6 +284,7 @@ __all__ = [
     "materialize",
     "read_obo",
     "from_obo",
+    "read_gaf",
     # Datasets
     "from_matrix_market",
     "load_dataset",
