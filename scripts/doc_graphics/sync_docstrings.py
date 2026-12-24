@@ -12,8 +12,8 @@ placement). Image lines with no registered figure are reported only.
 
 The `Graph` methods are in graph.py, and the `Graph.time` methods (`TimeAccessor`)
 in temporal.py; a few module functions with figures are in io.py (the
-knowledge-graph readers), ossie.py (the Ossie readers and writer) and colors.py
-(`list_palettes()`).
+knowledge-graph readers), ossie.py (the Ossie readers and writer), obo.py
+(`from_obo()`) and colors.py (`list_palettes()`).
 """
 
 from __future__ import annotations
@@ -32,10 +32,12 @@ IO_PY = ROOT / "python" / "edgecase" / "io.py"
 COLORS_PY = ROOT / "python" / "edgecase" / "colors.py"
 TEMPORAL_PY = ROOT / "python" / "edgecase" / "temporal.py"
 OSSIE_PY = ROOT / "python" / "edgecase" / "ossie.py"
+OBO_PY = ROOT / "python" / "edgecase" / "obo.py"
 IMG = re.compile(r"^(\s*)!\[[^\]]*\]\(\.\./assets/graphs/[^)]+\.light\.svg\)\{[^\n]*\}\s*$")
 # Each source and the indent of the definitions whose docstrings it scans
 SOURCES = [
     (GRAPH_PY, "    "), (IO_PY, ""), (COLORS_PY, ""), (TEMPORAL_PY, "    "), (OSSIE_PY, ""),
+    (OBO_PY, ""),
 ]
 OPEN = re.compile(r'^\s*r?"""\s*$')
 
