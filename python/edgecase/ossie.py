@@ -3507,18 +3507,25 @@ _PROPERTY_TYPES = {
 }
 
 
-def _declared_schema(graph: Graph, ontology: Any, samples: bool,
-                     label_key: Optional[str]) -> str:
-    """The text of `schema_text(ontology=)`: the schema of the instance graph the ontology
-    declares, its concepts' supertypes and descriptions, and its sentences."""
+def _ontology_of(ontology: Any) -> Graph:
+    """The graph `from_ossie()` makes of an ontology, given as a document (read and checked) or
+    as that graph."""
     if isinstance(ontology, (dict, str, Path)):
-        ontology = _ontology_graph(read_ossie(ontology, kind="ontology"), None,
-                                   _code("from_ossie", ontology))
-    elif not isinstance(ontology, Graph):
+        return _ontology_graph(read_ossie(ontology, kind="ontology"), None,
+                               _code("from_ossie", ontology))
+    if not isinstance(ontology, Graph):
         raise TypeError(
             "ontology= must be an ontology (a dict, YAML or JSON text, or a path) or the graph "
             f"from_ossie() makes of one; got {type(ontology).__name__}"
         )
+    return ontology
+
+
+def _declared(ontology: Graph) -> dict[str, Any]:
+    """The parts of the schema an ontology (its graph) declares: `labels` and `types`, the
+    properties of each label and relationship type with their types, `patterns`, each a
+    `(label, type, label)` with `None` for `Any`, `described`, the lines of its concepts'
+    supertypes and descriptions, and `sentences`, each with its concept."""
     concepts = [c for c in _graph_concepts(ontology) if not c["built_in"]]
     known = _Concepts(concepts)
 
@@ -3532,7 +3539,7 @@ def _declared_schema(graph: Graph, ontology: Any, samples: bool,
     # of its own, with an edge to each entity
     labels: dict[str, dict[str, str]] = {}
     types: dict[str, dict[str, str]] = {}
-    patterns: dict[str, None] = {}
+    patterns: dict[tuple[str, str, Optional[str]], None] = {}
     entities = [c for c in concepts if c["type"] == "EntityType" and c["name"] != "Any"]
     for concept in entities:
         name = concept["name"]
@@ -3555,8 +3562,7 @@ def _declared_schema(graph: Graph, ontology: Any, samples: bool,
                 for role, target in [(name, name), *((r.get("name") or r["concept"],
                                                       r["concept"]) for r in entity)]:
                     types.setdefault(role, {})
-                    end = "()" if target == "Any" else f"(:{_cypher_name(target)})"
-                    patterns[f"(:{_cypher_name(link)})-[:{_cypher_name(role)}]->{end}"] = None
+                    patterns[(link, role, None if target == "Any" else target)] = None
             else:
                 on_edge = types.setdefault(rel, {})
                 for role in roles:
@@ -3564,9 +3570,31 @@ def _declared_schema(graph: Graph, ontology: Any, samples: bool,
                         on_edge.setdefault(role.get("name", role["concept"]),
                                            property_type(role["concept"]))
                 target = entity[0]["concept"]
-                end = "()" if target == "Any" else f"(:{_cypher_name(target)})"
-                patterns[f"(:{_cypher_name(name)})-[:{_cypher_name(rel)}]->{end}"] = None
+                patterns[(name, rel, None if target == "Any" else target)] = None
 
+    described = []
+    for concept in concepts:
+        name = concept["name"]
+        above = [a for a in known.ancestors(name)[1:] if a != "Any"]
+        head = f"{name} (also {_and(above)})" if above and concept["type"] == "EntityType" \
+            else name
+        description = " ".join(str(concept.get("description") or "").split())
+        if description or head != name:
+            described.append((name, f"{head}: {description}" if description else head))
+        for relationship in concept["relationships"]:
+            description = " ".join(str(relationship.get("description") or "").split())
+            if description:
+                described.append((name, f"{name}.{relationship['name']}: {description}"))
+    sentences = _verbalize(ontology).select("concept", "sentence").rows()
+    return {"labels": labels, "types": types, "patterns": list(patterns),
+            "described": described, "sentences": sentences}
+
+
+def _declared_schema(graph: Graph, ontology: Any, samples: bool,
+                     label_key: Optional[str]) -> str:
+    """The text of `schema_text(ontology=)`: the schema of the instance graph the ontology
+    declares, its concepts' supertypes and descriptions, and its sentences."""
+    declared = _declared(_ontology_of(ontology))
     found = graph.get_schema(sample=10, label_key=label_key) if samples else None
 
     def section(groups: dict[str, dict[str, str]], key: str) -> list[str]:
@@ -3585,27 +3613,19 @@ def _declared_schema(graph: Graph, ontology: Any, samples: bool,
                 lines.append(f"{_cypher_name(group)} {{{listed}}}")
         return lines
 
-    described = []
-    for concept in concepts:
-        name = concept["name"]
-        above = [a for a in known.ancestors(name)[1:] if a != "Any"]
-        head = f"{name} (also {_and(above)})" if above and concept["type"] == "EntityType" \
-            else name
-        description = " ".join(str(concept.get("description") or "").split())
-        if description or head != name:
-            described.append(f"{head}: {description}" if description else head)
-        for relationship in concept["relationships"]:
-            description = " ".join(str(relationship.get("description") or "").split())
-            if description:
-                described.append(f"{name}.{relationship['name']}: {description}")
-    sentences = _verbalize(ontology)["sentence"].to_list()
+    def pattern(start: str, rel: str, end: Optional[str]) -> str:
+        return (f"(:{_cypher_name(start)})-[:{_cypher_name(rel)}]->"
+                + ("()" if end is None else f"(:{_cypher_name(end)})"))
+
+    described = [line for _, line in declared["described"]]
+    sentences = [sentence for _, sentence in declared["sentences"]]
     return "\n".join([
         "Node properties:",
-        *section(labels, "nodes"),
+        *section(declared["labels"], "nodes"),
         "Relationship properties:",
-        *section(types, "relationships"),
+        *section(declared["types"], "relationships"),
         "The relationships:",
-        *patterns,
+        *(pattern(*p) for p in declared["patterns"]),
         *(["The concepts:", *described] if described else []),
         *(["The ontology, in sentences:", *sentences] if sentences else []),
     ])
