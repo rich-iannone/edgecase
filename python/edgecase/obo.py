@@ -333,9 +333,9 @@ _PARSERS = {
 }
 
 
-def _text(source: Union[str, bytes, Path]) -> str:
-    """The text of an OBO file, from a path, a URL, the text itself or its bytes, uncompressed
-    if it's gzip, bzip2 or xz."""
+def _text(source: Union[str, bytes, Path], kind: str = "an OBO file") -> str:
+    """The text of an OBO file (or another `kind` of file), from a path, a URL, the text itself
+    or its bytes, uncompressed if it's gzip, bzip2 or xz."""
     if isinstance(source, str) and "\n" in source:
         return source.removeprefix("\ufeff")
     if isinstance(source, bytes):
@@ -347,7 +347,7 @@ def _text(source: Union[str, bytes, Path]) -> str:
         data = Path(source).read_bytes()
     else:
         raise TypeError(
-            f"source must be a path, a URL or the text of an OBO file, not {type(source).__name__}"
+            f"source must be a path, a URL or the text of {kind}, not {type(source).__name__}"
         )
     for magic, decompress in _COMPRESSED:
         if data.startswith(magic):

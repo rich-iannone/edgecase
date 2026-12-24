@@ -697,6 +697,12 @@ reference:
         - Graph.validate
         - Graph.derive
 
+    - title: Ontology Annotations
+      desc: The true-path rule, which annotates an item annotated to a term to every term above it, and the information content of each term from such annotations, as those of genes to the Gene Ontology's terms
+      contents:
+        - Graph.propagate_annotations
+        - Graph.information_content
+
     - title: Directed Acyclic Graphs
       desc: Methods for reachability, ordering, and longest paths in DAGs
       contents:
@@ -1363,6 +1369,7 @@ reference:
         - materialize
         - read_obo
         - from_obo
+        - read_gaf
 
     - title: Multiplex Networks
       desc: Multi-layer network container and cross-layer algorithms

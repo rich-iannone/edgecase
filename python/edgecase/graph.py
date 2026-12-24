@@ -85287,6 +85287,360 @@ class Graph:
             self._record_step(KIND_TRANSFORM, "derive", "G.derive(ontology)")
         return result
 
+    def propagate_annotations(
+        self,
+        annotations: Any,
+        rel: Union[str, list[str], None] = ("EXTENDS", "part_of"),
+    ) -> "pl.DataFrame":
+        """
+        Apply the true-path rule to annotations: an item annotated to a term is annotated to
+        every term above it.
+
+        ![Propagate annotations](../assets/graphs/propagate-annotations.light.svg){.lightbox fig-alt="A directed graph of eight terms of the Gene Ontology, each EXTENDS edge pointing left or up to the more general term, and a part_of edge from GO:0097194, the execution phase of apoptosis, to GO:0006915, apoptosis. Caspase-3 is annotated to GO:0097194, in teal. The true-path rule follows its EXTENDS edge to GO:0009987 and its part_of edge to GO:0006915, then up from apoptosis through GO:0012501 and GO:0008219 to GO:0009987, those terms and edges in the accent color; the three terms of necrotic cell death and ferroptosis aren't reached. The table has a row for CASP3 and each of the five terms, direct true only for GO:0097194." width="100%"}
+
+        The Gene Ontology annotates genes to its terms, and by its *true-path rule* a gene
+        annotated to a term is annotated to every more general one as well: a gene involved in
+        apoptosis is involved in programmed cell death, in cell death and in cellular processes.
+        An annotation file lists only the most specific terms that the evidence supports, so the
+        rest have to be added before the genes of a term are counted, compared or tested.
+        `propagate_annotations()` adds them, over a graph of the terms such as `from_obo()` makes,
+        with an edge from each term to each more general one: from each term that an item is
+        annotated to, it follows the edges whose `rel` is in `rel=` up to every term they reach,
+        and gives a row for each item and each of the terms it's annotated to then, its own
+        among them.
+
+        By default the edges followed are those of `EXTENDS`, an OBO file's `is_a`, and of
+        `part_of`, as the Gene Ontology's rule has it: a gene involved in the execution phase of
+        apoptosis, which is a part of apoptosis, is involved in apoptosis. The other relationships
+        don't carry annotations: a gene that regulates apoptosis isn't involved in it.
+
+        Parameters
+        ----------
+        annotations
+            The items' annotations: a dict of each item's term or list of terms, or a Polars
+            table with an `item` column and a `term` column (and any others, which are ignored),
+            as `read_gaf()` gives. A term is a node's label (an OBO term's ID, such as
+            `GO:0006915`), an `alt_id` of one, or an integer node ID. An item is anything that a
+            Polars column holds, such as a gene's symbol or its ID.
+        rel
+            The relationship types to follow, the edges' `rel`: a string, a list of them, or
+            `None` to follow every edge.
+
+        Returns
+        -------
+        pl.DataFrame
+            A row for each item and each term it's annotated to after propagation, each pair
+            once, with the columns `item`, `term` (the term's label) and `direct`, `True` for
+            the terms the item is annotated to in `annotations`. The items are in the order they
+            first come in `annotations`, and each item's terms in the order of the graph's nodes.
+
+        Raises
+        ------
+        ValueError
+            If the graph is undirected, or the annotations table has no `item` or `term` column.
+        TypeError
+            If `annotations` isn't a dict or a Polars table, a term isn't a string or an integer,
+            or `rel` isn't a string or a list of them.
+
+        Warns
+        -----
+        UserWarning
+            If annotations are to terms that the graph doesn't have, which are left out, such as
+            the obsolete terms of an OBO file that `from_obo()` leaves out.
+
+        See Also
+        --------
+        information_content : The information content of each term, from annotations.
+        read_gaf : Read a GAF file of annotations to the terms of the Gene Ontology.
+        from_obo : Create a graph of an OBO ontology's terms.
+        ancestors : Get all ancestors of a node in a directed graph.
+
+        Notes
+        -----
+        An annotation given twice is counted once, and the rows of a table with a null item or
+        term are skipped. Edges with a null `rel` are followed only for `rel=None`, and an edge
+        from a term to itself never is. A cycle of edges is followed once around.
+
+        The table has a row for each item and term, so for a genome's annotations it's long: the
+        human genes' GAF file, of some 900,000 annotations, propagates to about two million
+        rows. Annotations qualified `NOT`, which say that an item *isn't* annotated to a term,
+        have to be left out first, as `read_gaf()` leaves them out.
+
+        Examples
+        --------
+        A few terms of the Gene Ontology, about the death of cells, and a few of the human
+        genes' annotations to them: caspase-3 (`CASP3`) to the execution phase of apoptosis,
+        `BAX` to apoptosis, caspase-8 (`CASP8`) to both, and `RIPK3` and `MLKL` to necroptosis:
+
+        ```{python}
+        import edgecase as ec
+        import polars as pl
+
+        go = ec.from_obo('''
+        [Term]
+        id: GO:0008150
+        name: biological_process
+
+        [Term]
+        id: GO:0009987
+        name: cellular process
+        is_a: GO:0008150 ! biological_process
+
+        [Term]
+        id: GO:0008219
+        name: cell death
+        is_a: GO:0009987 ! cellular process
+
+        [Term]
+        id: GO:0012501
+        name: programmed cell death
+        is_a: GO:0008219 ! cell death
+
+        [Term]
+        id: GO:0006915
+        name: apoptotic process
+        is_a: GO:0012501 ! programmed cell death
+
+        [Term]
+        id: GO:0097194
+        name: execution phase of apoptosis
+        is_a: GO:0009987 ! cellular process
+        relationship: part_of GO:0006915 ! apoptotic process
+
+        [Term]
+        id: GO:0097300
+        name: programmed necrotic cell death
+        is_a: GO:0012501 ! programmed cell death
+
+        [Term]
+        id: GO:0070266
+        name: necroptotic process
+        is_a: GO:0097300 ! programmed necrotic cell death
+        ''')
+
+        annotations = {
+            "CASP3": "GO:0097194",
+            "BAX": "GO:0006915",
+            "CASP8": ["GO:0006915", "GO:0097194"],
+            "RIPK3": "GO:0070266",
+            "MLKL": "GO:0070266",
+        }
+        propagated = go.propagate_annotations(annotations)
+
+        propagated.filter(pl.col("item") == "CASP3")
+        ```
+
+        Caspase-3 is annotated to the execution phase of apoptosis, which is a part of
+        apoptosis, and so to apoptosis as well, and to each term above it. By the `is_a` edges
+        alone, the execution phase is a cellular process and no more, and caspase-3 isn't among
+        the genes of apoptosis:
+
+        ```{python}
+        go.propagate_annotations(annotations, rel="EXTENDS").filter(pl.col("item") == "CASP3")
+        ```
+
+        ### The genes of each term
+
+        Grouped by term, with the terms' names from the graph, the table lists each term's
+        genes, which `information_content()` counts:
+
+        ```{python}
+        names = go.get_node_df().select(term="label", name="name")
+
+        (
+            propagated.group_by("term", maintain_order=True)
+            .agg(genes="item")
+            .join(names, on="term")
+            .select("term", "name", "genes")
+        )
+        ```
+        """
+        from edgecase.annotations import _propagate
+
+        return _propagate(self, annotations, rel)
+
+    def information_content(
+        self,
+        annotations: Any,
+        rel: Union[str, list[str], None] = ("EXTENDS", "part_of"),
+    ) -> "pl.DataFrame":
+        """
+        Get the information content of each term of an ontology, from annotations to its terms.
+
+        ![Information content](../assets/graphs/information-content.light.svg){.lightbox fig-alt="A directed graph of eight terms of the Gene Ontology, each EXTENDS edge pointing left or up to the more general term and a part_of edge from the execution phase of apoptosis to apoptosis, with the count of five genes annotated to each term after the true-path rule in its circle, shaded by its information content: 5 for GO:0009987, the root, and for GO:0008219 and GO:0012501, 3 for apoptosis (GO:0006915), 2 for the execution phase of apoptosis and for the two terms of necroptosis, and 0 for ferroptosis, which is muted. The table gives each term's count and information content: 0.00 for the three terms that all five genes are under, 0.51 for apoptosis, 0.92 for the terms of two genes, and null for ferroptosis." width="100%"}
+
+        The more items a term annotates, the less it says of them: every gene is involved in
+        some biological process, and few in necroptosis. A term's *information content*, as
+        Resnik defined it, is −ln *p*, where *p* is the term's frequency, the share of the
+        annotated items that are annotated to it. `information_content()` applies the true-path
+        rule to the annotations, as `propagate_annotations()` does, counts the items annotated
+        to each term, and divides by the items annotated under the term's root, the most
+        general term above it. In the Gene Ontology, whose roots are `biological_process`,
+        `molecular_function` and `cellular_component`, each of its three ontologies is counted
+        apart. A root has an information content of 0, and the rarer a term, the more it has.
+        Measures of the similarity of terms, such as Resnik's, build on it.
+
+        A term that no item is annotated to has a count of 0 and a null information content,
+        as the annotations say nothing of it (and −ln 0 is infinite).
+
+        Parameters
+        ----------
+        annotations
+            The items' annotations: a dict of each item's term or list of terms, or a Polars
+            table with an `item` column and a `term` column (and any others, which are ignored),
+            as `read_gaf()` gives. A term is a node's label (an OBO term's ID, such as
+            `GO:0006915`), an `alt_id` of one, or an integer node ID.
+        rel
+            The relationship types that annotations propagate over, the edges' `rel`: a string,
+            a list of them, or `None` for every edge.
+
+        Returns
+        -------
+        pl.DataFrame
+            A row for each node of the graph, in the order of its nodes, with the columns `term`
+            (its label), `count` (the items annotated to it, after propagation), `frequency`
+            (the count over the items annotated under its root, null if there are none) and
+            `information_content` (−ln of the frequency, null for a count of 0).
+
+        Raises
+        ------
+        ValueError
+            If the graph is undirected, or the annotations table has no `item` or `term` column.
+        TypeError
+            If `annotations` isn't a dict or a Polars table, a term isn't a string or an integer,
+            or `rel` isn't a string or a list of them.
+
+        Warns
+        -----
+        UserWarning
+            If annotations are to terms that the graph doesn't have, which are left out.
+
+        See Also
+        --------
+        propagate_annotations : Apply the true-path rule to annotations.
+        read_gaf : Read a GAF file of annotations to the terms of the Gene Ontology.
+        from_obo : Create a graph of an OBO ontology's terms.
+
+        Notes
+        -----
+        The counts are of items, not of annotations: a gene annotated to two terms below a third
+        counts once for the third. A term under more than one root, which the Gene Ontology's
+        `is_a` and `part_of` edges don't make, has its frequency over the items annotated under
+        any of them. The logarithm is natural, so the information content is in nats.
+
+        The counts and the information content are those of goatools (its `TermCounts` and
+        `get_info_content()`), which gives 0 where this gives null. Its GAF reader leaves out
+        the annotations with the evidence code `ND` (no biological data), which annotate genes
+        to the roots, so to count as it does, leave them out of `read_gaf()`'s table first,
+        with `.filter(pl.col("evidence_code") != "ND")`.
+
+        Examples
+        --------
+        A few terms of the Gene Ontology, about the death of cells, and a few of the human
+        genes' annotations to them: caspase-3 (`CASP3`) to the execution phase of apoptosis,
+        `BAX` to apoptosis, caspase-8 (`CASP8`) to both, and `RIPK3` and `MLKL` to necroptosis.
+        No gene is annotated to ferroptosis:
+
+        ```{python}
+        import edgecase as ec
+        import polars as pl
+
+        go = ec.from_obo('''
+        [Term]
+        id: GO:0008150
+        name: biological_process
+
+        [Term]
+        id: GO:0009987
+        name: cellular process
+        is_a: GO:0008150 ! biological_process
+
+        [Term]
+        id: GO:0008219
+        name: cell death
+        is_a: GO:0009987 ! cellular process
+
+        [Term]
+        id: GO:0012501
+        name: programmed cell death
+        is_a: GO:0008219 ! cell death
+
+        [Term]
+        id: GO:0006915
+        name: apoptotic process
+        is_a: GO:0012501 ! programmed cell death
+
+        [Term]
+        id: GO:0097194
+        name: execution phase of apoptosis
+        is_a: GO:0009987 ! cellular process
+        relationship: part_of GO:0006915 ! apoptotic process
+
+        [Term]
+        id: GO:0097300
+        name: programmed necrotic cell death
+        is_a: GO:0012501 ! programmed cell death
+
+        [Term]
+        id: GO:0070266
+        name: necroptotic process
+        is_a: GO:0097300 ! programmed necrotic cell death
+
+        [Term]
+        id: GO:0097707
+        name: ferroptosis
+        is_a: GO:0012501 ! programmed cell death
+        ''')
+
+        annotations = {
+            "CASP3": "GO:0097194",
+            "BAX": "GO:0006915",
+            "CASP8": ["GO:0006915", "GO:0097194"],
+            "RIPK3": "GO:0070266",
+            "MLKL": "GO:0070266",
+        }
+        names = go.get_node_df().select(term="label", name="name")
+
+        go.information_content(annotations).join(names, on="term").select(
+            "term", "name", "count", "information_content"
+        )
+        ```
+
+        Every gene is annotated to programmed cell death and the terms above it, which set no
+        gene apart and have an information content of 0. Three of the five are annotated to
+        apoptosis, for −ln 3/5, about 0.51, and two to the execution phase and two to
+        necroptosis and the term above it, for −ln 2/5, about 0.92. Ferroptosis has no count to
+        measure.
+
+        ### A table of annotations
+
+        A table of annotations, as `read_gaf()` gives, passes as it is, its other columns
+        ignored. Here `C8orf90`, an uncharacterized protein, is annotated to the root with the
+        evidence code `ND` (no biological data), which says only that nothing is known of what
+        it does:
+
+        ```{python}
+        table = pl.DataFrame({
+            "item": ["CASP3", "BAX", "CASP8", "CASP8", "RIPK3", "MLKL", "C8orf90"],
+            "term": [
+                "GO:0097194", "GO:0006915", "GO:0006915", "GO:0097194",
+                "GO:0070266", "GO:0070266", "GO:0008150",
+            ],
+            "evidence_code": ["IDA", "IMP", "IMP", "IMP", "IMP", "IMP", "ND"],
+        })
+
+        go.information_content(table).filter(pl.col("count") > 0)
+        ```
+
+        The protein counts among the root's items and no other term's, so that every term
+        below the root, cellular process too, has less than all of them, and apoptosis has three
+        of six, for −ln 1/2. goatools leaves out the annotations of `ND`, and
+        `.filter(pl.col("evidence_code") != "ND")` does too, for the values above.
+        """
+        from edgecase.annotations import _information_content
+
+        return _information_content(self, annotations, rel)
+
     def is_simple_path(self, nodes: list[Union[int, str]]) -> bool:
         """
         Check if a sequence of nodes forms a simple path in the graph.
