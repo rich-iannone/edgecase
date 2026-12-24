@@ -32,8 +32,8 @@ from typing import Any, Optional
 from edgecase import vectors as _vectors
 from edgecase._extras import needs_extra
 from edgecase.cypher import labels_of
-from edgecase.graph import Graph
-from edgecase.integrations._common import _sanitized
+from edgecase.graph import Graph, _cypher_name
+from edgecase.integrations._common import _declared_schema, _ontology_graph, _sanitized
 from edgecase.io import _merge_types, _upsert_knowledge
 from edgecase.steps import KIND_REMOVE, StepDelta
 
@@ -104,24 +104,37 @@ class EdgeCaseGraphStore(PropertyGraphStore):
         `Neo4jPropertyGraphStore` does.
     refresh_schema
         If `True`, read the schema now. Default is `True`.
+    ontology
+        An Apache Ossie ontology, whose declared schema to give instead of the one the graph
+        has (see the Notes): a dict, YAML or JSON text, or the path to a file, as `from_ossie()`
+        reads, or the graph `from_ossie()` makes of one. Default is `None`, for the graph's own
+        schema.
 
     Attributes
     ----------
     graph
         The EdgeCase graph.
+    ontology
+        The graph of the ontology's concepts, as `from_ossie()` makes it, or `None`.
     structured_schema
         The schema as a dict, which `get_schema()` gives.
 
     Raises
     ------
     TypeError
-        If `graph=` isn't a `Graph` or `None`.
+        If `graph=` isn't a `Graph` or `None`, or `ontology=` is neither a document nor a graph.
+    OssieError
+        If `ontology=` is a document that isn't a valid ontology.
+    ValueError
+        If `ontology=` is YAML or JSON that can't be parsed, or a graph with no nodes labeled
+        `Concept`.
 
     See Also
     --------
     Graph.vector_search : Find the nodes whose vectors are nearest a query.
     Graph.match : Find the matches of a Cypher `MATCH` pattern, as a table.
     Graph.schema_text : Write the graph's schema as text for a text-to-Cypher prompt.
+    from_ossie : Read an ontology into a graph of its concepts, checking it first.
 
     Notes
     -----
@@ -140,6 +153,13 @@ class EdgeCaseGraphStore(PropertyGraphStore):
     `relation_names=` names them, and `get_rel_map()` doesn't follow them, so text chunks don't
     come up as entities' neighbors. Unlike Neo4j's store, an entity whose chunk isn't in the
     graph has no `MENTIONS` edge, rather than a new, empty chunk.
+
+    With `ontology=`, the schema is the one the ontology declares, as
+    `Graph.schema_text(ontology=)` describes it: the labels, relationship types and properties
+    of a graph of the ontology's objects, as `materialize()` builds one, whether or not the
+    graph has any of them yet. `get_schema_str()` adds the ontology's concepts and its
+    sentences, so a language model sees what the data means, and what it may hold beyond what
+    it does. A pattern that leads to `Any`, which has no label, is left out.
 
     `persist()` does nothing, as with `Neo4jPropertyGraphStore`, since `StorageContext` would
     write the graph where it reads LlamaIndex's own store. Save the graph with
@@ -186,6 +206,32 @@ class EdgeCaseGraphStore(PropertyGraphStore):
     store.structured_query(
         "MATCH (p:PERSON)-[w:WORKS_FOR]->(boss) RETURN p.name AS clerk, w.wage AS wage"
     )
+    ```
+
+    ### The schema an ontology declares
+
+    An ontology of the story's people says what the graph means. The schema is the one it
+    declares, with the names of people, and without the wages and sons that it doesn't
+    declare, and its concepts and sentences follow:
+
+    ```{python}
+    carol_ontology = '''
+    version: 0.3.0.dev0
+    name: carol
+    concepts:
+      - name: PERSON
+        type: EntityType
+        description: A character of the story
+        relationships:
+          - {name: name, roles: [{concept: String}], multiplicity: ManyToOne,
+             verbalizes: ["{PERSON} has name- {String}"]}
+          - {name: WORKS_FOR, roles: [{concept: PERSON, name: employer}],
+             verbalizes: ["{PERSON} works for {PERSON:employer}"]}
+          - {name: LIVES_IN, roles: [{concept: PLACE}], multiplicity: ManyToOne,
+             verbalizes: ["{PERSON} lives in {PLACE}"]}
+      - {name: PLACE, type: EntityType}
+    '''
+    print(EdgeCaseGraphStore(carol, ontology=carol_ontology).get_schema_str())
     ```
 
     ### Finding entities by embedding
@@ -292,6 +338,7 @@ class EdgeCaseGraphStore(PropertyGraphStore):
         *,
         sanitize_query_output: bool = True,
         refresh_schema: bool = True,
+        ontology: Any = None,
     ) -> None:
         if graph is None:
             graph = Graph(directed=True)
@@ -299,7 +346,11 @@ class EdgeCaseGraphStore(PropertyGraphStore):
             raise TypeError(f"graph= must be a Graph or None; got {type(graph).__name__}")
         self.graph = graph
         self.sanitize_query_output = bool(sanitize_query_output)
+        self.ontology = None if ontology is None else _ontology_graph(ontology)
         self.structured_schema: dict[str, Any] = {}
+        # The concepts and sentences of the ontology, each with its concept, for the text
+        self._described: list[tuple[str, str]] = []
+        self._sentences: list[tuple[str, str]] = []
         if refresh_schema:
             self.refresh_schema()
 
@@ -696,7 +747,11 @@ class EdgeCaseGraphStore(PropertyGraphStore):
         `get_schema(refresh=True)`, as `PropertyGraphIndex` reads it after an insert, so that
         a change to the graph shows up in it.
         """
-        schema = self.graph.get_schema(sample=0, label_key="name")
+        if self.ontology is None:
+            schema = self.graph.get_schema(sample=0, label_key="name")
+        else:
+            schema = _declared_schema(self.graph, self.ontology, 0, "name")
+            self._described, self._sentences = schema["described"], schema["sentences"]
         self.structured_schema = {
             "node_props": _properties(schema["nodes"]),
             "rel_props": _properties(schema["relationships"]),
@@ -745,7 +800,11 @@ class EdgeCaseGraphStore(PropertyGraphStore):
 
         The text lists the properties of each label, then of each relationship type, then the
         pairs of labels that each relationship type connects, as
-        `Neo4jPropertyGraphStore.get_schema_str()` writes them.
+        `Neo4jPropertyGraphStore.get_schema_str()` writes them, with names that aren't plain
+        identifiers in backticks, as Cypher needs them. With an ontology, two sections follow,
+        as in `Graph.schema_text(ontology=)`: "The concepts:", with the supertypes and
+        descriptions of its concepts, and "The ontology, in sentences:", with the sentences of
+        `Graph.verbalize()`.
 
         Parameters
         ----------
@@ -756,7 +815,8 @@ class EdgeCaseGraphStore(PropertyGraphStore):
             Labels and relationship types to leave out. Default is `None`.
         include_types
             The only labels and relationship types to write, if given (`exclude_types=` is then
-            ignored). Default is `None`.
+            ignored). Default is `None`. Both apply to the concepts and sentences too, by the
+            concept each is about.
 
         Returns
         -------
@@ -772,25 +832,33 @@ class EdgeCaseGraphStore(PropertyGraphStore):
             lines = []
             for name, found in groups.items():
                 if shown(name):
-                    listed = ", ".join(f"{p['property']}: {p['type']}" for p in found)
-                    lines.append(f"{name} {{{listed}}}")
+                    listed = ", ".join(f"{_cypher_name(p['property'])}: {p['type']}" for p in found)
+                    lines.append(f"{_cypher_name(name)} {{{listed}}}")
             return lines
 
         rels = [
-            f"(:{r['start']})-[:{r['type']}]->(:{r['end']})"
+            f"(:{_cypher_name(r['start'])})-[:{_cypher_name(r['type'])}]->"
+            f"(:{_cypher_name(r['end'])})"
             for r in schema["relationships"]
             if all(shown(r[key]) for key in ("start", "end", "type"))
         ]
-        return "\n".join(
-            [
-                "Node properties:",
-                "\n".join(props(schema["node_props"])),
-                "Relationship properties:",
-                "\n".join(props(schema["rel_props"])),
-                "The relationships:",
-                "\n".join(rels),
-            ]
-        )
+        sections = [
+            "Node properties:",
+            "\n".join(props(schema["node_props"])),
+            "Relationship properties:",
+            "\n".join(props(schema["rel_props"])),
+            "The relationships:",
+            "\n".join(rels),
+        ]
+        if self.ontology is not None:
+            for title, lines in (
+                ("The concepts:", self._described),
+                ("The ontology, in sentences:", self._sentences),
+            ):
+                kept = [line for concept, line in lines if shown(concept)]
+                if kept:
+                    sections += [title, "\n".join(kept)]
+        return "\n".join(sections)
 
     async def aget_schema_str(
         self,
