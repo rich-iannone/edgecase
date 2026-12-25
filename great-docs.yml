@@ -698,12 +698,14 @@ reference:
         - Graph.derive
 
     - title: Ontology Annotations
-      desc: The true-path rule, which annotates an item annotated to a term to every term above it, and the information content of each term from such annotations, as those of genes to the Gene Ontology's terms, and the semantic similarity of two terms, or of two items by their terms
+      desc: The true-path rule, which annotates an item annotated to a term to every term above it, and the information content of each term from such annotations, as those of genes to the Gene Ontology's terms, the semantic similarity of two terms, or of two items by their terms, the terms that a study set of items is enriched in, and the mapping of annotations to the broad terms of a slim
       contents:
         - Graph.propagate_annotations
         - Graph.information_content
         - Graph.term_similarity
         - Graph.item_similarity
+        - Graph.term_enrichment
+        - Graph.map_to_slim
 
     - title: Directed Acyclic Graphs
       desc: Methods for reachability, ordering, and longest paths in DAGs
@@ -1251,6 +1253,7 @@ reference:
         - florentine_families
         - football
         - gnutella
+        - go_slim
         - internet
         - jazz
         - karate_club

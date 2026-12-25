@@ -1698,6 +1698,77 @@ def ossie_example(name: str) -> Path:
     return OSSIE_DIR / _OSSIE_EXAMPLES[name]
 
 
+GO_DIR = DATA_DIR / "go"
+
+
+def go_slim() -> Graph:
+    """
+    The generic GO slim, the broad terms of the Gene Ontology, as a graph of its terms.
+
+    A GO slim is a cut-down version of the Gene Ontology, a hundred or so broad terms that
+    between them cover most of it, for a summary of what a set of genes does. The generic GO
+    slim, the Gene Ontology Consortium's `goslim_generic`, isn't for any one species: it has
+    140 terms, 72 of biological process, 40 of molecular function and 28 of cellular component.
+    EdgeCase ships its OBO file of the release of 2026-07-26, unchanged, under the Gene
+    Ontology's license (CC BY 4.0), and `go_slim()` reads it with `from_obo()`: a node for each
+    term, labeled by its ID, with its name, namespace, definition and the rest of its tags, and
+    an edge for each `is_a` and relationship between two of them.
+
+    `Graph.map_to_slim()` takes the graph as its `slim=`, to map annotations to the terms of the
+    whole Gene Ontology to the slim's. The whole Gene Ontology isn't shipped: it's
+    `go-basic.obo` at <https://current.geneontology.org/ontology/go-basic.obo>, whose terms
+    carry their subset tags, so that `slim="goslim_generic"` names the same terms.
+
+    Returns
+    -------
+    Graph
+        A directed graph of the slim's 140 terms, an edge from each to each more general one.
+
+    See Also
+    --------
+    Graph.map_to_slim : Map annotations to the terms of a slim of an ontology.
+    Graph.term_enrichment : Find the terms that a study set of items is enriched in.
+    from_obo : Create a graph of an OBO ontology's terms.
+
+    Notes
+    -----
+    The Gene Ontology Consortium's GO slims are at
+    <https://current.geneontology.org/ontology/subsets/>; `goslim_generic.obo` is the one
+    shipped, attributed to the Gene Ontology Consortium (<https://geneontology.org>) and
+    licensed under CC BY 4.0 (<https://creativecommons.org/licenses/by/4.0/>). Ashburner et al.
+    (2000), "Gene Ontology: tool for the unification of biology", *Nature Genetics* 25:25-29,
+    and the Gene Ontology Consortium (2023), "The Gene Ontology knowledgebase in 2023",
+    *Genetics* 224(1):iyad031, are the papers to cite.
+
+    Examples
+    --------
+    The slim's terms of each of the Gene Ontology's three ontologies:
+
+    ```{python}
+    import edgecase as ec
+    import polars as pl
+
+    slim = ec.go_slim()
+
+    slim.get_node_df().group_by("namespace", maintain_order=True).len()
+    ```
+
+    A few of its terms of biological process:
+
+    ```{python}
+    (
+        slim.get_node_df()
+        .filter(pl.col("namespace") == "biological_process")
+        .select("label", "name")
+        .head()
+    )
+    ```
+    """
+    from edgecase.obo import from_obo
+
+    return from_obo(GO_DIR / "goslim_generic.obo.gz")
+
+
 # The airports of flights_tables(): IATA code, name, city, state, market, latitude, longitude
 _AIRPORTS = [
     ("ATL", "Hartsfield-Jackson Atlanta International", "Atlanta", "GA", "Atlanta, GA",
@@ -3955,6 +4026,7 @@ __all__ = [
     "christmas_carol_extraction",
     "flights_tables",
     "ossie_example",
+    "go_slim",
     "load_dataset",
     "list_available_datasets",
     "list_registered_datasets",
