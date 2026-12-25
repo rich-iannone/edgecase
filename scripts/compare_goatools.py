@@ -24,6 +24,16 @@ worked out here from its information content, common ancestors and depths, for b
 gives None for terms of different ontologies, or 0 (Wang's), where `term_similarity()` gives
 null. Last, `item_similarity()`'s best-match average and the rest are worked out from goatools'
 Lin's measure of each two terms of pairs of genes.
+
+Then `term_enrichment()` of a study of genes, half of them of apoptosis, against goatools'
+`GOEnrichmentStudy`, for each of the three alternatives: the annotations of biological_process
+alone, with the genes annotated in it as the population, as goatools counts every gene it's given
+and the ontologies together. Each term's counts and p-value, and its p-values corrected by
+Bonferroni's and Holm's methods, are compared with goatools'; Benjamini and Hochberg's, which
+goatools has from statsmodels, by SciPy's `false_discovery_control()` of goatools' p-values. And
+`map_to_slim()`, by the `is_a` edges, of a sample of the annotated terms to the generic GO slim
+of `go_slim()`, against goatools' `mapslim()`: the most specific slim terms as its `direct`, and
+every slim term above as its `all`.
 """
 
 from __future__ import annotations
@@ -41,7 +51,9 @@ from pathlib import Path
 import edgecase as ec
 import polars as pl
 from goatools.anno.gaf_reader import GafReader
+from goatools.go_enrichment import GOEnrichmentStudy
 from goatools.godag.go_tasks import get_go2ancestors, get_go2depth
+from goatools.mapslim import mapslim
 from goatools.obo_parser import GODag
 from goatools.semantic import (
     TermCounts,
@@ -52,6 +64,7 @@ from goatools.semantic import (
     schlicker_sim,
 )
 from goatools.semsim.termwise.wang import SsWang
+from scipy.stats import false_discovery_control
 
 SOURCES = [
     "https://current.geneontology.org/ontology/go-basic.obo",
@@ -154,6 +167,8 @@ def compare(obo: str, gaf: str) -> None:
         for message in dict.fromkeys(str(warning.message) for warning in caught):
             print(f"    warned: {message}")
         compare_similarity(dag, graph, annotations, counts, rel, relationships)
+        compare_enrichment(dag, graph, annotations, rel, relationships)
+    compare_slim(dag, graph, annotations)
 
 
 def pairs(dag, counts, number: int = 90, seed: int = 0) -> tuple[list[str], list[str]]:
@@ -301,6 +316,115 @@ def compare_items(dag, graph, annotations, counts, rel) -> None:
             genes[:30], annotations, genes[30:], method="lin", combine=combine, rel=rel
         )
         report(combine, table["similarity"].to_list(), theirs)
+
+
+def compare_enrichment(dag, graph, annotations, rel, relationships) -> None:
+    """term_enrichment() of a study of genes against goatools' GOEnrichmentStudy, in
+    biological_process."""
+    biological = [t for t, term in dag.items() if term.namespace == "biological_process"]
+    annotations = annotations.filter(pl.col("term").is_in(biological))
+    own: dict[str, set[str]] = {}
+    for item, term in annotations.iter_rows():
+        own.setdefault(item, set()).add(dag[term].item_id)
+    population = sorted(own)
+    # Half of the study of apoptosis, by the terms under it, and half at random
+    under = {t for t in biological if t == "GO:0006915" or "GO:0006915" in dag[t].get_all_parents()}
+    dying = sorted(item for item, terms in own.items() if terms & under)
+    rng = random.Random(2)
+    study = rng.sample(dying, 100)
+    study += rng.sample(sorted(set(population) - set(study)), 100)
+    print("    term_enrichment(), of 200 genes in biological_process")
+    for alternative in ("greater", "less", "two-sided"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            table = graph.term_enrichment(
+                study, annotations, alternative=alternative, correction=None, rel=rel
+            )
+        mine = {row["term"]: row for row in table.rows(named=True)}
+        kws = {} if relationships is None else {"relationships": relationships}
+        goea = GOEnrichmentStudy(
+            population,
+            {item: set(terms) for item, terms in own.items()},
+            dag,
+            methods=["bonferroni", "holm"],
+            alternative=alternative,
+            log=None,
+            **kws,
+        )
+        results = goea.run_study(study, log=None)
+        theirs = {r.GO: r for r in results}
+        terms = sorted(set(mine) & set(theirs))
+        counts = sum(
+            (m["study_count"], m["study_size"], m["population_count"], m["population_size"])
+            != (r.study_count, r.study_n, r.pop_count, r.pop_n)
+            for m, r in ((mine[t], theirs[t]) for t in terms)
+        )
+
+        def worst(values: list[tuple[float, float]]) -> float:
+            # The largest difference relative to the larger, of the p-values above 1e-300
+            return max(
+                (abs(a - b) / max(a, b) for a, b in values if max(a, b) > 1e-300), default=0.0
+            )
+
+        raw = [(mine[t]["p_value"], theirs[t].p_uncorrected) for t in terms]
+        expected = false_discovery_control([theirs[t].p_uncorrected for t in terms], method="bh")
+        corrected = {}
+        for correction, field in (("bonferroni", "p_bonferroni"), ("holm", "p_holm")):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                adjusted = graph.term_enrichment(
+                    study, annotations, alternative=alternative, correction=correction, rel=rel
+                )
+            values = dict(adjusted.select("term", "p_adjusted").iter_rows())
+            corrected[correction] = worst(
+                [(values[t], min(1.0, getattr(theirs[t], field))) for t in terms]
+            )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fdr = graph.term_enrichment(study, annotations, alternative=alternative, rel=rel)
+        values = dict(fdr.select("term", "p_adjusted").iter_rows())
+        corrected["fdr"] = worst([(values[t], float(e)) for t, e in zip(terms, expected)])
+        print(
+            f"      {alternative}: terms tested {len(mine):,} (goatools {len(theirs):,}), whose "
+            f"counts differ: {counts:,}; largest relative difference of the p-values: "
+            f"{worst(raw):.3g}, corrected: "
+            + ", ".join(f"{name} {value:.3g}" for name, value in corrected.items())
+        )
+        smallest = min(m["p_value"] for m in mine.values())
+        print(f"        smallest p-value: {smallest:.3g}")
+
+
+def compare_slim(dag, graph, annotations) -> None:
+    """map_to_slim() of a sample of the annotated terms against goatools' mapslim(), by the
+    is_a edges, to the generic GO slim."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "goslim_generic.obo"
+        source = Path(ec.datasets.GO_DIR) / "goslim_generic.obo.gz"
+        with gzip.open(source, "rb") as packed, open(path, "wb") as unpacked:
+            shutil.copyfileobj(packed, unpacked)
+        slim_dag = GODag(str(path), prt=None)
+    terms = sorted({dag[t].item_id for t in annotations["term"].unique() if t in dag})
+    sample = random.Random(3).sample(terms, 2000)
+    slim = ec.go_slim()
+    print("  map_to_slim() of 2,000 annotated terms to the generic GO slim, rel='EXTENDS'")
+    for everything in (False, True):
+        table = graph.map_to_slim({t: t for t in sample}, slim, all=everything, rel="EXTENDS")
+        mine: dict[str, set[str]] = {}
+        for item, term in table.iter_rows():
+            mine.setdefault(item, set()).add(term)
+        wrong = []
+        for term in sample:
+            direct, above = mapslim(term, dag, slim_dag)
+            if mine.get(term, set()) != (above if everything else direct):
+                wrong.append(term)
+        mapped = sum(len(v) for v in mine.values())
+        print(
+            f"    all={everything}: {mapped:,} slim terms mapped to, terms mapped differently: "
+            f"{len(wrong):,}"
+        )
+        for term in wrong[:3]:
+            theirs = mapslim(term, dag, slim_dag)
+            print(f"      e.g. {term}: {sorted(mine.get(term, set()))} and {theirs}")
 
 
 def main(sources: list[str]) -> None:
