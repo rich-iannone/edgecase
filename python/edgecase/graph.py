@@ -86094,6 +86094,449 @@ class Graph:
 
         return _item_similarity(self, items, annotations, others, method, combine, rel, weights)
 
+    def term_enrichment(
+        self,
+        study: Any,
+        annotations: Any,
+        population: Any = None,
+        alternative: str = "greater",
+        correction: Optional[str] = "fdr",
+        rel: Union[str, list[str], None] = ("EXTENDS", "part_of"),
+    ) -> "pl.DataFrame":
+        """
+        Find the terms of an ontology that a study set of items, such as the genes a screen
+        finds, is annotated to more often than by chance.
+
+        ![Term enrichment](../assets/graphs/term-enrichment.light.svg){.lightbox fig-alt="A directed graph of eight terms of the Gene Ontology, each EXTENDS edge pointing left or up to the more general term and a part_of edge from the execution phase of apoptosis to apoptosis, with the count of a study's five genes annotated to each after the true-path rule in its circle, of twenty in the population: 5 under the three broadest terms, 5 under apoptosis (GO:0006915) and 3 under the execution phase of apoptosis (GO:0097194), those two in the accent color, and 0 under the three terms of necrotic cell death and ferroptosis, which are muted. The table gives each term's study count, population count and corrected p-value, by increasing p-value: 0.029 for apoptosis (5 of 8) and 0.035 for its execution phase (3 of 3), then 0.22 and 0.26 for programmed cell death and cell death, and 1 for the rest." width="100%"}
+
+        A screen or an experiment finds a few genes of the many it looks at, and the question is
+        what they have in common: which terms of the Gene Ontology more of them are annotated to
+        than a set of as many genes, drawn at random from all of them, would be.
+        `term_enrichment()` answers it for each term with a hypergeometric test (a one-sided
+        Fisher's exact test). The study's items are drawn from a population of items, the
+        population's annotations are propagated by the true-path rule, and for a term that `K`
+        of the population's `N` items are annotated to, the p-value is the chance that `k` or
+        more of the study's `n` items would be, as many as are or more:
+
+        - `alternative="greater"` (the default): P(X ≥ k), for terms the study has more of
+          than by chance, which is what an enrichment is.
+        - `"less"`: P(X ≤ k), for terms the study has fewer of, a depletion.
+        - `"two-sided"`: Fisher's two-sided test, the chance of a count no more likely than
+          `k`, either way.
+
+        With many terms tested, some have a small p-value by chance alone, so the p-values are
+        corrected for the number tested, by `correction=`: `"fdr"` (the default),
+        Benjamini and Hochberg's false discovery rate, `"bonferroni"`, `"holm"`, or `None` to
+        leave them as they are.
+
+        The items of an ontology with several roots, such as the Gene Ontology's three
+        (biological process, molecular function and cellular component), are counted under
+        each root apart: a term's `N` and `n` are the population's and the study's items
+        annotated under its root, and the correction is over the terms of each root, as though
+        each ontology were tested on its own. A term is tested if any of the population's items
+        is annotated to it, after the true-path rule.
+
+        Parameters
+        ----------
+        study
+            The study's items, such as the genes a screen finds: an item, or a list of them, as
+            they are in `annotations`. Those that aren't annotated (or aren't in `population`)
+            are left out.
+        annotations
+            The items' annotations: a dict of each item's term or list of terms, or a Polars
+            table with an `item` column and a `term` column (and any others, which are ignored),
+            as `read_gaf()` gives. A term is a node's label (an OBO term's ID, such as
+            `GO:0006915`), an `alt_id` of one, or an integer node ID.
+        population
+            The items the study's are drawn from, such as all the genes a screen looks at: a
+            list of them, of which those annotated count. If `None` (the default), every item
+            of `annotations`.
+        alternative
+            The test: `"greater"` (the default), for terms the study has more of than by chance,
+            `"less"`, for terms it has fewer of, or `"two-sided"`.
+        correction
+            The correction of the p-values for the number of terms tested: `"fdr"` (the
+            default), Benjamini and Hochberg's, `"bonferroni"`, `"holm"`, or `None` for none.
+        rel
+            The relationship types that annotations propagate over, the edges' `rel`: a string,
+            a list of them, or `None` to follow every edge.
+
+        Returns
+        -------
+        pl.DataFrame
+            A row for each term tested, by increasing p-value (and then by node ID), with the
+            columns:
+
+            - `term`: the term.
+            - `study_count`: how many of the study's items are annotated to it, `k`.
+            - `study_size`: how many of the study's items are annotated under its root, `n`.
+            - `population_count`: how many of the population's items are annotated to it, `K`.
+            - `population_size`: how many of the population's items are annotated under its
+              root, `N`.
+            - `fold_enrichment`: `study_count` over the count expected by chance, `K * n / N`.
+            - `p_value`: the test's p-value.
+            - `p_adjusted`: the p-value after the correction (the same as `p_value` for
+              `correction=None`).
+
+        Raises
+        ------
+        ValueError
+            If the graph is undirected, `alternative` or `correction` isn't one of its choices,
+            or the annotations table has no `item` or `term` column.
+        TypeError
+            If `annotations` isn't a dict or a Polars table, a term isn't a string or an integer,
+            or `rel` isn't a string or a list of them.
+
+        Warns
+        -----
+        UserWarning
+            If annotations are to terms that the graph doesn't have, or items of the study
+            aren't annotated (or aren't in `population`), which are left out.
+
+        See Also
+        --------
+        map_to_slim : Map annotations to the terms of a slim of an ontology.
+        propagate_annotations : Apply the true-path rule to annotations.
+        subgraph_enrichment : Test a set of nodes for being linked among themselves.
+        read_gaf : Read a GAF file of annotations to the terms of the Gene Ontology.
+
+        Notes
+        -----
+        The test is goatools' `GOEnrichmentStudy`'s, which tests the same terms with the same
+        counts (propagating annotations over `is_a` alone, unless given `relationships=`), but
+        which, by default, is two-sided (`alternative="two-sided"`), counts every item of the
+        population it's given in `N` and `n`, annotated or not, and counts the items of the
+        Gene Ontology's three ontologies together (unless by `GOEnrichmentStudyNS`, one at a
+        time). Given the items annotated in one ontology as the population, and the same
+        alternative, the two give the same p-values.
+
+        The p-values are summed from the hypergeometric probabilities, worked out from their
+        logarithms, along the tail beyond the observed count where it's the smaller tail (and
+        as one less the other where it isn't), so that a very small p-value keeps its
+        precision. In the two-sided test, a count whose probability is within a relative `1e-7`
+        of the observed count's counts as equally likely, as in R's `fisher.test()`.
+
+        Examples
+        --------
+        A few terms of the Gene Ontology, about the death of cells, and a population of twenty
+        human genes' annotations to them: the caspases and the regulators of apoptosis to
+        apoptosis and its execution phase, `RIPK3`, `MLKL` and `ZBP1` to necroptosis, `GPX4`
+        and `ACSL4` to ferroptosis, and the rest, genes of the cell cycle and others, to
+        broader terms:
+
+        ```{python}
+        import edgecase as ec
+        import polars as pl
+
+        go = ec.from_obo('''
+        [Term]
+        id: GO:0008150
+        name: biological_process
+
+        [Term]
+        id: GO:0009987
+        name: cellular process
+        is_a: GO:0008150 ! biological_process
+
+        [Term]
+        id: GO:0008219
+        name: cell death
+        is_a: GO:0009987 ! cellular process
+
+        [Term]
+        id: GO:0012501
+        name: programmed cell death
+        is_a: GO:0008219 ! cell death
+
+        [Term]
+        id: GO:0006915
+        name: apoptotic process
+        is_a: GO:0012501 ! programmed cell death
+
+        [Term]
+        id: GO:0097194
+        name: execution phase of apoptosis
+        is_a: GO:0009987 ! cellular process
+        relationship: part_of GO:0006915 ! apoptotic process
+
+        [Term]
+        id: GO:0097300
+        name: programmed necrotic cell death
+        is_a: GO:0012501 ! programmed cell death
+
+        [Term]
+        id: GO:0070266
+        name: necroptotic process
+        is_a: GO:0097300 ! programmed necrotic cell death
+
+        [Term]
+        id: GO:0097707
+        name: ferroptosis
+        is_a: GO:0012501 ! programmed cell death
+        ''')
+
+        annotations = {
+            "CASP3": "GO:0097194",
+            "CASP7": "GO:0097194",
+            "CASP8": ["GO:0006915", "GO:0097194"],
+            "BAX": "GO:0006915",
+            "BAK1": "GO:0006915",
+            "BID": "GO:0006915",
+            "CASP9": "GO:0006915",
+            "RIPK1": ["GO:0006915", "GO:0070266"],
+            "RIPK3": "GO:0070266",
+            "MLKL": "GO:0070266",
+            "ZBP1": "GO:0070266",
+            "GPX4": "GO:0097707",
+            "ACSL4": "GO:0097707",
+            "TP53": "GO:0008219",
+            "MYC": "GO:0009987",
+            "CDK1": "GO:0009987",
+            "PCNA": "GO:0009987",
+            "MKI67": "GO:0009987",
+            "TOP2A": "GO:0009987",
+            "AURKB": "GO:0009987",
+        }
+        ```
+
+        A screen finds five of the genes. All five are annotated to apoptosis, as only eight of
+        the twenty are, and three to the execution phase, as only three of the twenty are:
+
+        ```{python}
+        study = ["CASP3", "CASP7", "CASP8", "BAX", "BID"]
+
+        go.term_enrichment(study, annotations)
+        ```
+
+        Five of eight genes of apoptosis, drawn with five of twenty, is 2.5 times as many as
+        chance would draw (5 × 8 / 20 = 2), and as many or more would be drawn by chance less
+        than once in two hundred times. Cellular process, which every gene is under, has a
+        p-value of 1: any five genes would all be under it.
+
+        ### Fewer than by chance
+
+        None of the five is annotated to necroptosis, as four of the twenty are, but drawing
+        none of the four would happen by chance more than one time in four:
+
+        ```{python}
+        go.term_enrichment(study, annotations, alternative="less").filter(
+            pl.col("study_count") == 0
+        )
+        ```
+
+        ### The population
+
+        The population matters as much as the study. If the screen looks only at the fourteen
+        genes of cell death, five genes of apoptosis among them is less of a surprise:
+
+        ```{python}
+        dying = [gene for gene, terms in annotations.items() if terms != "GO:0009987"]
+
+        go.term_enrichment(study, annotations, population=dying).head(3)
+        ```
+        """
+        from edgecase.enrichment import _term_enrichment
+
+        return _term_enrichment(self, study, annotations, population, alternative, correction, rel)
+
+    def map_to_slim(
+        self,
+        annotations: Any,
+        slim: Any,
+        all: bool = False,
+        rel: Union[str, list[str], None] = ("EXTENDS", "part_of"),
+    ) -> "pl.DataFrame":
+        """
+        Map annotations to the terms of a slim, a small set of an ontology's broad terms.
+
+        ![Map to a slim](../assets/graphs/map-to-slim.light.svg){.lightbox fig-alt="A directed graph of eight terms of the Gene Ontology, each EXTENDS edge pointing left or up to the more general term and a part_of edge from the execution phase of apoptosis to apoptosis. The three terms of a slim, cell death (GO:0008219), programmed cell death (GO:0012501) and apoptosis (GO:0006915), are in teal. The table maps each of six genes to the most specific slim term above its terms: CASP3, BAX and CASP8 to apoptosis, in the accent color, by the part_of edge for CASP3's execution phase of apoptosis, and RIPK3, MLKL and GPX4, of necroptosis and ferroptosis, to programmed cell death." width="100%"}
+
+        The Gene Ontology has tens of thousands of terms, and the genes of an experiment are
+        annotated to thousands of them, too many to read as a summary of what the genes do. A
+        GO slim is a cut-down version of it, a hundred or so broad terms that between them cover
+        most of it, such as the generic GO slim, which `go_slim()` gives. `map_to_slim()` maps
+        each annotation of an item to a term to the slim's terms above that term (or the term
+        itself, if it's one of them), by the true-path rule over the edges of `rel`:
+
+        - by default, the most specific of them, those with no other of the slim's terms
+          between them and the term, as goatools' `mapslim()` maps them;
+        - with `all=True`, every one of them.
+
+        An item maps to the slim terms of each of its annotations, once each, and an
+        annotation to a term with no slim term above it maps to none. So the table counts, by
+        Polars, how many of the items are annotated under each slim term.
+
+        Parameters
+        ----------
+        annotations
+            The items' annotations: a dict of each item's term or list of terms, or a Polars
+            table with an `item` column and a `term` column (and any others, which are ignored),
+            as `read_gaf()` gives. A term is a node's label (an OBO term's ID, such as
+            `GO:0006915`), an `alt_id` of one, or an integer node ID.
+        slim
+            The slim's terms: the name of a subset, as the terms' `subset` tags in an OBO file
+            give it (such as `"goslim_generic"`, in the Gene Ontology's `go-basic.obo`), a list
+            of terms, or a graph of them, such as `go_slim()` gives, whose labels are the terms.
+        all
+            Whether to map each annotation to every slim term above its term, rather than to the
+            most specific.
+        rel
+            The relationship types to follow up to the terms above a term, the edges' `rel`: a
+            string, a list of them, or `None` to follow every edge.
+
+        Returns
+        -------
+        pl.DataFrame
+            A row for each item and each slim term it maps to, with the columns `item` and
+            `term`: the items in the order they first come in `annotations`, and each item's
+            slim terms in the order of the graph's nodes.
+
+        Raises
+        ------
+        ValueError
+            If the graph is undirected, `slim` is the name of a subset that no term is in, or
+            the annotations table has no `item` or `term` column.
+        TypeError
+            If `annotations` isn't a dict or a Polars table, `slim` isn't a string, a list of
+            terms or a graph, a term isn't a string or an integer, `all` isn't `True` or `False`,
+            or `rel` isn't a string or a list of them.
+
+        Warns
+        -----
+        UserWarning
+            If annotations are to terms that the graph doesn't have, or terms of `slim` aren't in
+            the graph, which are left out.
+
+        See Also
+        --------
+        term_enrichment : Find the terms that a study set of items is enriched in.
+        propagate_annotations : Apply the true-path rule to annotations.
+        go_slim : The generic GO slim, as a graph of its terms.
+
+        Notes
+        -----
+        goatools' `mapslim()` follows only the `is_a` edges, as `rel="EXTENDS"` does, and with
+        it the two map every term the same, the most specific slim terms as its `direct` and
+        every slim term above as its `all`.
+
+        Examples
+        --------
+        A few terms of the Gene Ontology, about the death of cells, and a few of the human
+        genes' annotations to them: caspase-3 (`CASP3`) to the execution phase of apoptosis,
+        `BAX` to apoptosis, caspase-8 (`CASP8`) to both, `RIPK3` and `MLKL` to necroptosis and
+        `GPX4` to ferroptosis:
+
+        ```{python}
+        import edgecase as ec
+        import polars as pl
+
+        go = ec.from_obo('''
+        [Term]
+        id: GO:0008150
+        name: biological_process
+
+        [Term]
+        id: GO:0009987
+        name: cellular process
+        is_a: GO:0008150 ! biological_process
+
+        [Term]
+        id: GO:0008219
+        name: cell death
+        is_a: GO:0009987 ! cellular process
+
+        [Term]
+        id: GO:0012501
+        name: programmed cell death
+        is_a: GO:0008219 ! cell death
+
+        [Term]
+        id: GO:0006915
+        name: apoptotic process
+        is_a: GO:0012501 ! programmed cell death
+
+        [Term]
+        id: GO:0097194
+        name: execution phase of apoptosis
+        is_a: GO:0009987 ! cellular process
+        relationship: part_of GO:0006915 ! apoptotic process
+
+        [Term]
+        id: GO:0097300
+        name: programmed necrotic cell death
+        is_a: GO:0012501 ! programmed cell death
+
+        [Term]
+        id: GO:0070266
+        name: necroptotic process
+        is_a: GO:0097300 ! programmed necrotic cell death
+
+        [Term]
+        id: GO:0097707
+        name: ferroptosis
+        is_a: GO:0012501 ! programmed cell death
+        ''')
+
+        annotations = {
+            "CASP3": "GO:0097194",
+            "BAX": "GO:0006915",
+            "CASP8": ["GO:0006915", "GO:0097194"],
+            "RIPK3": "GO:0070266",
+            "MLKL": "GO:0070266",
+            "GPX4": "GO:0097707",
+        }
+        ```
+
+        A slim of three terms, cell death, programmed cell death and apoptosis. Each gene maps
+        to the most specific of them above its terms: the genes of apoptosis to apoptosis
+        (caspase-3's execution phase is a part of it), and the genes of necroptosis and
+        ferroptosis to programmed cell death:
+
+        ```{python}
+        slim = ["GO:0008219", "GO:0012501", "GO:0006915"]
+
+        go.map_to_slim(annotations, slim)
+        ```
+
+        Then, through Polars, how many of the genes are under each:
+
+        ```{python}
+        go.map_to_slim(annotations, slim).group_by("term", maintain_order=True).len()
+        ```
+
+        ### Every slim term above
+
+        With `all=True`, each gene maps to every one of the slim's terms above its terms, here
+        to cell death and programmed cell death too:
+
+        ```{python}
+        go.map_to_slim(annotations, slim, all=True).filter(pl.col("item") == "CASP3")
+        ```
+
+        ### By `is_a` alone
+
+        By `is_a` alone, the execution phase of apoptosis is a cellular process and no more,
+        under none of the slim's terms, so caspase-3 maps to none:
+
+        ```{python}
+        go.map_to_slim(annotations, slim, rel="EXTENDS")
+        ```
+
+        ### The generic GO slim
+
+        Of the generic GO slim's 140 terms, these few of the Gene Ontology's have only
+        programmed cell death, which every gene maps to, and the warning says that the rest are
+        left out. With the whole Gene Ontology, from `go-basic.obo`, which has every one of
+        them, the slim can be named by its subset, as `slim="goslim_generic"`, too:
+
+        ```{python}
+        go.map_to_slim(annotations, ec.go_slim())
+        ```
+        """
+        from edgecase.enrichment import _map_to_slim
+
+        return _map_to_slim(self, annotations, slim, all, rel)
+
     def is_simple_path(self, nodes: list[Union[int, str]]) -> bool:
         """
         Check if a sequence of nodes forms a simple path in the graph.
