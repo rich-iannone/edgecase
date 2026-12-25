@@ -698,10 +698,12 @@ reference:
         - Graph.derive
 
     - title: Ontology Annotations
-      desc: The true-path rule, which annotates an item annotated to a term to every term above it, and the information content of each term from such annotations, as those of genes to the Gene Ontology's terms
+      desc: The true-path rule, which annotates an item annotated to a term to every term above it, and the information content of each term from such annotations, as those of genes to the Gene Ontology's terms, and the semantic similarity of two terms, or of two items by their terms
       contents:
         - Graph.propagate_annotations
         - Graph.information_content
+        - Graph.term_similarity
+        - Graph.item_similarity
 
     - title: Directed Acyclic Graphs
       desc: Methods for reachability, ordering, and longest paths in DAGs
