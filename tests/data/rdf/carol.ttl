@@ -1,0 +1,43 @@
+# A few people of A Christmas Carol, for the tests of read_rdf(), from_rdf() and to_rdf()
+@base <http://example.org/carol/> .
+@prefix : <http://example.org/carol/> .
+@prefix foaf: <http://xmlns.com/foaf/0.1/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+PREFIX ex: <http://example.org/>
+
+:Ghost rdfs:subClassOf :Spirit .
+<Spirit> rdfs:label "spirit"@en, "Geist"@de .
+
+:Scrooge a foaf:Person ;
+    foaf:name "Ebenezer Scrooge" ;
+    foaf:nick 'Scrooge', "Ebenezer" ;
+    :miser true ;
+    :employs :Cratchit ;
+    :partner :Marley ;
+    :says """Bah!
+"Humbug!\"""" .
+
+:Marley a foaf:Person, :Ghost ;
+    foaf:name "Jacob Marley" ;
+    :died "1836-12-24"^^xsd:date ;
+    :chains ( "cash-boxes" "keys" "padlocks" ) ;
+    :haunts :Scrooge .
+
+:Cratchit a foaf:Person ;
+    foaf:name "Bob Cratchit" ;
+    :wage 15 ;
+    :rooms 4.0 ;
+    :weight 1.5e2 ;
+    :seen "1843-12-25T09:15:00Z"^^xsd:dateTime ;
+    :children [ foaf:name "Martha" ], [ foaf:name "Peter" ], :Tim .
+
+:Tim a foaf:Person ;
+    foaf:name "Tim Cratchit" ;
+    foaf:nick "Tiny Tim"@en ;
+    :crutch "true"^^xsd:boolean ;
+    :child_of :Cratchit .
+
+_:fezziwig a foaf:Person ;
+    foaf:name "Fezziwig" ;
+    ex:employed :Scrooge .  # Scrooge's first master
