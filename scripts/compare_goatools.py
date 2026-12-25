@@ -1,4 +1,5 @@
-"""Check `read_gaf()`, `propagate_annotations()` and `information_content()` against goatools.
+"""Check `read_gaf()`, `propagate_annotations()`, `information_content()`, `term_similarity()` and
+`item_similarity()` against goatools.
 
 Run it by hand, with goatools installed beside edgecase (it isn't a dependency of either the
 package or its tests):
@@ -13,11 +14,22 @@ together, the terms each gene is annotated to after propagation with those of go
 `get_info_content()`. goatools leaves out the annotations with the evidence code `ND`, so they
 are left out of `read_gaf()`'s table here too, and it gives 0 for the information content of a
 term without annotations, where `information_content()` gives null.
+
+Then it compares `term_similarity()` of 90 annotated terms, drawn at random (30 of each
+ontology), against each of 90 others, with goatools: for the `is_a` edges, which goatools' common
+ancestors follow whatever its counts do, Resnik's, Lin's and Schlicker's measures with
+`resnik_sim()`, `lin_sim()` and `schlicker_sim()`; for `is_a` and `part_of`, Wang's with its
+`SsWang`. goatools has neither Jiang and Conrath's measure nor Wu and Palmer's, so those are
+worked out here from its information content, common ancestors and depths, for both. goatools
+gives None for terms of different ontologies, or 0 (Wang's), where `term_similarity()` gives
+null. Last, `item_similarity()`'s best-match average and the rest are worked out from goatools'
+Lin's measure of each two terms of pairs of genes.
 """
 
 from __future__ import annotations
 
 import gzip
+import random
 import re
 import shutil
 import sys
@@ -29,8 +41,17 @@ from pathlib import Path
 import edgecase as ec
 import polars as pl
 from goatools.anno.gaf_reader import GafReader
+from goatools.godag.go_tasks import get_go2ancestors, get_go2depth
 from goatools.obo_parser import GODag
-from goatools.semantic import TermCounts, get_info_content
+from goatools.semantic import (
+    TermCounts,
+    common_parent_go_ids,
+    get_info_content,
+    lin_sim,
+    resnik_sim,
+    schlicker_sim,
+)
+from goatools.semsim.termwise.wang import SsWang
 
 SOURCES = [
     "https://current.geneontology.org/ontology/go-basic.obo",
@@ -132,6 +153,154 @@ def compare(obo: str, gaf: str) -> None:
         )
         for message in dict.fromkeys(str(warning.message) for warning in caught):
             print(f"    warned: {message}")
+        compare_similarity(dag, graph, annotations, counts, rel, relationships)
+
+
+def pairs(dag, counts, number: int = 90, seed: int = 0) -> tuple[list[str], list[str]]:
+    """Two lists of annotated terms (by their main IDs), as many of each ontology, the second
+    with ten of the first's, to score each of the one against each of the other."""
+    rng = random.Random(seed)
+    terms = sorted(t for t, n in counts.gocnts.items() if n and t in dag and dag[t].item_id == t)
+    by_space: dict[str, list[str]] = {}
+    for term in terms:
+        by_space.setdefault(dag[term].namespace, []).append(term)
+    each = number // len(by_space)
+    firsts = [t for space in sorted(by_space) for t in rng.sample(by_space[space], each)]
+    seconds = [t for space in sorted(by_space) for t in rng.sample(by_space[space], each)]
+    return firsts, seconds[: len(seconds) - 10] + rng.sample(firsts, 10)
+
+
+def same(mine, theirs, tolerance: float = 1e-9) -> bool:
+    if mine is None or theirs is None:
+        return mine is None and theirs is None
+    return abs(mine - theirs) <= tolerance
+
+
+def report(name: str, mine: list, theirs: list) -> None:
+    wrong = [(m, t) for m, t in zip(mine, theirs) if not same(m, t)]
+    worst = max(
+        (abs(m - t) for m, t in zip(mine, theirs) if m is not None and t is not None),
+        default=0.0,
+    )
+    nulls = sum(m is None for m in mine)
+    print(
+        f"      {name}: {len(mine):,} pairs ({nulls:,} null), differing: {len(wrong):,}, "
+        f"largest difference: {worst:.3g}"
+    )
+    for m, t in wrong[:3]:
+        print(f"        e.g. {m} and {t}")
+
+
+def compare_similarity(dag, graph, annotations, counts, rel, relationships) -> None:
+    firsts, seconds = pairs(dag, counts)
+    sample = [(a, b) for a in firsts for b in seconds]
+    content = graph.information_content(annotations, rel=rel)
+
+    def ours(method: str) -> list:
+        # Each of the first terms against each of the second, in the order of the sample
+        table = graph.term_similarity(firsts, seconds, content, method=method, rel=rel)
+        return table["similarity"].to_list()
+
+    print("    term_similarity()")
+    if relationships is None:
+        report("resnik", ours("resnik"), [resnik_sim(a, b, dag, counts) for a, b in sample])
+        report("lin", ours("lin"), [lin_sim(a, b, dag, counts) for a, b in sample])
+        report(
+            "schlicker", ours("schlicker"), [schlicker_sim(a, b, dag, counts) for a, b in sample]
+        )
+    else:
+        wang = SsWang(set(firsts) | set(seconds), dag, relationships)
+        theirs = [wang.get_sim(a, b) for a, b in sample]
+        # goatools gives 0 for terms with no common ancestor, which are of different ontologies
+        theirs = [
+            None if dag[a].namespace != dag[b].namespace else value
+            for (a, b), value in zip(sample, theirs)
+        ]
+        report("wang", ours("wang"), theirs)
+
+    # Jiang and Conrath's, from goatools' information content and its most informative common
+    # ancestor, over each ontology's largest information content
+    terms = {t for t in counts.gocnts if t in dag and dag[t].item_id == t}
+    ancestors = get_go2ancestors(
+        {dag[t] for t in terms | set(firsts) | set(seconds)}, relationships
+    )
+    largest: dict[str, float] = {}
+    for term in terms:
+        if counts.gocnts[term]:
+            space = dag[term].namespace
+            largest[space] = max(largest.get(space, 0.0), get_info_content(term, counts))
+
+    def common(a: str, b: str) -> set:
+        if relationships is None:
+            return common_parent_go_ids([a, b], dag)
+        return (ancestors.get(a, set()) | {a}) & (ancestors.get(b, set()) | {b})
+
+    theirs = []
+    for a, b in sample:
+        if dag[a].namespace != dag[b].namespace:
+            theirs.append(None)
+            continue
+        if a == b:
+            theirs.append(1.0)
+            continue
+        mica = max(get_info_content(t, counts) for t in common(a, b))
+        ic_a, ic_b = get_info_content(a, counts), get_info_content(b, counts)
+        distance = max(ic_a + ic_b - 2 * mica, 0.0)
+        theirs.append(1 - min(1.0, distance / largest[dag[a].namespace]))
+    report("jiang_conrath", ours("jiang_conrath"), theirs)
+
+    # Wu and Palmer's, by goatools' depths (in edges, so one less than in terms)
+    depths = get_go2depth(
+        {dag[t] for t in set(firsts) | set(seconds)}
+        | {dag[t] for pair in sample for t in common(*pair)},
+        relationships,
+    )
+    theirs = []
+    for a, b in sample:
+        shared = common(a, b)
+        if dag[a].namespace != dag[b].namespace or not shared:
+            theirs.append(None)
+            continue
+        deepest = max(depths[t] for t in shared) + 1
+        theirs.append(2 * deepest / (depths[a] + depths[b] + 2))
+    report("wu_palmer", ours("wu_palmer"), theirs)
+
+    if relationships is None:
+        compare_items(dag, graph, annotations, counts, rel)
+
+
+def compare_items(dag, graph, annotations, counts, rel) -> None:
+    """item_similarity() for pairs of genes, from goatools' Lin's measure of their terms."""
+    # The annotations to biological_process's terms, whose information content is the same as
+    # of every annotation's, as each ontology is counted apart
+    biological = [t for t, term in dag.items() if term.namespace == "biological_process"]
+    annotations = annotations.filter(pl.col("term").is_in(biological))
+    own: dict[str, list[str]] = {}
+    for item, term in annotations.iter_rows():
+        own.setdefault(item, []).append(dag[term].item_id)
+    own = {item: list(dict.fromkeys(terms)) for item, terms in own.items()}
+    genes = random.Random(1).sample(sorted(own), 60)
+    sample = [(a, b) for a in genes[:30] for b in genes[30:]]
+    print("    item_similarity(), by Lin's measure of the terms of biological_process")
+    for combine in ("bma", "max", "avg", "rcmax"):
+        theirs = []
+        for a, b in sample:
+            scores = [[lin_sim(s, t, dag, counts) for t in own[b]] for s in own[a]]
+            rows = [max(row) for row in scores]
+            columns = [max(column) for column in zip(*scores)]
+            values = [v for row in scores for v in row]
+            theirs.append(
+                {
+                    "bma": (sum(rows) + sum(columns)) / (len(rows) + len(columns)),
+                    "max": max(values),
+                    "avg": sum(values) / len(values),
+                    "rcmax": max(sum(rows) / len(rows), sum(columns) / len(columns)),
+                }[combine]
+            )
+        table = graph.item_similarity(
+            genes[:30], annotations, genes[30:], method="lin", combine=combine, rel=rel
+        )
+        report(combine, table["similarity"].to_list(), theirs)
 
 
 def main(sources: list[str]) -> None:
