@@ -85641,6 +85641,459 @@ class Graph:
 
         return _information_content(self, annotations, rel)
 
+    def term_similarity(
+        self,
+        terms: Any,
+        others: Any = None,
+        annotations: Any = None,
+        method: str = "resnik",
+        rel: Union[str, list[str], None] = ("EXTENDS", "part_of"),
+        weights: Optional[dict] = None,
+    ) -> "pl.DataFrame":
+        """
+        Measure the semantic similarity of terms of an ontology, by the terms above them that
+        they have in common.
+
+        ![Term similarity](../assets/graphs/term-similarity.light.svg){.lightbox fig-alt="A directed graph of eight terms of the Gene Ontology, each EXTENDS edge pointing left or up to the more general term. The execution phase of apoptosis, GO:0097194, is in teal, and apoptosis, GO:0006915, in the accent color: it's the other term and the most informative ancestor the two have in common, by the part_of edge between them, also in accent. The table scores the two by each measure, lin's row in accent: resnik 0.51, lin 0.72, jiang_conrath 0.56, schlicker 0.29, wu_palmer 0.89 and wang 0.84." width="100%"}
+
+        Two terms of an ontology are alike as far as their more general terms are the same: in
+        the Gene Ontology, apoptosis and the execution phase of apoptosis are both programmed
+        cell death, a cell death and a cellular process, while necroptosis shares only the
+        first. `term_similarity()` measures each term of `terms` against each of `others`, over
+        a graph of the terms such as `from_obo()` makes, with an edge from each term to each
+        more general one, by one of six measures, `method=`. Four weigh the terms' *most
+        informative common ancestor* (MICA): of the terms above both (or either term itself, if
+        it's above the other), the one with the most information content, which is the rarest
+        in the annotations, as `information_content()` gives it:
+
+        - `"resnik"` (the default): Resnik's measure, the information content of the MICA, in
+          nats, from 0 up. It says how much two terms share, but not how much more each has.
+        - `"lin"`: Lin's, the MICA's information content over the mean of the two terms',
+          2 IC(MICA) / (IC(a) + IC(b)), from 0 to 1 (for a term and itself).
+        - `"jiang_conrath"`: Jiang and Conrath's, from the distance IC(a) + IC(b) − 2 IC(MICA)
+          between the terms, as GOSemSim makes it a similarity: 1 − min(1, distance / largest),
+          where largest is the most information content of a term under the MICA's root. From
+          0 to 1 (for a term and itself).
+        - `"schlicker"`: Schlicker's *simRel*, Lin's measure times 1 − p(MICA), one less the
+          MICA's frequency: two terms whose common ancestor is general score lower than two
+          whose is specific, however alike their information content. A term and itself score
+          1 − p, one less its frequency.
+
+        Two look at the graph alone, and need no annotations:
+
+        - `"wu_palmer"`: Wu and Palmer's, by depth: 2 depth(DCA) / (depth(a) + depth(b)), where
+          DCA is the terms' deepest common ancestor and a term's depth is the number of terms
+          on the longest path from it up to a root, the two included (1 for a root). From above
+          0 to 1 (for a term and itself).
+        - `"wang"`: Wang's, by the edges' weights. Each term above a term *a*, and *a* itself,
+          has an S-value for *a*: 1 for *a*, and for a term above it the largest product of the
+          weights of the edges along a path up to it, so that it counts the less, the farther
+          it is. Two terms' similarity is the sum of the S-values of the terms above both, for
+          each of the two, over the sum of all the S-values of the two. The weights are
+          GOSemSim's: 0.8 for `EXTENDS` (an OBO file's `is_a`), 0.6 for `part_of` and 0.7 for
+          any other relationship, or those of `weights=`. From above 0 to 1 (for a term and
+          itself).
+
+        The similarity is null for two terms with no term above them in common, such as terms
+        of two of the Gene Ontology's three ontologies, under different roots, and for the
+        measures by information content, when either term has none, no annotations.
+
+        Parameters
+        ----------
+        terms
+            The terms to measure: a term, or a list of them. A term is a node's label (an OBO
+            term's ID, such as `GO:0006915`), an `alt_id` of one, or an integer node ID.
+        others
+            The terms to measure each of `terms` against, as `terms` are given. If `None` (the
+            default), the terms of `terms`, each against each.
+        annotations
+            For the measures by information content, the items' annotations, as
+            `information_content()` takes them: a dict of each item's term or list of terms, or
+            a Polars table with an `item` column and a `term` column, as `read_gaf()` gives. Or
+            the table that `information_content()` gives, with a `term` column and an
+            `information_content` column, so as not to count again. `"wu_palmer"` and `"wang"`
+            don't use it.
+        method
+            The measure: `"resnik"` (the default), `"lin"`, `"jiang_conrath"`, `"schlicker"`,
+            `"wu_palmer"` or `"wang"`.
+        rel
+            The relationship types to follow up to the terms above a term, the edges' `rel`, and
+            that annotations propagate over: a string, a list of them, or `None` to follow every
+            edge. For a table that `information_content()` gave, the `rel` it was given.
+        weights
+            For `"wang"`, the weight of each relationship type, a dict of the `rel` of edges to
+            a number above 0 and at most 1, which replace GOSemSim's for those it gives.
+
+        Returns
+        -------
+        pl.DataFrame
+            A row for each term of `terms` and each of `others`, in their order, with the
+            columns `term1` and `term2` (the terms' labels) and `similarity`.
+
+        Raises
+        ------
+        ValueError
+            If the graph is undirected, a term isn't in the graph, `method` isn't one of the
+            six, the method is by information content and `annotations` is `None`, `weights`
+            is given for another method than `"wang"` or gives a weight out of range, or the
+            annotations table has no `item` or `term` column.
+        TypeError
+            If `annotations` isn't a dict or a Polars table, a term isn't a string or an integer,
+            `rel` isn't a string or a list of them, or `weights` isn't a dict.
+
+        Warns
+        -----
+        UserWarning
+            If annotations are to terms that the graph doesn't have, which are left out.
+
+        See Also
+        --------
+        item_similarity : Measure the semantic similarity of items, such as genes.
+        information_content : The information content of each term, from annotations.
+        propagate_annotations : Apply the true-path rule to annotations.
+        all_lowest_common_ancestors : The lowest common ancestors of pairs of nodes.
+
+        Notes
+        -----
+        The MICA is the most informative of every term above both, not of one of their lowest
+        common ancestors: where a term has more than one parent, two terms can have several
+        lowest common ancestors, which needn't be alike in information content.
+
+        Resnik's, Lin's and Schlicker's measures are goatools' `resnik_sim()`, `lin_sim()` and
+        `schlicker_sim()`, and Wang's is its `SsWang`, which give `None` (or 0, for Wang's)
+        where this gives null. goatools' common ancestors follow only the `is_a` edges, however
+        its counts propagate, so its values are those of `rel="EXTENDS"`. GOSemSim's measures
+        have the same formulas, but its information content counts annotations rather than
+        items, and is divided by the ontology's largest, so that its Resnik's measure is from 0
+        to 1 and its others differ by the counts.
+
+        Each pair of terms is measured once, however often it comes.
+
+        Examples
+        --------
+        A few terms of the Gene Ontology, about the death of cells, and a few of the human
+        genes' annotations to them: caspase-3 (`CASP3`) to the execution phase of apoptosis,
+        `BAX` to apoptosis, caspase-8 (`CASP8`) to both, and `RIPK3` and `MLKL` to necroptosis.
+        No gene is annotated to ferroptosis:
+
+        ```{python}
+        import edgecase as ec
+        import polars as pl
+
+        go = ec.from_obo('''
+        [Term]
+        id: GO:0008150
+        name: biological_process
+
+        [Term]
+        id: GO:0009987
+        name: cellular process
+        is_a: GO:0008150 ! biological_process
+
+        [Term]
+        id: GO:0008219
+        name: cell death
+        is_a: GO:0009987 ! cellular process
+
+        [Term]
+        id: GO:0012501
+        name: programmed cell death
+        is_a: GO:0008219 ! cell death
+
+        [Term]
+        id: GO:0006915
+        name: apoptotic process
+        is_a: GO:0012501 ! programmed cell death
+
+        [Term]
+        id: GO:0097194
+        name: execution phase of apoptosis
+        is_a: GO:0009987 ! cellular process
+        relationship: part_of GO:0006915 ! apoptotic process
+
+        [Term]
+        id: GO:0097300
+        name: programmed necrotic cell death
+        is_a: GO:0012501 ! programmed cell death
+
+        [Term]
+        id: GO:0070266
+        name: necroptotic process
+        is_a: GO:0097300 ! programmed necrotic cell death
+
+        [Term]
+        id: GO:0097707
+        name: ferroptosis
+        is_a: GO:0012501 ! programmed cell death
+        ''')
+
+        annotations = {
+            "CASP3": "GO:0097194",
+            "BAX": "GO:0006915",
+            "CASP8": ["GO:0006915", "GO:0097194"],
+            "RIPK3": "GO:0070266",
+            "MLKL": "GO:0070266",
+        }
+
+        go.term_similarity(
+            ["GO:0006915", "GO:0097194", "GO:0070266"], annotations=annotations, method="lin"
+        )
+        ```
+
+        Apoptosis and its execution phase share apoptosis, whose information content is most of
+        theirs, and score 0.72 by Lin's measure. Apoptosis and necroptosis share only
+        programmed cell death and the terms above it, which every gene is annotated to, and
+        score 0. As a matrix, through Polars:
+
+        ```{python}
+        go.term_similarity(
+            ["GO:0006915", "GO:0097194", "GO:0070266"], annotations=annotations, method="lin"
+        ).pivot(on="term2", index="term1")
+        ```
+
+        ### The measures
+
+        Apoptosis against its execution phase, necroptosis and ferroptosis, by each measure:
+
+        ```{python}
+        others = ["GO:0097194", "GO:0070266", "GO:0097707"]
+        scores = {
+            method: go.term_similarity(
+                "GO:0006915", others, annotations=annotations, method=method
+            )["similarity"]
+            for method in ["resnik", "lin", "jiang_conrath", "schlicker", "wu_palmer", "wang"]
+        }
+
+        pl.DataFrame({"term": others, **scores})
+        ```
+
+        Ferroptosis has no annotations, so the measures by information content have nothing to
+        say of it, where Wu and Palmer's and Wang's, by the graph alone, rate it nearer to
+        apoptosis than necroptosis is: it's one edge below programmed cell death, and
+        necroptosis two.
+
+        ### Wang's weights
+
+        With `part_of` weighing as much as `EXTENDS`, the execution phase of apoptosis, a part
+        of apoptosis, is a little nearer to it, at 0.87 rather than 0.86:
+
+        ```{python}
+        go.term_similarity(
+            "GO:0006915", ["GO:0097194", "GO:0070266"], method="wang", weights={"part_of": 0.8}
+        )
+        ```
+
+        ### Counting once
+
+        For many calls, the table that `information_content()` gives can be passed in place of
+        the annotations, so that they're counted once:
+
+        ```{python}
+        content = go.information_content(annotations)
+
+        go.term_similarity("GO:0097194", "GO:0006915", annotations=content)
+        ```
+        """
+        from edgecase.semantic import _term_similarity
+
+        return _term_similarity(self, terms, others, annotations, method, rel, weights)
+
+    def item_similarity(
+        self,
+        items: Any,
+        annotations: Any,
+        others: Any = None,
+        method: str = "resnik",
+        combine: str = "bma",
+        rel: Union[str, list[str], None] = ("EXTENDS", "part_of"),
+        weights: Optional[dict] = None,
+    ) -> "pl.DataFrame":
+        """
+        Measure the semantic similarity of items, such as genes, by the terms of an ontology
+        that they're annotated to.
+
+        ![Item similarity](../assets/graphs/item-similarity.light.svg){.lightbox fig-alt="A table of five genes and the Gene Ontology terms each is annotated to: CASP3 to GO:0097194, the execution phase of apoptosis, BAX to GO:0006915, apoptosis, CASP8 to both, and RIPK3 and MLKL to GO:0070266, necroptosis. The matrix gives each gene's similarity to each, by the best-match average of Lin's measure of their terms: 1 on the diagonal, 0.91 for CASP3 and CASP8 (in the accent color) and for BAX and CASP8, 0.72 for CASP3 and BAX, 1 for RIPK3 and MLKL, and 0 for a gene of apoptosis against one of necroptosis." width="100%"}
+
+        Two genes are alike as far as the terms they're annotated to are: two genes of
+        apoptosis more than a gene of apoptosis and one of necroptosis. `item_similarity()`
+        measures each term of an item against each of another's, by `term_similarity()`'s
+        measure `method=`, and combines those into one score for the two by `combine=`:
+
+        - `"bma"` (the default): the best-match average. Each term of either item is matched
+          with the most similar of the other's, and the matches are averaged, over the terms of
+          both: an item's terms that the other has no match for count against them.
+        - `"max"`: the best match of all, the most similar two terms.
+        - `"avg"`: the average of every two terms.
+        - `"rcmax"`: the larger of the two items' averages of their terms' best matches.
+
+        An item's terms are those it's annotated to in `annotations`, before the true-path rule;
+        the information content, for the measures by it, is of all of `annotations`. The
+        similarity is null for an item without annotations, and where no two of the items'
+        terms have a similarity. Two terms without one, such as a term of biological process
+        and a term of molecular function, are left out of the combination, so the scores of
+        genes are usually measured in one of the Gene Ontology's ontologies at a time, with the
+        annotations to its terms (`read_gaf()`'s `aspect` column, `"P"`, `"F"` or `"C"`).
+
+        Parameters
+        ----------
+        items
+            The items to measure: an item, or a list of them, as they are in `annotations`.
+        annotations
+            The items' annotations: a dict of each item's term or list of terms, or a Polars
+            table with an `item` column and a `term` column (and any others, which are ignored),
+            as `read_gaf()` gives. A term is a node's label (an OBO term's ID, such as
+            `GO:0006915`), an `alt_id` of one, or an integer node ID.
+        others
+            The items to measure each of `items` against. If `None` (the default), the items of
+            `items`, each against each.
+        method
+            The measure of two terms: `"resnik"` (the default), `"lin"`, `"jiang_conrath"`,
+            `"schlicker"`, `"wu_palmer"` or `"wang"`, as `term_similarity()` has them.
+        combine
+            How the measures of the items' terms combine: `"bma"` (the default), `"max"`,
+            `"avg"` or `"rcmax"`.
+        rel
+            The relationship types to follow up to the terms above a term, the edges' `rel`, and
+            that annotations propagate over: a string, a list of them, or `None` to follow every
+            edge.
+        weights
+            For `"wang"`, the weight of each relationship type, a dict of the `rel` of edges to
+            a number above 0 and at most 1, as `term_similarity()` takes it.
+
+        Returns
+        -------
+        pl.DataFrame
+            A row for each item of `items` and each of `others`, in their order, with the
+            columns `item1`, `item2` and `similarity`.
+
+        Raises
+        ------
+        ValueError
+            If the graph is undirected, `method` or `combine` isn't one of its choices,
+            `weights` is given for another method than `"wang"` or gives a weight out of range,
+            or the annotations table has no `item` or `term` column.
+        TypeError
+            If `annotations` isn't a dict or a Polars table, a term isn't a string or an integer,
+            `rel` isn't a string or a list of them, or `weights` isn't a dict.
+
+        Warns
+        -----
+        UserWarning
+            If annotations are to terms that the graph doesn't have, which are left out.
+
+        See Also
+        --------
+        term_similarity : Measure the semantic similarity of terms of an ontology.
+        information_content : The information content of each term, from annotations.
+        read_gaf : Read a GAF file of annotations to the terms of the Gene Ontology.
+
+        Notes
+        -----
+        The four combinations are GOSemSim's (its `"BMA"`, `"max"`, `"avg"` and `"rcmax"`),
+        which rounds them to three decimal places, and this doesn't.
+
+        Each two terms are measured once, however many pairs of items have them.
+
+        Examples
+        --------
+        A few terms of the Gene Ontology, about the death of cells, and a few of the human
+        genes' annotations to them: caspase-3 (`CASP3`) to the execution phase of apoptosis,
+        `BAX` to apoptosis, caspase-8 (`CASP8`) to both, and `RIPK3` and `MLKL` to necroptosis:
+
+        ```{python}
+        import edgecase as ec
+        import polars as pl
+
+        go = ec.from_obo('''
+        [Term]
+        id: GO:0008150
+        name: biological_process
+
+        [Term]
+        id: GO:0009987
+        name: cellular process
+        is_a: GO:0008150 ! biological_process
+
+        [Term]
+        id: GO:0008219
+        name: cell death
+        is_a: GO:0009987 ! cellular process
+
+        [Term]
+        id: GO:0012501
+        name: programmed cell death
+        is_a: GO:0008219 ! cell death
+
+        [Term]
+        id: GO:0006915
+        name: apoptotic process
+        is_a: GO:0012501 ! programmed cell death
+
+        [Term]
+        id: GO:0097194
+        name: execution phase of apoptosis
+        is_a: GO:0009987 ! cellular process
+        relationship: part_of GO:0006915 ! apoptotic process
+
+        [Term]
+        id: GO:0097300
+        name: programmed necrotic cell death
+        is_a: GO:0012501 ! programmed cell death
+
+        [Term]
+        id: GO:0070266
+        name: necroptotic process
+        is_a: GO:0097300 ! programmed necrotic cell death
+
+        [Term]
+        id: GO:0097707
+        name: ferroptosis
+        is_a: GO:0012501 ! programmed cell death
+        ''')
+
+        annotations = {
+            "CASP3": "GO:0097194",
+            "BAX": "GO:0006915",
+            "CASP8": ["GO:0006915", "GO:0097194"],
+            "RIPK3": "GO:0070266",
+            "MLKL": "GO:0070266",
+        }
+
+        go.item_similarity(["CASP3", "CASP8"], annotations, ["BAX", "CASP8", "RIPK3"], method="lin")
+        ```
+
+        Caspase-8's two terms match caspase-3's one, the execution phase of apoptosis, by 0.72
+        and 1 by Lin's measure, and caspase-3's term matches caspase-8's best by 1, so the
+        best-match average is (0.72 + 1 + 1) / 3, about 0.91. The genes of apoptosis and of
+        necroptosis share nothing more than every gene does, and score 0.
+
+        ### The combinations
+
+        Caspase-3 against caspase-8, combined each way:
+
+        ```{python}
+        pl.concat(
+            go.item_similarity("CASP3", annotations, "CASP8", method="lin", combine=combine)
+            .select(pl.lit(combine).alias("combine"), "similarity")
+            for combine in ["bma", "max", "avg", "rcmax"]
+        )
+        ```
+
+        ### Every gene against every gene
+
+        As a matrix, through Polars, by Wang's measure, which tells the genes of necroptosis
+        from those of apoptosis without counting annotations:
+
+        ```{python}
+        genes = list(annotations)
+
+        go.item_similarity(genes, annotations, method="wang").pivot(on="item2", index="item1")
+        ```
+        """
+        from edgecase.semantic import _item_similarity
+
+        return _item_similarity(self, items, annotations, others, method, combine, rel, weights)
+
     def is_simple_path(self, nodes: list[Union[int, str]]) -> bool:
         """
         Check if a sequence of nodes forms a simple path in the graph.
