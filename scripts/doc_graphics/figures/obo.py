@@ -15,6 +15,12 @@ terms and edges the true-path rule follows up from it `accent`, beside the
 table of its rows. information_content() puts each term's count of genes in
 its circle and shades it by its information content, beside the table; the
 term with no genes is `muted`.
+
+term_similarity() sets the execution phase of apoptosis `g2` and apoptosis, the
+other term and their most informative common ancestor, `accent`, beside a table
+of the six measures of the two. item_similarity() gives the five genes' terms,
+beside the matrix of their similarity by Lin's measure, caspase-3 against
+caspase-8 `accent`.
 """
 
 from core import Scene, compute, figure, place, transform
@@ -188,3 +194,68 @@ def information_content(s: Scene) -> None:
                              *[[t, str(c), "null" if v is None else f"{v:.2f}"]
                                for t, c, v in rows]],
                      [96, 52, 84], row_h=18)
+
+
+MEASURES = ["resnik", "lin", "jiang_conrath", "schlicker", "wu_palmer", "wang"]
+
+
+@figure("term_similarity", "similarity", "Term similarity",
+        "A directed graph of eight terms of the Gene Ontology, each EXTENDS edge pointing left "
+        "or up to the more general term. The execution phase of apoptosis, GO:0097194, is in "
+        "teal, and apoptosis, GO:0006915, in the accent color: it's the other term and the "
+        "most informative ancestor the two have in common, by the part_of edge between them, "
+        "also in accent. The table scores the two by each measure, lin's row in accent: "
+        "resnik 0.51, lin 0.72, jiang_conrath 0.56, schlicker 0.29, wu_palmer 0.89 and wang "
+        "0.84.")
+def term_similarity(s: Scene) -> None:
+    import edgecase as ec
+
+    g = ec.from_obo(DEATH)
+    scores = {}
+    for method in MEASURES:
+        annotations = None if method in ("wu_palmer", "wang") else GENES
+        table = g.term_similarity("GO:0097194", "GO:0006915", annotations, method=method)
+        scores[method] = table["similarity"][0]
+    assert {m: round(v, 2) for m, v in scores.items()} == {
+        "resnik": 0.51, "lin": 0.72, "jiang_conrath": 0.56, "schlicker": 0.29,
+        "wu_palmer": 0.89, "wang": 0.84}
+    edges = g.get_edge_df(labels=True).select("source", "target", "rel").rows()
+
+    left, right = compute(s, "g, genes", "g.term_similarity(a, b, genes, method=m)")
+    _death(s, left, [(a, b, {"style": "accent", "weight": rel}) if rel == "part_of" else (a, b)
+                     for a, b, rel in edges],
+           {"GO:0097194": "g2", "GO:0006915": "accent"}, labels=False)
+    s.table_centered(right, [["method", "similarity"],
+                             *[[m, f"{v:.2f}"] for m, v in scores.items()]],
+                     [108, 84], row_h=18, highlight={(2, 0): "accent", (2, 1): "accent"})
+
+
+@figure("item_similarity", "similarity", "Item similarity",
+        "A table of five genes and the Gene Ontology terms each is annotated to: CASP3 to "
+        "GO:0097194, the execution phase of apoptosis, BAX to GO:0006915, apoptosis, CASP8 to "
+        "both, and RIPK3 and MLKL to GO:0070266, necroptosis. The matrix gives each gene's "
+        "similarity to each, by the best-match average of Lin's measure of their terms: 1 on "
+        "the diagonal, 0.91 for CASP3 and CASP8 (in the accent color) and for BAX and CASP8, "
+        "0.72 for CASP3 and BAX, 1 for RIPK3 and MLKL, and 0 for a gene of apoptosis against "
+        "one of necroptosis.")
+def item_similarity(s: Scene) -> None:
+    import edgecase as ec
+
+    g = ec.from_obo(DEATH)
+    genes = list(GENES)
+    table = g.item_similarity(genes, GENES, method="lin")
+    scores = {(a, b): v for a, b, v in table.rows()}
+    assert round(scores["CASP3", "CASP8"], 2) == 0.91
+    assert round(scores["CASP3", "BAX"], 2) == 0.72
+    assert scores["RIPK3", "MLKL"] == 1.0 and scores["BAX", "RIPK3"] == 0.0
+
+    left, right = compute(s, "genes", "g.item_similarity(items, genes, method=m)")
+    s.table_centered(left, [["gene", "terms"],
+                            *[[gene, ", ".join([terms] if isinstance(terms, str) else terms)]
+                              for gene, terms in GENES.items()]],
+                     [60, 180], row_h=20)
+    s.table_centered(right, [["", *genes],
+                             *[[a, *[f"{scores[a, b]:.2f}".rstrip("0").rstrip(".")
+                                     for b in genes]] for a in genes]],
+                     [44] + [40] * len(genes), row_h=20,
+                     highlight={(1, 3): "accent", (3, 1): "accent"})
