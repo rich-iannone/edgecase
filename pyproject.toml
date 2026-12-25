@@ -143,6 +143,7 @@ include = [
     "python/edgecase/data/*.mtx.gz",
     "python/edgecase/data/*.json.gz",
     "python/edgecase/data/ossie/*",
+    "python/edgecase/data/go/*",
 ]
 # Keep the docs site and the figure scripts out of the sdist
 exclude = [
