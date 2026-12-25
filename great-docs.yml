@@ -1375,6 +1375,9 @@ reference:
         - read_obo
         - from_obo
         - read_gaf
+        - read_rdf
+        - from_rdf
+        - to_rdf
 
     - title: Multiplex Networks
       desc: Multi-layer network container and cross-layer algorithms
