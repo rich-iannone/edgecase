@@ -55,6 +55,7 @@ test = [
     "ipython>=8.0",
     "graspologic-native>=1.2.1",  # the Leiden that GraphRAG clusters with
     "jsonschema>=4.18",  # the Ossie JSON Schema, which the Ossie reader's checks must agree with
+    "edgecase[rdf]",  # rdflib, whose triples the Turtle and N-Triples readers must match
     # the apps' frameworks, whose adapters' tests skip a framework that isn't installed; the
     # lowest Streamlit and Panel need Python 3.11 and 3.12
     "edgecase[shiny,solara]",
@@ -81,6 +82,11 @@ networkx = [
 ]
 docs = [
     "great-docs>=0.16.0",
+]
+# rdflib, for the RDF formats that `read_rdf()`, `from_rdf()` and `to_rdf()` don't read and write
+# themselves (they do Turtle and N-Triples): RDF/XML, JSON-LD, N3, TriG and N-Quads
+rdf = [
+    "rdflib>=7.0",
 ]
 # The apps' frameworks, for the plots of the viewer's in their apps (`edgecase.shiny` and the
 # others). The lowest versions are those tested
