@@ -388,9 +388,10 @@ def _propagate(graph: Any, annotations: Any, rel: Union[str, Iterable[str], None
     )
 
 
-def _information_content(
+def _contents(
     graph: Any, annotations: Any, rel: Union[str, Iterable[str], None]
-) -> pl.DataFrame:
+) -> list[tuple[int, int, Optional[float], Optional[float]]]:
+    """Each node's count, frequency and information content, in the order of the node IDs."""
     table, parents, cache = _propagated(graph, annotations, rel)
     nodes = sorted(graph.get_node_ids(limit=None))
     counts = dict(table.group_by("node").len().iter_rows())
@@ -411,7 +412,14 @@ def _information_content(
         frequency = count / total if total else None
         content = math.log(total / count) if count else None
         rows.append((node, count, frequency, content))
-    labels = _labels(graph, nodes)
+    return rows
+
+
+def _information_content(
+    graph: Any, annotations: Any, rel: Union[str, Iterable[str], None]
+) -> pl.DataFrame:
+    rows = _contents(graph, annotations, rel)
+    labels = _labels(graph, [node for node, _, _, _ in rows])
     return pl.DataFrame(
         [(labels[node], count, frequency, content) for node, count, frequency, content in rows],
         schema={
