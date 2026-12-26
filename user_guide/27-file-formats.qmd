@@ -614,6 +614,17 @@ language, and [`to_cypher()`](../reference/to_cypher.qmd) writes a graph as one,
 to and from graph databases such as Neo4j and Memgraph. Both are described in
 [Cypher queries](cypher.qmd#exchanging-graphs-with-cypher-databases).
 
+## RDF and OBO
+
+[`to_rdf()`](../reference/to_rdf.qmd) writes a graph as RDF, as Turtle by default or as N-Triples,
+with a triple for each edge and for each of a node's attributes, and
+[`from_rdf()`](../reference/from_rdf.qmd) reads RDF into a graph of its resources, which moves
+graphs to and from triple stores and the linked data of the web. The other RDF formats, such as
+RDF/XML and JSON-LD, go through rdflib, which the `edgecase[rdf]` extra installs.
+[`from_obo()`](../reference/from_obo.qmd) reads the OBO files of the Gene Ontology and the other
+ontologies of biology into a graph of their terms. Both are described in
+[Ontologies and semantic models](ontologies.qmd#obo-ontologies).
+
 ## Tables of nodes and edges
 
 Much network data lives in tables rather than in graph formats: Parquet files, CSV files,
@@ -731,6 +742,7 @@ choice is open:
 | Share the edges with any program or spreadsheet | a TSV edge list |
 | Catalog many small unlabelled graphs | graph6 or sparse6 |
 | Load it into a graph database | Cypher |
+| Share it as linked data, or load it into an RDF triple store | RDF, with `to_rdf()` |
 
 Whatever the format, a quick round trip, writing the graph and reading it back, followed by a
 comparison of `get_node_df()` and `get_edge_df()` with the originals, shows exactly what a format

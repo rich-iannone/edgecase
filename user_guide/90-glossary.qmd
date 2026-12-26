@@ -50,6 +50,13 @@ Ancestor
   task are everything that must be done before it. Available via `ancestors()` and `descendants()`.
   See also **lowest common ancestor**. [Learn more](dags.qmd#ancestors-and-descendants).
 
+Annotation
+: A statement that an item, such as a gene, is described by a term of an **ontology**, such as the
+  **Gene Ontology**, often with the evidence for it. An annotation file lists only the most specific
+  terms that the evidence supports, and the **true-path rule** adds the rest. Available via
+  `read_gaf()` and `propagate_annotations()`. See also **information content** and **term
+  enrichment**. [Learn more](ontologies.qmd#annotations-and-the-true-path-rule).
+
 Antichain
 : A set of nodes in a **DAG** of which no node is an **ancestor** of another, so that none of them
   has to wait for the others. The largest antichain measures how much of the work can proceed in
@@ -494,7 +501,7 @@ Enrichment
   contains more nodes of some category than chance would produce, usually with a hypergeometric
   test. It is how modules of genes are linked to known biological functions. Available via
   `subgraph_enrichment()` and `module_annotation_enrichment()`, which tests every community at once
-  with a correction for multiple testing. [Learn
+  with a correction for multiple testing. See also **term enrichment**. [Learn
   more](network-biology.qmd#interpreting-modules-with-annotations).
 
 Entity resolution
@@ -547,6 +554,13 @@ Forest
 : An undirected graph without **cycles**, so that each of its **components** is a **tree**.
   Available via `is_forest()`. [Learn more](dags.qmd#trees).
 
+Gene Ontology (GO)
+: An **ontology** of what genes do, in three parts: the biological processes that genes take part
+  in, the molecular functions of their products, and the cellular components where those act. Its
+  terms form a **DAG**, each term extending more general ones, and genes are **annotated** to them.
+  Available via `from_obo()`, `read_gaf()`, and `go_slim()`. See also **GO slim**. [Learn
+  more](ontologies.qmd#obo-ontologies).
+
 Generator
 : A method that adds a graph of a given structure or a random graph from a given model, such as a
   grid, a tree, a **small world**, or a **stochastic block model**. EdgeCase's generators are
@@ -571,6 +585,12 @@ Girvan–Newman method
   centrality**, the edges most likely to lie between communities, until the network falls apart into
   groups. It is accurate but slow on large networks. Available via `cmty_girvan_newman()` and
   `cmty_edge_btwns()`. [Learn more](communities.qmd#detection-algorithms).
+
+GO slim
+: A cut-down version of the **Gene Ontology**, a few broad terms that between them cover most of it,
+  for a summary of what a set of genes does. Each gene's **annotations** are mapped to the most
+  specific of the slim's terms above them. Available via `map_to_slim()`, and `go_slim()` for the
+  generic GO slim. [Learn more](ontologies.qmd#go-slims).
 
 Graph
 : A set of **nodes** together with a set of **edges** that link pairs of them. Also called a
@@ -669,6 +689,13 @@ Influence maximization
   node that raises the expected spread the most at each step, is the standard method. Available via
   `influence_maximization()`. See also **VoteRank**. [Learn
   more](spreading.qmd#influential-spreaders).
+
+Information content
+: A measure of how much a term of an **ontology** says about the items annotated to it: the negative
+  logarithm of the share of the annotated items under the term, after the **true-path rule**, so
+  that a term that every item is under has none. It underlies most measures of **semantic
+  similarity**. Available via `information_content()`. [Learn
+  more](ontologies.qmd#information-content-and-semantic-similarity).
 
 Instance graph
 : The graph of the objects that an **ontology** describes, with a node for each object of an entity
@@ -936,11 +963,19 @@ Null model
   `degree_preserving_rewire()`. See also **rewiring**. [Learn
   more](generators.qmd#null-models-from-an-existing-graph).
 
+OBO
+: The text format of the Open Biological and Biomedical Ontologies, such as the **Gene Ontology**
+  and the Human Phenotype Ontology, with a stanza of tags for each term: its ID, its name, its
+  definition, the terms it `is_a`, and its other relationships. Available via `read_obo()`, and
+  `from_obo()`, which reads a file into a graph of its terms. [Learn
+  more](ontologies.qmd#obo-ontologies).
+
 Ontology
 : A description of the things of a domain: its **concepts**, the relationships between them, and
   the rules that a graph of their objects must keep, such as that each flight takes one route.
   EdgeCase reads Apache Ossie ontologies into a graph of their concepts, and checks an **instance
-  graph** against one. Available via `from_ossie()`, `verbalize()`, `audit_ontology()`,
+  graph** against one, and reads **OBO** ontologies, such as the **Gene Ontology**, into a graph of
+  their terms. Available via `from_ossie()`, `from_obo()`, `verbalize()`, `audit_ontology()`,
   `validate()`, and `derive()`. See also **knowledge graph**. [Learn more](ontologies.qmd).
 
 PageRank
@@ -1050,6 +1085,12 @@ Random walk with restart (RWR)
   propagation** and **personalized PageRank**. [Learn
   more](network-biology.qmd#random-walk-with-restart).
 
+RDF
+: The Resource Description Framework, the W3C's model of data as triples of a subject, a predicate,
+  and an object, in which many **ontologies** and **knowledge graphs** are published, in formats
+  such as Turtle, N-Triples, and RDF/XML. Available via `read_rdf()`, `from_rdf()`, and `to_rdf()`.
+  [Learn more](ontologies.qmd#rdf).
+
 Reachability
 : Whether a path leads from one node to another. In a **directed graph**, reachability need not be
   symmetric. Available via `has_path()`, `descendants()`, and `reachability_index()`, which answers
@@ -1153,6 +1194,13 @@ Semantic model
   Available via `from_ossie()`, `to_ossie()`, and `join_tree()`. See also **ontology**. [Learn
   more](ontologies.qmd#the-relationship-graph-of-a-semantic-model).
 
+Semantic similarity
+: A measure of how alike two terms of an **ontology** are, by what they share above them: the
+  **information content** of their most informative common ancestor, in Resnik's, Lin's, and others'
+  measures, or the graph of the terms alone, in Wu and Palmer's and Wang's. Two items, such as
+  genes, are compared by their terms. Available via `term_similarity()` and `item_similarity()`. See
+  also **similarity**. [Learn more](ontologies.qmd#information-content-and-semantic-similarity).
+
 Shortest path
 : A **path** between two nodes with the fewest edges, or in a **weighted graph** the smallest total
   **weight**. Its length is the **distance** between the nodes, and there may be several shortest
@@ -1167,7 +1215,8 @@ Similarity
   the nodes' **neighbors**, and path-based measures, such as **SimRank**, take more distant
   structure into account. Available via `jaccard_similarity()`, `cosine_similarity()`,
   `dice_similarity()`, `pairwise_similarity()`, and `simrank_similarity()`. See also **link
-  prediction** and **structural equivalence**. [Learn more](similarity.qmd).
+  prediction**, **semantic similarity**, and **structural equivalence**. [Learn
+  more](similarity.qmd).
 
 Simple graph
 : A graph without **parallel edges** or **self-loops**. Many algorithms and file formats assume a
@@ -1309,6 +1358,12 @@ Temporal graph
   sequence of windows, and **journeys** read the times. Available via `set_time()`,
   `Graph.from_events()`, and the `g.time` accessor. [Learn more](temporal-graphs.qmd).
 
+Term enrichment
+: **Enrichment** against the terms of an **ontology**: a test of each term, for whether a study set
+  of items, such as the genes a screen finds, has more items annotated to it than as many drawn at
+  random from a population would, after the **true-path rule**. Available via `term_enrichment()`.
+  [Learn more](ontologies.qmd#term-enrichment).
+
 Topological overlap
 : A **similarity** of two nodes that combines whether they are linked with how many **neighbors**
   they share, normalized by the smaller of their **degrees**. In **co-expression networks**, the
@@ -1381,6 +1436,12 @@ Triangle
 : Three nodes that are all linked to each other, the smallest **clique** of more than two nodes.
   Triangles are the basis of the **clustering coefficient** and **transitivity**. Available via
   `count_triangles()` and `list_triangles()`. [Learn more](clustering-and-motifs.qmd#triangles).
+
+True-path rule
+: The rule of the **Gene Ontology** that an item annotated to a term is annotated to every term
+  above it, by the `is_a` and `part_of` relationships, so that a gene of apoptosis is a gene of
+  programmed cell death and of cell death. Available via `propagate_annotations()`. See also
+  **annotation**. [Learn more](ontologies.qmd#annotations-and-the-true-path-rule).
 
 type
 : The kind of a node, such as `"person"` or `"place"`, stored in the `type` column of the **node

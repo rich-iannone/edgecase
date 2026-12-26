@@ -413,7 +413,10 @@ communities is enriched for one pathway, about five-fold, while the small mixed 
 enriched for none. With `correction="bonferroni"`, the default, the p-values are multiplied by the
 number of tests, which is stricter. With real annotations, which overlap and are incomplete, a
 community is often enriched for several related terms, and the table of significant tests is the
-usual summary of a module analysis.
+usual summary of a module analysis. The terms of the Gene Ontology form a graph of their own, in
+which a gene of a term is a gene of every term above it, and
+[`term_enrichment()`](../reference/Graph.term_enrichment.qmd) tests a list of genes against those
+terms (see [Ontologies and semantic models](ontologies.qmd#term-enrichment)).
 
 ### A complete pipeline
 
