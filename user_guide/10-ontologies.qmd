@@ -31,12 +31,25 @@ the ontology. EdgeCase reads each document into a graph, and works with each gra
 | Check a graph against the ontology | [`validate()`](../reference/Graph.validate.qmd) |
 | Add the objects and links that its rules derive | [`derive()`](../reference/Graph.derive.qmd) |
 | Serve the graph and its ontology to a language model | [`make_server()`](../reference/integrations.mcp.make_server.qmd) |
+| Read an OBO ontology, such as the Gene Ontology, into a graph of its terms | [`read_obo()`](../reference/read_obo.qmd), [`from_obo()`](../reference/from_obo.qmd) |
+| Read annotations of genes to the terms, and apply the true-path rule | [`read_gaf()`](../reference/read_gaf.qmd), [`propagate_annotations()`](../reference/Graph.propagate_annotations.qmd), [`information_content()`](../reference/Graph.information_content.qmd) |
+| Measure how alike two terms, or two genes, are | [`term_similarity()`](../reference/Graph.term_similarity.qmd), [`item_similarity()`](../reference/Graph.item_similarity.qmd) |
+| Find the terms a list of genes is enriched in, and summarize them with a slim | [`term_enrichment()`](../reference/Graph.term_enrichment.qmd), [`map_to_slim()`](../reference/Graph.map_to_slim.qmd), [`go_slim()`](../reference/go_slim.qmd) |
+| Read and write RDF | [`read_rdf()`](../reference/read_rdf.qmd), [`from_rdf()`](../reference/from_rdf.qmd), [`to_rdf()`](../reference/to_rdf.qmd) |
 
 This page goes through the stages on Ossie's own example, of flights into and out of US airports:
 an ontology of the flights, their aircraft, carriers, and routes, a semantic model of the six
 tables that hold them, and a mapping from the one to the other. EdgeCase ships the three
 documents, and [`flights_tables()`](../reference/flights_tables.qmd) makes tables for them, since
 the example has none.
+
+The rest of the page, from [OBO ontologies](#obo-ontologies) on, turns to the ontologies of
+biology, such as the Gene Ontology, whose terms describe what genes do. They come as OBO files,
+and the annotations of genes to their terms as GAF files, and EdgeCase reads both. It works with
+the graph of the terms as the tools of bioinformatics do: it carries the annotations up the graph,
+measures how alike two terms or two genes are, finds the terms that a list of genes is enriched
+in, and maps annotations to a slim of broad terms. It also reads and writes RDF, in which many
+ontologies are published.
 
 ## Ossie documents
 
@@ -521,6 +534,335 @@ LangChain's and LlamaIndex's graph stores take `ontology=` too, as
 [`EdgeCaseGraphStore`](../reference/integrations.llamaindex.EdgeCaseGraphStore.qmd), and give the
 declared schema to the chains and retrievers that write Cypher.
 
+## OBO ontologies
+
+The ontologies of biology are much larger than the flights ontology, with fewer kinds of rule. The
+Gene Ontology (GO) describes what genes do in nearly 40,000 terms, in three ontologies of its own:
+the biological processes that genes take part in, the molecular functions of their products, and the
+cellular components where those act. Each term `is_a` more general one, so that apoptosis is a
+programmed cell death, and some terms are related to others by a relationship type, such as
+`part_of`. The Gene Ontology, the Human Phenotype Ontology (HPO), and the other ontologies of the
+[OBO Foundry](https://obofoundry.org) come as OBO files, with a stanza of tags for each term, which
+[`read_obo()`](../reference/read_obo.qmd) reads into a dict of the file's header and stanzas. Here
+are a few of the Gene Ontology's terms, about the death of cells, and an obsolete one:
+
+```{python}
+obo = """
+format-version: 1.4
+ontology: cell_death
+default-namespace: biological_process
+
+[Term]
+id: GO:0008150
+name: biological_process
+
+[Term]
+id: GO:0009987
+name: cellular process
+is_a: GO:0008150 ! biological_process
+
+[Term]
+id: GO:0008219
+name: cell death
+is_a: GO:0009987 ! cellular process
+
+[Term]
+id: GO:0012501
+name: programmed cell death
+subset: goslim_generic
+is_a: GO:0008219 ! cell death
+
+[Term]
+id: GO:0006915
+name: apoptotic process
+is_a: GO:0012501 ! programmed cell death
+
+[Term]
+id: GO:0097194
+name: execution phase of apoptosis
+is_a: GO:0009987 ! cellular process
+relationship: part_of GO:0006915 ! apoptotic process
+
+[Term]
+id: GO:0097300
+name: programmed necrotic cell death
+is_a: GO:0012501 ! programmed cell death
+
+[Term]
+id: GO:0070266
+name: necroptotic process
+is_a: GO:0097300 ! programmed necrotic cell death
+
+[Term]
+id: GO:0097707
+name: ferroptosis
+is_a: GO:0012501 ! programmed cell death
+
+[Term]
+id: GO:0070265
+name: obsolete necrotic cell death
+is_obsolete: true
+"""
+document = ec.read_obo(obo)
+print(document["header"])
+document["terms"][5]
+```
+
+[`from_obo()`](../reference/from_obo.qmd) reads the same file, from a path, a URL, or its text,
+into a graph of its terms, built as the ontology graph of an Ossie ontology is: a node for each
+term, labeled by its ID, with `Concept` in its `type` and the term's other tags as attributes, an
+`EXTENDS` edge for each `is_a`, and an edge for each relationship, with its type in `rel`. The
+obsolete term is left out:
+
+```{python}
+go = ec.from_obo(obo)
+go.get_edge_df(labels=True)
+```
+
+So the methods of the ontology graph work on a graph of OBO terms as well.
+[`concept_hierarchy()`](../reference/Graph.concept_hierarchy.qmd) gives the depth of each term
+below the root, by the `EXTENDS` edges:
+
+```{python}
+names = go.get_node_df().select(term="label", name="name")
+go.concept_hierarchy().join(
+    names, left_on="concept", right_on="term", how="left", maintain_order="left"
+).select("concept", "name", "depth", "parents")
+```
+
+Of the findings of [`audit_ontology()`](../reference/Graph.audit_ontology.qmd), most are about the
+identifiers and relationships that an Ossie ontology declares, and that an OBO ontology doesn't
+have. Two fit an OBO ontology as well: `redundant_extends`, a term that is said to extend another
+that it already extends through a third, and `island`, a part of the ontology that nothing joins
+to the rest. `kinds=` asks for those alone, and the cell-death terms have neither:
+
+```{python}
+go.audit_ontology(kinds=["redundant_extends", "island"]).height
+```
+
+## Annotations and the true-path rule
+
+The Gene Ontology Consortium annotates the genes of each species to the terms, with the evidence
+for each annotation, in GAF files, such as `goa_human.gaf.gz` with its 900,000 or so annotations of
+human genes. [`read_gaf()`](../reference/read_gaf.qmd) reads one into a table with a row for each
+annotation, and a column for each of the format's 17 columns after two of its own, `item`, the
+gene product's ID, and `term`, the term's. Here are four lines of the human genes' file, each of
+17 columns separated by tabs:
+
+```{python}
+lines = [
+    ["UniProtKB", "P42574", "CASP3", "involved_in", "GO:0097194", "PMID:16374543", "IDA", "",
+     "P", "Caspase-3", "CASP3|CPP32", "protein", "taxon:9606", "20220708", "UniProt", "",
+     "UniProtKB:P42574"],
+    ["UniProtKB", "Q07812", "BAX", "involved_in", "GO:0006915", "PMID:9531611", "IMP", "",
+     "P", "Apoptosis regulator BAX", "BAX|BCL2L4", "protein", "taxon:9606", "20111211",
+     "CACAO", "", "UniProtKB:Q07812"],
+    ["UniProtKB", "Q9Y572", "RIPK3", "involved_in", "GO:0070266", "GO_REF:0000107", "IEA",
+     "UniProtKB:Q9QZL0", "P", "Receptor-interacting serine/threonine-protein kinase 3",
+     "RIPK3|RIP3", "protein", "taxon:9606", "20260422", "Ensembl", "", "UniProtKB:Q9Y572"],
+    ["UniProtKB", "A0A087X1C5", "CYP2D7", "NOT|enables", "GO:0070330", "PMID:18838503", "IDA",
+     "", "F", "Cytochrome P450 2D7", "CYP2D7", "protein", "taxon:9606", "20150123", "UniProt",
+     "", "UniProtKB:A0A087X1C5"],
+]
+gaf = "!gaf-version: 2.2\n" + "".join("\t".join(line) + "\n" for line in lines)
+
+ec.read_gaf(gaf).select("item", "term", "db_object_symbol", "qualifier", "evidence_code")
+```
+
+The fourth line is qualified `NOT`: it says that CYP2D7 *doesn't* have the function of its term, so
+it's left out, unless `negated=True`. The methods that follow take annotations as a table with an
+`item` and a `term` column, as `read_gaf()` gives, or as a dict of each item's term or terms. Here
+are twenty human genes, as a dict, their annotations simplified to a term or two each: the caspases
+and the regulators of apoptosis are annotated to apoptosis and its execution phase, three genes to
+necroptosis, two to ferroptosis, and the rest, genes of the cell cycle and others, to broader terms:
+
+```{python}
+annotations = {
+    "CASP3": "GO:0097194", "CASP7": "GO:0097194", "CASP8": ["GO:0006915", "GO:0097194"],
+    "BAX": "GO:0006915", "BAK1": "GO:0006915", "BID": "GO:0006915", "CASP9": "GO:0006915",
+    "RIPK1": ["GO:0006915", "GO:0070266"], "RIPK3": "GO:0070266", "MLKL": "GO:0070266",
+    "ZBP1": "GO:0070266", "GPX4": "GO:0097707", "ACSL4": "GO:0097707", "TP53": "GO:0008219",
+    "MYC": "GO:0009987", "CDK1": "GO:0009987", "PCNA": "GO:0009987", "MKI67": "GO:0009987",
+    "TOP2A": "GO:0009987", "AURKB": "GO:0009987",
+}
+```
+
+An annotation file lists only the most specific terms that the evidence supports, but by the
+Gene Ontology's *true-path rule*, a gene annotated to a term is annotated to every term above it:
+a gene of apoptosis is a gene of programmed cell death, of cell death, and of cellular processes.
+[`propagate_annotations()`](../reference/Graph.propagate_annotations.qmd) applies the rule, and
+gives a row for each gene and each term it's annotated to then, with `direct` for the terms of the
+annotations themselves:
+
+```{python}
+propagated = go.propagate_annotations(annotations)
+propagated.filter(item="CASP3")
+```
+
+Caspase-3 is annotated to the execution phase of apoptosis, which is a part of apoptosis, so it's
+annotated to apoptosis too, and to each term above that. The annotations follow the `EXTENDS` and
+`part_of` edges by default, as the rule has it, and `rel=` names others: a gene that regulates
+apoptosis isn't involved in it, so the `regulates` edges are left out. Drawn with its terms
+highlighted:
+
+```{python}
+go.plot(
+    label_by="name",
+    edge_label_by="rel",
+    highlight=propagated.filter(item="CASP3")["term"].to_list(),
+    seed=2,
+    width=700,
+    height=480,
+)
+```
+
+## Information content and semantic similarity
+
+A term that few genes are annotated to says more of each of them than one that many are. The
+*information content* of a term is the negative logarithm of the share of the annotated genes
+that are under it, after the true-path rule, so a term that every gene is under has none.
+[`information_content()`](../reference/Graph.information_content.qmd) gives it for each term:
+
+```{python}
+go.information_content(annotations).join(names, on="term", how="left", maintain_order="left")
+```
+
+How alike two terms are can be measured by the information content of what they share.
+[`term_similarity()`](../reference/Graph.term_similarity.qmd) measures each pair of terms by
+Resnik's measure (the default), the information content of their most informative common ancestor,
+or by Lin's, Jiang and Conrath's, or Schlicker's, which weigh it against the terms' own. By Lin's,
+from 0 to 1:
+
+```{python}
+deaths = ["GO:0006915", "GO:0097194", "GO:0070266", "GO:0097707"]
+go.term_similarity(deaths, annotations=annotations, method="lin").pivot(on="term2", index="term1")
+```
+
+Apoptosis and its execution phase share apoptosis itself, whose information content is most of
+theirs, and score 0.65. Apoptosis and necroptosis share only programmed cell death and the terms
+above it, which most of the genes are under, and score 0.34. Two measures need no annotations, and
+measure the terms by the graph alone: `method="wu_palmer"`, by the depths of the terms and of
+their deepest common ancestor, and `method="wang"`, by the ancestors they share, each weighted by
+how near it is:
+
+```{python}
+go.term_similarity(deaths, method="wang").pivot(on="term2", index="term1")
+```
+
+[`item_similarity()`](../reference/Graph.item_similarity.qmd) measures genes by their terms: each
+term of one gene against each of the other's, combined by the best-match average (`combine="bma"`,
+the default), the mean of each term's best score against the other gene's terms. Caspase-8, of
+apoptosis and its execution phase, is nearest to caspase-3 and to BAX. GPX4, of ferroptosis, is
+far from all of them, and RIPK3, of necroptosis, is near only RIPK1, which is annotated to
+necroptosis as well as to apoptosis:
+
+```{python}
+genes = ["CASP3", "CASP8", "BAX", "RIPK1", "RIPK3", "GPX4"]
+go.item_similarity(genes, annotations, method="lin").pivot(on="item2", index="item1")
+```
+
+## Term enrichment
+
+A screen or an experiment finds a few genes among the many it looks at, and the usual question is
+what they have in common: which terms more of them are annotated to than as many genes drawn at
+random would be. [`term_enrichment()`](../reference/Graph.term_enrichment.qmd) answers it with a
+hypergeometric test of each term, a one-sided Fisher's exact test, after the true-path rule, and
+corrects the p-values for the number of terms tested, by default with Benjamini and Hochberg's
+false discovery rate. The genes are drawn from a population, by default every gene of the
+annotations:
+
+```{python}
+study = ["CASP3", "CASP7", "CASP8", "BAX", "BID"]
+go.term_enrichment(study, annotations).join(
+    names, on="term", how="left", maintain_order="left"
+).select("term", "name", "study_count", "population_count", "fold_enrichment", "p_adjusted")
+```
+
+All five of the study's genes are under apoptosis, as only eight of the twenty are, which is two
+and a half times as many as chance would draw, and three are under the execution phase, as only
+three of the twenty are. Every gene is under the broadest terms, so any five genes would be, and
+their p-value is 1. The population matters as much as the study: it should be the genes that the
+screen could have found, passed as `population=`, and not every gene of the genome. The
+communities of a network can be tested for annotations as well (see
+[Network biology](network-biology.qmd#interpreting-modules-with-annotations)).
+
+## GO slims
+
+The terms of an enrichment, or of a genome's annotations, are often too many and too specific for
+a summary. A *slim* of an ontology is a cut-down version of it, a few broad terms that between
+them cover most of it, and [`map_to_slim()`](../reference/Graph.map_to_slim.qmd) maps each gene to
+the most specific of the slim's terms above its own, by the true-path rule. The slim can be a list
+of terms:
+
+```{python}
+slim = ["GO:0008219", "GO:0012501", "GO:0006915"]
+go.map_to_slim(annotations, slim).group_by("term", maintain_order=True).len().join(
+    names, on="term", how="left", maintain_order="left"
+)
+```
+
+The genes of apoptosis map to apoptosis, the genes of necroptosis and ferroptosis to programmed
+cell death, and TP53 to cell death. The genes under none of the slim's terms map to nothing, and
+`all=True` maps each gene to every one of the slim's terms above its own. The Gene Ontology
+Consortium makes slims of its own, and an OBO file marks the terms of each with a `subset` tag, so
+the slim can also be named: programmed cell death is one of the terms of the generic GO slim,
+`goslim_generic`, so the thirteen genes of programmed cell death map to it, and the rest to
+nothing:
+
+```{python}
+go.map_to_slim(annotations, "goslim_generic").group_by("term").len()
+```
+
+[`go_slim()`](../reference/go_slim.qmd) gives the generic GO slim as a graph of its 140 terms,
+which EdgeCase ships, of the three ontologies:
+
+```{python}
+ec.go_slim().get_node_df().group_by("namespace", maintain_order=True).len()
+```
+
+With the whole Gene Ontology and a genome's annotations, which EdgeCase doesn't ship, the slim
+summarizes what the genome's genes do. The annotations of a release of the GAF file can be to terms
+that the release of the ontology no longer has, which are left out with a warning:
+
+```python
+go = ec.from_obo("https://current.geneontology.org/ontology/go-basic.obo")
+human = ec.read_gaf("https://current.geneontology.org/annotations/goa_human.gaf.gz")
+summary = go.map_to_slim(human, ec.go_slim()).group_by("term").len()
+```
+
+## RDF
+
+Many ontologies and knowledge graphs are published in RDF, as triples of a subject, a predicate,
+and an object, each subject and predicate an IRI. [`to_rdf()`](../reference/to_rdf.qmd) writes a
+graph as RDF, Turtle by default, with a triple for each edge and for each attribute of a node. An
+`EXTENDS` edge becomes `rdfs:subClassOf`, a node's `type` becomes `rdf:type`, and each label is a
+name under a prefix, the empty prefix of `urn:edgecase:` by default. A label with the prefix of
+`prefixes=` is written under it, so the GO terms are written with the IRIs the OBO Foundry gives
+them:
+
+```{python}
+turtle = ec.to_rdf(go, prefixes={"GO": "http://purl.obolibrary.org/obo/GO_"})
+header, *terms = turtle.split("\n\n")
+print(header, next(term for term in terms if term.startswith("GO:0097194")), sep="\n\n")
+```
+
+[`read_rdf()`](../reference/read_rdf.qmd) reads RDF into a dict with its prefixes and a table of its
+triples, each resource as its full IRI, and [`from_rdf()`](../reference/from_rdf.qmd) reads it into
+a graph, with a node for each resource, an edge for each triple between two resources, and an
+attribute for each triple whose object is a value. Each label is a name under one of the file's
+prefixes, so the graph read back has the terms and edges it was written from:
+
+```{python}
+print(ec.read_rdf(turtle)["triples"].height)
+again = ec.from_rdf(turtle)
+again.get_edge_df(labels=True).equals(go.get_edge_df(labels=True))
+```
+
+Turtle and N-Triples are read and written by EdgeCase itself. RDF/XML, JSON-LD, N3, TriG, and
+N-Quads need rdflib, which the `edgecase[rdf]` extra installs. The Gene Ontology is published in
+OWL as well, as RDF/XML, but OWL states a `part_of` as a restriction, a blank node of its own,
+rather than as a triple between two terms, so the OBO file gives the cleaner graph of the terms.
+
 ## Summary
 
 | Task | Method |
@@ -546,3 +888,16 @@ declared schema to the chains and retrievers that write Cypher.
 | Also report what the ontology doesn't declare | `Graph.validate(closed=True)` |
 | Add the objects and links that an ontology's rules derive | `Graph.derive()` |
 | Serve a graph with its ontology and semantic model over MCP | `integrations.mcp.make_server(ontology=, model=)` |
+| Read an OBO file, as a dict of its header and stanzas | `read_obo()` |
+| Read an OBO ontology into a graph of its terms | `from_obo()` |
+| Read a GAF file of annotations to the terms of the Gene Ontology | `read_gaf()` |
+| Annotate each item to every term above its own, by the true-path rule | `Graph.propagate_annotations()` |
+| Give the information content of each term, from annotations | `Graph.information_content()` |
+| Measure how alike terms are | `Graph.term_similarity()` |
+| Measure how alike items are, by their terms | `Graph.item_similarity()` |
+| Find the terms that a study set of items is enriched in | `Graph.term_enrichment()` |
+| Map annotations to the terms of a slim | `Graph.map_to_slim()` |
+| Get the generic GO slim, as a graph of its terms | `go_slim()` |
+| Read RDF, as a dict with its prefixes and a table of its triples | `read_rdf()` |
+| Read RDF into a graph of its resources | `from_rdf()` |
+| Write a graph as RDF | `to_rdf()` |
