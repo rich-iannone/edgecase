@@ -2,3 +2,7 @@
 # package uses the minified file only while the two agree, so both keep LF endings on every
 # checkout (Windows', which would otherwise make them CRLF, included)
 python/edgecase/static/*.js text eol=lf
+
+# The RDF fixtures: a Turtle long string keeps its line endings, so a CRLF checkout would put a
+# \r in the literals the tests expect
+tests/data/rdf/* text eol=lf
