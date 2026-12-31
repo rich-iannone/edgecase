@@ -2909,6 +2909,24 @@ impl Graph {
         }
         Ok(view)
     }
+
+    /// The graph with every node and the edges `ids`, in the order they're stored, keeping the
+    /// IDs, labels and attributes, and the configuration (the parts of `split()`)
+    pub(crate) fn view_of_edges(&self, ids: Vec<u64>) -> PyResult<Graph> {
+        let config = self.configured()?.clone();
+        let keep: FxHashSet<u64> = ids.into_iter().collect();
+        let mut nodes: Vec<u64> = self.nodes.keys().copied().collect();
+        nodes.sort_unstable();
+        let mut view = Graph::new_rust(self.directed, self.weighted);
+        view.time = Some(config);
+        for id in nodes {
+            view.add_node_rust(self.nodes[&id].clone())?;
+        }
+        for edge in self.edges.iter().filter(|e| keep.contains(&e.id)) {
+            view.add_edge_rust(edge.clone())?;
+        }
+        Ok(view)
+    }
 }
 
 #[cfg(test)]
