@@ -119,6 +119,10 @@
 - **Over 750 methods.** Paths, centrality, over a dozen community detection methods, flows,
   cuts, matching, coloring, isomorphism, spectral methods, DAGs, motifs, 85 graph generators,
   and toolkits for network biology and spreading processes.
+- **Graphs that change over time.** Give edges and nodes times or spans with `from_events()` or
+  `set_time()`, then cut the graph into windows, follow journeys that respect time, count
+  temporal motifs, keep the graph in step with a table that changes, and draw it as a timeline
+  or play it as an animation. See [Follow news through time](#follow-news-through-time).
 - **Ontologies and semantic models.** Read [Apache Ossie](https://ossie.apache.org) semantic
   models and ontologies, plan a query's joins, build a knowledge graph from tables with
   `materialize()`, and check it against its ontology with `validate()`. OBO ontologies such as
@@ -127,7 +131,7 @@
   with nodes colored and sized by any attribute. A WebGL viewer, for exploring graphs of
   hundreds of thousands of edges in 2D or 3D, is one argument away. See
   [Explore it in 3D](#explore-it-in-3d).
-- **Every method illustrated.** 746 methods have their own diagram showing what they compute
+- **Every method illustrated.** 759 methods have their own diagram showing what they compute
   on a small example (see the [gallery](#every-method-illustrated)).
 - **Validated.** Over 18,000 tests, including cross-checks against NetworkX and property-based
   tests. See [Tested and validated](#tested-and-validated).
@@ -410,6 +414,62 @@ StepList([
 
 `play()` replays the log as an animation, one step at a time.
 
+### Follow news through time
+
+A graph with times answers questions that a static graph can't. Who could news from Ada have
+reached, and by when? Each edge here is a message, sent on a date:
+
+```python
+import datetime as dt
+
+import polars as pl
+
+messages = pl.DataFrame({
+    "sender":    ["Cal", "Ada", "Ben", "Cal", "Dee", "Eve", "Fin", "Eve"],
+    "recipient": ["Dee", "Ben", "Cal", "Eve", "Eve", "Fin", "Ada", "Dee"],
+    "sent": [dt.date(2024, 3, d) for d in (1, 2, 4, 6, 7, 9, 11, 12)],
+})
+chat = ec.Graph.from_events(messages, source="sender", target="recipient", time="sent")
+
+chat.time.earliest_arrival("Ada")
+```
+
+```
+shape: (6, 5)
+┌─────┬───────┬────────────┬──────┬──────┐
+│ id  ┆ label ┆ arrival    ┆ hops ┆ via  │
+│ --- ┆ ---   ┆ ---        ┆ ---  ┆ ---  │
+│ i64 ┆ str   ┆ date       ┆ i64  ┆ i64  │
+╞═════╪═══════╪════════════╪══════╪══════╡
+│ 3   ┆ Ada   ┆ null       ┆ 0    ┆ null │
+│ 4   ┆ Ben   ┆ 2024-03-02 ┆ 1    ┆ 2    │
+│ 1   ┆ Cal   ┆ 2024-03-04 ┆ 2    ┆ 3    │
+│ 5   ┆ Eve   ┆ 2024-03-06 ┆ 3    ┆ 4    │
+│ 6   ┆ Fin   ┆ 2024-03-09 ┆ 4    ┆ 6    │
+│ 2   ┆ Dee   ┆ 2024-03-12 ┆ 4    ┆ 8    │
+└─────┴───────┴────────────┴──────┴──────┘
+```
+
+Cal wrote to Dee on the 1st, before the news reached Cal, so Dee hears it only on the 12th,
+from Eve, four hops away rather than the three a static graph would give. `plot_timeline()`
+draws the graph along time, with a row for each person, here with that journey to Dee:
+
+```python
+chat.time.plot_timeline(highlight=chat.time.path("Ada", "Dee"))
+```
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/timeline.dark.svg">
+    <img src="https://raw.githubusercontent.com/rich-iannone/edgecase/main/assets/readme/timeline.light.svg" width="720" alt="A timeline of six people, Cal, Dee, Ada, Ben, Eve and Fin, as rows, with each message drawn as an arrow down or up between two rows at its date, from 1 to 12 March 2024. The journey from Ada to Dee is drawn over them in the accent color: Ada to Ben on the 2nd, Ben to Cal on the 4th, Cal to Eve on the 6th, and Eve to Dee on the 12th. Cal's message to Dee on the 1st, before the journey starts, is grey.">
+  </picture>
+</p>
+
+`g.time` also cuts a graph into windows and computes metrics across them, tracks communities
+as they form and split, counts temporal motifs and cycles, and keeps a graph in step with a
+table of current state or a feed of changes. `play()` animates a graph a window at a time, and
+`play_arrival()` plays how journeys from a node reach the others.
+
 ### Stress-test infrastructure
 
 How much damage can a network take? `network_robustness()` removes nodes one at a time and
@@ -460,7 +520,7 @@ betweenness: 52% of the grid still connected after losing 5% of substations
 ## Every method, illustrated
 
 Nearly every method's documentation opens with a diagram of what it computes on a small
-graph. There are 746 of them, each in a light and a dark version. A few:
+graph. There are 759 of them, each in a light and a dark version. A few:
 
 <p align="center">
   <picture>
@@ -566,7 +626,7 @@ fast, and every task's answer is checked against NetworkX's and igraph's.
 
 ## Tested and validated
 
-- **Over 18,000 Python tests and 360 Rust tests**, in 274 Python test files.
+- **Over 18,000 Python tests and 370 Rust tests**, in 282 Python test files.
 - **Cross-checked against NetworkX**: over 110 of those files compare results with NetworkX on
   the same graphs.
 - **Cross-checked for ontologies**: join planning against Ossie's compliance suite, `validate()`
@@ -698,6 +758,7 @@ passes, with a few tests marked as expected failures, each with its reason (in
 | Similarity and isomorphism | `is_isomorphic()`, `subgraph_isomorphisms()`, `weisfeiler_lehman_graph_hash()`, `graph_edit_distance()`, `simrank_similarity()`, `adamic_adar_index()` |
 | DAGs and trees            | `topological_generations()`, `dag_longest_path()`, `transitive_reduction()`, `immediate_dominators()`, `minimum_spanning_tree()`, `steiner_tree()`, `tree_decomposition()` |
 | Spectral                  | `laplacian_matrix()`, `adjacency_spectrum()`, `fiedler_vector()`, `algebraic_connectivity()`, `spectral_bisection()`, `magnetic_laplacian_matrix()` |
+| Time                      | `time.window()`, `time.windows()`, `time.earliest_arrival()`, `time.path()`, `time.sync()`, `time.burstiness()`, `time.motif_counts()`, `time.cycles()`, `time.plot_timeline()`, `time.play()` |
 | Ontologies                | `supertypes()`, `concept_hierarchy()`, `verbalize()`, `validate()`, `derive()`, `join_path()`, `join_tree()`, `audit_ontology()`, `term_enrichment()`, `term_similarity()` |
 | Building graphs           | 85 generators (`add_gnp_graph()`, `add_lfr_graph()`, `add_smallworld_graph()`, ...), 23 datasets, set operations, products and `from_cypher()` |
 | Plotting                  | `plot()` (static SVG, or the WebGL viewer for interactive and large graphs), `plot_traversal()`, `play()`, and 13 `layout_*()` methods |
@@ -707,8 +768,8 @@ passes, with a few tests marked as expected failures, each with its reason (in
 ## Documentation
 
 The [documentation site](https://rich-iannone.github.io/edgecase/) has a User Guide of more
-than 30 chapters (from building graphs to Cypher, ontologies, communities, plotting, network
-biology and spreading processes), a glossary, and a reference page for every method, nearly all
+than 40 chapters (from building graphs to Cypher, temporal graphs, ontologies, communities,
+plotting, network biology and spreading processes), a glossary, and a reference page for every method, nearly all
 with a diagram.
 
 ## Stability
