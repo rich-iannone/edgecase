@@ -506,6 +506,9 @@ pub struct SceneBuilder {
     enc: Option<Encoded>,
     // The highlight level of each node and edge: 0 muted, 1 soft, 2 accent
     levels: Option<(Vec<u8>, Vec<u8>)>,
+    // What the tooltips of nodes and edges, by ID, show over their attributes (see `tip_over()`)
+    node_tip_over: FxHashMap<u64, Py<PyDict>>,
+    edge_tip_over: FxHashMap<u64, Py<PyDict>>,
 }
 
 /// The border of a node of color `c`, the color darkened, made once for each color
@@ -1097,6 +1100,8 @@ impl SceneBuilder {
             edge_labels: None,
             enc: None,
             levels: None,
+            node_tip_over: FxHashMap::default(),
+            edge_tip_over: FxHashMap::default(),
         };
         let label_values = b.node_values(py, label_by.as_ref(), "label_by")?;
         let size_values = b.node_values(py, size_by.as_ref(), "size_by")?;
@@ -1744,6 +1749,15 @@ impl SceneBuilder {
             member_groups,
         });
         Ok(out)
+    }
+
+    /// Rows for the tooltips of the nodes and edges with these IDs, and for nothing else that
+    /// their attributes feed: each value in place of the attribute's own where it has the key,
+    /// and after the attributes where it doesn't. The times of a temporal graph are written out
+    /// this way, as text
+    fn tip_over(&mut self, nodes: HashMap<u64, Py<PyDict>>, edges: HashMap<u64, Py<PyDict>>) {
+        self.node_tip_over = nodes.into_iter().collect();
+        self.edge_tip_over = edges.into_iter().collect();
     }
 
     /// Highlight what `picked` holds: `{level: (node IDs, edge IDs)}` for `"accent"` and
@@ -2693,6 +2707,9 @@ impl SceneBuilder {
                 head.push((node_tips.key(label_key)?, Cell::Text(l.clone())));
             }
             node_tips.push(head, self.node_attrs[k].as_ref().map(|a| a.bind(py)))?;
+            if let Some(over) = self.node_tip_over.get(&self.ids[k]) {
+                node_tips.over(over.bind(py))?;
+            }
         }
         node_tips.round()?;
         let mut edge_tips = Tips::new(py);
@@ -2710,6 +2727,9 @@ impl SceneBuilder {
                 head.push((edge_tips.key(weight_key)?, Cell::Float(w)));
             }
             edge_tips.push(head, self.edge_attrs[i].as_ref().map(|a| a.bind(py)))?;
+            if let Some(over) = self.edge_ids[i].and_then(|id| self.edge_tip_over.get(&id)) {
+                edge_tips.over(over.bind(py))?;
+            }
         }
         edge_tips.round()?;
         // In lean SVG, an edge's tooltip is its row in one table of them
