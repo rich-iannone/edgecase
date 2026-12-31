@@ -6,10 +6,11 @@ import datetime as dt
 import html as html_mod
 import math
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import polars as pl
 
+from edgecase._time_tips import lifetimes_and_text
 from edgecase.profile import _attrs, _check_size, _nice_step, _text
 from edgecase.svg_renderer import (
     _LEGEND_PAD,
@@ -133,17 +134,6 @@ def _length_label(micros: float) -> str:
         return "0s"
     text = _length_text(dt.timedelta(microseconds=abs(micros)))
     return f"-{text}" if micros < 0 else text
-
-
-def _time_text(kind: str, value: Any, stages: Optional[Sequence[str]]) -> str:
-    """A time as a tooltip shows it: a stage by its label."""
-    if stages is not None:
-        return str(stages[value])
-    if kind == "duration":
-        return _length_label(_number("duration", value))
-    if kind in ("datetime", "date"):
-        return _fmt_time(value)
-    return _fmt_num(value) if isinstance(value, float) else str(value)
 
 
 def _value_text(value: Any) -> str:
@@ -499,7 +489,7 @@ def plot_timeline(
         return _number(kind, value)
 
     edges = _in_range(times, lo, hi)
-    lives, labels = _lifetimes(graph, times)
+    lives, labels, text = lifetimes_and_text(graph, times)
     if nodes is None:
         # The nodes with edges in the range, and those whose declared lifetimes overlap it
         shown = {n for edge in edges.values() for n in (edge.source, edge.target)}
@@ -672,15 +662,7 @@ def plot_timeline(
         tip = {"node": labels.get(n, str(n))}
         spans = lives.get(n, [])
         if spans:
-            texts = []
-            for s, e, inferred in spans:
-                a = "the beginning" if s is None else _time_text(kind, s, stages)
-                if e is None:
-                    b = "open"
-                else:
-                    b = _time_text(kind, e - 1 if stages is not None else e, stages)
-                texts.append(f"{a} to {b}" + (", inferred" if inferred else ""))
-            tip["lifetime"] = "; ".join(texts)
+            tip["lifetime"] = text.lifetime(spans)
         parts.append(
             f"<g{_attrs(tip)}>"
             + _text(_PAD, y + 3.5, shown_labels[n], ink.title, _LABEL_FONT)
@@ -731,14 +713,7 @@ def plot_timeline(
             "edge": f"{labels.get(edge.source)}{joined}{labels.get(edge.target)}",
             "id": str(edge.id),
         }
-        if edge.lasts:
-            tip["start"] = _time_text(kind, edge.start, stages)
-            if edge.end is None:
-                tip["end"] = "open"
-            else:
-                tip["end"] = _time_text(kind, edge.end - times.end_step, stages)
-        else:
-            tip["time"] = _time_text(kind, edge.start, stages)
+        tip.update(text.edge(edge.start, edge.end))
         if edge_values.get(edge.id) is not None:
             tip[edge_color_by] = _value_text(edge_values[edge.id])
         length = math.hypot(x2 - x1, y2 - y1)
