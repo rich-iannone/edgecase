@@ -10,7 +10,8 @@
 // order in which they are drawn.
 //
 // For the viewer's controls, "style" has the node size, edge width and edge opacity that the
-// encodings started from and whether the edges are curved (by 0.2 of their length), and with
+// encodings started from, whether each edge has an opacity of its own ("own_opacity", from
+// `edge_opacity_by=`) and whether the edges are curved (by 0.2 of their length), and with
 // highlighting, the edges' "level" and "base_width" columns have each one's level (0 muted,
 // 1 soft, 2 accent) and its width before highlighting.
 //
@@ -235,6 +236,7 @@ pub fn payload(scene: &Scene) -> PyResult<Vec<u8>> {
             "node_size": c.node_size,
             "edge_width": c.edge_width,
             "edge_opacity": c.edge_opacity,
+            "own_opacity": c.own_opacity,
             "curved": scene.curved,
         })),
         "labels": scene.labels.as_ref().map(|l| json!({

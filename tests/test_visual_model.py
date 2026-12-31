@@ -116,17 +116,17 @@ SITES = {
     ],
     "SOLID": [(RASTER, "const SOLID: f32 = #;"), (VIEWER, "texelFetch(u_peak, ivec2(0), 0).r, #)")],
     "LONE_STEP": [(RASTER, ".max(lone * #);"), (VIEWER, "u_lone * #);")],
-    "MUTED_OPACITY": [(BUILDER, "opacity = enc.opacity * #;"), (VIEWER, "l === 0 ? # * o")],
+    "MUTED_OPACITY": [(BUILDER, "opacity = own_opacity * #;"), (VIEWER, "l === 0 ? # * o")],
     "SOFT_WIDTH": [(BUILDER, "w = py_max(w * #, 1.0);"), (VIEWER, "Math.max(# * w, 1)")],
     "SOFT_WIDTH_MIN": [(BUILDER, "w = py_max(w * 1.3, #);"), (VIEWER, "Math.max(1.3 * w, #)")],
     "SOFT_OPACITY": [
-        (BUILDER, "w = py_max(w * 1.3, 1.0); opacity = py_max(enc.opacity, #);"),
+        (BUILDER, "w = py_max(w * 1.3, 1.0); opacity = py_max(own_opacity, #);"),
         (VIEWER, "Math.max(o, l === 1 ? # : 0.9)"),
     ],
     "ACCENT_WIDTH": [(BUILDER, "w = py_max(w * #, 1.5);"), (VIEWER, "Math.max(# * w, 1.5)")],
     "ACCENT_WIDTH_MIN": [(BUILDER, "w = py_max(w * 2.0, #);"), (VIEWER, "Math.max(2 * w, #)")],
     "ACCENT_OPACITY": [
-        (BUILDER, "w = py_max(w * 2.0, 1.5); opacity = py_max(enc.opacity, #);"),
+        (BUILDER, "w = py_max(w * 2.0, 1.5); opacity = py_max(own_opacity, #);"),
         (VIEWER, "Math.max(o, l === 1 ? 0.5 : #)"),
     ],
     "LABEL_FONT_MIN": [

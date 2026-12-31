@@ -8762,8 +8762,10 @@ class Graph:
         seed: Optional[int] = None,
         forces: Optional[dict] = None,
         edge_width_by: Optional[str] = None,
+        edge_opacity_by: Optional[str] = None,
         color_scale: Optional[str] = None,
         color_midpoint: Optional[float] = None,
+        edge_color_scale: Optional[str] = None,
         highlight=None,
         highlight_edges=None,
         view: Optional[dict] = None,
@@ -8802,7 +8804,8 @@ class Graph:
         Aesthetics can be mapped from attributes: `color_by=` for node colors (a palette for
         groups, a color scale for numbers), `size_by=` for numeric node sizes, `label_by=` for the
         text shown on nodes, `edge_color_by=` to color edges by an edge attribute or by the groups
-        of their endpoints, and `edge_width_by=` for numeric edge widths. A legend at the right
+        of their endpoints, `edge_width_by=` for numeric edge widths and `edge_opacity_by=` for
+        edge opacities, such as fading the earlier edges of a temporal graph. A legend at the right
         explains the colors. `highlight=` and `highlight_edges=` pick out some nodes and edges,
         such as a path, in an accent color and mute the rest. This makes `plot()` a quick way to:
 
@@ -8868,8 +8871,10 @@ class Graph:
             Node attribute to map to colors (e.g., `"community"`, `"type"` or `"pagerank"`). How
             values become colors is set by `color_scale=`: by default, an attribute holding
             fractional numbers (floats) gets a sequential color scale, from light for the lowest
-            value to dark for the highest, and any other attribute (strings, whole numbers such as
-            community numbers, booleans) is taken as groups. Each group gets a color of `palette=`,
+            value to dark for the highest, as does one holding times (datetimes, dates or
+            durations, all of one kind), from the earliest to the latest, which the legend names;
+            any other attribute (strings, whole numbers such as community numbers, booleans) is
+            taken as groups. Each group gets a color of `palette=`,
             in the sorted order of the values, and edges whose two endpoints share a group are
             drawn in that group's color. With more groups than the palette has colors, the colors go
             in the order of the groups' sizes instead (the largest first, ties in the sorted order),
@@ -8880,9 +8885,11 @@ class Graph:
             legend; `color_scale="categorical"` gives it the palette's colors instead. Default is
             `None` (all nodes share one color).
         edge_color_by
-            What to color edges by. The name of an edge attribute colors each edge by its value:
-            fractional numbers get a sequential color scale (and edges are drawn more opaque,
-            unless `edge_opacity=` is changed from its default), anything else a color of `palette=` per distinct
+            What to color edges by. The name of an edge attribute colors each edge by its value,
+            as `edge_color_scale=` says: by default, fractional numbers and times (datetimes,
+            dates or durations, such as when each edge happened, from the earliest to the latest)
+            get a sequential color scale (and edges are drawn more opaque, unless `edge_opacity=`
+            is changed from its default), anything else a color of `palette=` per distinct
             value, and edges lacking the attribute keep the default edge color. Otherwise it names
             a node attribute, and edges are colored by the groups of their endpoints: an edge
             whose endpoints share a value gets that group's palette color, and an edge connecting
@@ -8946,7 +8953,8 @@ class Graph:
             other value is used as given, with a minimum of `0.5`.
         edge_opacity
             Edge stroke opacity, from `0` (invisible) to `1` (opaque). Default is `0.4`, which
-            keeps dense regions readable.
+            keeps dense regions readable. With `edge_opacity_by=`, it is the opacity of the
+            edges of the highest value.
         cross_community_color
             Color (any SVG/CSS color string, e.g., `"#999999"` or `"red"`) for edges that connect
             different groups when `edge_color_by=` names a node attribute. If `None` (default), a
@@ -9029,19 +9037,39 @@ class Graph:
             from half to two and a half times the base `edge_width=`. Edges with a missing or
             non-numeric value get the base width. A name that no edge has raises `ValueError`.
             Default is `None` (uniform width).
+        edge_opacity_by
+            Numeric or time edge attribute to map to edge opacity, or `"weight"` for the edge
+            weights, so that faint edges recede: the latest edges of a temporal graph drawn
+            strongest with its time attribute, say, or the weakest ties faintest. Values are
+            min-max scaled so that opacities range from 0.15 of the base `edge_opacity=` to all
+            of it, which is `1` unless `edge_opacity=` is given. Edges with a missing or
+            non-numeric value, or all of them where every value is the same, get the base
+            opacity. The viewer's opacity control scales them all alike. The legend doesn't show
+            it. A name that no edge has raises `ValueError`. Default is `None` (uniform
+            opacity).
         color_scale
             How `color_by=` maps values to colors: `"categorical"` (a palette color per distinct
             value), `"sequential"` (a single-hue scale, light for low values and dark for high
             ones, for magnitudes like a centrality score) or `"diverging"` (two hues meeting at a
             neutral gray at `color_midpoint=`, for values with a sign or a meaningful middle, like
-            a correlation). The two numeric scales need numeric values. If `None` (default), it's
-            chosen from the values, as described under `color_by=`. In the dark theme the scales
+            a correlation). The two numeric scales need numeric values, and `"diverging"` numbers
+            rather than times. If `None` (default), it's chosen from the values, as described
+            under `color_by=`. In the dark theme the scales
             run the other way, so that high values stand out against the dark background. Any
             other value raises `ValueError`.
         color_midpoint
             The value at the neutral middle of the `"diverging"` color scale. The scale extends
             equally far on both sides of it, so the more extreme side reaches the full color. If
-            `None` (default), it's `0`. Ignored for the other scales.
+            `None` (default), it's `0`. Ignored for the other scales. It is also the middle of
+            `edge_color_scale="diverging"`.
+        edge_color_scale
+            How `edge_color_by=` maps the values of an edge attribute to colors, as `color_scale=`
+            does those of `color_by=`: `"categorical"`, `"sequential"` or `"diverging"`. With
+            `"sequential"`, whole numbers such as years get the scale rather than a color each;
+            with `"categorical"`, values that are all color strings get the palette's colors. If
+            `None` (default), it's chosen from the values, as described under `edge_color_by=`.
+            Ignored when `edge_color_by=` names a node attribute. Any other value raises
+            `ValueError`, as does a numeric scale for values that aren't all numbers or times.
         highlight
             Nodes (and, through them, edges) to pick out: they are drawn in an accent color, or
             keep their `color_by=` color, while everything else is muted to gray. This can be a
@@ -9305,13 +9333,14 @@ class Graph:
         ValueError
             If `color_by=`, `edge_color_by=`, `size_by=` or `label_by=` names an attribute that no
             node has (other than the built-in `"id"`, `"label"` and `"degree"`, and for
-            `edge_color_by=` an edge attribute), `edge_width_by=` names an attribute that no edge
-            has, `layout=`, `theme=` or `color_scale=` is unknown, a numeric `color_scale=` meets
-            values that aren't numbers, `palette=` is unknown while `color_by=` or
-            `edge_color_by=` is set, `highlight=` or `highlight_edges=` names a node, edge or
-            attribute the graph doesn't have, `edge_routing=`, `edge_tone=` or `backend=` is
-            unknown, `edge_tone="log"` is given with `backend="svg"`,
-            `width=` is a string other than a CSS length or without `backend="viewer"`,
+            `edge_color_by=` an edge attribute), `edge_width_by=` or `edge_opacity_by=` names an
+            attribute that no edge has, `layout=`, `theme=`, `color_scale=` or
+            `edge_color_scale=` is unknown, a numeric `color_scale=` or `edge_color_scale=` meets
+            values that aren't numbers (or times), or `"diverging"` times, `palette=` is unknown
+            while `color_by=` or `edge_color_by=` is set, `highlight=` or `highlight_edges=`
+            names a node, edge or attribute the graph doesn't have, `edge_routing=`, `edge_tone=`
+            or `backend=` is unknown, `edge_tone="log"` is given with `backend="svg"`, `width=`
+            is a string other than a CSS length or without `backend="viewer"`,
             `output=` has an extension other than `.html`, `.svg` or `.png`, `explore=` is given
             with `backend="viewer"` or names a file other than an `.html` one, `dim=` is other
             than `2`, `3` or `None` or meets what a 3D plot can't draw (see `dim=`), `forces=` has an
@@ -9420,6 +9449,27 @@ class Graph:
         ```{python}
         ec.les_miserables().pagerank().plot(
             color_by="pagerank", size_by="pagerank", seed=1
+        )
+        ```
+
+        Times get a color scale too, from the earliest to the latest. Coloring the calls among
+        six people by their dates, and fading the earlier ones with `edge_opacity_by=`, shows
+        which ties are recent:
+
+        ```{python}
+        import datetime as dt
+
+        import polars as pl
+
+        calls = pl.DataFrame(
+            {
+                "caller": ["ann", "ann", "bo", "cy", "bo", "dee", "cy", "eli", "fay"],
+                "callee": ["bo", "cy", "cy", "dee", "dee", "eli", "eli", "fay", "ann"],
+                "on": [dt.date(2024, 5, d) for d in (1, 3, 6, 9, 13, 18, 22, 26, 30)],
+            }
+        )
+        ec.Graph.from_events(calls, source="caller", target="callee", time="on").plot(
+            edge_color_by="on", edge_opacity_by="on", label_by="label", seed=1
         )
         ```
 
@@ -9542,8 +9592,10 @@ class Graph:
             seed=seed,
             forces=forces,
             edge_width_by=edge_width_by,
+            edge_opacity_by=edge_opacity_by,
             color_scale=color_scale,
             color_midpoint=color_midpoint,
+            edge_color_scale=edge_color_scale,
             highlight=highlight,
             highlight_edges=highlight_edges,
             view=view,

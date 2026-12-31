@@ -122,6 +122,8 @@ struct Controls {
     node_size: f64,
     edge_width: f64,
     edge_opacity: f64,
+    // Whether each edge has an opacity of its own, from `edge_opacity_by=`
+    own_opacity: bool,
     highlight: Option<(Vec<u8>, Vec<f64>)>,
     selection: Selection,
     filters: Vec<Filter>,

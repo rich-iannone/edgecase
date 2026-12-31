@@ -1060,6 +1060,53 @@ clock's time to an attribute of each node and edge a call changes. In an applica
 time of each call as it's made, and `clock(None)` stops the clock. Times given to a call are kept,
 so a message that says when it happened can still say so. Views and new graphs have no clock.
 
+## Drawing time
+
+A drawing of the graph shows who is linked to whom, but not when.
+[`plot_timeline()`](../reference/temporal.TimeAccessor.qmd#plot_timeline) puts time across
+instead: a row for each node, in the order of their first edges, and each edge a line from its
+source's row to its target's at its time. `highlight=` takes a journey, as `path()` gives it,
+and draws it over the edges it takes, the rest faded:
+
+```{python}
+chat.time.plot_timeline(highlight=chat.time.path("Ada", "Hal"))
+```
+
+The journey's waits are plain to see: the news sits with Cal for two days, and with Fin for five.
+A node's row is dashed from its first edge on, since nothing declares when it joined; with
+`node_time=` and `node_end=`, each row is solid over the node's lifetime. `nodes=` chooses the
+rows, `start=` and `end=` the range of time, and `order=` the order of the rows: `"label"`, or an
+attribute, to group the rows by its values. `edge_color_by=` colors the edges by an attribute.
+Spans are drawn as bars along both rows, over the time the edge is present. A transit edge is a
+line that slants from its departure to its arrival, so the timetable reads as a train graph, with
+the journey that misses the change at Brook:
+
+```{python}
+rail.time.plot_timeline(order="label", highlight=rail.time.path("Ashby", "Dunmore", min_wait="5m"))
+```
+
+[`TimeWindows.plot()`](../reference/temporal.TimeWindows.qmd#plot) draws a sequence of windows as
+small multiples, a panel for each window, with each node in the same place in every panel so that
+the panels can be compared. The nodes without edges in a window are faded, and a pair with more
+than one edge in a window has a thicker line:
+
+```{python}
+chat.time.windows(every="2d").plot(ncol=3)
+```
+
+[`plot()`](../reference/Graph.plot.qmd) itself can show the times. With `edge_color_by=` on a
+time attribute, the edges are colored from the earliest to the latest, and the legend gives the
+times at the ends of the scale. `color_by=` does the same for a node attribute of times, such as
+when each node joined:
+
+```{python}
+chat.plot(label_by="label", edge_color_by="sent", width=640, height=420, seed=2)
+```
+
+`edge_opacity_by=` fades the edges instead, the earliest most, to bring out the recent ones while
+keeping the colors free for something else. Whole numbers, such as years, are taken as
+categories, each with its own color; `edge_color_scale="sequential"` puts them on the scale.
+
 ## Time and the rest of EdgeCase
 
 The time configuration stays with the graph through the methods that build new graphs from its
@@ -1120,3 +1167,6 @@ chat.match(
 | Delete the history before a time | `g.time.prune(before)` |
 | Stamp changes with the current time | `g.time.clock(t, track=)`, then `add_edge()` and others |
 | End edges and nodes under a clock | `g.time.end_edges(ids)`, `end_nodes(labels)` |
+| Draw the edges along time, and a journey over them | `g.time.plot_timeline(highlight=)` |
+| Draw a sequence of windows side by side | `g.time.windows(...).plot(ncol=)` |
+| Color or fade the edges of a plot by their times | `plot(edge_color_by=)`, `edge_opacity_by=` |

@@ -3532,6 +3532,167 @@ class TimeAccessor:
             ]
         )
 
+    def plot_timeline(
+        self,
+        nodes: Any = None,
+        start: Any = None,
+        end: Any = None,
+        order: str = "first",
+        edge_color_by: Optional[str] = None,
+        highlight: Any = None,
+        max_rows: int = 60,
+        palette: str = "tableau",
+        width: int = 720,
+        height: Optional[int] = None,
+        theme: Optional[str] = None,
+        output: Optional[str] = None,
+    ):
+        """
+        Draw the graph's timeline: a row per node, and each edge at its time between its
+        endpoints' rows.
+
+        A drawing of the graph shows who is linked to whom, but not when, nor in what order, and
+        order is what decides which journeys there are. The timeline (the contact sequence of the
+        temporal networks literature) lays time out from left to right, with a row for each
+        node, and draws each timed edge as a line at its time from its source's row to its
+        target's: an arrowhead at the target on a directed graph, and a dot on an undirected
+        one. A journey is then a path that only moves right, and `highlight=` draws one, from
+        `path()`, as a staircase across the rows, its waits along them.
+
+        An edge that lasts (with `end=` in `set_time()`) has a bar along both endpoints' rows
+        while it lasts, and an open one runs to the right edge. With `span="transit"`, an edge
+        runs from its source's row at its start to its target's at its end, as a train's line
+        does in a timetable's chart. Over stages (`order=` in `set_time()`), each stage is a
+        band of its own.
+
+        Each node's row has a line through its lifetime: solid where it's declared (with
+        `node_time=`) and dashed where it's inferred from the node's first edge. Hovering an
+        edge or a node's label shows its times.
+
+        Parameters
+        ----------
+        nodes
+            The nodes to show, as a list of labels or IDs, or one node. Only the edges between
+            them are drawn. Default is `None`: the nodes with an edge in the range, and those
+            whose declared lifetimes overlap it.
+        start, end
+            The range of time to show, from `start` to `end`, both included, as values of the
+            graph's time (or stage labels). An edge that lasts is drawn when it overlaps the
+            range. Default is `None` for each, for the times of the edges and lifetimes shown.
+        order
+            The order of the rows: `"first"` (the default), by the time each node is first
+            seen in the range; `"label"`, by label; or the name of a node attribute, grouping
+            the nodes by its value, with a dotted line between the groups, and by first time
+            within each.
+        edge_color_by
+            An edge attribute to color the edges by, as `plot(edge_color_by=)` does: a
+            sequential scale for fractional numbers and for times (with the earliest and latest
+            on the legend), and a color from `palette` for each value otherwise, with a legend
+            under the axis.
+        highlight
+            A journey to draw over the timeline in the accent color, the other edges faded: a
+            frame from `path()`, or a list of edge IDs in the order they're crossed.
+        max_rows
+            The most rows to draw. Default is 60. More is too many to read, so a larger graph
+            raises an error that suggests `nodes=` or a shorter range.
+        palette
+            The palette of `edge_color_by=`'s colors, when they aren't on a scale. Default is
+            `"tableau"`. See `edgecase.colors.list_palettes()`.
+        width
+            The width in pixels. Default is 720.
+        height
+            The height in pixels. Default is `None`, for 24 pixels a row, with the axis and the
+            legend.
+        theme
+            `"light"`, `"dark"` or `"auto"`, which follows the page's color scheme. Default is
+            `None`: `"auto"` on screen, and `"light"` in a saved file.
+        output
+            A path to save the drawing to, as `.svg` or `.html`. Default is `None`.
+
+        Returns
+        -------
+        StepPlayer
+            The timeline, which displays itself in a notebook or a Quarto page. Its `.svg`
+            holds the SVG.
+
+        Raises
+        ------
+        ValueError
+            If the graph has no time, there would be more rows than `max_rows`, `end` is before
+            `start`, `order` or `edge_color_by` names an attribute no node or edge has,
+            `highlight` has an edge that isn't drawn, or `height` is too small for the rows.
+        TypeError
+            If `highlight` is neither a frame nor a list of edge IDs.
+
+        See Also
+        --------
+        path : One journey between two nodes, to draw with `highlight=`.
+        node_lifetimes : The nodes' lifetimes that the rows' lines show.
+        TimeWindows.plot : The graph in each window of time, side by side.
+
+        Examples
+        --------
+        Calls among six people over a month. The timeline shows who called whom, and when:
+
+        ```{python}
+        import datetime as dt
+
+        import polars as pl
+        import edgecase as ec
+
+        calls = pl.DataFrame({
+            "caller": ["ann", "ann", "bo", "cy", "bo", "dee", "cy", "eli", "fay"],
+            "callee": ["bo", "cy", "cy", "dee", "dee", "eli", "eli", "fay", "ann"],
+            "on": [dt.date(2024, 5, d) for d in (1, 3, 6, 9, 13, 18, 22, 26, 30)],
+            "kind": ["voice", "text", "voice", "text", "voice", "voice", "text", "text", "voice"],
+        })
+        g = ec.Graph.from_events(calls, source="caller", target="callee", time="on")
+        g.time.plot_timeline(edge_color_by="kind")
+        ```
+
+        News from ann can only travel forward in time. The earliest journey to fay goes through
+        cy, dee and eli, waiting at each:
+
+        ```{python}
+        g.time.plot_timeline(highlight=g.time.path("ann", "fay"))
+        ```
+
+        Trains, with `span="transit"`, run from their departures to their arrivals. The
+        earliest journey from U to W with 3 minutes to change takes the one that leaves V at
+        minute 14:
+
+        ```{python}
+        trains = pl.DataFrame({
+            "from": ["U", "V", "V", "U"],
+            "to": ["V", "W", "W", "W"],
+            "departs": [0, 11, 14, 5],
+            "arrives": [10, 20, 22, 30],
+        })
+        rail = ec.Graph.from_events(
+            trains, source="from", target="to", time="departs", end="arrives", span="transit"
+        )
+        rail.time.plot_timeline(highlight=rail.time.path("U", "W", min_wait=3))
+        ```
+        """
+        from edgecase._timeline import plot_timeline
+
+        return plot_timeline(
+            self._g,
+            self._times(),
+            nodes=nodes,
+            start=start,
+            end=end,
+            order=order,
+            edge_color_by=edge_color_by,
+            highlight=highlight,
+            max_rows=max_rows,
+            palette=palette,
+            width=width,
+            height=height,
+            theme=theme,
+            output=output,
+        )
+
 
 # --- Gaps between events, and splits ----------------------------------------------------------
 
@@ -4554,6 +4715,107 @@ class TimeWindows:
             for key, (ws, we) in zip(self._keys(), self._bounds)
         }
         return MultiplexGraph(layers)
+
+    def plot(
+        self,
+        ncol: int = 4,
+        layout: str = "force",
+        seed: Optional[int] = 1,
+        labels: Optional[bool] = None,
+        max_panels: int = 36,
+        width: int = 720,
+        theme: Optional[str] = None,
+        output: Optional[str] = None,
+    ):
+        """
+        Draw the graph in each window, side by side, its nodes in the same places in each.
+
+        Small multiples show how a graph changes: a panel for each window, in order, with the
+        window's graph. The nodes are laid out once, over the whole graph, so a node is in the
+        same place in every panel, and what changes from one panel to the next is which edges
+        are there. The nodes of a window (as `nodes=` of `Graph.time.windows()` picks them) are
+        drawn in color, and the others faded. A pair of nodes with edges in a window has one
+        line there, thicker for more edges, and its count on hover.
+
+        Parameters
+        ----------
+        ncol
+            The most panels in a row. Default is 4.
+        layout
+            How the nodes are laid out: `"force"` (the default) or `"circular"`.
+        seed
+            The seed of the force layout, so that the same graph is drawn the same way. Default
+            is 1; `None` gives a different layout each time.
+        labels
+            Whether to label the nodes. Default is `None`: when there are at most 12 nodes.
+        max_panels
+            The most windows to draw. Default is 36. More is too many to compare, so more
+            windows raise an error that suggests a longer `every=`.
+        width
+            The width in pixels, which the panels share. The height follows from the number of
+            rows. Default is 720.
+        theme
+            `"light"`, `"dark"` or `"auto"`, which follows the page's color scheme. Default is
+            `None`: `"auto"` on screen, and `"light"` in a saved file.
+        output
+            A path to save the drawing to, as `.svg` or `.html`. Default is `None`.
+
+        Returns
+        -------
+        StepPlayer
+            The panels, which display themselves in a notebook or a Quarto page. Its `.svg`
+            holds the SVG.
+
+        Raises
+        ------
+        ValueError
+            If there are more windows than `max_panels`, or `layout` is unknown.
+
+        See Also
+        --------
+        turnover : How much of each window's graph is new, and how much is gone.
+        Graph.time.plot_timeline : Every edge at its time, a row per node.
+
+        Examples
+        --------
+        Calls among six people over a month, a panel for each week:
+
+        ```{python}
+        import datetime as dt
+
+        import polars as pl
+        import edgecase as ec
+
+        calls = pl.DataFrame({
+            "caller": ["ann", "ann", "ann", "ann", "bo", "cy", "bo", "dee", "cy", "eli", "fay"],
+            "callee": ["bo", "bo", "cy", "bo", "cy", "dee", "dee", "eli", "eli", "fay", "ann"],
+            "on": [dt.date(2024, 5, d) for d in (1, 2, 3, 4, 6, 9, 13, 18, 22, 26, 30)],
+        })
+        g = ec.Graph.from_events(calls, source="caller", target="callee", time="on")
+        g.time.windows(every="1w").plot()
+        ```
+
+        The first week's calls are around ann, and later ones move on along the chain to fay,
+        who closes the loop by calling ann. With `cumulative=True`, each window holds all the
+        calls up to its end, so the graph grows from panel to panel:
+
+        ```{python}
+        g.time.windows(every="1w", cumulative=True).plot(ncol=5)
+        ```
+        """
+        from edgecase._windows_plot import plot_windows
+
+        return plot_windows(
+            self,
+            ncol=ncol,
+            layout=layout,
+            seed=seed,
+            labels=labels,
+            max_panels=max_panels,
+            width=width,
+            theme=theme,
+            output=output,
+        )
 
 
 def _scalar(value: Any) -> bool:
