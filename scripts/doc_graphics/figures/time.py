@@ -32,13 +32,39 @@ community's color is its ID, which lasts from day to day: 0 `accent`, 1 `g2`,
 2 `g3`. So the merge keeps the accent of community 0, and in the split, A, B
 and C keep it while D, E and F take the new ID's g3.
 
+The gaps between events and the split use `single`, as timelines: a row per
+node, its name on the left, a tick at each of its events, and a shared time
+axis under the rows.
+
+- inter_event_times: the docstring's messages, in hours; each gap is an accent
+  segment between two ticks, labeled with its length.
+- burstiness: the docstring's posts, in minutes: Ann's bursts, Bo's even posts
+  and the chat's, each row's burstiness on its right.
+- split: the docstring's ratings, a column per day, each rating a node labeled
+  with its film's initial. The parts are shaded bands, train `accent`, val
+  `g2` and test `g3`, and each rating takes its part's color; u4, new after
+  training, is marked under its name.
+
 Every figure rebuilds its docstring example and asserts the result.
 """
 
 import datetime as dt
 import itertools
 
-from core import SIZE_LABEL, SIZE_NOTE, Box, Scene, compute, figure, multiples, place, transform
+from core import (
+    EMPH_STROKE,
+    R_SMALL,
+    SIZE_LABEL,
+    SIZE_NOTE,
+    Box,
+    Scene,
+    compute,
+    figure,
+    multiples,
+    place,
+    single,
+    transform,
+)
 
 UNIT = 72
 GAP = 5  # apex offset (px) of each stroke when two journeys share an edge
@@ -282,3 +308,138 @@ def communities(s: Scene) -> None:
                                      for a, b in pairs], styles=grp, prefix=f"d{day}.")
         for c in sorted(set(ids.values())):
             s.hull([f"d{day}.{k}" for k, v in ids.items() if v == c], IDS[c])
+
+
+# --- gaps between events, and splits --------------------------------------------------------
+
+ROWS_X = (78, 600)  # the time axis of a timeline; the rows' names sit left of it
+
+
+def _timeline(s: Scene, rows, lo: float, hi: float, ticks, *, x1: float = ROWS_X[1],
+              axis_y: float = 160) -> callable:
+    """Rows of events (name, y, times) on a shared time axis from `lo` to `hi`, with labeled
+    `ticks` under it. Returns the axis's x of a time."""
+    x0 = ROWS_X[0]
+
+    def x(t):
+        return x0 + (t - lo) / (hi - lo) * (x1 - x0)
+
+    s.line(x0 - 6, axis_y, x1 + 6, axis_y, opacity=0.5, width=1, role="axis")
+    for t in ticks:
+        s.line(x(t), axis_y, x(t), axis_y + 4, opacity=0.5, width=1, role="axis")
+        s.text(x(t), axis_y + 13, str(t), size=SIZE_NOTE, opacity=0.6)
+    for name, y, times in rows:
+        s.text(x0 - 16, y, name, size=SIZE_LABEL, mono=False, weight=600, anchor="end",
+               role="name")
+        s.line(x0 - 6, y, x1 + 6, y, opacity=0.18, width=1, role="axis")
+        for t in times:
+            s.line(x(t), y - 9, x(t), y + 9, width=EMPH_STROKE)
+    return x
+
+
+def _hours():
+    import edgecase as ec
+    import polars as pl
+
+    messages = pl.DataFrame({
+        "source": ["ann", "ann", "ann", "bo", "ann", "bo"],
+        "target": ["bo", "cy", "bo", "cy", "bo", "ann"],
+        "hour": [1, 2, 3, 10, 20, 21],
+    })
+    return ec.Graph(edges_df=messages, directed=True).set_time("hour")
+
+
+@figure("inter_event_times", "time", "Times between events",
+        "A timeline of hours 0 to 22 with a row for each of three people, a tick at each hour "
+        "they sent or got a message. Ann's ticks are at 1, 2, 3, 20 and 21, Bo's at 1, 3, 10, "
+        "20 and 21, and Cy's at 2 and 10. Between each tick and the next is a gap, drawn in the "
+        "accent color and labeled with its length: Ann's are 1, 1, 17 and 1, Bo's 2, 7, 10 and "
+        "1, and Cy's 8.")
+def inter_event_times(s: Scene) -> None:
+    g = _hours()
+    frame = g.time.inter_event_times()
+    assert frame["gap"].to_list() == [1, 1, 17, 1, 2, 7, 10, 1, 8]
+    single(s, "g.time.inter_event_times()")
+    events = g.get_edge_df(labels=True)
+    rows = []
+    for i, name in enumerate(("ann", "bo", "cy")):
+        mine = events.filter((events["source"] == name) | (events["target"] == name))
+        rows.append((name, 44 + 48 * i, sorted(mine["hour"])))
+    x = _timeline(s, rows, 0, 22, range(0, 23, 2), x1=730)
+    gaps = {name: list(rows["gap"]) for (name,), rows in frame.group_by("label")}
+    for name, y, times in rows:
+        assert [b - a for a, b in zip(times, times[1:])] == gaps[name]
+        for a, b in zip(times, times[1:]):
+            s.line(x(a) + 4, y, x(b) - 4, y, color="accent", width=EMPH_STROKE)
+            s.text((x(a) + x(b)) / 2, y - 15, str(b - a), size=SIZE_NOTE)
+
+
+BURSTS = [0, 2, 5, 240, 241, 245, 480, 484, 486]  # ann's posts, in minutes
+EVERY_TWO_HOURS = [0, 120, 240, 360, 480, 600]  # bo's
+
+
+@figure("burstiness", "time", "Burstiness",
+        "A timeline of ten hours, in minutes, with three rows. Ann posts in three bursts, three "
+        "posts a few minutes apart at the start, at 4 hours and at 8 hours, a burstiness of "
+        "0.54. Bo posts every two hours, a burstiness of -1. The chat, with both people's "
+        "posts, is between, at 0.23.")
+def burstiness(s: Scene) -> None:
+    import edgecase as ec
+    import polars as pl
+
+    posts = pl.DataFrame({
+        "source": ["ann"] * len(BURSTS) + ["bo"] * len(EVERY_TWO_HOURS),
+        "target": "chat",
+        "minute": BURSTS + EVERY_TWO_HOURS,
+    })
+    g = ec.Graph(edges_df=posts, directed=True).set_time("minute")
+    b = dict(g.time.burstiness().select("label", "burstiness").iter_rows())
+    assert b["bo"] == -1 and b["bo"] < b["chat"] < b["ann"]
+    single(s, "g.time.burstiness()")
+    rows = [("ann", 44, BURSTS), ("bo", 92, EVERY_TWO_HOURS),
+            ("chat", 140, sorted(BURSTS + EVERY_TWO_HOURS))]
+    _timeline(s, rows, 0, 600, range(0, 601, 120), axis_y=166)
+    for name, y, _ in rows:
+        value = f"{b[name]:.2f}".replace("-", "−").replace("−1.00", "−1")
+        s.text(640, y, f"B = {value}", size=SIZE_LABEL, anchor="start", color="accent",
+               weight=600)
+
+
+@figure("split", "time", "Split in order of time",
+        "Ratings of three films (A, B and C) by four people over eight days, a row per person "
+        "and a column per day. Days 1 to 4 are shaded as the training part (accent color), "
+        "days 5 and 6 as the validation part (teal), and days 7 and 8 as the test part "
+        "(violet), and each rating takes the color of its part. u4 is marked new: their "
+        "ratings are on days 6 and 8, after training.")
+def split(s: Scene) -> None:
+    import edgecase as ec
+    import polars as pl
+
+    ratings = pl.DataFrame({
+        "source": ["u1", "u2", "u1", "u3", "u2", "u4", "u3", "u4"],
+        "target": ["Alien", "Brazil", "Clue", "Alien", "Alien", "Alien", "Brazil", "Clue"],
+        "day": [1, 2, 3, 4, 5, 6, 7, 8],
+    })
+    g = ec.Graph(edges_df=ratings, directed=True).set_time("day")
+    parts = g.time.split(train_end=5, val_end=7)
+    assert [g.get_label_from_id(n) for n in parts.new_nodes] == ["u4"]
+    single(s, "g.time.split(train_end=5, val_end=7)")
+    x0, cell = ROWS_X[0], 80
+    users = ["u1", "u2", "u3", "u4"]
+    row_y = {u: 50 + 32 * i for i, u in enumerate(users)}
+    names = {"train": "accent", "val": "g2", "test": "g3"}
+    for (name, color), (a, b) in zip(names.items(), ((1, 5), (5, 7), (7, 9))):
+        left, right = x0 + (a - 1) * cell + 1, x0 + (b - 1) * cell - 1
+        s.rect(left, 30, right - left, 140, rx=4, stroke=None, fill="tint", fill_color=color,
+               role="region")
+        s.text((left + right) / 2, 20, name, size=SIZE_NOTE, weight=600)
+    for day in range(1, 9):
+        s.text(x0 + (day - 0.5) * cell, 178, str(day), size=SIZE_NOTE, opacity=0.6)
+    for u, y in row_y.items():
+        s.text(x0 - 16, y, u, size=SIZE_LABEL, mono=False, weight=600, anchor="end",
+               role="name")
+    s.text(x0 - 16, row_y["u4"] + 14, "new", size=SIZE_NOTE, anchor="end", color="accent")
+    for part, color in zip(parts, names.values()):
+        for u, film, day in part.get_edge_df(labels=True).select("source", "target", "day").rows():
+            s.node(f"{u}{day}", x0 + (day - 0.5) * cell, row_y[u], film[0], style=color,
+                   r=R_SMALL)
