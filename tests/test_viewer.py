@@ -491,8 +491,9 @@ def test_the_payload_has_what_the_controls_start_from():
     g = ec.karate_club()
     header, _ = _html_payload(g.plot(backend="viewer", seed=1)._repr_html_())
     style = header["style"]
-    assert set(style) == {"node_size", "edge_width", "edge_opacity", "curved"}
+    assert set(style) == {"node_size", "edge_width", "edge_opacity", "own_opacity", "curved"}
     assert style["curved"] is False and style["edge_opacity"] == pytest.approx(0.4)
+    assert style["own_opacity"] is False
     # The nodes' radii and the edges' widths are the style's, where nothing encodes them
     assert header["constants"]["r"] == pytest.approx(style["node_size"])
     assert header["constants"]["width"] == pytest.approx(style["edge_width"])
@@ -2984,3 +2985,15 @@ def test_show_links_the_explore_button_from_the_page(tmp_path, monkeypatch):
 def test_show_without_a_browser_says_where_the_page_is(tmp_path, monkeypatch):
     with pytest.warns(UserWarning, match=f"the plot is at {re.escape(str(tmp_path))}"):
         _shown(monkeypatch, tmp_path, ec.karate_club().plot(seed=1), opens=False)
+
+
+def test_the_payload_says_when_edges_have_their_own_opacities():
+    g = ec.karate_club()
+    g.set_edge_attrs("w", list(range(g.count_edges())))
+    header, columns = _html_payload(
+        g.plot(backend="viewer", seed=1, edge_opacity_by="w")._repr_html_()
+    )
+    # The opacity control scales them in proportion, rather than setting them all
+    assert header["style"]["own_opacity"] is True
+    assert min(columns["opacity"]) == pytest.approx(0.15)
+    assert max(columns["opacity"]) == pytest.approx(1.0)
