@@ -17,6 +17,7 @@ use super::{
 use crate::algorithms::levels::BlockTree;
 use crate::graph::Graph;
 use crate::layout::routing::route_edges;
+use crate::temporal::moment;
 use pyo3::exceptions::{PyKeyError, PyTypeError, PyValueError};
 use pyo3::intern;
 use pyo3::prelude::*;
@@ -31,6 +32,10 @@ type Values = Vec<Option<PyObject>>;
 
 /// The most groups a legend's block lists
 const LEGEND_MAX: usize = 12;
+
+/// The opacity of the edges of the least value of `edge_opacity_by=`, as a share of that of
+/// those of the most
+const OPACITY_LEAST: f64 = 0.15;
 
 /// The colors the encodings use, as (light, dark) pairs, from the Python renderer
 #[derive(FromPyObject)]
@@ -221,23 +226,93 @@ fn numbers(py: Python<'_>, values: &Values) -> PyResult<Vec<Option<f64>>> {
         .collect()
 }
 
-/// The scale for mapping `values` to colors: `forced` if given, else sequential for numbers
-/// among which there is a fraction (a float), and categorical for anything else
+/// `values` as numbers on a numeric scale (see `number()`), or should every one of them be a
+/// datetime, every one a date or every one a timedelta, as the numbers that `moment()` makes of
+/// them, with the name of their kind
+fn scale_numbers(
+    py: Python<'_>,
+    values: &Values,
+) -> PyResult<(Vec<Option<f64>>, Option<&'static str>)> {
+    let nums = numbers(py, values)?;
+    if values
+        .iter()
+        .zip(&nums)
+        .any(|(v, n)| v.is_some() && n.is_some())
+    {
+        return Ok((nums, None));
+    }
+    let mut kind = None;
+    let mut times = Vec::with_capacity(values.len());
+    for v in values {
+        let Some(v) = v else {
+            times.push(None);
+            continue;
+        };
+        match moment(v.bind(py))? {
+            Some((k, x)) if kind.is_none_or(|kind| kind == k) => {
+                kind = Some(k);
+                times.push(Some(x));
+            }
+            _ => return Ok((nums, None)),
+        }
+    }
+    Ok(match kind {
+        Some(_) => (times, kind),
+        None => (nums, None),
+    })
+}
+
+/// The values at the least and the most of `nums`, which label a scale of times
+fn end_values(
+    py: Python<'_>,
+    values: &Values,
+    nums: &[Option<f64>],
+) -> Option<(PyObject, PyObject)> {
+    let (mut lo, mut hi): (Option<(f64, usize)>, Option<(f64, usize)>) = (None, None);
+    for (i, n) in nums.iter().enumerate() {
+        let Some(x) = *n else { continue };
+        if lo.is_none_or(|(least, _)| x < least) {
+            lo = Some((x, i));
+        }
+        if hi.is_none_or(|(most, _)| x > most) {
+            hi = Some((x, i));
+        }
+    }
+    let ((_, a), (_, b)) = (lo?, hi?);
+    Some((
+        values[a].as_ref()?.clone_ref(py),
+        values[b].as_ref()?.clone_ref(py),
+    ))
+}
+
+/// The scale for mapping `values` to colors: `forced` if given (by the argument `option`),
+/// else sequential for times (of a `kind`) and for numbers among which there is a fraction (a
+/// float), and categorical for anything else
 fn pick_scale(
     py: Python<'_>,
     values: &Values,
     nums: &[Option<f64>],
+    kind: Option<&str>,
     forced: Option<&str>,
+    option: &str,
     param: &str,
 ) -> PyResult<String> {
     let mut present = values.iter().zip(nums).filter(|(v, _)| v.is_some());
     if let Some(scale) = forced {
         if scale != "categorical" && present.any(|(_, n)| n.is_none()) {
             return Err(PyValueError::new_err(format!(
-                "color_scale='{scale}' needs numeric values of {param}"
+                "{option}='{scale}' needs numeric values of {param}"
+            )));
+        }
+        if scale == "diverging" && kind.is_some() {
+            return Err(PyValueError::new_err(format!(
+                "{option}='diverging' needs numbers, and {param} holds times; use 'sequential'"
             )));
         }
         return Ok(scale.to_string());
+    }
+    if kind.is_some() {
+        return Ok("sequential".into());
     }
     let mut any = false;
     let mut fraction = false;
@@ -319,12 +394,14 @@ enum Block {
         title: PyObject,
         items: Vec<(&'static str, usize, PyObject, Key, PyObject)>,
     },
-    /// A numeric scale, labelled with the values its `ends` (low, high, midpoint) stand for
+    /// A numeric scale, labelled with the values its `ends` (low, high, midpoint) stand for,
+    /// or for a scale of times, with the times at its ends (low, high)
     Ramp {
         title: PyObject,
         scale: String,
         ends: (f64, f64, Option<f64>),
         missing: Option<bool>,
+        labels: Option<(PyObject, PyObject)>,
     },
 }
 
@@ -355,6 +432,8 @@ struct Encoded {
     edge_groups: Option<Groups>,
     widths: Vec<f64>,
     opacity: f64,
+    // Each edge's opacity, from `edge_opacity_by=`
+    opacities: Option<Vec<f64>>,
     radii: Vec<f64>,
     node_size: f64,
     edge_width: f64,
@@ -422,6 +501,7 @@ pub struct SceneBuilder {
     edge_color_by: Option<PyObject>,
     edge_color: EdgeColorBy,
     edge_width_values: Option<Values>,
+    edge_opacity_values: Option<Values>,
     edge_labels: Option<Vec<Option<String>>>,
     enc: Option<Encoded>,
     // The highlight level of each node and edge: 0 muted, 1 soft, 2 accent
@@ -952,6 +1032,7 @@ impl SceneBuilder {
         edge_width_by=None,
         edge_label_by=None,
         members=None,
+        edge_opacity_by=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -965,6 +1046,7 @@ impl SceneBuilder {
         edge_width_by: Option<Bound<'_, PyAny>>,
         edge_label_by: Option<Bound<'_, PyAny>>,
         members: Option<(PyRef<'_, Graph>, PyRef<'_, BlockTree>)>,
+        edge_opacity_by: Option<Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let ids = graph.get_node_ids();
         let names: Vec<String> = ids.iter().map(u64::to_string).collect();
@@ -1011,6 +1093,7 @@ impl SceneBuilder {
             edge_color_by: edge_color_by.as_ref().map(|k| k.clone().unbind()),
             edge_color: EdgeColorBy::Off,
             edge_width_values: None,
+            edge_opacity_values: None,
             edge_labels: None,
             enc: None,
             levels: None,
@@ -1069,18 +1152,23 @@ impl SceneBuilder {
                 None => EdgeColorBy::Nodes(b.node_values(py, Some(key), "edge_color_by")?),
             };
         }
-        if let Some(key) = edge_width_by
-            .as_ref()
-            .filter(|k| k.is_truthy().unwrap_or(false))
-        {
-            match b.edge_values(py, key)? {
-                Some(values) => b.edge_width_values = Some(values),
-                None => {
-                    let key = key.repr()?;
-                    return Err(PyValueError::new_err(format!(
-                        "edge_width_by={key}: no edge has an attribute {key}"
-                    )));
-                }
+        for (by, param) in [
+            (&edge_width_by, "edge_width_by"),
+            (&edge_opacity_by, "edge_opacity_by"),
+        ] {
+            let Some(key) = by.as_ref().filter(|k| k.is_truthy().unwrap_or(false)) else {
+                continue;
+            };
+            let Some(values) = b.edge_values(py, key)? else {
+                let key = key.repr()?;
+                return Err(PyValueError::new_err(format!(
+                    "{param}={key}: no edge has an attribute {key}"
+                )));
+            };
+            if param == "edge_width_by" {
+                b.edge_width_values = Some(values);
+            } else {
+                b.edge_opacity_values = Some(values);
             }
         }
         if let Some(key) = edge_label_by
@@ -1171,6 +1259,7 @@ impl SceneBuilder {
         edge_opacity,
         legend,
         proportional=false,
+        edge_color_scale=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn encode<'py>(
@@ -1185,8 +1274,10 @@ impl SceneBuilder {
         mut edge_opacity: f64,
         legend: bool,
         proportional: bool,
+        edge_color_scale: Option<String>,
     ) -> PyResult<Bound<'py, PyList>> {
         let n = self.ids.len();
+        let default_opacity = edge_opacity == 0.4;
         let m = self.src.len();
         let color_by_on = match &self.color_by {
             Some(k) => k.bind(py).is_truthy()?,
@@ -1224,8 +1315,9 @@ impl SceneBuilder {
         let mut node_groups = None;
         let mut member_groups = None;
         let mut node_color = if color_by_on {
-            let nums = numbers(py, values)?;
-            let scale = pick_scale(py, values, &nums, color_scale.as_deref(), "color_by")?;
+            let (nums, kind) = scale_numbers(py, values)?;
+            let forced = color_scale.as_deref();
+            let scale = pick_scale(py, values, &nums, kind, forced, "color_scale", "color_by")?;
             if scale == "categorical" {
                 // Nodes without a value are gray, as on a numeric scale, rather than taking a hue
                 let mut groups = Groups::new(py, values)?;
@@ -1286,6 +1378,7 @@ impl SceneBuilder {
                     scale,
                     ends,
                     missing: Some(nums.iter().any(Option::is_none)),
+                    labels: kind.and_then(|_| end_values(py, values, &nums)),
                 });
                 colors
             }
@@ -1304,11 +1397,26 @@ impl SceneBuilder {
             // The nodes' colors, and their legend, with no block of the edges' own
             EdgeColorBy::End(target) => EdgeColors::End(*target),
             EdgeColorBy::Edges(values) => {
-                let nums = numbers(py, values)?;
-                let scale = pick_scale(py, values, &nums, None, "edge_color_by")?;
+                let (nums, kind) = scale_numbers(py, values)?;
+                let forced = edge_color_scale.as_deref();
+                let scale = pick_scale(
+                    py,
+                    values,
+                    &nums,
+                    kind,
+                    forced,
+                    "edge_color_scale",
+                    "edge_color_by",
+                )?;
                 if scale == "categorical" {
                     let groups = Groups::new(py, values)?;
-                    let colors: Vec<usize> = match stored_colors(py, &groups) {
+                    // As for color_by=, unless edge_color_scale="categorical" asks for the
+                    // palette's
+                    let stored = match forced {
+                        None => stored_colors(py, &groups),
+                        Some(_) => None,
+                    };
+                    let colors: Vec<usize> = match stored {
                         Some(stored) => stored.iter().map(|c| pairs.same(c)).collect(),
                         None => {
                             let ranks = groups.order(py, palette.len())?;
@@ -1338,13 +1446,19 @@ impl SceneBuilder {
                     edge_groups = Some(groups);
                     EdgeColors::Each(each)
                 } else {
-                    let (colors, ends) =
-                        self.numeric_colors(&mut pairs, &nums, &scale, None, missing)?;
+                    let (colors, ends) = self.numeric_colors(
+                        &mut pairs,
+                        &nums,
+                        &scale,
+                        color_midpoint.as_ref(),
+                        missing,
+                    )?;
                     blocks.push(Block::Ramp {
                         title: title(&self.edge_color_by),
                         scale,
                         ends,
                         missing: None,
+                        labels: kind.and_then(|_| end_values(py, values, &nums)),
                     });
                     // A color scale reads poorly through the default, faint edges
                     if edge_opacity == 0.4 {
@@ -1438,6 +1552,35 @@ impl SceneBuilder {
                     }
                 }
             }
+        }
+
+        // Edge opacities from edge_opacity_by=, from `OPACITY_LEAST` of the base opacity to the
+        // base, which faint edges would read poorly under: 1, unless edge_opacity= is given
+        let mut opacities = None;
+        if let Some(values) = &self.edge_opacity_values {
+            if default_opacity {
+                edge_opacity = 1.0;
+            }
+            let (nums, _) = scale_numbers(py, values)?;
+            let mut present = nums.iter().flatten().copied();
+            let (lo, hi) = match present.next() {
+                Some(first) => {
+                    present.fold((first, first), |(lo, hi), v| (py_min(lo, v), py_max(hi, v)))
+                }
+                None => (0.0, 0.0),
+            };
+            opacities = Some(
+                nums.iter()
+                    .map(|v| match v {
+                        Some(v) if hi > lo => {
+                            let share =
+                                OPACITY_LEAST + (1.0 - OPACITY_LEAST) * (v - lo) / (hi - lo);
+                            (edge_opacity * share * 1000.0).round() / 1000.0
+                        }
+                        _ => edge_opacity,
+                    })
+                    .collect::<Vec<f64>>(),
+            );
         }
 
         // Node sizes from size_by=, from half to twice the base size
@@ -1556,6 +1699,7 @@ impl SceneBuilder {
                         scale,
                         ends,
                         missing,
+                        labels,
                     } => {
                         dict.set_item("title", title)?;
                         dict.set_item("kind", "ramp")?;
@@ -1563,6 +1707,9 @@ impl SceneBuilder {
                         dict.set_item("ends", *ends)?;
                         if let Some(missing) = missing {
                             dict.set_item("missing", missing)?;
+                        }
+                        if let Some((lo, hi)) = labels {
+                            dict.set_item("labels", (lo, hi))?;
                         }
                     }
                 }
@@ -1587,6 +1734,7 @@ impl SceneBuilder {
             edge_groups,
             widths,
             opacity: edge_opacity,
+            opacities,
             radii,
             node_size,
             edge_width,
@@ -2170,7 +2318,8 @@ impl SceneBuilder {
                 }
             }
             let mut w = enc.widths[i];
-            let mut opacity = enc.opacity;
+            let own_opacity = enc.opacities.as_ref().map_or(enc.opacity, |o| o[i]);
+            let mut opacity = own_opacity;
             if viewer && levels.is_some() {
                 edge_base.push(c);
             }
@@ -2178,7 +2327,7 @@ impl SceneBuilder {
                 match edge_level[i] {
                     0 => {
                         c = edge_default;
-                        opacity = enc.opacity * 0.5;
+                        opacity = own_opacity * 0.5;
                     }
                     level => {
                         // A highlighted edge keeps a color that edge_color_by= gives it, or
@@ -2189,10 +2338,10 @@ impl SceneBuilder {
                         }
                         if level == 2 {
                             w = py_max(w * 2.0, 1.5);
-                            opacity = py_max(enc.opacity, 0.9);
+                            opacity = py_max(own_opacity, 0.9);
                         } else {
                             w = py_max(w * 1.3, 1.0);
-                            opacity = py_max(enc.opacity, 0.5);
+                            opacity = py_max(own_opacity, 0.5);
                         }
                     }
                 }
@@ -2739,6 +2888,7 @@ impl SceneBuilder {
             node_size: enc.node_size,
             edge_width: enc.edge_width,
             edge_opacity: enc.opacity,
+            own_opacity: enc.opacities.is_some(),
             highlight: levels.map(|(_, edge_level)| (edge_level.clone(), enc.widths.clone())),
             selection,
             filters,
