@@ -2923,6 +2923,482 @@ class TimeAccessor:
 
         return _sync.node_lifetimes(self._g, self._times())
 
+    # Gaps between events, and splits
+
+    def inter_event_times(self, by: Optional[str] = "node", labels: bool = False) -> pl.DataFrame:
+        """
+        The times between consecutive events: of each node, of each pair of nodes, or of the
+        whole graph.
+
+        ![Times between events](../assets/graphs/inter-event-times.light.svg){.lightbox fig-alt="A timeline of hours 0 to 22 with a row for each of three people, a tick at each hour they sent or got a message. Ann's ticks are at 1, 2, 3, 20 and 21, Bo's at 1, 3, 10, 20 and 21, and Cy's at 2 and 10. Between each tick and the next is a gap, drawn in the accent color and labeled with its length: Ann's are 1, 1, 17 and 1, Bo's 2, 7, 10 and 1, and Cy's 8." width="100%"}
+
+        A node's events are the edges it's an end of (a loop counts once), a pair's are the
+        edges between the two (on a directed graph, from the one to the other), and the graph's
+        are all its edges. Each gap is the time from one event to the next, so `n` events give
+        `n - 1` gaps, and events at the same time give a gap of zero. A span's time is its
+        start. Untimed edges have no time, so they're left out.
+
+        Parameters
+        ----------
+        by
+            Whose events: `"node"` (the default), `"pair"`, or `None` for all of the graph's.
+        labels
+            If `True`, the `source` and `target` columns of `by="pair"` hold the nodes' labels
+            rather than their IDs, as in `get_edge_df()`.
+
+        Returns
+        -------
+        pl.DataFrame
+            A row per gap, in order of time: with `by="node"`, the node's `id` and `label` and
+            the `gap`, in node ID order; with `by="pair"`, the pair's `source` and `target` and
+            the `gap`, in their order (on an undirected graph, `source` is the end with the
+            smaller ID); and with `by=None`, the `gap` alone. A gap is a duration for dates,
+            datetimes and durations, a number for numbers, and a number of stages for ordinal
+            time.
+
+        Raises
+        ------
+        ValueError
+            If the graph has no time.
+
+        See Also
+        --------
+        burstiness : How bursty the gaps are.
+
+        Examples
+        --------
+        Messages between three people, at hours of the day:
+
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        messages = pl.DataFrame({
+            "source": ["ann", "ann", "ann", "bo", "ann", "bo"],
+            "target": ["bo", "cy", "bo", "cy", "bo", "ann"],
+            "hour": [1, 2, 3, 10, 20, 21],
+        })
+        g = ec.Graph(edges_df=messages, directed=True).set_time("hour")
+        g.time.inter_event_times()
+        ```
+
+        Ann was busy for the first three hours and the last two, with 17 quiet hours between.
+        Of the pairs, only Ann and Bo wrote more than once, and only Ann to Bo:
+
+        ```{python}
+        g.time.inter_event_times(by="pair", labels=True)
+        ```
+        """
+        times = self._times()
+        events, key = _event_times(times, by)
+        gaps = _gaps(events, key)
+        if by == "node":
+            return gaps.select("id", _labels_of(self._g, "id").alias("label"), "gap")
+        if by == "pair":
+            return gaps.select(*_pair_columns(self._g, labels), "gap")
+        return gaps.select("gap")
+
+    def burstiness(
+        self, by: Optional[str] = "node", corrected: bool = True, labels: bool = False
+    ) -> pl.DataFrame:
+        """
+        How bursty each node's events are, or each pair's, or the graph's: the burstiness and
+        the memory of the times between them (Goh and Barabási, 2008).
+
+        ![Burstiness](../assets/graphs/burstiness.light.svg){.lightbox fig-alt="A timeline of ten hours, in minutes, with three rows. Ann posts in three bursts, three posts a few minutes apart at the start, at 4 hours and at 8 hours, a burstiness of 0.54. Bo posts every two hours, a burstiness of -1. The chat, with both people's posts, is between, at 0.23." width="100%"}
+
+        The burstiness *B* of a sequence of gaps with mean *μ* and standard deviation *σ* is
+        *(σ - μ) / (σ + μ)*: near 1 for bursts of activity separated by long silences, 0 for
+        events at random (a Poisson process), and -1 for events evenly spaced. With few events,
+        *B* is biased, so by default it's corrected for the number of gaps *n*, as Kim and Jo
+        (2016) give it, with *r = σ / μ*:
+
+        *B = (√(n + 1) r - √(n - 1)) / ((√(n + 1) - 2) r + √(n - 1))*
+
+        That's 1 for the most bursty *n* gaps (all of them zero but one), -1 for even gaps, and
+        about 0 for events at random times. The memory *M* is the correlation of each gap with
+        the next: positive when long gaps follow long ones and short follow short, and negative
+        when they alternate.
+
+        The events and gaps are those of `inter_event_times()`.
+
+        Parameters
+        ----------
+        by
+            Whose events: `"node"` (the default), `"pair"`, or `None` for all of the graph's.
+        corrected
+            Whether to correct the burstiness for the number of gaps. Default is `True`.
+        labels
+            If `True`, the `source` and `target` columns of `by="pair"` hold the nodes' labels
+            rather than their IDs, as in `get_edge_df()`.
+
+        Returns
+        -------
+        pl.DataFrame
+            With `by="node"`, a row per node, in ID order: its `id` and `label`, the number of
+            `events`, the `burstiness` and the `memory`. With `by="pair"`, a row per pair with
+            events, with `source` and `target` (as in `inter_event_times()`) instead of `id` and
+            `label`. With `by=None`, one row, for the graph. The burstiness is null with fewer
+            than three events, or with all of them at once, and the memory is null with fewer
+            than four events, or when the gaps it compares don't vary.
+
+        Raises
+        ------
+        ValueError
+            If the graph has no time.
+
+        See Also
+        --------
+        inter_event_times : The gaps themselves.
+
+        Examples
+        --------
+        Two people post in a group chat. Ann posts in bursts, three posts a few minutes apart,
+        and Bo posts every two hours:
+
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        ann = [0, 2, 5, 240, 241, 245, 480, 484, 486]
+        bo = [0, 120, 240, 360, 480, 600]
+        posts = pl.DataFrame({
+            "source": ["ann"] * len(ann) + ["bo"] * len(bo),
+            "target": "chat",
+            "minute": ann + bo,
+        })
+        g = ec.Graph(edges_df=posts, directed=True).set_time("minute")
+        g.time.burstiness()
+        ```
+
+        The chat, with both people's posts, is somewhere between. Ann's memory is negative
+        because each of Ann's long gaps follows a short one and is followed by one.
+        """
+        if not isinstance(corrected, bool):
+            raise TypeError(f"corrected= must be True or False, not {type(corrected).__name__}")
+        times = self._times()
+        events, key = _event_times(times, by)
+        gaps = _gaps(events, key)
+        gap = pl.col("gap")
+        if isinstance(gaps.schema["gap"], pl.Duration):
+            gap = gap.dt.total_microseconds()
+        gaps = gaps.with_columns(x=gap.cast(pl.Float64))
+        counts = events.group_by(key).len("events") if key else events.select(events=pl.len())
+        stats = _gap_stats(gaps, key, corrected)
+        if not key:
+            frame = pl.concat([counts, stats], how="horizontal")
+        else:
+            frame = counts.join(stats, on=key, how="left", maintain_order="left")
+        if by == "node":
+            ids = pl.DataFrame({"id": pl.Series(self._g.get_node_ids(limit=None), dtype=pl.Int64)})
+            frame = ids.join(frame, on="id", how="left").with_columns(
+                pl.col("events").fill_null(0)
+            )
+            frame = frame.sort("id").select(
+                "id", _labels_of(self._g, "id").alias("label"), "events", "burstiness", "memory"
+            )
+        elif by == "pair":
+            frame = frame.sort(key).select(
+                *_pair_columns(self._g, labels), "events", "burstiness", "memory"
+            )
+        return frame.with_columns(pl.col("events").cast(pl.Int64))
+
+    def split(
+        self,
+        train_end=None,
+        val_end=None,
+        fractions: Optional[Sequence[float]] = None,
+        new_nodes: Optional[str] = None,
+    ) -> "TemporalSplit":
+        """
+        Split the edges into a training part, a validation part and a test part, in order of
+        time.
+
+        ![Split in order of time](../assets/graphs/split.light.svg){.lightbox fig-alt="Ratings of three films (A, B and C) by four people over eight days, a row per person and a column per day. Days 1 to 4 are shaded as the training part (accent color), days 5 and 6 as the validation part (teal), and days 7 and 8 as the test part (violet), and each rating takes the color of its part. u4 is marked new: their ratings are on days 6 and 8, after training." width="100%"}
+
+        A model that predicts edges is trained on edges from the past and tested on edges from
+        the future: a random split of the edges would train it on the future. The training part
+        has the edges that start before `train_end`, the validation part those that start from
+        then and before `val_end`, and the test part those from `val_end` on. A span is in the
+        part its start is in, so every timed edge is in one part. Untimed edges are in none,
+        unless `set_time(untimed="always")` has them present at every time, when they're known
+        in training and are in the training part.
+
+        `fractions=` puts the boundaries at quantiles of the edges' times instead, as the
+        Temporal Graph Benchmark (Huang et al., 2023) does: `fractions=(0.7, 0.15, 0.15)` puts
+        70% of the edges in training, and 15% in each of the others. Edges at the same time stay
+        in the same part, so the fractions are approximate.
+
+        Every part has every node, so models can embed the nodes of the later parts (the
+        transductive setting). A node is *new* if it isn't known by the end of training: if it
+        has no edge in the training part, or, with declared lifetimes (`node_time=` in
+        `Graph.set_time()`), if it arrived at or after `train_end`. The second is the better
+        test, since a member who joined early but stayed quiet isn't unseen. For the inductive
+        setting, `new_nodes="drop"` removes the later edges that touch a new node, and
+        `new_nodes="only"` keeps only those, to test a model on nodes it hasn't seen.
+
+        Parameters
+        ----------
+        train_end
+            The end of the training part and the start of the validation part, as a time of the
+            graph's (as for `window()`).
+        val_end
+            The end of the validation part and the start of the test part. Without it, there's
+            no validation part: the test part starts at `train_end`.
+        fractions
+            The fractions of the edges in each part, three numbers that add up to 1, instead of
+            `train_end=` and `val_end=`. The first and the last must be positive.
+        new_nodes
+            What to do with the edges in the validation and test parts that touch a new node:
+            `None` (the default) keeps them, `"drop"` removes them, and `"only"` keeps only
+            them.
+
+        Returns
+        -------
+        TemporalSplit
+            The three parts, `train`, `val` and `test`, each a graph with every node, and the
+            boundaries and the new nodes. Unpacking it gives the three parts.
+
+        Raises
+        ------
+        ValueError
+            If the graph has no time, `val_end` is before `train_end`, or with `fractions=`, if
+            the graph has no timed edges, or so few that a part would be empty.
+
+        Examples
+        --------
+        Ratings of three films by four people, on eight days:
+
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        ratings = pl.DataFrame({
+            "source": ["u1", "u2", "u1", "u3", "u2", "u4", "u3", "u4"],
+            "target": ["Alien", "Brazil", "Clue", "Alien", "Alien", "Alien", "Brazil", "Clue"],
+            "day": [1, 2, 3, 4, 5, 6, 7, 8],
+        })
+        g = ec.Graph(edges_df=ratings, directed=True).set_time("day")
+        parts = g.time.split(train_end=5, val_end=7)
+        parts
+        ```
+
+        ```{python}
+        parts.test.get_edge_df(labels=True).select("source", "target", "day")
+        ```
+
+        `u4` rated nothing before day 5, so a model trained on the first four days can't know
+        them. Without their ratings, the validation and test parts have one each:
+
+        ```{python}
+        train, val, test = g.time.split(train_end=5, val_end=7, new_nodes="drop")
+        val.count_edges(), test.count_edges()
+        ```
+
+        The same boundaries, as fractions of the edges:
+
+        ```{python}
+        g.time.split(fractions=(0.5, 0.25, 0.25))
+        ```
+        """
+        times = self._times()
+        if new_nodes not in (None, "drop", "only"):
+            raise ValueError(f"new_nodes= must be None, 'drop' or 'only', not {new_nodes!r}")
+        edges = times.edges
+        if fractions is not None:
+            if train_end is not None or val_end is not None:
+                raise ValueError("give fractions= or train_end= (and val_end=), not both")
+            lo, hi = _split_quantiles(sorted(s for *_, s, _ in edges), fractions)
+        elif train_end is None:
+            raise ValueError("split() needs train_end= or fractions=")
+        else:
+            lo = times.bound(train_end, "train_end")
+            hi = lo if val_end is None else times.bound(val_end, "val_end")
+            if hi < lo:
+                raise ValueError("val_end= can't be before train_end=")
+        parts: tuple[list, list, list] = ([], [], [])
+        for eid, _, _, s, _ in edges:
+            parts[0 if s < lo else 1 if s < hi else 2].append(eid)
+        if times.config.untimed == "always":
+            parts[0].extend(times.untimed)
+        ends = {
+            eid: (u, v)
+            for eid, u, v in self._g.get_edge_df().select("id", "source", "target").iter_rows()
+        }
+        new = _new_nodes(self._g, times, lo, {n for eid in parts[0] for n in ends[eid]})
+        later = [eid for eid in parts[1] + parts[2] if new.intersection(ends[eid])]
+        found = sorted({n for eid in later for n in ends[eid] if n in new})
+        dropped = 0
+        if new_nodes is not None:
+            touched = set(later)
+            for part in parts[1:]:
+                kept = [eid for eid in part if (eid in touched) == (new_nodes == "only")]
+                dropped += len(part) - len(kept)
+                part[:] = kept
+        view = type(self._g)._from_rust
+        graphs = [view(self._g._graph._edges_view(part)) for part in parts]
+        if times.kind == "ordinal":
+            lo, hi = times.label(lo), times.label(hi)
+        return TemporalSplit(*graphs, lo, hi, found, new_nodes, dropped)
+
+
+# --- Gaps between events, and splits ----------------------------------------------------------
+
+
+def _event_times(times: _Times, by: Optional[str]) -> tuple[pl.DataFrame, list[str]]:
+    """The events of `inter_event_times()`: the timed edges, as `edge` and their start `t` (a
+    position, for stages), with the node they're events of (`id`, a row for each end of an
+    edge but a loop), or their pair (`source` and `target`, the smaller ID first when
+    undirected), sorted by those and time; and the names of the columns they're grouped by."""
+    if by is not None and by not in ("node", "pair"):
+        raise ValueError(f"by= must be 'node', 'pair' or None, not {by!r}")
+    ids, sources, targets, starts = [], [], [], []
+    for eid, u, v, s, _ in times.edges:
+        ids.append(eid)
+        sources.append(u)
+        targets.append(v)
+        starts.append(s)
+    if times.kind == "ordinal":
+        t = pl.Series("t", starts, dtype=pl.Int64)
+    else:
+        t = times.series("t", starts)
+    frame = pl.DataFrame(
+        [
+            pl.Series("edge", ids, dtype=pl.Int64),
+            pl.Series("source", sources, dtype=pl.Int64),
+            pl.Series("target", targets, dtype=pl.Int64),
+            t,
+        ]
+    )
+    if by == "node":
+        loops = pl.col("source") == pl.col("target")
+        frame = pl.concat(
+            [
+                frame.select("edge", pl.col("source").alias("id"), "t"),
+                frame.filter(~loops).select("edge", pl.col("target").alias("id"), "t"),
+            ]
+        )
+        key = ["id"]
+    elif by == "pair":
+        if not times.graph.is_directed():
+            u, v = pl.col("source"), pl.col("target")
+            frame = frame.with_columns(
+                source=pl.min_horizontal(u, v), target=pl.max_horizontal(u, v)
+            )
+        key = ["source", "target"]
+    else:
+        key = []
+    return frame.sort(*key, "t", "edge"), key
+
+
+def _gaps(events: pl.DataFrame, key: list[str]) -> pl.DataFrame:
+    """The events with the `gap` since the one before of the same `key`, without the first of
+    each (durations in microseconds)."""
+    gap = pl.col("t").diff()
+    if key:
+        gap = gap.over(key)
+    gaps = events.with_columns(gap=gap).drop_nulls("gap")
+    if isinstance(gaps.schema["gap"], pl.Duration):
+        gaps = gaps.with_columns(pl.col("gap").cast(pl.Duration("us")))
+    return gaps
+
+
+def _gap_stats(gaps: pl.DataFrame, key: list[str], corrected: bool) -> pl.DataFrame:
+    """The `burstiness` and `memory` of the gaps `x` of each `key` (see `burstiness()`)."""
+    x = pl.col("x")
+    after = x.shift(-1).over(key) if key else x.shift(-1)
+    gaps = gaps.with_columns(after=after)
+    n = pl.len().cast(pl.Float64)
+    mean, std = x.mean(), x.std(ddof=0)
+    r = std / mean
+    if corrected:
+        above, below = (n + 1).sqrt(), (n - 1).sqrt()
+        b = (above * r - below) / ((above - 2) * r + below)
+    else:
+        b = (r - 1) / (r + 1)
+    # The memory is the correlation of each gap but the last with the one after it
+    pair = pl.col("after").is_not_null()
+    first, second = x.filter(pair), pl.col("after").filter(pair)
+    spread = first.std(ddof=0) * second.std(ddof=0)
+    scale = first.abs().max() * second.abs().max()
+    memory = ((first - first.mean()) * (second - second.mean())).mean() / spread
+    stats = [
+        pl.when((n >= 2) & (mean > 0)).then(b).alias("burstiness"),
+        pl.when(spread > 1e-24 * scale).then(memory).alias("memory"),
+    ]
+    if key:
+        return gaps.group_by(key).agg(stats)
+    return gaps.select(stats)
+
+
+def _labels_of(graph: "Graph", column: str) -> pl.Expr:
+    """The labels of the nodes whose IDs are in `column`."""
+    labels = graph._graph.get_all_labels()
+    return pl.col(column).replace_strict(labels, default=None, return_dtype=pl.String)
+
+
+def _pair_columns(graph: "Graph", labels: bool) -> list:
+    """The `source` and `target` columns, as labels with `labels`."""
+    if not isinstance(labels, bool):
+        raise TypeError(f"labels= must be True or False, not {type(labels).__name__}")
+    if not labels:
+        return ["source", "target"]
+    return [_labels_of(graph, end).alias(end) for end in ("source", "target")]
+
+
+def _split_quantiles(starts: list, fractions) -> tuple:
+    """The `train_end` and `val_end` of `split(fractions=)`, from the edges' sorted `starts`."""
+    if isinstance(fractions, (str, bytes)) or not isinstance(fractions, Sequence):
+        raise TypeError(f"fractions= must be three numbers, not {type(fractions).__name__}")
+    if len(fractions) != 3:
+        raise ValueError(
+            "fractions= must be three numbers, for training, validation and testing, not "
+            f"{len(fractions)}"
+        )
+    for f in fractions:
+        if isinstance(f, bool) or not isinstance(f, numbers.Real):
+            raise TypeError(f"fractions= must be numbers, not {type(f).__name__}")
+        if not math.isfinite(f) or f < 0:
+            raise ValueError(f"fractions= can't have {f}")
+    train, val, test = fractions
+    if train == 0 or test == 0:
+        raise ValueError("the fractions for training and testing must be positive")
+    if abs(train + val + test - 1) > 1e-9:
+        raise ValueError(f"fractions= must add up to 1, not {train + val + test:g}")
+    m = len(starts)
+    if not m:
+        raise ValueError("the graph has no timed edges to split")
+    first, second = math.floor(train * m + 0.5), math.floor((train + val) * m + 0.5)
+    if first == 0 or second >= m:
+        raise ValueError(
+            f"with {m} timed edge{'s' if m != 1 else ''}, fractions={tuple(fractions)} would "
+            "leave the training or test part empty"
+        )
+    return starts[first], starts[second]
+
+
+def _new_nodes(graph: "Graph", times: _Times, train_end, seen: set) -> set:
+    """The nodes not known by `train_end`: those with a declared start at or after it, and
+    those with no declared start (and not there from the beginning) that aren't in `seen`, the
+    ends of the training edges."""
+    if times.config.node_time is None:
+        return set(graph.get_node_ids(limit=None)) - seen
+    ids, starts, _, inferred = graph._graph._node_spans()
+    if times.kind != "ordinal":
+        starts = times._decode(starts)
+    beginning = times.config.node_start_default == "beginning"
+    new, first = set(), set()
+    for n, start, guess in zip(ids, starts, inferred):
+        if n in first:
+            continue
+        first.add(n)
+        if not guess:
+            if start >= train_end:
+                new.add(n)
+        elif not beginning and n not in seen:
+            new.add(n)
+    return new
+
 
 def _window_bounds(times: _Times, every, period, start, end, offset, cumulative) -> list:
     """The `(start, end)` of each window of `windows()`, half-open (for stages, positions)."""
@@ -3956,6 +4432,98 @@ class CommunityEvolution:
                 shown = _EVENT_COUNTS.get(event) or (event if k == 1 else f"{event}s")
                 parts.append(f"{k} {shown}")
         return f"{head}; {', '.join(parts)}" if parts else head
+
+
+class TemporalSplit:
+    """
+    The edges of a graph split in order of time into a training part, a validation part and a
+    test part, as `Graph.time.split()` splits them.
+
+    Printing it gives a summary: the boundaries, the numbers of edges in each part, and the
+    number of new nodes. Unpacking it gives the three parts: `train, val, test = g.time.split(...)`.
+
+    Attributes
+    ----------
+    train
+        The training part: a graph with every node and the edges that start before
+        `train_end`.
+    val
+        The validation part: a graph with every node and the edges that start from `train_end`
+        and before `val_end`.
+    test
+        The test part: a graph with every node and the edges that start from `val_end` on.
+    train_end
+        The time at which the training part ends and the validation part starts.
+    val_end
+        The time at which the validation part ends and the test part starts (`train_end`, if
+        there's no validation part).
+    new_nodes
+        The IDs of the nodes with edges in the validation or test parts that aren't known by
+        the end of training, in increasing order. They're listed whatever `split(new_nodes=)`
+        did with their edges.
+
+    Examples
+    --------
+    ```{python}
+    import polars as pl
+    import edgecase as ec
+
+    edges = pl.DataFrame({
+        "source": ["A", "B", "C", "A", "D"],
+        "target": ["B", "C", "A", "C", "A"],
+        "t": [1, 2, 3, 4, 5],
+    })
+    g = ec.Graph(edges_df=edges).set_time("t")
+    parts = g.time.split(train_end=3, val_end=5)
+    parts
+    ```
+
+    ```{python}
+    [part.count_edges() for part in parts], g.get_label_from_id(parts.new_nodes[0])
+    ```
+    """
+
+    def __init__(
+        self,
+        train: "Graph",
+        val: "Graph",
+        test: "Graph",
+        train_end: Any,
+        val_end: Any,
+        new_nodes: list[int],
+        handled: Optional[str] = None,
+        dropped: int = 0,
+    ):
+        self.train = train
+        self.val = val
+        self.test = test
+        self.train_end = train_end
+        self.val_end = val_end
+        self.new_nodes = new_nodes
+        self._handled = handled
+        self._dropped = dropped
+
+    def __iter__(self) -> Iterator["Graph"]:
+        return iter((self.train, self.val, self.test))
+
+    def __repr__(self) -> str:
+        counts = [part.count_edges() for part in self]
+        train = f"{counts[0]} training edge{'s' if counts[0] != 1 else ''}"
+        if self.val_end == self.train_end and not counts[1]:
+            head = f"split at {_shown(self.train_end)}: {train}, {counts[2]} test"
+        else:
+            head = (
+                f"split at {_shown(self.train_end)} and {_shown(self.val_end)}: {train}, "
+                f"{counts[1]} validation, {counts[2]} test"
+            )
+        n = len(self.new_nodes)
+        new = f"{n} new node{'s' if n != 1 else ''}"
+        k = self._dropped
+        if self._handled == "drop" and k:
+            new += f" (their {k} later edge{'s' if k != 1 else ''} dropped)"
+        elif self._handled == "only" and k:
+            new += f" ({k} later edge{'s' if k != 1 else ''} between known nodes dropped)"
+        return f"{head}; {new}"
 
 
 check_arguments(TimeAccessor)
