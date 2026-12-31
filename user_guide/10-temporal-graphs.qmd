@@ -1094,10 +1094,28 @@ than one edge in a window has a thicker line:
 chat.time.windows(every="2d").plot(ncol=3)
 ```
 
-[`plot()`](../reference/Graph.plot.qmd) itself can show the times. With `edge_color_by=` on a
-time attribute, the edges are colored from the earliest to the latest, and the legend gives the
-times at the ends of the scale. `color_by=` does the same for a node attribute of times, such as
-when each node joined:
+[`play()`](../reference/temporal.TimeAccessor.qmd#play) plays the windows one after another
+instead, with the controls of `Graph.play()`: a frame for each window, the nodes in the same places
+throughout, and a line for each pair that's as wide as its count of messages. Hovering a pair gives
+its count and the times of its first and last messages, and hovering a node its lifetime:
+
+```{python}
+chat.time.play(every="1d", seed=2)
+```
+
+[`play_arrival()`](../reference/temporal.TimeAccessor.qmd#play_arrival) plays a spread instead,
+the journeys of `earliest_arrival()`: a frame for each time that a journey from the source first
+reaches someone, who's picked out from then on, along with the hop that reached them. Those that no
+journey reaches stay muted to the end:
+
+```{python}
+chat.time.play_arrival("Ada", seed=2)
+```
+
+[`plot()`](../reference/Graph.plot.qmd) itself can show the times. Its tooltips write them out,
+with each node's lifetime. With `edge_color_by=` on a time attribute, the edges are colored from
+the earliest to the latest, and the legend gives the times at the ends of the scale. `color_by=`
+does the same for a node attribute of times, such as when each node joined:
 
 ```{python}
 chat.plot(label_by="label", edge_color_by="sent", width=640, height=420, seed=2)
@@ -1169,4 +1187,6 @@ chat.match(
 | End edges and nodes under a clock | `g.time.end_edges(ids)`, `end_nodes(labels)` |
 | Draw the edges along time, and a journey over them | `g.time.plot_timeline(highlight=)` |
 | Draw a sequence of windows side by side | `g.time.windows(...).plot(ncol=)` |
+| Play the graph a window at a time | `g.time.play(every=)`, `cumulative=` |
+| Play how journeys from a node reach the others | `g.time.play_arrival(source, deadline=)` |
 | Color or fade the edges of a plot by their times | `plot(edge_color_by=)`, `edge_opacity_by=` |
