@@ -3,8 +3,9 @@
 use crate::algorithms::sparse_eigen::{CsrMatrix, RankOneUpdate, SymmetricOperator};
 use crate::edge_key::{KeySpec, KeyValue, Sameness};
 use crate::temporal::{
-    Derive, EdgeState, EdgeTime, Inclusive, JourneyHops, JourneyRows, Lifetimes, NodeKeys,
-    NodeSpans, NodeTime, TimeConfig, TimeCounts, TimeIndex, TimeSpec, TimedEdges,
+    CycleRows, Derive, EdgeState, EdgeTime, Inclusive, JourneyHops, JourneyRows, Lifetimes,
+    MotifRows, NodeKeys, NodeSpans, NodeTime, TimeConfig, TimeCounts, TimeIndex, TimeSpec,
+    TimedEdges,
 };
 use crate::utils::Seed;
 use nalgebra as na;
@@ -3173,6 +3174,37 @@ impl Graph {
     #[pyo3(name = "_edges_view")]
     fn py_edges_view(&self, ids: Vec<u64>) -> PyResult<Graph> {
         self.view_of_edges(ids)
+    }
+
+    /// The counts of the 36 motifs of three edges, in a 6 × 6 grid (see `time_motif_counts()`)
+    #[pyo3(name = "_time_motif_counts", signature = (delta=None))]
+    fn py_time_motif_counts(&self, delta: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<Vec<i64>>> {
+        self.time_motif_counts(delta)
+    }
+
+    /// The instances of a pattern of edges in order of time (see `time_motifs()`)
+    #[pyo3(name = "_time_motifs", signature = (pattern, nodes, delta=None, limit=None))]
+    fn py_time_motifs(
+        &self,
+        py: Python,
+        pattern: Vec<(u32, u32)>,
+        nodes: usize,
+        delta: Option<&Bound<'_, PyAny>>,
+        limit: Option<usize>,
+    ) -> PyResult<MotifRows> {
+        self.time_motifs(py, pattern, nodes, delta, limit)
+    }
+
+    /// The simple cycles of edges in order of time (see `time_cycles()`)
+    #[pyo3(name = "_time_cycles", signature = (delta=None, max_length=None, limit=None))]
+    fn py_time_cycles(
+        &self,
+        py: Python,
+        delta: Option<&Bound<'_, PyAny>>,
+        max_length: Option<usize>,
+        limit: Option<usize>,
+    ) -> PyResult<CycleRows> {
+        self.time_cycles(py, delta, max_length, limit)
     }
 
     /// The earliest arrival at each node from `node`, or the latest departure from each node to
