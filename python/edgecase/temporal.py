@@ -1160,8 +1160,8 @@ class TimeAccessor:
     read the times that `Graph.set_time()` configured: views of the graph in a window of time
     (`window()`, `until()` and `at()`), sequences of windows with a metric for each
     (`windows()`), journeys that respect time (`earliest_arrival()`, `latest_departure()` and
-    `path()`), and the edges without a time or outside their ends' lifetimes (`untimed()` and
-    `violations()`).
+    `path()`), temporal motifs and cycles (`motif_counts()`, `motifs()` and `cycles()`), and the
+    edges without a time or outside their ends' lifetimes (`untimed()` and `violations()`).
     Printing it gives a summary of the configuration, the range of times and the counts.
 
     On a graph without time, the methods raise `ValueError: no time is set; call set_time()
@@ -3241,6 +3241,297 @@ class TimeAccessor:
             lo, hi = times.label(lo), times.label(hi)
         return TemporalSplit(*graphs, lo, hi, found, new_nodes, dropped)
 
+    # Motifs and cycles
+
+    def motif_counts(self, delta) -> pl.DataFrame:
+        """
+        Count the temporal motifs of three edges on two or three nodes: the 36 of Paranjape,
+        Benson and Leskovec (2017).
+
+        ![Temporal motifs](../assets/graphs/motif-counts.light.svg){.lightbox fig-alt="Messages between ann, bo and cy, each edge labeled with its ID and its minute: ann to bo at 0, bo to cy at 4, cy to ann at 9, bo to ann at 15 and ann to cy at 18. Within ten minutes, two motifs of three messages happen once each: M12 (a to b, c to b, b to a), in minutes 9 to 18, and M24 (a to b, b to c, c to a), in minutes 0 to 9. The table lists them with their patterns and counts, and the other 34 motifs with a count of 0." width="100%"}
+
+        A *δ-temporal motif* is a sequence of edges in order of time, each after the one
+        before, with the last at most `delta` after the first. Each of the 36 motifs starts
+        with an edge from a node *a* to a node *b*, and is named by the second edge (the row of
+        the paper's 6 × 6 grid, `M1` to `M6`: *c → b*, *b → c*, *c → a*, *a → c*, *b → a* or
+        *a → b*) and the third (the column, 1 to 6: *a → b*, *b → a*, *a → c*, *c → a*,
+        *b → c* or *c → b*). `M24` is *a → b*, *b → c*, *c → a*: a message passed around a
+        triangle and back to its sender. The motifs of rows 5 and 6 with columns 1 and 2 are on
+        two nodes, and the others on three.
+
+        Edges at the same time aren't in order, so no motif has two of them. A span's time is
+        its start, and untimed edges and loops are left out. The counts are of the instances,
+        each a sequence of edges: a burst of five messages from *a* to *b* has ten instances of
+        `M61`. They're computed with the paper's fast algorithms (as in SNAP's
+        `TempMotifCounter`), in one pass over the edges for each pair of nodes, each node and
+        each triangle.
+
+        Parameters
+        ----------
+        delta
+            The most time from a motif's first edge to its last: a duration string such as
+            `"1h"` or a timedelta for dates, datetimes and durations, or a number for numbers.
+            For ordinal time, it counts stages.
+
+        Returns
+        -------
+        pl.DataFrame
+            A row per motif, in the order of the grid (`M11`, `M12`, ..., `M66`): its `motif`
+            name, the number of `nodes` it's on, its `pattern` of edges, and its `count`.
+
+        Raises
+        ------
+        ValueError
+            If the graph has no time or isn't directed (`motifs()` finds the instances of a
+            pattern on an undirected graph).
+
+        See Also
+        --------
+        motifs : The instances of a motif, or of any pattern of edges.
+        cycles : Cycles of edges in order of time, of any length.
+
+        Examples
+        --------
+        Three people message each other, the times in minutes. Which motifs happen within ten
+        minutes?
+
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        messages = pl.DataFrame({
+            "source": ["ann", "bo", "cy", "bo", "ann"],
+            "target": ["bo", "cy", "ann", "ann", "cy"],
+            "minute": [0, 4, 9, 15, 18],
+        })
+        g = ec.Graph(edges_df=messages, directed=True).set_time("minute")
+        counts = g.time.motif_counts(delta=10)
+        counts.filter(pl.col("count") > 0)
+        ```
+
+        In minutes 0 to 9, a message went from ann to bo, from bo to cy, and from cy back to
+        ann: an `M24`. In minutes 9 to 18, ann got messages from cy and then bo, and replied to
+        cy: an `M12`. The other sequences of three messages take longer than ten minutes.
+        """
+        times = self._times()
+        if not self._g.is_directed():
+            raise ValueError(
+                "motif_counts() counts motifs of directed edges, and the graph is undirected; "
+                "motifs() finds a pattern's instances on an undirected graph"
+            )
+        grid = self._g._graph._time_motif_counts(_delta_keys(times, delta))
+        names = list(_MOTIFS)
+        patterns = [_MOTIFS[name] for name in names]
+        sizes = [len({n for edge in p for n in edge}) for p in patterns]
+        return pl.DataFrame(
+            [
+                pl.Series("motif", names, dtype=pl.String),
+                pl.Series("nodes", sizes, dtype=pl.Int64),
+                pl.Series("pattern", [", ".join(f"{u}→{v}" for u, v in p) for p in patterns]),
+                pl.Series("count", [c for row in grid for c in row], dtype=pl.Int64),
+            ]
+        )
+
+    def motifs(
+        self, pattern, delta, limit: Optional[int] = None, labels: bool = False
+    ) -> pl.DataFrame:
+        """
+        Find the instances of a temporal motif: a pattern of edges, in order of time, within
+        `delta`.
+
+        ![Instances of a motif](../assets/graphs/motifs.light.svg){.lightbox fig-alt="Messages between ann, bo and cy, each edge labeled with its ID and its minute: ann to bo at 0, bo to cy at 4, cy to ann at 9, bo to ann at 15 and ann to cy at 18. The pattern a to b, then b to c, within ten minutes, has three instances: ann, bo, cy by edges 1 and 2 (accent color), bo, cy, ann by edges 2 and 3 (teal), and bo, ann, cy by edges 4 and 5 (violet). Edge 2, in two of them, is drawn in both colors. The table lists each instance's nodes and edges." width="100%"}
+
+        The pattern is a list of edges between named nodes, such as
+        `[("a", "b"), ("b", "c"), ("c", "a")]`, or the name of one of the motifs of
+        `motif_counts()`, such as `"M24"` (the same pattern). An instance maps the pattern's
+        nodes to distinct nodes of the graph and its edges to edges between them, each after
+        the one before, with the last at most `delta` after the first. On an undirected graph,
+        a pattern's edges match edges either way round.
+
+        Edges at the same time aren't in order, so no instance has two of them. A span's time
+        is its start, and untimed edges and loops are left out.
+
+        Parameters
+        ----------
+        pattern
+            The edges of the pattern, in order, as pairs of names (strings or other values), or
+            a motif's name, `"M11"` to `"M66"`. An edge can't join a name to itself.
+        delta
+            The most time from an instance's first edge to its last: a duration string such as
+            `"1h"` or a timedelta for dates, datetimes and durations, or a number for numbers.
+            For ordinal time, it counts stages.
+        limit
+            The most instances to find. Default is `None`, for all of them.
+        labels
+            If `True`, the nodes' columns hold their labels rather than their IDs.
+
+        Returns
+        -------
+        pl.DataFrame
+            A row per instance, in order of the times of its edges: a column for each of the
+            pattern's names (in the order they first appear), holding the node it maps to, then
+            the IDs of the `edges` in order, and the `start` and `end`, the times of the first
+            and last.
+
+        Raises
+        ------
+        ValueError
+            If the graph has no time, `pattern` isn't a motif's name or has an edge that joins
+            a name to itself, or a name is `"edges"`, `"start"` or `"end"`.
+
+        See Also
+        --------
+        motif_counts : The counts of all 36 motifs of three edges.
+        cycles : Cycles of edges in order of time, of any length.
+
+        Examples
+        --------
+        Three people message each other, the times in minutes. Who passed a message on within
+        ten minutes? The pattern is a message from *a* to *b*, then one from *b* to *c*:
+
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        messages = pl.DataFrame({
+            "source": ["ann", "bo", "cy", "bo", "ann"],
+            "target": ["bo", "cy", "ann", "ann", "cy"],
+            "minute": [0, 4, 9, 15, 18],
+        })
+        g = ec.Graph(edges_df=messages, directed=True).set_time("minute")
+        g.time.motifs([("a", "b"), ("b", "c")], delta=10, labels=True)
+        ```
+
+        Each edge's ID is its row in `messages`, from 1. A motif's name is its pattern: `M24` is
+        *a → b*, *b → c*, *c → a*, the message that went around the triangle and back:
+
+        ```{python}
+        g.time.motifs("M24", delta=10, labels=True)
+        ```
+        """
+        times = self._times()
+        edges, names = _pattern(pattern)
+        limit = _limit(limit)
+        found = self._g._graph._time_motifs(edges, len(names), _delta_keys(times, delta), limit)
+        nodes, ids, starts, ends = found
+        k, m = len(names), len(edges)
+        columns = [
+            _node_series(self._g, str(name), nodes[i::k], labels) for i, name in enumerate(names)
+        ]
+        rows = [ids[r * m : (r + 1) * m] for r in range(len(starts))]
+        columns.append(pl.Series("edges", rows, dtype=pl.List(pl.Int64)))
+        columns.append(times.series("start", times._decode(starts)))
+        columns.append(times.series("end", times._decode(ends)))
+        return pl.DataFrame(columns)
+
+    def cycles(
+        self,
+        delta,
+        max_length: Optional[int] = None,
+        limit: Optional[int] = None,
+        labels: bool = False,
+    ) -> pl.DataFrame:
+        """
+        Find the cycles of edges in order of time: from a node and back, each edge after the one
+        before, the last at most `delta` after the first.
+
+        ![Temporal cycles](../assets/graphs/cycles.light.svg){.lightbox fig-alt="Transfers between five accounts, A to E, each edge labeled with its ID and its day: A to B on day 1, B to C on 2, C to A on 4, B to D on 3, D to E on 5, E to B on 6, C to D on 7 and E to A on 12. Within a week, the money goes around two rings: A, B, C by edges 1, 2 and 3, on days 1 to 4 (accent color), and B, D, E by edges 4, 5 and 6, on days 3 to 6 (teal). The other transfers are muted. The table lists each cycle's nodes, edges, start and end." width="100%"}
+
+        A temporal cycle (Kumar and Calders, 2018) is simple, through distinct nodes, and its
+        edges are in order of time, each strictly after the one before: money sent around a ring
+        of accounts and back, within a week. A cycle starts at the source of its first edge, so
+        each is found once. On a directed graph, a cycle has at least two edges; on an
+        undirected graph, edges can be crossed either way round, and a cycle has at least three.
+
+        Each edge starts a search along the edges after it, which skips the nodes that can't
+        get back in time. On a large graph with a long `delta`, there can be very many cycles:
+        `max_length=` and `limit=` keep the search short.
+
+        Parameters
+        ----------
+        delta
+            The most time from a cycle's first edge to its last: a duration string such as
+            `"1d"` or a timedelta for dates, datetimes and durations, or a number for numbers.
+            For ordinal time, it counts stages.
+        max_length
+            The most edges in a cycle. Default is `None`, for no limit.
+        limit
+            The most cycles to find. Default is `None`, for all of them.
+        labels
+            If `True`, the `nodes` column holds the nodes' labels rather than their IDs.
+
+        Returns
+        -------
+        pl.DataFrame
+            A row per cycle, in order of the time of its first edge: its `nodes`, in order from
+            the first edge's source, the IDs of its `edges` in order, its `length` (the number
+            of edges), and the `start` and `end`, the times of the first and last edges.
+
+        Raises
+        ------
+        ValueError
+            If the graph has no time, or `max_length` is less than 2.
+
+        See Also
+        --------
+        motifs : The instances of any pattern of edges.
+
+        Examples
+        --------
+        Money moves between five accounts, the times in days. Did any go around a ring of
+        accounts and back within a week?
+
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        transfers = pl.DataFrame({
+            "source": ["A", "B", "C", "B", "D", "E", "C", "E"],
+            "target": ["B", "C", "A", "D", "E", "B", "D", "A"],
+            "day": [1, 2, 4, 3, 5, 6, 7, 12],
+        })
+        g = ec.Graph(edges_df=transfers, directed=True).set_time("day")
+        g.time.cycles(delta=7, labels=True)
+        ```
+
+        Two rings: A, B and C in days 1 to 4, and B, D and E in days 3 to 6. Within 11 days,
+        the money A sent on day 1 also comes back through B, D and E, on day 12:
+
+        ```{python}
+        g.time.cycles(delta=11, labels=True)
+        ```
+        """
+        times = self._times()
+        if max_length is not None:
+            if isinstance(max_length, bool) or not isinstance(max_length, numbers.Integral):
+                raise TypeError(
+                    f"max_length= must be a whole number, not {type(max_length).__name__}"
+                )
+            if max_length < 2:
+                raise ValueError("max_length= must be at least 2, since a cycle has two edges")
+        limit = _limit(limit)
+        found = self._g._graph._time_cycles(_delta_keys(times, delta), max_length, limit)
+        lengths, nodes, ids, starts, ends = found
+        cuts = [0]
+        for length in lengths:
+            cuts.append(cuts[-1] + length)
+        node_rows = [nodes[a:b] for a, b in zip(cuts, cuts[1:])]
+        if _check_labels(labels):
+            names = self._g._graph.get_all_labels()
+            node_rows = [[names.get(n) for n in row] for row in node_rows]
+            node_type = pl.List(pl.String)
+        else:
+            node_type = pl.List(pl.Int64)
+        return pl.DataFrame(
+            [
+                pl.Series("nodes", node_rows, dtype=node_type),
+                pl.Series("edges", [ids[a:b] for a, b in zip(cuts, cuts[1:])], pl.List(pl.Int64)),
+                pl.Series("length", lengths, dtype=pl.Int64),
+                times.series("start", times._decode(starts)),
+                times.series("end", times._decode(ends)),
+            ]
+        )
+
 
 # --- Gaps between events, and splits ----------------------------------------------------------
 
@@ -3398,6 +3689,91 @@ def _new_nodes(graph: "Graph", times: _Times, train_end, seen: set) -> set:
         elif not beginning and n not in seen:
             new.add(n)
     return new
+
+
+# --- Motifs and cycles -----------------------------------------------------------------------
+
+# The motifs of three edges, `M11` to `M66`: each starts a→b, the row gives the second edge and
+# the column the third, as in Paranjape, Benson and Leskovec (2017, figure 2)
+_SECOND = ("cb", "bc", "ca", "ac", "ba", "ab")
+_THIRD = ("ab", "ba", "ac", "ca", "bc", "cb")
+_MOTIFS = {
+    f"M{i + 1}{j + 1}": (("a", "b"), tuple(second), tuple(third))
+    for i, second in enumerate(_SECOND)
+    for j, third in enumerate(_THIRD)
+}
+_MOTIF_COLUMNS = ("edges", "start", "end")
+
+
+def _delta_keys(times: _Times, delta):
+    """`delta=` of the motifs and cycles, in the keys the Rust graph compares (`None` for an
+    infinite number)."""
+    return _wait_keys(times, times.wait(delta, "delta"), False)
+
+
+def _limit(limit) -> Optional[int]:
+    if limit is None:
+        return None
+    if isinstance(limit, bool) or not isinstance(limit, numbers.Integral):
+        raise TypeError(f"limit= must be a whole number or None, not {type(limit).__name__}")
+    if limit < 0:
+        raise ValueError("limit= can't be negative")
+    return int(limit)
+
+
+def _check_labels(labels) -> bool:
+    if not isinstance(labels, bool):
+        raise TypeError(f"labels= must be True or False, not {type(labels).__name__}")
+    return labels
+
+
+def _pattern(pattern) -> tuple[list[tuple[int, int]], list]:
+    """The edges of a pattern (or a motif's name) between its names, numbered in the order they
+    first appear, and the names."""
+    if isinstance(pattern, str):
+        if pattern not in _MOTIFS:
+            raise ValueError(
+                f"pattern={pattern!r} isn't a motif's name ('M11' to 'M66', as in "
+                "motif_counts()) or a list of edges"
+            )
+        pattern = _MOTIFS[pattern]
+    if not isinstance(pattern, Sequence) or isinstance(pattern, bytes):
+        raise TypeError(
+            "pattern= must be a list of edges, such as [('a', 'b'), ('b', 'c')], or a motif's "
+            f"name, not {type(pattern).__name__}"
+        )
+    if not pattern:
+        raise ValueError("pattern= has no edges")
+    names: dict = {}
+    edges = []
+    for edge in pattern:
+        if isinstance(edge, (str, bytes)) or not isinstance(edge, Sequence) or len(edge) != 2:
+            raise TypeError(
+                f"each edge of pattern= must be a pair of names, such as ('a', 'b'), not {edge!r}"
+            )
+        u, v = edge
+        if u == v:
+            raise ValueError(f"the edge {tuple(edge)!r} of pattern= joins {u!r} to itself")
+        for name in (u, v):
+            if name not in names:
+                if str(name) in _MOTIF_COLUMNS:
+                    raise ValueError(
+                        f"pattern= can't name a node {name!r}, which is a column of the result"
+                    )
+                names[name] = len(names)
+        edges.append((names[u], names[v]))
+    shown = [str(name) for name in names]
+    if len(set(shown)) < len(shown):
+        raise ValueError("pattern= has two names that look the same as text")
+    return edges, list(names)
+
+
+def _node_series(graph: "Graph", name: str, ids: list, labels) -> pl.Series:
+    """A column of nodes, as IDs or, with `labels`, as labels."""
+    if _check_labels(labels):
+        names = graph._graph.get_all_labels()
+        return pl.Series(name, [names.get(n) for n in ids], dtype=pl.String)
+    return pl.Series(name, ids, dtype=pl.Int64)
 
 
 def _window_bounds(times: _Times, every, period, start, end, offset, cumulative) -> list:
