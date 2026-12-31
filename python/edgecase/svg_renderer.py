@@ -9,6 +9,7 @@ from __future__ import annotations
 import array
 import base64
 import dataclasses
+import datetime
 import gzip
 import hashlib
 import html as html_mod
@@ -2278,6 +2279,28 @@ def _fmt_num(v: float) -> str:
     return str(int(r)) if float(r).is_integer() and abs(r) < 1e15 else f"{r:g}"
 
 
+def _fmt_time(v: Any) -> str:
+    """A datetime, date or timedelta at an end of a legend's scale of times: a datetime at
+    midnight as its date, else to the minute (or the second, should it have them)."""
+    if isinstance(v, datetime.datetime):
+        if (v.hour, v.minute, v.second, v.microsecond) == (0, 0, 0, 0):
+            return v.date().isoformat()
+        return v.strftime("%Y-%m-%d %H:%M:%S" if v.second or v.microsecond else "%Y-%m-%d %H:%M")
+    if isinstance(v, datetime.date):
+        return v.isoformat()
+    return str(v)
+
+
+def _ramp_ends(block: Dict[str, Any]) -> Tuple[str, str, Optional[str]]:
+    """The texts at the low and high ends of a ramp `block` and at its midpoint (if any): its
+    `labels` (the times at its ends) where it has them, else the numbers its `ends` stand for."""
+    lo, hi, mid = block["ends"]
+    if block.get("labels"):
+        first, last = block["labels"]
+        return _fmt_time(first), _fmt_time(last), None
+    return _fmt_num(lo), _fmt_num(hi), None if mid is None else _fmt_num(mid)
+
+
 def _legend_text(text: str, most: int = _LEGEND_MAX_CHARS) -> str:
     return text if len(text) <= most else text[: most - 1] + "…"
 
@@ -2293,10 +2316,10 @@ def _legend_layout(blocks: List[Dict[str, Any]]) -> Tuple[List[Tuple[Any, ...]],
     A `"swatches"` block lists `(shape, (light, dark), text)` items, the shape being `"node"` (a
     dot) or `"edge"` (a line), or `"more"` (with None for the colors) for the line of how many
     groups it doesn't list, whose places among the swatches (from and to) are its `"rest"`. A
-    `"ramp"` block draws its `scale` as a bar, labelled with the
-    values its `ends` stand for (and the midpoint of a diverging scale), and a gray dot for nodes
-    without a value when it is `missing` one. A `"note"` block, such as `plot(reduce=)`'s of
-    what it drew of the graph, has `lines` of text.
+    `"ramp"` block draws its `scale` as a bar, labelled with the values its `ends` stand for (and
+    the midpoint of a diverging scale) or with its `labels`, the times at its ends, and a gray dot
+    for nodes without a value when it is `missing` one. A `"note"` block, such as
+    `plot(reduce=)`'s of what it drew of the graph, has `lines` of text.
 
     The marks are `("text", x, y, text, weight)`, `("node", y, (light, dark))` (a dot with a
     border), `("dot", y, (light, dark))` (one without), `("edge", y, (light, dark))`, `("rest",
@@ -2328,12 +2351,12 @@ def _legend_layout(blocks: List[Dict[str, Any]]) -> Tuple[List[Tuple[Any, ...]],
                 widest = max(widest, _text_width(line))
                 y += _LEGEND_ROW
         else:
-            lo, hi, mid = block["ends"]
+            lo, hi, mid = _ramp_ends(block)
             top = y - _LEGEND_FONT / 2
             marks.append(("ramp", top, block["scale"]))
-            ticks = [(top, _fmt_num(hi)), (top + _LEGEND_RAMP, _fmt_num(lo))]
+            ticks = [(top, hi), (top + _LEGEND_RAMP, lo)]
             if mid is not None:
-                ticks.insert(1, (top + _LEGEND_RAMP / 2, _fmt_num(mid)))
+                ticks.insert(1, (top + _LEGEND_RAMP / 2, mid))
             for ty, label in ticks:
                 marks.append(("text", text_x, ty, label, ""))
                 widest = max(widest, text_x + _text_width(label))
@@ -2386,7 +2409,7 @@ def _legend_row(
                 line = _legend_text(line, _LEGEND_NOTE_CHARS)
                 items.append((_text_width(line), [("text", 0.0, 0.0, line, "")]))
         else:
-            lo, hi, mid = (None if v is None else _fmt_num(v) for v in block["ends"])
+            lo, hi, mid = _ramp_ends(block)
             marks, x = [("text", 0.0, 0.0, lo, "")], _text_width(lo) + 6
             start = x
             halves = [_LEGEND_RAMP] if mid is None else [_LEGEND_RAMP / 2, _LEGEND_RAMP / 2]
@@ -3210,6 +3233,8 @@ def build_scene(
     members: Optional[Tuple[Any, Any]] = None,
     levels: Optional[Dict[str, Any]] = None,
     stand_ins: Optional[bool] = None,
+    edge_color_scale: Optional[str] = None,
+    edge_opacity_by: Optional[str] = None,
 ) -> Scene:
     """The scene for `plot()` of `graph`, which takes the same arguments: the layout, and the
     colors, sizes, highlighting, shapes, labels, tooltips and legend that the arguments give.
@@ -3291,11 +3316,11 @@ def build_scene(
         isinstance(max_labels, bool) or not isinstance(max_labels, int) or max_labels < 0
     ):
         raise ValueError(f"max_labels must be None or a whole number 0 or more, not {max_labels!r}")
-    if color_scale is not None and color_scale not in COLOR_SCALES:
-        raise ValueError(
-            f"Unknown color_scale {color_scale!r}; use one of "
-            f"{', '.join(map(repr, COLOR_SCALES))}"
-        )
+    for name, scale in (("color_scale", color_scale), ("edge_color_scale", edge_color_scale)):
+        if scale is not None and scale not in COLOR_SCALES:
+            raise ValueError(
+                f"Unknown {name} {scale!r}; use one of {', '.join(map(repr, COLOR_SCALES))}"
+            )
     if color_by or edge_color_by:
         from edgecase.colors import get_palette
 
@@ -3355,6 +3380,7 @@ def build_scene(
         edge_width_by=edge_width_by,
         edge_label_by=edge_label_by,
         members=None if members is None else (members[0]._graph, members[1]),
+        edge_opacity_by=edge_opacity_by,
     )
     str_ids = builder.node_names
     edges = builder.edge_names
@@ -3385,6 +3411,7 @@ def build_scene(
                 edge_opacity,
                 legend,
                 proportional=proportional,
+                edge_color_scale=edge_color_scale,
             )
 
         legend_blocks = encoded(size)
