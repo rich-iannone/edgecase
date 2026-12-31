@@ -2729,7 +2729,7 @@ class TimeAccessor:
             `at`.
         TypeError
             If `at` isn't given and the graph has no clock.
-        KeyError
+        EdgeNotFoundError
             If an edge doesn't exist.
 
         Examples
@@ -3534,7 +3534,7 @@ class TimeAccessor:
 
     def plot_timeline(
         self,
-        nodes: Any = None,
+        nodes: Optional[Union[int, str, Sequence[Union[int, str]]]] = None,
         start: Any = None,
         end: Any = None,
         order: str = "first",
