@@ -3169,6 +3169,12 @@ impl Graph {
         self.view_in_time(py, lo, hi, closed, nodes)
     }
 
+    /// The graph with every node and the edges `ids` (see `view_of_edges()`)
+    #[pyo3(name = "_edges_view")]
+    fn py_edges_view(&self, ids: Vec<u64>) -> PyResult<Graph> {
+        self.view_of_edges(ids)
+    }
+
     /// The earliest arrival at each node from `node`, or the latest departure from each node to
     /// it (see `time_journeys()`)
     #[pyo3(
