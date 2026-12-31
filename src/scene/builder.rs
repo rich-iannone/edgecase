@@ -740,13 +740,16 @@ impl SceneBuilder {
                 .collect();
         }
         let key = key.repr()?;
-        let options = if param == "edge_color_by" {
-            "'id', 'label', 'degree', 'source' and 'target'"
+        let (has, options) = if param == "edge_color_by" {
+            (
+                "no edge or node has",
+                "'id', 'label', 'degree', 'source' and 'target'",
+            )
         } else {
-            "'id', 'label' and 'degree'"
+            ("no node has", "'id', 'label' and 'degree'")
         };
         Err(PyValueError::new_err(format!(
-            "{param}={key}: no node has an attribute {key} (built-in options are {options})"
+            "{param}={key}: {has} an attribute {key} (built-in options are {options})"
         )))
     }
 
