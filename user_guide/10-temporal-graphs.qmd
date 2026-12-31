@@ -237,6 +237,112 @@ chat.time.windows(every="1d", cumulative=True).metrics(
 Nothing is computed until the sequence is used. Iterating over it gives each window's start, end,
 and graph, for anything `metrics()` doesn't cover.
 
+### Each node in each window
+
+[`node_metrics()`](../reference/temporal.TimeWindows.qmd#node_metrics) computes a metric of each
+node in each window, such as a person's PageRank among the messages of one week. It returns a long
+table with a row per window and node. A node with no messages in a window has no row there:
+
+```{python}
+weekly = chat.time.windows(every="1w")
+weekly.node_metrics("pagerank")
+```
+
+The metric is the name of a `Graph` method that gives a value for each node with
+`return_dict=True`, or a function that returns a dict of nodes to values. A pivot gives a column
+for each person:
+
+```{python}
+weekly.node_metrics("pagerank").pivot("label", index="start", values="pagerank")
+```
+
+In the second week, Ada and Hal, who each received two of the week's six messages, one of them from
+the other, rank far above the rest. Ben and Ivy, with no messages that week, are null.
+
+### What changes from window to window
+
+[`turnover()`](../reference/temporal.TimeWindows.qmd#turnover) compares each window with the one
+before it. It counts the nodes that are new and the nodes that are gone, and the same for the pairs
+of nodes with an edge. `jaccard` is the share of the two windows' pairs that are in both:
+
+```{python}
+weekly.turnover()
+```
+
+The first window has nothing before it, so its changes are null. Of the second week's six pairs,
+only Fin to Gus and Gus to Hal had a message the week before. Dee's message to Cal counts as a new
+pair, since the graph is directed and Cal had written to Dee, not the other way round. With node
+lifetimes, described below, the table also counts the nodes that arrive and depart in each window.
+
+### Communities over time
+
+[`communities()`](../reference/temporal.TimeWindows.qmd#communities) runs a community method on
+each window and follows the communities from one window to the next. Two communities in
+consecutive windows match when the nodes in both are at least a share of the nodes in either, by
+default 0.3. That share is their Jaccard similarity, as Greene, Doyle and Cunningham (2010) match
+communities. The matches say what happened to each community: it was born, continued, grew,
+shrank, merged with others, split, or died. Each community gets an ID that it keeps from window to
+window. Community methods take undirected graphs, so here the messages are taken without their
+direction:
+
+```{python}
+talk = ec.Graph.from_events(
+    messages, source="sender", target="recipient", time="sent", directed=False
+)
+evolution = talk.time.windows(every="1w").communities("cmty_leiden", seed=1)
+evolution
+```
+
+`events` lists what happened in each window:
+
+```{python}
+evolution.events
+```
+
+`membership` gives each person's community in each window:
+
+```{python}
+evolution.membership.with_columns(week=pl.col("start").dt.strftime("%b %-d")).pivot(
+    "week", index="label", values="community"
+)
+```
+
+In the first week there are three groups: Cal with Dee and Ivy, Ada with Ben, and Eve, Fin, Gus
+and Hal. In the second week, Cal's group shrinks to Cal and Dee. The group of four splits: Fin and
+Gus keep its ID, and Eve and Hal form a new community with Ada. Ada's old community with Ben dies:
+of the four people in it or in Ada's new one, only Ada is in both, a share of 0.25, below the
+threshold.
+
+`threshold=` sets how similar two communities must be to match. `size_change=` sets how much a
+community must grow or shrink for that to count, rather than a continuation (by default, a
+tenth). Louvain and Leiden can divide a sparse window differently from one run to the next, and a
+different division looks like a change. A `seed=` makes Leiden repeatable, and longer or
+cumulative windows give each run more edges to work with.
+
+### The windows' graphs
+
+[`graphs()`](../reference/temporal.TimeWindows.qmd#graphs) returns the windows' graphs as a dict
+keyed by each window's start. Cumulative windows all start together, so they're keyed by their
+ends:
+
+```{python}
+{start.date(): view.count_edges() for start, view in weekly.graphs().items()}
+```
+
+[`to_multiplex()`](../reference/temporal.TimeWindows.qmd#to_multiplex) makes the windows the
+layers of a [multiplex graph](multiplex.qmd), with every node in every layer, so that
+multiplex methods treat time as layers. Multiplex PageRank ranks the colleagues over both weeks
+together, with Ada first and Hal second:
+
+```{python}
+layers = weekly.to_multiplex()
+layers.layer_names
+```
+
+```{python}
+layers.multiplex_pagerank(return_dict=True)
+```
+
 ## Spans
 
 Some edges last. A job runs from its first day to its last, a friendship from when it began to
@@ -447,6 +553,17 @@ windows of five years count the papers as they're published:
 
 ```{python}
 library.time.windows(every=5, cumulative=True).metrics("count_nodes", "count_edges")
+```
+
+With lifetimes declared, [`turnover()`](../reference/temporal.TimeWindows.qmd#turnover) also
+counts the nodes that arrive and depart in each window: here, the papers published. These aren't
+always the nodes added and removed. With `nodes="active"`, a window has only the papers that cite
+or are cited in it, so P2 and P3 drop out of the window from 2010, though neither has departed:
+
+```{python}
+library.time.windows(every=5, nodes="active").turnover().select(
+    "start", "nodes", "nodes_added", "nodes_removed", "arrivals", "departures"
+)
 ```
 
 When the nodes come in a table of their own, `from_events()` takes it as `nodes=`, with
@@ -814,6 +931,10 @@ chat.match(
 | Edges with no time, present at every time | `untimed="always"` |
 | The graph over a period, up to a time, at a time | `g.time.window()`, `until()`, `at()` |
 | A metric over time | `g.time.windows(every=, period=, cumulative=).metrics(...)` |
+| Each node's metric in each window | `g.time.windows(...).node_metrics(...)` |
+| What's new and what's gone from window to window | `g.time.windows(...).turnover()` |
+| Communities followed from window to window | `g.time.windows(...).communities(method)` |
+| The windows' graphs, or a multiplex graph of them | `windows(...).graphs()`, `to_multiplex()` |
 | How early each node can be reached | `g.time.earliest_arrival(source)` |
 | How late each node can be left to reach a target | `g.time.latest_departure(target, deadline=)` |
 | One journey | `g.time.path(source, target, objective=)` |
