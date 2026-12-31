@@ -478,6 +478,20 @@ fn encode(value: &Bound<'_, PyAny>, found: Found) -> PyResult<Option<Val>> {
     })
 }
 
+/// A datetime, date or timedelta as a number, for a color scale or an opacity to map: the
+/// microseconds since the epoch (in UTC, for an aware datetime), the days since it or the
+/// microseconds, with the name of its kind. None for a value of another type, or one too large
+pub(crate) fn moment(value: &Bound<'_, PyAny>) -> PyResult<Option<(&'static str, f64)>> {
+    let found = match classify(value)? {
+        Some(found @ (Found::Datetime { .. } | Found::Date | Found::Duration)) => found,
+        _ => return Ok(None),
+    };
+    Ok(match encode(value, found)? {
+        Some(Val::I(k)) => Some((found.cat().name(), k as f64)),
+        _ => None,
+    })
+}
+
 fn repr(py: Python<'_>, name: &str) -> PyResult<String> {
     Ok(PyString::new(py, name).repr()?.to_string())
 }
