@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" width="760" height="220" role="img" xml:space="preserve">
+<title>Times between events</title>
+<rect width="760" height="220" fill="#ffffff"/>
+<line x1="72.0" y1="160.0" x2="736.0" y2="160.0" stroke="#1f2328" stroke-opacity="0.5" stroke-width="1" stroke-linecap="round"/>
+<line x1="78.0" y1="160.0" x2="78.0" y2="164.0" stroke="#1f2328" stroke-opacity="0.5" stroke-width="1" stroke-linecap="round"/>
+<line x1="137.3" y1="160.0" x2="137.3" y2="164.0" stroke="#1f2328" stroke-opacity="0.5" stroke-width="1" stroke-linecap="round"/>
+<line x1="196.5" y1="160.0" x2="196.5" y2="164.0" stroke="#1f2328" stroke-opacity="0.5" stroke-width="1" stroke-linecap="round"/>
+<line x1="255.8" y1="160.0" x2="255.8" y2="164.0" stroke="#1f2328" stroke-opacity="0.5" stroke-width="1" stroke-linecap="round"/>
+<line x1="315.1" y1="160.0" x2="315.1" y2="164.0" stroke="#1f2328" stroke-opacity="0.5" stroke-width="1" stroke-linecap="round"/>
+<line x1="374.4" y1="160.0" x2="374.4" y2="164.0" stroke="#1f2328" stroke-opacity="0.5" stroke-width="1" stroke-linecap="round"/>
+<line x1="433.6" y1="160.0" x2="433.6" y2="164.0" stroke="#1f2328" stroke-opacity="0.5" stroke-width="1" stroke-linecap="round"/>
+<line x1="492.9" y1="160.0" x2="492.9" y2="164.0" stroke="#1f2328" stroke-opacity="0.5" stroke-width="1" stroke-linecap="round"/>
+<line x1="552.2" y1="160.0" x2="552.2" y2="164.0" stroke="#1f2328" stroke-opacity="0.5" stroke-width="1" stroke-linecap="round"/>
+<line x1="611.5" y1="160.0" x2="611.5" y2="164.0" stroke="#1f2328" stroke-opacity="0.5" stroke-width="1" stroke-linecap="round"/>
+<line x1="670.7" y1="160.0" x2="670.7" y2="164.0" stroke="#1f2328" stroke-opacity="0.5" stroke-width="1" stroke-linecap="round"/>
+<line x1="730.0" y1="160.0" x2="730.0" y2="164.0" stroke="#1f2328" stroke-opacity="0.5" stroke-width="1" stroke-linecap="round"/>
+<line x1="72.0" y1="44.0" x2="736.0" y2="44.0" stroke="#1f2328" stroke-opacity="0.18" stroke-width="1" stroke-linecap="round"/>
+<line x1="107.6" y1="35.0" x2="107.6" y2="53.0" stroke="#1f2328" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="137.3" y1="35.0" x2="137.3" y2="53.0" stroke="#1f2328" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="166.9" y1="35.0" x2="166.9" y2="53.0" stroke="#1f2328" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="670.7" y1="35.0" x2="670.7" y2="53.0" stroke="#1f2328" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="700.4" y1="35.0" x2="700.4" y2="53.0" stroke="#1f2328" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="72.0" y1="92.0" x2="736.0" y2="92.0" stroke="#1f2328" stroke-opacity="0.18" stroke-width="1" stroke-linecap="round"/>
+<line x1="107.6" y1="83.0" x2="107.6" y2="101.0" stroke="#1f2328" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="166.9" y1="83.0" x2="166.9" y2="101.0" stroke="#1f2328" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="374.4" y1="83.0" x2="374.4" y2="101.0" stroke="#1f2328" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="670.7" y1="83.0" x2="670.7" y2="101.0" stroke="#1f2328" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="700.4" y1="83.0" x2="700.4" y2="101.0" stroke="#1f2328" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="72.0" y1="140.0" x2="736.0" y2="140.0" stroke="#1f2328" stroke-opacity="0.18" stroke-width="1" stroke-linecap="round"/>
+<line x1="137.3" y1="131.0" x2="137.3" y2="149.0" stroke="#1f2328" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="374.4" y1="131.0" x2="374.4" y2="149.0" stroke="#1f2328" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="111.6" y1="44.0" x2="133.3" y2="44.0" stroke="#c2410c" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="141.3" y1="44.0" x2="162.9" y2="44.0" stroke="#c2410c" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="170.9" y1="44.0" x2="666.7" y2="44.0" stroke="#c2410c" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="674.7" y1="44.0" x2="696.4" y2="44.0" stroke="#c2410c" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="111.6" y1="92.0" x2="162.9" y2="92.0" stroke="#c2410c" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="170.9" y1="92.0" x2="370.4" y2="92.0" stroke="#c2410c" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="378.4" y1="92.0" x2="666.7" y2="92.0" stroke="#c2410c" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="674.7" y1="92.0" x2="696.4" y2="92.0" stroke="#c2410c" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<line x1="141.3" y1="140.0" x2="370.4" y2="140.0" stroke="#c2410c" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<text x="380.0" y="206.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1f2328" fill-opacity="0.72">g.time.inter_event_times()</text>
+<text x="78.0" y="173.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="0.6">0</text>
+<text x="137.3" y="173.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="0.6">2</text>
+<text x="196.5" y="173.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="0.6">4</text>
+<text x="255.8" y="173.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="0.6">6</text>
+<text x="315.1" y="173.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="0.6">8</text>
+<text x="374.4" y="173.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="0.6">10</text>
+<text x="433.6" y="173.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="0.6">12</text>
+<text x="492.9" y="173.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="0.6">14</text>
+<text x="552.2" y="173.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="0.6">16</text>
+<text x="611.5" y="173.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="0.6">18</text>
+<text x="670.7" y="173.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="0.6">20</text>
+<text x="730.0" y="173.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="0.6">22</text>
+<text x="62.0" y="44.0" text-anchor="end" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#1f2328" fill-opacity="1.0">ann</text>
+<text x="62.0" y="92.0" text-anchor="end" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#1f2328" fill-opacity="1.0">bo</text>
+<text x="62.0" y="140.0" text-anchor="end" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#1f2328" fill-opacity="1.0">cy</text>
+<text x="122.5" y="29.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1.0">1</text>
+<text x="152.1" y="29.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1.0">1</text>
+<text x="418.8" y="29.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1.0">17</text>
+<text x="685.5" y="29.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1.0">1</text>
+<text x="137.3" y="77.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1.0">2</text>
+<text x="270.6" y="77.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1.0">7</text>
+<text x="522.5" y="77.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1.0">10</text>
+<text x="685.5" y="77.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1.0">1</text>
+<text x="255.8" y="125.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1.0">8</text>
+</svg>
