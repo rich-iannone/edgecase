@@ -4856,16 +4856,19 @@ export function mount(root, buffer, options = {}) {
           return l === 0 ? w : l === 1 ? Math.max(1.3 * w, 1) : Math.max(2 * w, 1.5);
         }));
       }
-      // The payload's own where the opacity and the levels are; none for an edge hidden
+      // The payload's own where the opacity and the levels are; none for an edge hidden. Each
+      // edge's own (from `edge_opacity_by=`) follows the control in proportion
       const own = o === style.edge_opacity && !edgeLevel;
+      const mapped = style.own_opacity && level === null;
       const opacity = (j) => {
         if (own) return at(orig.opacity, j);
+        if (mapped) return Math.min(1, (at(orig.opacity, j) * o) / style.edge_opacity);
         if (level === null) return o;
         const l = at(level, j);
         return l === 0 ? 0.5 * o : Math.max(o, l === 1 ? 0.5 : 0.9);
       };
       if (edgeHidden) set("opacity", each(m, (j) => (edgeHidden[j] ? 0 : opacity(j))));
-      else set("opacity", own ? orig.opacity : level === null ? o : each(m, opacity));
+      else set("opacity", own ? orig.opacity : level === null && !mapped ? o : each(m, opacity));
       const curve = v("curved_edges");
       set("bow", curve === style.curved ? orig.bow : typeof orig.bow === "number" ? orig.bow + (curve ? 0.2 : -0.2) : each(m, (j) => orig.bow[j] + (curve ? 0.2 : -0.2)));
       if (!changed.length) return;
