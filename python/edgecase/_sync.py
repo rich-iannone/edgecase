@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 
 import polars as pl
 
+from edgecase.errors import EdgeNotFoundError
 from edgecase.graph import (
     _BULK_ROWS,
     _edge_columns,
@@ -2057,7 +2058,7 @@ def end_edges(
         state = dict(zip(edge_ids, zip(starts, ends)))
         for edge_id in ids:
             if edge_id not in state:
-                raise KeyError(f"Edge with ID {edge_id} does not exist")
+                raise EdgeNotFoundError(f"Edge with ID {edge_id} does not exist")
             start, end = state[edge_id]
             if start is None:
                 raise ValueError(f"edge {edge_id} is untimed, so it can't be ended")
