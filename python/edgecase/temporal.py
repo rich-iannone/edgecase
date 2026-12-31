@@ -3693,6 +3693,264 @@ class TimeAccessor:
             output=output,
         )
 
+    def play(
+        self,
+        every,
+        period=None,
+        start=None,
+        end=None,
+        offset=None,
+        cumulative: bool = False,
+        nodes: str = "existing",
+        layout: str = "force",
+        theme: Optional[str] = None,
+        width: int = 700,
+        height: int = 500,
+        show_labels: bool = True,
+        auto_play: bool = False,
+        speed: float = 1.0,
+        max_frames: int = 200,
+        seed: Optional[int] = None,
+        output: Optional[str] = None,
+    ):
+        """
+        Play the graph through time, a frame for each window.
+
+        The windows are those of `windows()`, and each frame draws the graph in one: its nodes,
+        and a line for each pair of nodes with edges in the window, as wide as their count, so
+        that a pair that called each other ten times that week stands out from one that called
+        once. The nodes keep their places from frame to frame, laid out once over every node and
+        pair that any window shows, so what changes between frames is who's there and who's in
+        touch. A node in a window without an edge in it (one whose declared lifetime covers the
+        window, with `nodes="existing"`) is faded.
+
+        The player is the one of `Graph.play()`: previous and next buttons, play and pause with
+        a speed menu, a slider, keyboard shortcuts, and a list of the frames (`L`), each named
+        by its window. Each frame's note counts its edges, pairs and the nodes new to it.
+        Hovering a node shows its lifetime, and a pair its count of edges and the times of the
+        first and last.
+
+        Parameters
+        ----------
+        every, period, start, end, offset
+            The windows, as for `windows()`: they start every `every` and last `period`.
+        cumulative
+            If `True`, each frame shows everything from the first window's start to its own end,
+            so the graph builds up. Default is `False`.
+        nodes
+            Which nodes each frame shows, as for `window()`: `"existing"` (the default), those
+            whose lifetimes overlap the window; `"active"`, only those with an edge in it; or
+            `"all"`, every node in every frame.
+        layout
+            `"force"` (the default), `"circular"`, `"random"`, or the name of a node attribute
+            holding `(x, y)` positions, as for `Graph.play()`.
+        theme
+            `"light"`, `"dark"` or `"auto"`, which follows the page's color scheme. Default is
+            `None`: `"auto"` on screen, and `"light"` in a saved file.
+        width, height
+            The size of the drawing in pixels. Defaults are 700 and 500.
+        show_labels
+            Whether to show the nodes' labels. Default is `True`.
+        auto_play
+            Whether to start playing as soon as the player is shown. Default is `False`.
+        speed
+            The initial speed, a positive number: `1.0` (the default) is about 1.2 seconds a
+            frame.
+        max_frames
+            The most windows to play. Default is 200. More raises an error that suggests longer
+            windows or a shorter range.
+        seed
+            A seed for the `"force"` and `"random"` layouts, for the same places on every call.
+            Default is `None`.
+        output
+            A path to save the player to: `.html` for the player, or `.svg` for its drawing
+            alone. Default is `None`.
+
+        Returns
+        -------
+        StepPlayer
+            The player, which displays itself in a notebook or a Quarto page.
+
+        Raises
+        ------
+        ValueError
+            If the graph has no time, the windows are as `windows()` rejects, there would be
+            more than `max_frames` of them, or `nodes`, `layout` or `theme` is unknown.
+
+        See Also
+        --------
+        windows : The windows, for metrics of each.
+        TimeWindows.plot : The same windows, side by side.
+        play_arrival : How a journey from a node reaches the others, frame by frame.
+
+        Examples
+        --------
+        Calls among six people over a month, a frame for each week:
+
+        ```{python}
+        import datetime as dt
+
+        import polars as pl
+        import edgecase as ec
+
+        calls = pl.DataFrame({
+            "caller": ["ann", "ann", "bo", "cy", "bo", "dee", "cy", "eli", "fay", "ann"],
+            "callee": ["bo", "cy", "cy", "dee", "dee", "eli", "eli", "fay", "ann", "bo"],
+            "on": [dt.date(2024, 5, d) for d in (1, 3, 6, 9, 13, 18, 22, 26, 30, 2)],
+        })
+        g = ec.Graph.from_events(calls, source="caller", target="callee", time="on")
+        g.time.play(every="1w", seed=1)
+        ```
+
+        Weeks start on Mondays, so the first is the week of 29 April. ann called bo twice in it,
+        so their line is the wider. With `cumulative=True`, the calls build up instead:
+
+        ```{python}
+        g.time.play(every="1w", cumulative=True, seed=1)
+        ```
+        """
+        from edgecase._animation import play_windows
+
+        windows = self.windows(
+            every,
+            period=period,
+            start=start,
+            end=end,
+            offset=offset,
+            cumulative=cumulative,
+            nodes=nodes,
+        )
+        return play_windows(
+            windows,
+            max_frames=max_frames,
+            layout=layout,
+            theme=theme,
+            width=width,
+            height=height,
+            show_labels=show_labels,
+            auto_play=auto_play,
+            speed=speed,
+            seed=seed,
+            output=output,
+        )
+
+    def play_arrival(
+        self,
+        source,
+        start=None,
+        deadline=None,
+        strict: Optional[bool] = None,
+        min_wait=None,
+        max_wait=None,
+        respect_nodes: bool = True,
+        layout: str = "force",
+        theme: Optional[str] = None,
+        width: int = 700,
+        height: int = 500,
+        show_labels: bool = True,
+        auto_play: bool = False,
+        speed: float = 1.0,
+        max_frames: int = 200,
+        seed: Optional[int] = None,
+        output: Optional[str] = None,
+    ):
+        """
+        Play how journeys from a node reach the others, a frame for each time of arrival.
+
+        The journeys are those of `earliest_arrival()`, and the player shows the whole graph,
+        a line for each pair of nodes, with the source picked out on the first frame. Each
+        frame after it is a time at which a journey first reaches some nodes: they're picked
+        out, glowing on the frame they're reached, and so is the hop that reaches each, the last
+        edge of its earliest journey, so the hops so far form a tree from the source. The nodes
+        no journey has reached yet stay muted, and so do those that none ever reaches, which
+        the last frame's note counts. Nodes reached by untimed edges alone (under
+        `untimed="always"` in `set_time()`, with no `start=`) are reached from the beginning, in
+        a frame of their own.
+
+        The player is the one of `Graph.play()`. Hovering a node shows when it was reached and
+        in how many hops, and a pair its count of edges and their times.
+
+        Parameters
+        ----------
+        source, start, deadline, strict, min_wait, max_wait, respect_nodes
+            The journeys, as for `earliest_arrival()`.
+        layout, theme, width, height, show_labels, auto_play, speed, seed, output
+            The player, as for `play()`.
+        max_frames
+            The most frames to play, the first included. Default is 200. More raises an error
+            that suggests an earlier `deadline=`.
+
+        Returns
+        -------
+        StepPlayer
+            The player, which displays itself in a notebook or a Quarto page.
+
+        Raises
+        ------
+        NodeNotFoundError
+            If the source isn't in the graph.
+        ValueError
+            If the graph has no time, the journeys are as `earliest_arrival()` rejects, there
+            would be more than `max_frames` frames, or `layout` or `theme` is unknown.
+
+        See Also
+        --------
+        earliest_arrival : The same journeys, as a table.
+        plot_timeline : A journey from `path()`, drawn across a timeline.
+        play : The graph, a frame for each window of time.
+
+        Examples
+        --------
+        Calls among six people over a month, and how news from ann could spread:
+
+        ```{python}
+        import datetime as dt
+
+        import polars as pl
+        import edgecase as ec
+
+        calls = pl.DataFrame({
+            "caller": ["ann", "ann", "bo", "cy", "bo", "dee", "cy", "eli", "fay"],
+            "callee": ["bo", "cy", "cy", "dee", "dee", "eli", "eli", "fay", "ann"],
+            "on": [dt.date(2024, 5, d) for d in (1, 3, 6, 9, 13, 18, 22, 26, 30)],
+        })
+        g = ec.Graph.from_events(calls, source="caller", target="callee", time="on")
+        g.time.play_arrival("ann", seed=1)
+        ```
+
+        The news reaches fay on 26 May, after four hops. With a deadline of 20 May, it stops at
+        eli:
+
+        ```{python}
+        g.time.play_arrival("ann", deadline=dt.date(2024, 5, 20), seed=1)
+        ```
+        """
+        from edgecase._animation import play_journey
+
+        times = self._times()
+        src = self._g._resolve_node_id(source, arg="source")
+        options = _journey_options(times, start, deadline, strict, min_wait, max_wait)
+        ids, found_times, hops, via = self._g._graph._time_journeys(
+            src, True, respect_nodes=respect_nodes, **options
+        )
+        return play_journey(
+            self._g,
+            times,
+            src,
+            options["start"],
+            (ids, times._decode(found_times), hops, via),
+            max_frames=max_frames,
+            layout=layout,
+            theme=theme,
+            width=width,
+            height=height,
+            show_labels=show_labels,
+            auto_play=auto_play,
+            speed=speed,
+            seed=seed,
+            output=output,
+        )
+
 
 # --- Gaps between events, and splits ----------------------------------------------------------
 
