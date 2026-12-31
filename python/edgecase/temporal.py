@@ -25,6 +25,8 @@ import os
 import re
 import warnings
 import zoneinfo
+from collections import Counter, defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional, Sequence, Union
 
@@ -34,6 +36,7 @@ from edgecase._arguments import check_arguments, user_stacklevel
 
 if TYPE_CHECKING:
     from edgecase.graph import Graph
+    from edgecase.multiplex import MultiplexGraph
 
 NO_TIME = "no time is set; call set_time() first"
 
@@ -1625,7 +1628,7 @@ class TimeAccessor:
         """
         times = self._times()
         bounds = _window_bounds(times, every, period, start, end, offset, cumulative)
-        return TimeWindows(self._g, times, bounds, nodes)
+        return TimeWindows(self._g, times, bounds, nodes, cumulative)
 
     # Journeys
 
@@ -3056,17 +3059,28 @@ class TimeWindows:
     A sequence of windows of time over a graph, as `Graph.time.windows()` describes them.
 
     Nothing is computed until it's used. `len()` gives the number of windows, iterating gives
-    `(start, end, Graph)` for each (over stages, `(first_stage, last_stage, Graph)`), and
-    `metrics()` gives a table of metrics, a row per window.
+    `(start, end, Graph)` for each (over stages, `(first_stage, last_stage, Graph)`), and the
+    methods compute over all the windows: `metrics()` gives a metric of each window's graph,
+    `node_metrics()` a metric of each node in each window, `turnover()` the change from each
+    window to the next, and `communities()` how the communities change. `graphs()` and
+    `to_multiplex()` give the windows' graphs themselves.
     """
 
-    def __init__(self, graph: "Graph", times: _Times, bounds: list, nodes: Optional[str]):
+    def __init__(
+        self,
+        graph: "Graph",
+        times: _Times,
+        bounds: list,
+        nodes: Optional[str],
+        cumulative: bool = False,
+    ):
         if nodes is not None and nodes not in _NODES:
             raise ValueError(f"nodes= must be one of {', '.join(map(repr, _NODES))}, not {nodes!r}")
         self._g = graph
         self._times = times
         self._bounds = bounds
         self._nodes = nodes
+        self._cumulative = cumulative
 
     def __len__(self) -> int:
         return len(self._bounds)
@@ -3080,6 +3094,24 @@ class TimeWindows:
         if self._times.kind == "ordinal":
             return self._times.label(ws), self._times.label(we - 1)
         return ws, we
+
+    def _bound_names(self) -> tuple[str, str]:
+        if self._times.kind == "ordinal":
+            return "first_stage", "last_stage"
+        return "start", "end"
+
+    def _bound_columns(self, starts: list, ends: list) -> list[pl.Series]:
+        """The first columns of a table of windows: their bounds, as they're shown."""
+        names = self._bound_names()
+        if self._times.kind == "ordinal":
+            dtype = self._times.dtype
+            return [pl.Series(n, v, dtype=dtype) for n, v in zip(names, (starts, ends))]
+        return [self._times.series(n, v) for n, v in zip(names, (starts, ends))]
+
+    def _keys(self) -> list:
+        """What names each window: its start (or first stage), or on cumulative windows, which
+        all start together, its end (or last stage)."""
+        return [self._shown(*b)[1 if self._cumulative else 0] for b in self._bounds]
 
     def __repr__(self) -> str:
         n = len(self._bounds)
@@ -3158,8 +3190,7 @@ class TimeWindows:
                 )
             columns.append((name, metric))
         names = [name for name, _ in columns]
-        ordinal = self._times.kind == "ordinal"
-        bound_names = ("first_stage", "last_stage") if ordinal else ("start", "end")
+        bound_names = self._bound_names()
         for name in names:
             if name in bound_names or names.count(name) > 1:
                 raise ValueError(f"the column name {name!r} is used twice")
@@ -3191,13 +3222,486 @@ class TimeWindows:
                 f"{len(starts)} windows, which are null there; errors='raise' raises it",
                 stacklevel=user_stacklevel(),
             )
-        if ordinal:
-            dtype = self._times.dtype
-            frame = [pl.Series(n, v, dtype=dtype) for n, v in zip(bound_names, (starts, ends))]
-        else:
-            frame = [self._times.series("start", starts), self._times.series("end", ends)]
+        frame = self._bound_columns(starts, ends)
         frame += [pl.Series(name, values[name], strict=False) for name in names]
         return pl.DataFrame(frame)
+
+    def node_metrics(
+        self,
+        metric: Union[str, Callable],
+        nodes: Optional[Union[int, str, Sequence[Union[int, str]]]] = None,
+        name: Optional[str] = None,
+        errors: str = "null",
+    ) -> pl.DataFrame:
+        """
+        A metric of each node in each window, as a table with a row per window and node.
+
+        The metric is computed on each window's graph, so a node's value is the one it had in
+        that window, among the nodes of that window: its PageRank in March, say, among the
+        people who wrote in March. The table is long, with a row per window and node, which is
+        the shape that plots and `pivot()` take. A node that isn't in a window has no row there
+        (rather than a zero), since not being there differs from being there with no
+        influence; which nodes a window has is up to `nodes=` of `Graph.time.windows()`.
+
+        Parameters
+        ----------
+        metric
+            The name of a `Graph` method that gives a value for each node with
+            `return_dict=True` (`"pagerank"`, `"degree_centrality"`,
+            `"betweenness_centrality"`, ...), or a function that takes a `Graph` and returns a
+            dict of nodes (IDs or labels) to values.
+        nodes
+            The nodes to keep in the table (a node or a list, by ID or label), or `None` (the
+            default) for every node. This shortens the table but not the computation, since
+            most metrics are computed for all the nodes at once.
+        name
+            The name of the metric's column (by default, the method's or the function's name).
+            A `lambda` needs one.
+        errors
+            What to do when the metric fails on a window: `"null"` (the default) gives each of
+            the window's nodes a null, and `"raise"` raises the error. An error raised in a
+            function's own code (rather than by a method it calls) also gives a warning.
+
+        Returns
+        -------
+        pl.DataFrame
+            The windows' `start` and `end` (over stages, `first_stage` and `last_stage`), the
+            node's `id` and `label`, and the metric, in the order of the windows and then of the
+            node IDs.
+
+        Raises
+        ------
+        ValueError
+            If `metric=` names something that isn't a `Graph` method with `return_dict=`, a
+            `lambda` has no `name=`, or the column name is already used.
+        TypeError
+            If the metric gives something other than a dict of single values.
+
+        Examples
+        --------
+        Five messages over twenty days, with a window for each ten:
+
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        edges = pl.DataFrame({
+            "source": ["A", "B", "C", "A", "B"],
+            "target": ["B", "C", "A", "D", "D"],
+            "t": [1, 2, 3, 12, 14],
+        })
+        g = ec.Graph(edges_df=edges, directed=True).set_time("t")
+        g.time.windows(every=10).node_metrics("degree_centrality")
+        ```
+
+        D has no row for the first window, which it wasn't in. With `pivot()`, a column per
+        node:
+
+        ```{python}
+        (
+            g.time.windows(every=10)
+            .node_metrics("degree_centrality", nodes=["A", "D"])
+            .pivot("label", index="start", values="degree_centrality")
+        )
+        ```
+        """
+        if errors not in ("null", "raise"):
+            raise ValueError(f"errors= must be 'null' or 'raise', not {errors!r}")
+        if isinstance(metric, str):
+            compute = _per_node_method(metric)
+            column = metric if name is None else name
+        elif callable(metric):
+            compute = metric
+            column = getattr(metric, "__name__", None) if name is None else name
+            if not column or column == "<lambda>":
+                raise ValueError("give a lambda a column name, with name=")
+        else:
+            raise TypeError(
+                f"metric= must be a method name or a function, not {type(metric).__name__}"
+            )
+        if column in (*self._bound_names(), "id", "label"):
+            raise ValueError(f"the column name {column!r} is used twice")
+        wanted = None
+        if nodes is not None:
+            nodes = [nodes] if isinstance(nodes, (int, str)) else list(nodes)
+            wanted = set(self._g._resolve_node_ids(nodes))
+        starts, ends, ids, labels, values = [], [], [], [], []
+        foreign: list[Exception] = []
+        for ws, we, sub in self:
+            try:
+                result = compute(sub)
+            except Exception as err:
+                if errors == "raise":
+                    raise
+                if not _raised_here(err):
+                    foreign.append(err)
+                result = dict.fromkeys(sub.get_node_ids(limit=None))
+            if not isinstance(result, Mapping):
+                raise TypeError(
+                    f"the metric {column!r} gave a {type(result).__name__}, not a dict of nodes "
+                    "to values"
+                )
+            by_id = dict(zip(sub._resolve_node_ids(result), result.values()))
+            names = sub._graph.get_all_labels()
+            for node_id in sorted(by_id):
+                if wanted is not None and node_id not in wanted:
+                    continue
+                value = by_id[node_id]
+                if not _scalar(value):
+                    raise TypeError(
+                        f"the metric {column!r} gave a {type(value).__name__} for a node, not a "
+                        "single value"
+                    )
+                starts.append(ws)
+                ends.append(we)
+                ids.append(node_id)
+                labels.append(names.get(node_id))
+                values.append(value)
+        if foreign:
+            warnings.warn(
+                f"the metric {column!r} raised {type(foreign[0]).__name__}"
+                f"({str(foreign[0])!r}) on {len(foreign)} of {len(self)} windows, whose nodes "
+                "are null there; errors='raise' raises it",
+                stacklevel=user_stacklevel(),
+            )
+        return pl.DataFrame(
+            [
+                *self._bound_columns(starts, ends),
+                pl.Series("id", ids, dtype=pl.Int64),
+                pl.Series("label", labels, dtype=pl.String),
+                pl.Series(column, values, strict=False),
+            ]
+        )
+
+    def turnover(self) -> pl.DataFrame:
+        """
+        How much of each window's graph is new since the window before, and how much is gone.
+
+        Each window is compared with the one before it: the nodes by ID, and the edges by their
+        endpoints, so a pair with edges in both windows counts as kept however many edges it
+        has in each (on an undirected graph, either way round). `jaccard` is the Jaccard
+        similarity of the two windows' pairs, as in `Graph.edge_overlap()`: 1 when the same
+        pairs have edges in both, and 0 when none do. The first window has nothing before it,
+        so its changes are null. On cumulative windows, nothing is ever removed.
+
+        With node lifetimes (`node_time=` in `Graph.set_time()`), the table also has
+        `arrivals` and `departures`: the lifetimes that began and ended in each window. These
+        differ from `nodes_added` and `nodes_removed`, which compare the windows' nodes,
+        whenever a node arrives before its first edge or goes quiet before it leaves (with
+        `nodes="active"`), and they count a node that leaves and comes back each time. A start
+        inferred from a node's first edge isn't an arrival.
+
+        Returns
+        -------
+        pl.DataFrame
+            A row per window: its `start` and `end` (over stages, `first_stage` and
+            `last_stage`), the numbers of `nodes` and `edges` in it, `nodes_added`,
+            `nodes_removed`, `edges_added` and `edges_removed` (counted in pairs of endpoints),
+            `jaccard`, and with node lifetimes, `arrivals` and `departures`.
+
+        Examples
+        --------
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        edges = pl.DataFrame({
+            "source": ["A", "B", "C", "A", "B", "A"],
+            "target": ["B", "C", "A", "D", "D", "B"],
+            "t": [1, 2, 3, 12, 14, 15],
+        })
+        g = ec.Graph(edges_df=edges, directed=True).set_time("t")
+        g.time.windows(every=10).turnover()
+        ```
+
+        In the second window, D is new and C is gone, and of the three pairs with messages, only
+        A to B was there before.
+
+        With lifetimes, from the days the members joined and left, a member who joins but stays
+        quiet, as E does, is an arrival, though not one of the nodes added to the active nodes:
+
+        ```{python}
+        members = pl.DataFrame({
+            "id": ["A", "B", "C", "D", "E"],
+            "joined": [0, 0, 0, 11, 13],
+            "left": [None, None, 10, None, None],
+        })
+        h = ec.Graph(nodes_df=members, edges_df=edges, directed=True)
+        h.set_time("t", node_time="joined", node_end="left")
+        (
+            h.time.windows(every=10, nodes="active")
+            .turnover()
+            .select("start", "nodes", "nodes_added", "nodes_removed", "arrivals", "departures")
+        )
+        ```
+        """
+        times = self._times
+        directed = self._g.is_directed()
+        arrivals = departures = None
+        if times.config.node_time is not None:
+            _, spans_start, spans_end, inferred = self._g._graph._node_spans()
+            if times.kind != "ordinal":
+                spans_start, spans_end = times._decode(spans_start), times._decode(spans_end)
+            arrived = [s for s, guess in zip(spans_start, inferred) if s is not None and not guess]
+            left = [e for e in spans_end if e is not None]
+            arrivals, departures = [], []
+        starts, ends, node_counts, edge_counts = [], [], [], []
+        changes: dict[str, list] = {
+            k: [] for k in ("nodes_added", "nodes_removed", "edges_added", "edges_removed")
+        }
+        jaccards: list[Optional[float]] = []
+        before = None
+        for ws, we in self._bounds:
+            sub = _view(times, ws, we, "left", self._nodes)
+            shown = self._shown(ws, we)
+            starts.append(shown[0])
+            ends.append(shown[1])
+            nodes = set(sub.get_node_ids(limit=None))
+            ends_df = sub.get_edge_df().select("source", "target")
+            if directed:
+                pairs = set(ends_df.iter_rows())
+            else:
+                pairs = {(min(u, v), max(u, v)) for u, v in ends_df.iter_rows()}
+            node_counts.append(len(nodes))
+            edge_counts.append(ends_df.height)
+            if before is None:
+                for k in changes:
+                    changes[k].append(None)
+                jaccards.append(None)
+            else:
+                old_nodes, old_pairs = before
+                changes["nodes_added"].append(len(nodes - old_nodes))
+                changes["nodes_removed"].append(len(old_nodes - nodes))
+                changes["edges_added"].append(len(pairs - old_pairs))
+                changes["edges_removed"].append(len(old_pairs - pairs))
+                union = len(pairs | old_pairs)
+                jaccards.append(len(pairs & old_pairs) / union if union else 1.0)
+            before = (nodes, pairs)
+            if arrivals is not None:
+                arrivals.append(sum(ws <= s < we for s in arrived))
+                departures.append(sum(ws <= e < we for e in left))
+        frame = [
+            *self._bound_columns(starts, ends),
+            pl.Series("nodes", node_counts, dtype=pl.Int64),
+            pl.Series("edges", edge_counts, dtype=pl.Int64),
+            *(pl.Series(k, v, dtype=pl.Int64) for k, v in changes.items()),
+            pl.Series("jaccard", jaccards, dtype=pl.Float64),
+        ]
+        if arrivals is not None:
+            frame.append(pl.Series("arrivals", arrivals, dtype=pl.Int64))
+            frame.append(pl.Series("departures", departures, dtype=pl.Int64))
+        return pl.DataFrame(frame)
+
+    def communities(
+        self,
+        method: Union[str, Callable],
+        threshold: float = 0.3,
+        size_change: float = 0.1,
+        **options,
+    ) -> "CommunityEvolution":
+        """
+        The communities of each window, followed from one window to the next.
+
+        ![Communities over time](../assets/graphs/communities.light.svg){.lightbox fig-alt="Six people, A to F, on three days. On day 1, A, B and C message each other, and so do D, E and F: two communities are born, 0 (accent color) and 1 (teal). On day 2 everyone is in touch, and the two merge into one community, which keeps the ID 0. On day 3 they're apart again, and the community splits: A, B and C keep the ID 0, and D, E and F get a new ID, 2 (violet)." width="100%"}
+
+        A community method is run on each window's graph, and the communities of consecutive
+        windows are matched by the Jaccard similarity of their nodes, as Greene, Doyle and
+        Cunningham (2010) match them: two are a match when their similarity is at least
+        `threshold=`. The matches say what happened to each community, as an event:
+
+        - `"birth"`: a community with no match in the window before (every community of the
+          first window is born)
+        - `"death"`: a community with no match in the window after
+        - `"continue"`: one matched to one, about the same size
+        - `"grow"` and `"shrink"`: one matched to one, the size up or down by more than
+          `size_change=`
+        - `"merge"`: several matched to one
+        - `"split"`: one matched to several
+
+        A community method numbers its communities afresh on each window, so the communities are
+        given IDs of their own that last from window to window: a community that continues,
+        grows or shrinks keeps its ID, a merge keeps the ID of the largest community merged,
+        and a split leaves it with the part most like the community before. Any other community
+        gets a new ID.
+
+        Louvain and Leiden can divide the same graph differently from one run to the next, and
+        a different division looks like a change. A `seed=`, for the methods that take one,
+        makes them repeatable, and longer or cumulative windows give each run more edges to
+        work with.
+
+        Parameters
+        ----------
+        method
+            The name of a `Graph` community method (`"cmty_louvain"`, `"cmty_leiden"`,
+            `"cmty_label_propagation"`, ...), which is run with `return_dict=True`, or a
+            function that takes a `Graph` and returns a dict of nodes (IDs or labels) to
+            communities.
+        threshold
+            The least Jaccard similarity of two communities' nodes for them to match, more than
+            0 and at most 1. The default is `0.3`, as in Greene et al.
+        size_change
+            How much a community matched one to one must grow or shrink, as a share of its size
+            before, to count as a `"grow"` or `"shrink"` rather than a `"continue"`. The default
+            is `0.1`, a tenth.
+        **options
+            Arguments for the community method, such as `seed=` or `resolution=`, when it's
+            given by name.
+
+        Returns
+        -------
+        CommunityEvolution
+            The communities' `membership` in each window and the `events` between windows.
+
+        Raises
+        ------
+        ValueError
+            If `method=` names something that isn't a `Graph` method with `return_dict=`, or
+            `threshold=` or `size_change=` is out of range.
+        TypeError
+            If the method gives something other than a dict, or `**options` are given with a
+            function, or aren't the method's arguments.
+
+        Examples
+        --------
+        Two groups of three, who are all in touch with each other on the second day, and apart
+        again on the third:
+
+        ```{python}
+        import itertools
+        import polars as pl
+        import edgecase as ec
+
+        groups = [("A", "B"), ("B", "C"), ("C", "A"), ("D", "E"), ("E", "F"), ("F", "D")]
+        everyone = list(itertools.combinations("ABCDEF", 2))
+        edges = pl.DataFrame(
+            [(s, t, 1) for s, t in groups]
+            + [(s, t, 2) for s, t in everyone]
+            + [(s, t, 3) for s, t in groups],
+            schema=["source", "target", "t"],
+            orient="row",
+        )
+        g = ec.Graph(edges_df=edges).set_time("t")
+        evo = g.time.windows(every=1).communities("cmty_louvain")
+        evo
+        ```
+
+        The events, window by window:
+
+        ```{python}
+        evo.events
+        ```
+
+        And which community each person was in, as a column per window:
+
+        ```{python}
+        evo.membership.pivot("start", index="label", values="community")
+        ```
+        """
+        if isinstance(method, str):
+            compute = _per_node_method(method, options)
+        elif callable(method):
+            if options:
+                raise TypeError(
+                    f"{', '.join(f'{k}=' for k in options)} can't be given with a function; "
+                    "call the method with them in the function"
+                )
+            compute = method
+        else:
+            raise TypeError(
+                f"method= must be a method name or a function, not {type(method).__name__}"
+            )
+        for arg, value in (("threshold", threshold), ("size_change", size_change)):
+            if isinstance(value, bool) or not isinstance(value, numbers.Real):
+                raise TypeError(f"{arg}= must be a number, not {type(value).__name__}")
+        if not 0 < threshold <= 1:
+            raise ValueError(f"threshold= must be more than 0 and at most 1, not {threshold!r}")
+        if not (math.isfinite(size_change) and size_change >= 0):
+            raise ValueError(f"size_change= must be 0 or more, not {size_change!r}")
+        return _evolve(self, compute, threshold, size_change)
+
+    def graphs(self) -> dict:
+        """
+        The windows' graphs, as a dict.
+
+        Each window is named by its start (over stages, its first stage), or on cumulative
+        windows, which all start together, by its end (over stages, its last stage). The
+        graphs are views, as from `Graph.time.window()`, with the nodes that `nodes=` of
+        `Graph.time.windows()` picks.
+
+        Returns
+        -------
+        dict
+            The windows' names to their graphs, in the order of the windows.
+
+        Examples
+        --------
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        edges = pl.DataFrame(
+            {"source": ["A", "B", "C"], "target": ["B", "C", "D"], "t": [1, 2, 13]}
+        )
+        g = ec.Graph(edges_df=edges).set_time("t")
+        {start: view.count_edges() for start, view in g.time.windows(every=10).graphs().items()}
+        ```
+        """
+        return {key: view for key, (*_, view) in zip(self._keys(), self)}
+
+    def to_multiplex(self) -> "MultiplexGraph":
+        """
+        The windows as the layers of a multiplex graph.
+
+        Each window is a layer, with every node of the graph (as with `nodes="all"`, whatever
+        `nodes=` of `Graph.time.windows()` says, since a multiplex graph's layers have the same
+        nodes), named by the window's start as text (over stages, its first stage), or on
+        cumulative windows, by its end. Multiplex methods then treat time as layers:
+        `MultiplexGraph.multiplex_pagerank()` ranks the nodes over all the windows, and
+        `MultiplexGraph.multiplex_community_detection()` finds communities that hold across
+        them.
+
+        Returns
+        -------
+        MultiplexGraph
+            A layer for each window.
+
+        Raises
+        ------
+        ValueError
+            If there are no windows.
+
+        Examples
+        --------
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        edges = pl.DataFrame({
+            "source": ["A", "B", "C", "A", "B"],
+            "target": ["B", "C", "A", "D", "D"],
+            "t": [1, 2, 3, 12, 14],
+        })
+        g = ec.Graph(edges_df=edges).set_time("t")
+        layers = g.time.windows(every=10).to_multiplex()
+        layers.layer_names
+        ```
+
+        PageRank over both windows, where A and B, with edges in both, rank above C and D,
+        with edges in one each:
+
+        ```{python}
+        layers.multiplex_pagerank(return_dict=True)
+        ```
+        """
+        from edgecase.multiplex import MultiplexGraph
+
+        if not self._bounds:
+            raise ValueError("there are no windows to make layers of")
+        layers = {
+            str(key): _view(self._times, ws, we, "left", "all")
+            for key, (ws, we) in zip(self._keys(), self._bounds)
+        }
+        return MultiplexGraph(layers)
 
 
 def _scalar(value: Any) -> bool:
@@ -3242,6 +3746,216 @@ def _method(name: str) -> Callable:
         return getattr(sub, name)()
 
     return call
+
+
+def _per_node_method(name: str, options: Optional[dict] = None) -> Callable:
+    """A `Graph` method, given by name, that gives a value for each node with
+    `return_dict=True`, as a function of a window's graph."""
+    from edgecase.graph import Graph
+
+    method = getattr(Graph, name, None)
+    if name.startswith("_") or not callable(method):
+        raise ValueError(f"{name!r} isn't a Graph method")
+    params = list(inspect.signature(method).parameters.values())[1:]
+    if not any(p.name == "return_dict" for p in params):
+        raise ValueError(f"{name}() gives no value for each node (it has no return_dict=)")
+    options = dict(options or {})
+    if "return_dict" in options:
+        raise TypeError("return_dict= is always True here")
+    named = {p.name for p in params if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)}
+    if not any(p.kind == p.VAR_KEYWORD for p in params):
+        unknown = [k for k in options if k not in named]
+        if unknown:
+            raise TypeError(f"{name}() has no {', '.join(f'{k}=' for k in unknown)}")
+    needed = [
+        p.name
+        for p in params
+        if p.default is p.empty
+        and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
+        and p.name not in options
+    ]
+    if needed:
+        raise ValueError(
+            f"{name}() needs {', '.join(f'{n}=' for n in needed)}; give it as a function, "
+            f"as lambda sub: sub.{name}(..., return_dict=True)"
+        )
+
+    def call(sub):
+        return getattr(sub, name)(**options, return_dict=True)
+
+    call.__name__ = name
+    return call
+
+
+def _evolve(windows: TimeWindows, compute: Callable, threshold: float, size_change: float):
+    """Run a community method on each window and follow its communities from window to window,
+    for `TimeWindows.communities()`."""
+    m_starts, m_ends, m_ids, m_labels, m_communities = [], [], [], [], []
+    events: list[tuple] = []
+    before: list[tuple[int, frozenset]] = []  # the last window's communities, with their IDs
+    next_id = 0
+    for ws, we, sub in windows:
+        result = compute(sub)
+        if not isinstance(result, Mapping):
+            raise TypeError(
+                f"the community method gave a {type(result).__name__}, not a dict of nodes to "
+                "communities"
+            )
+        groups: dict[Any, list[int]] = defaultdict(list)
+        for node_id, group in zip(sub._resolve_node_ids(result), result.values()):
+            if group is not None:
+                groups[group].append(node_id)
+        now = sorted((frozenset(nodes) for nodes in groups.values()), key=min)
+        # The pairs of the last window's and this window's communities that match
+        where = {node: i for i, (_, nodes) in enumerate(before) for node in nodes}
+        pairs = []
+        for j, nodes in enumerate(now):
+            shared = Counter(where[node] for node in nodes if node in where)
+            for i, inter in shared.items():
+                jaccard = inter / (len(before[i][1]) + len(nodes) - inter)
+                if jaccard >= threshold:
+                    pairs.append((i, j, jaccard))
+        preds, succs = defaultdict(list), defaultdict(list)
+        for i, j, _ in pairs:
+            preds[j].append(i)
+            succs[i].append(j)
+        # A community takes the ID of its largest match, and a community's ID goes to its
+        # closest match; any other community gets a new ID
+        ids: dict[int, int] = {}
+        taken = set()
+        ranked = sorted(pairs, key=lambda p: (-len(before[p[0]][1]), -p[2], p[0], p[1]))
+        for i, j, _ in ranked:
+            if j not in ids and i not in taken:
+                ids[j] = before[i][0]
+                taken.add(i)
+        for j in range(len(now)):
+            if j not in ids:
+                ids[j] = next_id
+                next_id += 1
+        found = []
+        for i, j, jaccard in pairs:
+            if len(preds[j]) > 1:
+                event = "merge"
+            elif len(succs[i]) > 1:
+                event = "split"
+            else:
+                change = (len(now[j]) - len(before[i][1])) / len(before[i][1])
+                if change > size_change:
+                    event = "grow"
+                elif change < -size_change:
+                    event = "shrink"
+                else:
+                    event = "continue"
+            found.append((event, before[i][0], ids[j], jaccard))
+        found += [("birth", None, ids[j], None) for j in range(len(now)) if j not in preds]
+        found += [("death", c, None, None) for i, (c, _) in enumerate(before) if i not in succs]
+        found.sort(key=lambda e: (e[2] is None, e[2] or 0, e[1] is None, e[1] or 0))
+        events += [(ws, we, *e) for e in found]
+        names = sub._graph.get_all_labels()
+        for node_id, community in sorted((n, ids[j]) for j, nodes in enumerate(now) for n in nodes):
+            m_starts.append(ws)
+            m_ends.append(we)
+            m_ids.append(node_id)
+            m_labels.append(names.get(node_id))
+            m_communities.append(community)
+        before = [(ids[j], nodes) for j, nodes in enumerate(now)]
+    membership = pl.DataFrame(
+        [
+            *windows._bound_columns(m_starts, m_ends),
+            pl.Series("id", m_ids, dtype=pl.Int64),
+            pl.Series("label", m_labels, dtype=pl.String),
+            pl.Series("community", m_communities, dtype=pl.Int64),
+        ]
+    )
+    columns = list(zip(*events)) if events else [[]] * 6
+    event_frame = pl.DataFrame(
+        [
+            *windows._bound_columns(list(columns[0]), list(columns[1])),
+            pl.Series("event", columns[2], dtype=pl.String),
+            pl.Series("before", columns[3], dtype=pl.Int64),
+            pl.Series("after", columns[4], dtype=pl.Int64),
+            pl.Series("jaccard", columns[5], dtype=pl.Float64),
+        ]
+    )
+    return CommunityEvolution(membership, event_frame, len(windows))
+
+
+# How the summary of a `CommunityEvolution` counts the events that aren't nouns
+_EVENT_COUNTS = {"continue": "continued", "grow": "grew", "shrink": "shrank"}
+
+
+class CommunityEvolution:
+    """
+    The communities of a sequence of windows, followed from one window to the next, as
+    `TimeWindows.communities()` finds them.
+
+    Printing it gives a summary: the numbers of windows and communities, and of each kind of
+    event.
+
+    Attributes
+    ----------
+    membership
+        Which community each node is in, in each window: a row per window and node, with the
+        window's `start` and `end` (over stages, `first_stage` and `last_stage`), the node's `id`
+        and `label`, and its `community`, an ID that lasts from window to window.
+    events
+        What happened to the communities in each window: a row per event, with the window's
+        bounds, the `event` (`"birth"`, `"death"`, `"continue"`, `"grow"`, `"shrink"`,
+        `"merge"` or `"split"`), the community it happened to `before` (null for a birth) and
+        the community it became `after` (null for a death), and the `jaccard` similarity of the
+        two communities' nodes. A merge or a split has a row for each pair of communities that
+        match.
+
+    Examples
+    --------
+    A group of three, joined by D on the second day, and without A on the third:
+
+    ```{python}
+    import polars as pl
+    import edgecase as ec
+
+    edges = pl.DataFrame({
+        "source": ["A", "B", "C", "A", "B", "C", "A", "B", "B", "C", "D"],
+        "target": ["B", "C", "A", "B", "C", "A", "D", "D", "C", "D", "B"],
+        "t": [1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3],
+    })
+    g = ec.Graph(edges_df=edges).set_time("t")
+    evo = g.time.windows(every=1).communities("cmty_louvain")
+    evo
+    ```
+
+    The group is one community throughout, which grows by a third and then shrinks by a
+    quarter:
+
+    ```{python}
+    evo.events
+    ```
+
+    ```{python}
+    evo.membership
+    ```
+    """
+
+    def __init__(self, membership: pl.DataFrame, events: pl.DataFrame, windows: int):
+        self.membership = membership
+        self.events = events
+        self._windows = windows
+
+    def __repr__(self) -> str:
+        n = self._windows
+        communities = self.membership["community"].n_unique()
+        head = (
+            f"communities over {n} window{'s' if n != 1 else ''}: "
+            f"{communities} communit{'ies' if communities != 1 else 'y'}"
+        )
+        counts = dict(self.events["event"].value_counts().iter_rows())
+        parts = []
+        for event in ("birth", "continue", "grow", "shrink", "merge", "split", "death"):
+            k = counts.get(event, 0)
+            if k:
+                shown = _EVENT_COUNTS.get(event) or (event if k == 1 else f"{event}s")
+                parts.append(f"{k} {shown}")
+        return f"{head}; {', '.join(parts)}" if parts else head
 
 
 check_arguments(TimeAccessor)
