@@ -350,7 +350,7 @@ reference:
         - Graph.print_steps
 
     - title: Time
-      desc: Temporal graphs, whose edges have times, seen through time with the Graph.time accessor, which gives views of windows of time, metrics, turnover and communities over a sequence of windows, journeys that respect time, the gaps between events and splits for training and testing, and kept in step with tables of current state by syncs
+      desc: Temporal graphs, whose edges have times, seen through time with the Graph.time accessor, which gives views of windows of time, metrics, turnover and communities over a sequence of windows, journeys that respect time, temporal motifs and cycles, the gaps between events and splits for training and testing, and kept in step with tables of current state by syncs
       contents:
         - Graph.set_time
         - Graph.from_events

@@ -453,6 +453,57 @@ at the same time stay together, so the shares are approximate:
 chat.time.split(fractions=(0.7, 0.15, 0.15))
 ```
 
+## Motifs and cycles
+
+The gaps say how often things happen. *Temporal motifs* say what happens in what order: small
+patterns of edges that follow one another within a stretch of time (Paranjape, Benson and
+Leskovec, 2017). [`motif_counts()`](../reference/temporal.TimeAccessor.qmd#motif_counts) counts the
+36 motifs of three edges on two or three nodes, each edge after the one before and the last at
+most `delta` after the first:
+
+```{python}
+counts = chat.time.motif_counts(delta="3d")
+counts.filter(pl.col("count") > 0)
+```
+
+Each motif starts with an edge from *a* to *b* and is named by the next two. `M22` is *a → b*,
+*b → c*, *b → a*: Ada wrote to Ben, Ben wrote to Cal, and the next morning Ben replied to Ada.
+Edges at the same time aren't in order, so no motif has two of them. The counts need a directed
+graph.
+
+[`motifs()`](../reference/temporal.TimeAccessor.qmd#motifs) finds the instances of one pattern,
+given by a motif's name or as edges between named nodes. Who passed a message on within a day?
+
+```{python}
+chat.time.motifs([("a", "b"), ("b", "c")], delta="1d", labels=True)
+```
+
+A pattern can have any number of edges and nodes. Within two days, Cal's message of 6 March was
+followed by messages from Dee to Eve and from Eve to Fin:
+
+```{python}
+chat.time.motifs([("a", "b"), ("b", "c"), ("c", "d")], delta="2d", labels=True)
+```
+
+On an undirected graph, a pattern's edges match edges either way round.
+
+### Cycles
+
+A *temporal cycle* leaves a node and comes back to it through other nodes, each edge after the one
+before (Kumar and Calders, 2018). Among payments, it can be money sent around a ring of accounts;
+among messages, a chain that comes back to where it began.
+[`cycles()`](../reference/temporal.TimeAccessor.qmd#cycles) finds those whose last edge is at most
+`delta` after the first:
+
+```{python}
+chat.time.cycles(delta="10d", labels=True)
+```
+
+Ada's message to Ben on 4 March led back to Ada eight days later, by way of Cal, Dee and Eve. The
+others are replies. On an undirected graph, a cycle has at least three edges. `max_length=` sets
+the most edges in a cycle and `limit=` the most cycles to find: on a large graph with a long
+`delta`, there can be very many.
+
 ## Spans
 
 Some edges last. A job runs from its first day to its last, a friendship from when it began to
@@ -1049,6 +1100,9 @@ chat.match(
 | How bursty each node's events are | `g.time.burstiness(by=)` |
 | Parts for training, validation and testing | `g.time.split(train_end=, val_end=)`, `fractions=` |
 | Test on new nodes only, or on known ones | `split(new_nodes="only")`, `new_nodes="drop"` |
+| Count the motifs of three edges in order of time | `g.time.motif_counts(delta=)` |
+| The instances of a pattern of edges | `g.time.motifs(pattern, delta=)` |
+| Cycles of edges in order of time | `g.time.cycles(delta=, max_length=)` |
 | How early each node can be reached | `g.time.earliest_arrival(source)` |
 | How late each node can be left to reach a target | `g.time.latest_departure(target, deadline=)` |
 | One journey | `g.time.path(source, target, objective=)` |

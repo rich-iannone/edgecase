@@ -45,6 +45,17 @@ axis under the rows.
   `g2` and test `g3`, and each rating takes its part's color; u4, new after
   training, is marked under its name.
 
+Motifs and cycles use `compute`: the docstring's graph on the left, each edge labeled with its
+ID and its time, and the returned frame as a table on the right.
+
+- motif_counts: the docstring's messages, in minutes, the reply pairs bowed apart, and the
+  motifs found within ten minutes, `M12` and `M24`, with a row for the other 34.
+- motifs: the same messages, and the three relays (a message from a to b, then one from b to
+  c) in accent / g2 / g3, each edge colored by its relay. Edge 2, in two relays, is split
+  into a bowed pair and labeled beside it, as in `path`.
+- cycles: the docstring's transfers between accounts, in days, the two cycles within a week
+  in accent and g2, and the other transfers muted.
+
 Every figure rebuilds its docstring example and asserts the result.
 """
 
@@ -443,3 +454,122 @@ def split(s: Scene) -> None:
         for u, film, day in part.get_edge_df(labels=True).select("source", "target", "day").rows():
             s.node(f"{u}{day}", x0 + (day - 0.5) * cell, row_y[u], film[0], style=color,
                    r=R_SMALL)
+
+
+# --- motifs and cycles ----------------------------------------------------------------------
+
+MESSAGES = {"ann": (1.2, 0), "bo": (0, 1.5), "cy": (2.4, 1.5)}
+MESSAGES_EDGES = [("ann", "bo", 0), ("bo", "cy", 4), ("cy", "ann", 9), ("bo", "ann", 15),
+                  ("ann", "cy", 18)]
+REPLY_BEND = 14  # a message and its reply bow apart
+
+# Two triangles that share B, the transfers between them along the top and bottom
+ACCOUNTS = {"A": (0, 0), "B": (1.4, 0.8), "C": (0, 1.6), "D": (2.8, 1.6), "E": (2.8, 0)}
+TRANSFERS = [("A", "B", 1), ("B", "C", 2), ("C", "A", 4), ("B", "D", 3), ("D", "E", 5),
+             ("E", "B", 6), ("C", "D", 7), ("E", "A", 12)]
+
+
+def _messages():
+    import edgecase as ec
+    import polars as pl
+
+    messages = pl.DataFrame({"source": [a for a, _, _ in MESSAGES_EDGES],
+                             "target": [b for _, b, _ in MESSAGES_EDGES],
+                             "minute": [t for *_, t in MESSAGES_EDGES]})
+    return ec.Graph(edges_df=messages, directed=True).set_time("minute")
+
+
+def _bend(a: str, b: str) -> float:
+    pairs = {frozenset(e[:2]) for e in MESSAGES_EDGES}
+    replies = [p for p in pairs if sum(frozenset(e[:2]) == p for e in MESSAGES_EDGES) == 2]
+    return REPLY_BEND if frozenset((a, b)) in replies else 0
+
+
+@figure("motif_counts", "time", "Temporal motifs",
+        "Messages between ann, bo and cy, each edge labeled with its ID and its minute: ann to "
+        "bo at 0, bo to cy at 4, cy to ann at 9, bo to ann at 15 and ann to cy at 18. Within "
+        "ten minutes, two motifs of three messages happen once each: M12 (a to b, c to b, b to "
+        "a), in minutes 9 to 18, and M24 (a to b, b to c, c to a), in minutes 0 to 9. The table "
+        "lists them with their patterns and counts, and the other 34 motifs with a count of 0.")
+def motif_counts(s: Scene) -> None:
+    import polars as pl
+
+    counts = _messages().time.motif_counts(delta=10)
+    found = counts.filter(pl.col("count") > 0)
+    assert found.select("motif", "count").rows() == [("M12", 1), ("M24", 1)]
+    left, right = compute(s, "g", "g.time.motif_counts(delta=10)")
+    pos = place(MESSAGES, left, unit=UNIT)
+    for k, (x, y) in pos.items():
+        s.node(k, x, y)
+    for i, (a, b, t) in enumerate(MESSAGES_EDGES, 1):
+        s.edge(a, b, directed=True, bend=_bend(a, b), weight=f"{i}: {t}")
+    rows = [["motif", "pattern", "count"]]
+    rows += [[m, p, str(c)] for m, p, c in found.select("motif", "pattern", "count").rows()]
+    rows.append([f"{counts.height - found.height} others", "", "0"])
+    s.table_centered(right, rows, [72, 104, 44], highlight={(1, 0): "accent", (2, 0): "accent"})
+
+
+@figure("motifs", "time", "Instances of a motif",
+        "Messages between ann, bo and cy, each edge labeled with its ID and its minute: ann to "
+        "bo at 0, bo to cy at 4, cy to ann at 9, bo to ann at 15 and ann to cy at 18. The "
+        "pattern a to b, then b to c, within ten minutes, has three instances: ann, bo, cy by "
+        "edges 1 and 2 (accent color), bo, cy, ann by edges 2 and 3 (teal), and bo, ann, cy "
+        "by edges 4 and 5 (violet). Edge 2, in two of them, is drawn in both colors. The table "
+        "lists each instance's nodes and edges.")
+def motifs(s: Scene) -> None:
+    found = _messages().time.motifs([("a", "b"), ("b", "c")], delta=10, labels=True)
+    assert found["edges"].to_list() == [[1, 2], [2, 3], [4, 5]]
+    left, right = compute(s, "g", 'g.time.motifs([("a","b"), ("b","c")], ...)')
+    pos = place(MESSAGES, left, unit=UNIT)
+    for k, (x, y) in pos.items():
+        s.node(k, x, y)
+    colors = ("accent", "g2", "g3")
+    users = {i: [c for c, edges in zip(colors, found["edges"]) if i in edges]
+             for i in range(1, len(MESSAGES_EDGES) + 1)}
+    for i, (a, b, t) in enumerate(MESSAGES_EDGES, 1):
+        label = f"{i}: {t}"
+        if len(users[i]) == 2:  # in two instances: a bowed pair, labeled under it
+            s.edge(a, b, directed=True, style=users[i][0], bend=-GAP)
+            s.edge(a, b, directed=True, style=users[i][1], bend=GAP)
+            (ax, ay), (bx, by) = pos[a], pos[b]
+            s.text((ax + bx) / 2, (ay + by) / 2 + 17, label, size=SIZE_NOTE)
+        else:
+            s.edge(a, b, directed=True, style=users[i][0] if users[i] else "muted",
+                   bend=_bend(a, b), weight=label)
+    rows = [["a", "b", "c", "edges"]]
+    rows += [[a, b, c, ", ".join(map(str, e))] for a, b, c, e in
+             found.select("a", "b", "c", "edges").rows()]
+    hl = {(i, 0): c for i, c in enumerate(colors, 1)}
+    s.table_centered(right, rows, [40, 40, 40, 52], highlight=hl)
+
+
+@figure("cycles", "time", "Temporal cycles",
+        "Transfers between five accounts, A to E, each edge labeled with its ID and its day: A "
+        "to B on day 1, B to C on 2, C to A on 4, B to D on 3, D to E on 5, E to B on 6, C to D "
+        "on 7 and E to A on 12. Within a week, the money goes around two rings: A, B, C by "
+        "edges 1, 2 and 3, on days 1 to 4 (accent color), and B, D, E by edges 4, 5 and 6, on "
+        "days 3 to 6 (teal). The other transfers are muted. The table lists each cycle's "
+        "nodes, edges, start and end.")
+def cycles(s: Scene) -> None:
+    import edgecase as ec
+    import polars as pl
+
+    transfers = pl.DataFrame({"source": [a for a, _, _ in TRANSFERS],
+                              "target": [b for _, b, _ in TRANSFERS],
+                              "day": [t for *_, t in TRANSFERS]})
+    g = ec.Graph(edges_df=transfers, directed=True).set_time("day")
+    found = g.time.cycles(delta=7, labels=True)
+    assert found["edges"].to_list() == [[1, 2, 3], [4, 5, 6]]
+    left, right = compute(s, "g", "g.time.cycles(delta=7)")
+    pos = place(ACCOUNTS, left, unit=UNIT)
+    colors = ("accent", "g2")
+    edge_color = {i: c for c, edges in zip(colors, found["edges"]) for i in edges}
+    for k, (x, y) in pos.items():
+        s.node(k, x, y, style="default")
+    for i, (a, b, t) in enumerate(TRANSFERS, 1):
+        s.edge(a, b, directed=True, style=edge_color.get(i, "muted"), weight=f"{i}: {t}")
+    rows = [["nodes", "edges", "start", "end"]]
+    rows += [[", ".join(n), ", ".join(map(str, e)), str(a), str(b)] for n, e, a, b in
+             found.select("nodes", "edges", "start", "end").rows()]
+    hl = {(i, 0): c for i, c in enumerate(colors, 1)}
+    s.table_centered(right, rows, [64, 52, 40, 36], highlight=hl)

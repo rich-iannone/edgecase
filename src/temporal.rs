@@ -26,11 +26,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::graph::{Edge, Graph, Node};
 
 mod journeys;
+mod motifs;
 mod sync;
 
 pub(crate) use sync::{EdgeState, NodeKeys, NodeSpans};
 
 pub(crate) use journeys::{JourneyHops, JourneyRows};
+pub(crate) use motifs::{CycleRows, MotifRows};
 
 pub(crate) const NO_TIME: &str = "no time is set; call set_time() first";
 
