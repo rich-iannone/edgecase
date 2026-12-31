@@ -3382,6 +3382,12 @@ def build_scene(
         members=None if members is None else (members[0]._graph, members[1]),
         edge_opacity_by=edge_opacity_by,
     )
+    from edgecase._time_tips import plot_tips
+
+    # A temporal graph's times, written out in the tooltips
+    over = plot_tips(graph)
+    if over is not None:
+        builder.tip_over(*over)
     str_ids = builder.node_names
     edges = builder.edge_names
 
@@ -6917,8 +6923,11 @@ def render_steps(
     seed: Optional[int] = None,
     highlight=None,
     highlight_edges=None,
+    time_frames=None,
 ) -> "StepPlayer":
-    """Render an interactive step-through visualization of recorded graph steps."""
+    """Render an interactive step-through visualization of recorded graph steps, or with
+    `time_frames`, the frames of a player of time (an `_animation.TimeFrames`), in their
+    place."""
     if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not speed > 0:
         raise ValueError(f"speed must be a positive number, got {speed!r}")
     global _step_counter
@@ -6931,7 +6940,7 @@ def render_steps(
     sel_color = colors.pick("#7c3aed", "#a78bfa")
     node_color = colors.pick(DEFAULT_NODE_COLOR, "#60a5fa")
 
-    if not steps:
+    if not steps and time_frames is None:
         svg = (
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
             f'viewBox="0 0 {width} {height}">'
@@ -6945,7 +6954,7 @@ def render_steps(
     is_directed = graph.is_directed()
 
     # --- Build cumulative step states (using labels) ---
-    rp = _replay(graph, steps, full_steps, baseline)
+    rp = _replay(graph, steps, full_steps, baseline) if time_frames is None else time_frames.replay
     step_states, all_states, visible_state_idx = rp.step_states, rp.all_states, rp.visible_state_idx
     all_nodes, all_edges = rp.all_nodes, rp.all_edges
     id_to_label, label_to_id = rp.id_to_label, rp.label_to_id
@@ -7154,11 +7163,16 @@ def render_steps(
     svg_str = "\n".join(svg_parts)
 
     # --- Step data JSON (expand traverse sub-steps) ---
-    step_data, sources = _step_frames(graph, steps, rp, highlight, highlight_edges)
-    if step_frames:
-        for sd, i in zip(step_data, sources):
-            sd["lf"] = step_frames[i]
-    _pack_step_frames(step_data)
+    if time_frames is None:
+        step_data, sources = _step_frames(graph, steps, rp, highlight, highlight_edges)
+        if step_frames:
+            for sd, i in zip(step_data, sources):
+                sd["lf"] = step_frames[i]
+        _pack_step_frames(step_data)
+        unit, fields, time_json = "Step", _STEP_FIELDS, "null"
+    else:
+        step_data = time_frames.steps
+        unit, fields, time_json = time_frames.unit, time_frames.fields, json.dumps(time_frames.meta)
 
     steps_json = json.dumps(step_data)
 
@@ -7221,6 +7235,8 @@ def render_steps(
         "annotate": colors.pick("#9ca3af", "#6b7280"),
         "query": "#8b5cf6",
         "metric": "#8b5cf6",
+        "window": accent,
+        "arrival": sel_color,
     }
     tl_default = "#6b7280"
     tl_segs = []
@@ -7238,9 +7254,10 @@ def render_steps(
                 groups[gid] = {"start": i, "end": i, "color": c}
             else:
                 groups[gid]["end"] = i
+        named = html_mod.escape(sd["title"]) if "title" in sd else f"{sd['kind']}: {sd['method']}()"
         tl_segs.append(
             f'<div class="{cls}" data-idx="{i}"{grp_attr} '
-            f'style="background:{c}" title="{sd["kind"]}: {sd["method"]}()"></div>'
+            f'style="background:{c}" title="{named}"></div>'
         )
     tl_html = "\n    ".join(tl_segs)
 
@@ -7292,6 +7309,14 @@ def render_steps(
                 f'<div class="{cls}" data-idx="{i}" data-group="{grp["id"]}" title="{narr_esc}">'
                 f'<span class="sl-num">{grp["pos"] + 1}</span>'
                 f'<span class="sl-sub-label">{sub_label_esc}</span>'
+                f"</div>"
+            )
+        elif "title" in sd:
+            # A frame of time, by its window or its moment
+            sl_items.append(
+                f'<div class="{cls}" data-idx="{i}" title="{narr_esc}">'
+                f'<span class="sl-num">{i + 1}</span>'
+                f'<span class="sl-method">{html_mod.escape(sd["title"])}</span>'
                 f"</div>"
             )
         else:
@@ -7745,7 +7770,7 @@ def render_steps(
     <button id="{uid}-next" title="Next step (&#8594;)">{_ICON_NEXT}</button>
     <button id="{uid}-replay" class="replay-btn" title="Replay from start (Home)">&#8634;</button>
     <input type="range" id="{uid}-slider" min="0" max="{len(step_data) - 1}" value="0" step="1"/>
-    <span class="step-counter" id="{uid}-counter">Step 1 / {len(step_data)}</span>
+    <span class="step-counter" id="{uid}-counter">{unit} 1 / {len(step_data)}</span>
     <select id="{uid}-speed" class="step-speed" title="Playback speed">
 {_speed_options_html(speed)}
     </select>
@@ -7762,7 +7787,8 @@ def render_steps(
 (function(){{
   var STEPS={steps_json};
   {_UNPACK_FRAMES_JS}
-  unpackFrames(STEPS,{json.dumps(_STEP_FIELDS)});
+  unpackFrames(STEPS,{json.dumps(fields)});
+  var TIME={time_json}, UNIT='{unit}';
   var cur=0, playing=false, timer=null;
   var directed={"true" if is_directed else "false"};
   var COL_DEFAULT='{node_color}';
@@ -7770,7 +7796,7 @@ def render_steps(
   var COL_FRONTIER='{trav_frontier}';
   var COL_UNVISITED='{trav_unvisited}';
   var COL_TREE_EDGE='{trav_tree_edge}';
-  var COL_EDGE='{th.edge_color}';
+  var COL_EDGE='{th.edge_color}', COL_LABEL='{th.label_color}';
   var COL_ACC='{hl_accent}',COL_ACC_SOFT='{hl_soft}',COL_MUTED='{hl_muted}';
 
   var svg=document.getElementById('{uid}-svg');
@@ -7833,7 +7859,7 @@ def render_steps(
   // Progressive layout: per-step position frames, animated between steps
   var LAYOUTS={json.dumps(layout_frames)};
   var VIEWBOXES={json.dumps(frame_viewboxes)};
-  var NODE_R={node_size:.2f}, ARROW_SZ={max(4, edge_width * 2.5):.2f};
+  var NODE_R={node_size:.2f}, ARROW_SZ={max(4, edge_width * 2.5):.2f}, EDGE_W={edge_width:.2f};
   var curFrame=(STEPS[0].lf!==undefined)?STEPS[0].lf:-1;
   var curPos={{}}, posEls={{}}, edgeEls=[], animId=null;
   var reduceMotion=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -7992,6 +8018,7 @@ def render_steps(
     if(node){{
       var lbl=node.getAttribute('data-label');
       if(parseFloat(node.getAttribute('opacity'))<0.01) return;
+      if(TIME){{ showTooltip(timeNodeTip(lbl),e); return; }}
       var st=nodeState(lbl);
       var h='<div class="tt-label">'+lbl+'</div>';
       if(st) h+='<div class="tt-state">'+st+'</div>';
@@ -8003,6 +8030,7 @@ def render_steps(
       var src=edge.getAttribute('data-src'), tgt=edge.getAttribute('data-tgt');
       var visEdge=svg.querySelector('.step-edge[data-src="'+src+'"][data-tgt="'+tgt+'"]');
       if(visEdge && parseFloat(visEdge.getAttribute('opacity'))<0.01) return;
+      if(TIME){{ showTooltip(timeEdgeTip(src,tgt),e); return; }}
       var st=edgeState(src,tgt);
       var h='<div class="tt-label">'+src+' \\u2192 '+tgt+'</div>';
       if(st) h+='<div class="tt-state">'+st+'</div>';
@@ -8107,8 +8135,9 @@ def render_steps(
   function fillPanel(s){{
     var tv=s.traverse||null;
     var d=s.delta||{{}};
-    badgeEl.textContent=tv?s.method.toUpperCase()+' ('+tv.step_num+'/'+tv.total+')':s.kind;
-    if(s.kind==='annotate'){{
+    badgeEl.textContent=TIME?s.title
+      :tv?s.method.toUpperCase()+' ('+tv.step_num+'/'+tv.total+')':s.kind;
+    if(s.kind==='annotate'||TIME){{
       codeWrap.style.display='none';
       noteEl.style.display='block';
       noteEl.textContent=s.narration;
@@ -8166,7 +8195,7 @@ def render_steps(
   }}
   function showPanel(s){{
     fillPanel(s);
-    if(s.kind==='annotate'){{
+    if(s.kind==='annotate'||TIME){{
       addMoreLink(noteEl,s.narration);
     }} else {{
       checkCodeOverflow();
@@ -8185,7 +8214,7 @@ def render_steps(
     var tallest=0;
     STEPS.forEach(function(s){{
       fillPanel(s);
-      var el=s.kind==='annotate'?noteEl:narrEl;
+      var el=s.kind==='annotate'||TIME?noteEl:narrEl;
       if(isTruncated(el)) el.parentNode.insertBefore(moreLink,el.nextSibling);
       tallest=Math.max(tallest,codePanel.offsetHeight);
       if(moreLink.parentNode) moreLink.parentNode.removeChild(moreLink);
@@ -8194,8 +8223,8 @@ def render_steps(
     showPanel(STEPS[cur]);
   }}
 
-  function applyStep(idx){{
-    var s=STEPS[idx];
+  // A step's nodes and edges
+  function drawStep(s){{
     if(LAYOUTS.length && s.lf!==undefined && s.lf!==curFrame) animateTo(s.lf);
     var vn=new Set(s.nodes);
     var ve=new Set();
@@ -8548,10 +8577,15 @@ def render_steps(
       }}
     }}
 
+  }}
+{_TIME_JS if time_frames is not None else ""}
+  function applyStep(idx){{
+    var s=STEPS[idx];
+    if(TIME) drawTime(s); else drawStep(s);
     showPanel(s);
 
     slider.value=idx;
-    counter.textContent='Step '+(idx+1)+' / '+STEPS.length;
+    counter.textContent=UNIT+' '+(idx+1)+' / '+STEPS.length;
     for(var t=0;t<tlSegs.length;t++){{
       tlSegs[t].classList.toggle('active',t===idx);
     }}
@@ -8691,6 +8725,105 @@ def render_steps(
 </div>"""
 
     return colors.finish(svg_str, html, output)
+
+
+# How a player of time (`Graph.time.play()` and `play_arrival()`) draws a frame, as `TIME`
+# describes them: the nodes present, those idle in the window (or not yet reached) faded, and
+# those new to it (or just reached) glowing; a line for each pair of nodes, as wide as the pair's
+# count of edges; the hops of a journey that reach the nodes. And the tooltips, with the times of
+# the edges and the nodes' lifetimes
+_TIME_JS = r"""
+  function esc(t){
+    return String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  }
+  function keySet(list){
+    return new Set((list||[]).map(function(e){ return e[0]+'\0'+e[1]; }));
+  }
+  function pairWidth(c){
+    var most=TIME.most;
+    return EDGE_W*(1+2.75*(most<=1?0:(c-1)/(most-1)));
+  }
+  function drawTime(s){
+    var arrival=TIME.mode==='arrival';
+    var vn=new Set(s.nodes), ve=keySet(s.edges), idle=new Set(s.idle||[]);
+    var reached=new Set(s.reached||[]), fresh=new Set(s.fresh||[]), hops=keySet(s.hops);
+    svg.querySelectorAll('.step-node').forEach(function(el){
+      var lbl=el.getAttribute('data-label');
+      el.removeAttribute('filter');
+      el.setAttribute('stroke','none');
+      el.setAttribute('r',NODE_R.toFixed(1));
+      el.setAttribute('fill',COL_DEFAULT);
+      if(!vn.has(lbl)){ el.setAttribute('opacity','0'); return; }
+      el.setAttribute('opacity','1');
+      if(arrival){
+        if(reached.has(lbl)){
+          el.setAttribute('fill',COL_SEL);
+          if(fresh.has(lbl)) el.setAttribute('filter',GLOW_SEL);
+        } else el.setAttribute('fill',COL_UNVISITED);
+      } else if(idle.has(lbl)){
+        el.setAttribute('fill',COL_UNVISITED);
+        el.setAttribute('r',(NODE_R*0.8).toFixed(1));
+      } else if(fresh.has(lbl)) el.setAttribute('filter',GLOW_ADD);
+    });
+    svg.querySelectorAll('.step-label').forEach(function(el){
+      var lbl=el.getAttribute('data-label');
+      var faded=arrival?!reached.has(lbl):idle.has(lbl);
+      el.setAttribute('fill',arrival&&reached.has(lbl)?COL_SEL:COL_LABEL);
+      el.setAttribute('opacity',!vn.has(lbl)?'0':faded?'0.45':'1');
+    });
+    svg.querySelectorAll('.step-order').forEach(function(el){
+      el.textContent='';
+      el.setAttribute('opacity','0');
+    });
+    svg.querySelectorAll('.step-edge').forEach(function(el){
+      var key=el.getAttribute('data-src')+'\0'+el.getAttribute('data-tgt');
+      var line=el.tagName!=='polygon', p=s.pairs[key];
+      el.removeAttribute('filter');
+      el.removeAttribute('stroke-dasharray');
+      var color=COL_EDGE, op='0', w=EDGE_W;
+      if(ve.has(key)){
+        w=pairWidth(p?p[0]:1);
+        op=arrival?'0.45':'1';
+        if(hops.has(key)){ color=COL_SEL; op='1'; w=Math.max(w,EDGE_W*2.5); }
+      }
+      el.setAttribute('opacity',op);
+      if(line){
+        el.setAttribute('stroke',color);
+        el.setAttribute('stroke-width',w.toFixed(2));
+        el.setAttribute('stroke-opacity',color===COL_SEL?'0.9':'0.6');
+      } else el.setAttribute('fill',color);
+    });
+  }
+  function tipRows(head,rows){
+    return '<div class="tt-label">'+esc(head)+'</div>'+rows.map(function(r){
+      return '<div class="tt-state">'+esc(r)+'</div>';
+    }).join('');
+  }
+  function timeNodeTip(lbl){
+    var s=STEPS[cur], rows=[];
+    if(TIME.life[lbl]) rows.push('lifetime: '+TIME.life[lbl]);
+    if(TIME.mode==='arrival'){
+      var r=TIME.reach[lbl];
+      rows.push(r&&r[0]<=cur?r[1]:(cur<STEPS.length-1?'not reached yet':'not reached'));
+    } else if((s.idle||[]).indexOf(lbl)!==-1) rows.push('no edges in this window');
+    else if((s.fresh||[]).indexOf(lbl)!==-1) rows.push('first in this window');
+    return tipRows(lbl,rows);
+  }
+  function timeText(i){ return i<0?'untimed':TIME.times[i]; }
+  function timeEdgeTip(src,tgt){
+    var s=STEPS[cur], key=src+'\0'+tgt, p=s.pairs[key], rows=[];
+    if(TIME.mode==='arrival' && keySet(s.hops).has(key)) rows.push(TIME.hops[key]);
+    if(p){
+      if(p[0]===1) rows.push(p[1]<0?'untimed':'time: '+timeText(p[1]));
+      else {
+        rows.push('edges: '+p[0].toLocaleString());
+        rows.push('first: '+timeText(p[1]));
+        rows.push('last: '+timeText(p[2]));
+      }
+    }
+    return tipRows(src+(directed?' \u2192 ':' \u2013 ')+tgt,rows);
+  }
+"""
 
 
 check_arguments(StepPlayer)

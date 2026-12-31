@@ -315,6 +315,21 @@ impl<'py> Tips<'py> {
         Ok(())
     }
 
+    /// Over the last row: `extra`'s values in place of those of its keys, or after them
+    pub fn over(&mut self, extra: &Bound<'py, PyDict>) -> PyResult<()> {
+        for (key, value) in extra.iter() {
+            let k = self.key(&key)?;
+            let Some(row) = self.rows.last_mut() else {
+                break;
+            };
+            match row.iter_mut().find(|(j, _)| *j == k) {
+                Some(entry) => entry.1 = Cell::Obj(value),
+                None => row.push((k, Cell::Obj(value))),
+            }
+        }
+        Ok(())
+    }
+
     /// Round the floats, which can run to 16 digits. A single number keeps 4 significant
     /// digits. The numbers in a vector (e.g., a stored `pos`) are rounded to the same decimal
     /// place in every row: a hundredth of the typical spacing of that many points spread over
