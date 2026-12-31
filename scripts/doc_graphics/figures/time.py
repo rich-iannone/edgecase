@@ -26,12 +26,19 @@ everything else `muted`. Right: the returned frame as a table, its `via` and
   them split into a bowed pair and labeled beside it; V, on two of them,
   keeps the default style.
 
+`communities` uses `multiples`: the docstring's two triangles on each of three
+days, apart, all in touch, and apart again, each community behind a hull. A
+community's color is its ID, which lasts from day to day: 0 `accent`, 1 `g2`,
+2 `g3`. So the merge keeps the accent of community 0, and in the split, A, B
+and C keep it while D, E and F take the new ID's g3.
+
 Every figure rebuilds its docstring example and asserts the result.
 """
 
 import datetime as dt
+import itertools
 
-from core import SIZE_LABEL, SIZE_NOTE, Box, Scene, compute, figure, place, transform
+from core import SIZE_LABEL, SIZE_NOTE, Box, Scene, compute, figure, multiples, place, transform
 
 UNIT = 72
 GAP = 5  # apex offset (px) of each stroke when two journeys share an edge
@@ -50,6 +57,14 @@ LINE_EDGES = [("A", "B", 1), ("B", "C", 2), ("C", "D", 3)]
 JOBS = {"Ann": (0, 0), "Bo": (0, 1.3), "Cy": (0, 2.4), "Acme": (2.6, 0.65), "Bolt": (2.6, 2.4)}
 JOBS_NAME_AT = {"Ann": "w", "Bo": "w", "Cy": "w", "Acme": "e", "Bolt": "e"}
 JOBS_EDGES = [("Ann", "Acme", 2015, 2020), ("Bo", "Acme", 2019, 2023), ("Cy", "Bolt", 2021, None)]
+
+# A hexagon, A, B, C down its left side and D, E, F up its right, so no edge of the six's
+# all-pairs day passes through a node
+GROUPS = {"A": (-0.6, -0.9), "B": (-1.3, 0), "C": (-0.6, 0.9), "D": (0.6, 0.9), "E": (1.3, 0),
+          "F": (0.6, -0.9)}
+TRIANGLES = [("A", "B"), ("B", "C"), ("C", "A"), ("D", "E"), ("E", "F"), ("F", "D")]
+EVERYONE = list(itertools.combinations("ABCDEF", 2))
+IDS = ("accent", "g2", "g3")  # a community's color is its ID
 
 
 def _calls():
@@ -241,3 +256,29 @@ def path(s: Scene) -> None:
                      str(f["arrival"][-1])])
     hl = {(i, 0): c for i, c in enumerate(colors, 1)}
     s.table_centered(right, rows, [84, 50, 36, 36], highlight=hl)
+
+
+@figure("communities", "time", "Communities over time",
+        "Six people, A to F, on three days. On day 1, A, B and C message each other, and so do "
+        "D, E and F: two communities are born, 0 (accent color) and 1 (teal). On day 2 "
+        "everyone is in touch, and the two merge into one community, which keeps the ID 0. On "
+        "day 3 they're apart again, and the community splits: A, B and C keep the ID 0, and D, "
+        "E and F get a new ID, 2 (violet).")
+def communities(s: Scene) -> None:
+    import edgecase as ec
+    import polars as pl
+
+    days = (TRIANGLES, EVERYONE, TRIANGLES)
+    rows = [(a, b, day) for day, pairs in enumerate(days, 1) for a, b in pairs]
+    edges = pl.DataFrame(rows, schema=["source", "target", "t"], orient="row")
+    evo = ec.Graph(edges_df=edges).set_time("t").time.windows(every=1).communities("cmty_louvain")
+    assert evo.events["event"].to_list() == ["birth", "birth", "merge", "merge", "split", "split"]
+    boxes = multiples(s, ("day 1: two births", "day 2: a merge", "day 3: a split"))
+    for day, (box, pairs) in enumerate(zip(boxes, days), 1):
+        found = evo.membership.filter(pl.col("start") == day)
+        ids = dict(found.select("label", "community").iter_rows())
+        grp = {k: IDS[c] for k, c in ids.items()}
+        s.graph(place(GROUPS, box), [(a, b, {"style": grp[a]} if ids[a] == ids[b] else {})
+                                     for a, b in pairs], styles=grp, prefix=f"d{day}.")
+        for c in sorted(set(ids.values())):
+            s.hull([f"d{day}.{k}" for k, v in ids.items() if v == c], IDS[c])
