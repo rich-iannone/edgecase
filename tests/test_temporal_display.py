@@ -96,6 +96,8 @@ def test_edge_color_scale_is_checked():
         g.plot(edge_color_by="on", edge_color_scale="diverging")
     with pytest.raises(ValueError, match="edge_color_scale='sequential' needs numeric values"):
         g.plot(edge_color_by="kind", edge_color_scale="sequential")
+    with pytest.raises(ValueError, match="no edge or node has an attribute 'nope'"):
+        g.plot(edge_color_by="nope")
 
 
 def test_edge_opacity_by_runs_from_a_little_to_the_base_opacity():
@@ -170,6 +172,8 @@ def test_the_timeline_shows_a_range_and_chosen_nodes():
     assert _rows(svg) == ["ann", "bo", "cy"]
     assert [t["edge"] for t in _edge_tips(svg)] == ["ann → bo", "ann → cy", "bo → cy"]
     assert _rows(g.time.plot_timeline(nodes="dee").svg) == ["dee"]
+    with pytest.raises(TypeError, match="nodes= must be"):
+        g.time.plot_timeline(nodes=2.5)
     with pytest.raises(ValueError, match="end= is before start="):
         g.time.plot_timeline(start="2024-05-10", end="2024-05-01")
 

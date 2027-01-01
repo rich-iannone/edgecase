@@ -3,10 +3,10 @@
 
 The hero is four graphs that draw themselves as the code under them types in, animated with
 CSS alone (see `hero()`). The other network pictures come straight from `Graph.plot()`, with
-seeds picked so that each layout fills its canvas. The robustness and benchmark charts are
-drawn here in the colors of the doc diagrams (`scripts/doc_graphics/core.py`); the benchmark
-chart reads the timings that `scripts/benchmarks/report.py` writes to
-`assets/readme/benchmarks.json`.
+seeds picked so that each layout fills its canvas, and the timeline from
+`g.time.plot_timeline()`. The robustness and benchmark charts are drawn here in the colors of
+the doc diagrams (`scripts/doc_graphics/core.py`); the benchmark chart reads the timings that
+`scripts/benchmarks/report.py` writes to `assets/readme/benchmarks.json`.
 
 Usage:
     python scripts/readme_graphics.py
@@ -14,6 +14,7 @@ Usage:
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import math
 import re
@@ -21,6 +22,7 @@ from html import escape
 from pathlib import Path
 
 import edgecase as ec
+import polars as pl
 
 OUT = Path(__file__).resolve().parent.parent / "assets" / "readme"
 
@@ -104,6 +106,21 @@ def network_pictures() -> None:
     plot_pair(
         "payments", payments, 600, 360, color_by="flag", label_by="label", palette="Set1", seed=38
     )
+
+
+def timeline_picture() -> None:
+    # News through time: the journey from Ada to Dee over the messages' timeline
+    messages = pl.DataFrame(
+        {
+            "sender": ["Cal", "Ada", "Ben", "Cal", "Dee", "Eve", "Fin", "Eve"],
+            "recipient": ["Dee", "Ben", "Cal", "Eve", "Eve", "Fin", "Ada", "Dee"],
+            "sent": [dt.date(2024, 3, d) for d in (1, 2, 4, 6, 7, 9, 11, 12)],
+        }
+    )
+    chat = ec.Graph.from_events(messages, source="sender", target="recipient", time="sent")
+    journey = chat.time.path("Ada", "Dee")
+    for theme in THEMES:
+        write("timeline", theme, chat.time.plot_timeline(highlight=journey, theme=theme).svg)
 
 
 def payments_graph() -> ec.Graph:
@@ -865,6 +882,7 @@ def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     hero()
     network_pictures()
+    timeline_picture()
     robustness_chart()
     benchmark_chart()
     return 0

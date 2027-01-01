@@ -680,6 +680,8 @@ class TestNodes:
             g.time.end_edges(2, 5)
         with pytest.raises(ValueError, match="at or after"):
             g.time.end_edges(1, 1)
+        with pytest.raises(ec.errors.EdgeNotFoundError, match="Edge with ID 99 does not exist"):
+            g.time.end_edges(99, 6)
         g.time.end_edges([1], 6)
         assert history(g)[0] == ("a", "b", 1, 6)
         g.time.revert_last()
