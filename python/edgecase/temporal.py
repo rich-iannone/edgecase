@@ -2105,9 +2105,9 @@ class TimeAccessor:
 
         See Also
         --------
-        time.apply_changes : Apply a feed of changes, each at its own time.
-        time.revert_last : Undo the last sync.
-        time.sync_nodes : Sync the nodes to a table of their state.
+        apply_changes : Apply a feed of changes, each at its own time.
+        revert_last : Undo the last sync.
+        sync_nodes : Sync the nodes to a table of their state.
         Graph.from_snapshots : Build a graph from a series of states.
 
         Examples
@@ -2272,8 +2272,8 @@ class TimeAccessor:
 
         See Also
         --------
-        time.sync : Sync to a table of the current state.
-        time.apply_node_changes : Apply a feed of changes to the nodes.
+        sync : Sync to a table of the current state.
+        apply_node_changes : Apply a feed of changes to the nodes.
 
         Examples
         --------
@@ -2468,10 +2468,10 @@ class TimeAccessor:
 
         See Also
         --------
-        time.sync : Sync the edges, and with `nodes=`, the nodes too.
-        time.apply_node_changes : Apply a feed of changes to the nodes.
-        time.node_lifetimes : The spans of the nodes' lifetimes.
-        time.end_nodes : End some nodes.
+        sync : Sync the edges, and with `nodes=`, the nodes too.
+        apply_node_changes : Apply a feed of changes to the nodes.
+        node_lifetimes : The spans of the nodes' lifetimes.
+        end_nodes : End some nodes.
 
         Examples
         --------
@@ -5032,7 +5032,7 @@ class TimeWindows:
         See Also
         --------
         turnover : How much of each window's graph is new, and how much is gone.
-        Graph.time.plot_timeline : Every edge at its time, a row per node.
+        TimeAccessor.plot_timeline : Every edge at its time, a row per node.
 
         Examples
         --------
