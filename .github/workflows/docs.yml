@@ -84,17 +84,30 @@ jobs:
           q2/q2 --version
 
       # Quarto 2 runs every page's code on each build, several pages at a time in one process
-      # (it has no freeze cache to reuse, and retries a kernel that loses its port to another)
+      # (it has no freeze cache to reuse, and retries a kernel that loses its port to another).
+      # A kernel can still fail to open its sockets (a reset connection, a timeout), which fails
+      # a page that renders fine, so a build that fails that way is run once more
       - name: Build docs
-        # A hung render fails the job well before GitHub's six-hour limit
-        timeout-minutes: 30
+        # A hung render fails the job well before GitHub's six-hour limit, with room for the
+        # second build
+        timeout-minutes: 45
         env:
           GREAT_DOCS_QUARTO: q2
           # The changelog page is built from the GitHub Releases, and the navbar shows the
           # star count. Unauthenticated, the runner's shared IP is rate-limited, and the build
           # silently drops the page and its navbar link
           GITHUB_TOKEN: ${{ github.token }}
-        run: great-docs build
+        run: |
+          set +e
+          log="$RUNNER_TEMP/docs-build.log"
+          great-docs build 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ] && grep -q "failed to create shell socket" "$log"; then
+            echo "::warning::A Jupyter kernel failed to open its sockets; building once more"
+            great-docs build
+            status=$?
+          fi
+          exit "$status"
 
       - name: Save docs artifact
         uses: actions/upload-artifact@v7
