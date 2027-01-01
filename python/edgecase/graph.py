@@ -7123,7 +7123,7 @@ class Graph:
         See Also
         --------
         Graph.from_sequence : Build a graph from a list of snapshots.
-        time.sync : Sync a graph to one more snapshot.
+        TimeAccessor.sync : Sync a graph to one more snapshot.
 
         Examples
         --------
