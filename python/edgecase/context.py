@@ -43,7 +43,7 @@ class Context(str):
     See Also
     --------
     Graph.to_context : Write the graph as text for a language model's prompt.
-    Retrieval.to_context : Write the part of a graph that a question is about.
+    Retrieval : The part of a graph that a question is about, which `to_context()` writes.
     Graph.community_context : Write reports on the graph's communities.
 
     Examples
